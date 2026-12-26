@@ -21,7 +21,7 @@ export class Device {
   static async make(options: {
     medium?: RecordMedium; member?: AsyncKeyProvider; owner?: AsyncKeyProvider; homes?: HomeConfiguration[]; createWithoutHome?: boolean;
     additional?: AdditionalController[]; namespaces?: string[]; services?: ServiceTerms[]; libraryNamespaces?: string[]; now?: () => number; history?: HistoryAccess; headQuorum?: number; secrets?: DeviceSecretStore;
-    privateStore?: PrivateStore; exchangeTimeMs?: number;
+    privateStore?: PrivateStore; exchangeTimeMs?: number; memberKind?: glue.AccountMemberKind;
   } = {}): Promise<Device> {
     const medium = options.medium ?? new MemoryMedium();
     const member = options.member ?? await WebCryptoKeyProvider.generate();
@@ -30,7 +30,7 @@ export class Device {
       memberLabel: 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
       keys: member, ownerController: owner, homes: options.homes ?? [], createWithoutHome: options.createWithoutHome ?? (options.homes === undefined),
       additionalControllers: options.additional ?? [], deviceSecrets: options.secrets ?? new MemoryDeviceSecrets(), history: options.history,
-      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs,
+      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs, memberKind: options.memberKind,
     });
     return new Device(medium, member, owner, session);
   }
@@ -175,6 +175,17 @@ export class RelayHome {
         return answer;
       },
     };
+  }
+  /** The transport to anything at this relay's origin, such as its meeting place, and to the library's place on it. */
+  originTransport(): HomeTransport {
+    const inner = new FetchHomeTransport({ allowingLoopbackHttp: true }), library = this.transport();
+    const from = new URL(this.base).origin, to = new URL(this.host.local(this.port)).origin;
+    return { send: async (request, signal) => {
+      if (request.url.startsWith(this.base)) return library.send(request, signal);
+      await this.touch();
+      assert(request.url.startsWith(`${from}/`), `a request for another host: ${request.url}`);
+      return inner.send({ ...request, url: to + request.url.slice(from.length) }, signal);
+    } };
   }
   /** This relay's door (`POST /v1/provision`) as this runtime reaches it. */
   get door(): string { return this.host.local(this.port).replace(/\/v1\/libraries\/home$/, '/v1/provision'); }

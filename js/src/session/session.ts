@@ -1,7 +1,7 @@
 import { BatchInterruption, ChangeRefused, KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { LibraryCatalog, type CatalogNamespace } from './library-catalog.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
-import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
+import type { AccountDenial, AccountMember, Controller, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
@@ -9,6 +9,7 @@ import {
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
+import type { InboxCall } from './home-inbox.js';
 import { Modules } from './modules.js';
 import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
@@ -114,7 +115,7 @@ export class ColophonSession {
     this.resealJob = this.scheduler.register('reseal', [], async () => { try { await this.worker.saveCheckpoint(true); } catch { /* the checkpoint job reports it */ } return undefined; });
     this.loadJob = this.scheduler.register('load', ['foreground'], async () => { await this.finishLoad(); return undefined; });
     this.current = Object.freeze<SessionState>({
-      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
+      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
       homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, homeFaults: [], homeIssues: [], setupPending: false,
     });
   }
@@ -131,6 +132,8 @@ export class ColophonSession {
   get libraryId(): string | undefined { return this.current.libraryId; }
   get memberId(): string | undefined { return this.current.memberId; }
   get members(): AccountMember[] { return this.current.members; }
+  /** The keys that may change this library (`addController`, `removeFollowUp`), as this device knows them. Empty while it is not open. */
+  get libraryKeys(): Controller[] { return this.current.libraryKeys; }
   get requests(): AccessRequest[] { return this.current.requests; }
   get notices(): SessionNotices { return this.current.notices; }
   get homes(): Home[] { return this.current.homes; }
@@ -371,6 +374,13 @@ export class ColophonSession {
     return base64url(await this.worker.signCall(audience, purpose, argsJson, this.life.signal));
   }
 
+  /** A signed call for this library's inbox at its first home (`listRequests`, `declineRequest`). @internal */
+  async inboxCall(method: 'GET' | 'POST', path: string): Promise<InboxCall> {
+    await this.restore();
+    const { call, home } = await this.worker.inboxCall(method, path, this.life.signal);
+    return { home: home.endpoint, transport: home.transport, authorization: `Colophon ${base64url(call)}` };
+  }
+
   /**
    * Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):
    * signs a fresh call for `audience` with purpose `home.provision` and args exactly the body `{"account","base","slot"}`,
@@ -520,6 +530,15 @@ export class ColophonSession {
     return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
   }
 
+  /**
+   * Whether that library let this member in. Only asks its first home: nothing of the library is kept or opened here, for a
+   * library whose address the person hasn't confirmed yet. `requestJoin` comes first, as for `join`.
+   */
+  async wasLetIn(account: string, signal?: AbortSignal): Promise<boolean> {
+    await this.restore();
+    return this.worker.wasLetIn(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
+  }
+
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
   async query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
     await this.restore();
@@ -582,6 +601,13 @@ export class ColophonSession {
     return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
   }
   /**
+   * Removes one of the library's own keys (`libraryKeys`), never the last that can open and change it. `keeping`: as for
+   * `enactChange`. A removal the library's rules hold shows in `notices.waiting`; once it is due, removing it again finishes it.
+   */
+  removeLibraryKey(id: string, keeping: readonly AsyncKeyProvider[] = []): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.removeLibraryKey(id, keeping, signal)));
+  }
+  /**
    * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
    * opened is replaced, so every passkey that stays has to be asked: `keeping` names those the configuration doesn't.
    * It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
@@ -590,8 +616,8 @@ export class ColophonSession {
   enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], asSigned = false): Promise<void> {
     return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal, asSigned)));
   }
-  /** Calls off every waiting change of law. */
-  cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
+  /** Calls off every waiting change of law. With `only` (IDs from `notices.waiting`), nothing is signed when others wait too: `staleRevision`. */
+  cancelChanges(only?: readonly string[]): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal, only))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
   async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { this.worker.requireOwnerController(); await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
   /** The new device's half: takes the sealed seed and builds this controller's own slot. */
@@ -853,7 +879,7 @@ export class ColophonSession {
     this.usable = !lost;
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
-      memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
+      memberId: s.memberId ?? this.current.memberId, members: s.members, libraryKeys: s.libraryKeys, libraryOwnerSlots: s.libraryOwnerSlots, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
       testLibraryEndsMs: s.testLibraryEndsMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     if (!lost) this.scheduleCheckpoint();
@@ -863,7 +889,7 @@ export class ColophonSession {
   private showRefusal(refusal: SessionRefusal): void { this.apply(refusal.snapshot); this.set({ lastError: refusal.error.message }); }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
+    this.set({ context: crypto.randomUUID(), members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {

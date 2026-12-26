@@ -108,7 +108,7 @@
   {
     "id": "ways-in.web-join",
     "title": "A browser joins an existing library",
-    "summary": "One set of web screens for every LUFF web app (mountWebLibrary): the person pastes the library address, the browser shows its signed request as text and a code with where to approve it (Let a Device In on a device that has the library, or colophon approve on a computer) and when it was asked, checks every few seconds, and opens the library once let in. Every gate state has its buttons; errors are words chosen by kind, never the error's text. The screens are drawn by the renderer the app gives (Typecase Web's libraryRenderer), so the words and the flow stay here. Once open, a quiet line says until when this browser has access and when a test library ends; a test library past its signed end shows its own screen with Start Over. The Library section (WebLibraryHandle.page) shows the address, the devices and access the library has, read-only because a browser's key can't change them, with where to change them, and Leave Library, which asks first.",
+    "summary": "One set of web screens for every LUFF web app (mountWebLibrary): the person pastes the library address, the browser shows its signed request as text and a code with where to approve it (Let a Device In on a device that has the library, or colophon approve on a computer) and when it was asked, checks every few seconds at first and less often as time passes, opens the library once let in, and says when it was turned down or its request ended, each with Ask Again. Every gate state has its buttons; errors are words chosen by kind, never the error's text. The screens are drawn by the renderer the app gives (Typecase Web's libraryRenderer), so the words and the flow stay here. Once open, a quiet line says until when this browser has access and when a test library ends; a test library past its signed end shows its own screen with Start Over. The Library section (WebLibraryHandle.page) shows the address, the devices and access the library has, read-only because a browser's key can't change them, with where to change them, and Leave Library, which asks first.",
     "surfaces": [
       "library"
     ],
@@ -138,6 +138,8 @@
       "address",
       "waiting",
       "not let in yet",
+      "not let in, with the day",
+      "request ended",
       "can't reach the home",
       "not at this address",
       "open",
@@ -180,7 +182,7 @@
       "label": "",
       "identifier": "join.address",
       "notes": [
-        "join.request, join.copy, join.check, join.startOver, join.retry, library.<action>, library.status, library.page, library.copyAddress, library.leave, library.leave.confirm, library.leave.cancel, library.member.<id>"
+        "join.request, join.copy, join.check, join.startOver, join.askAgain, join.retry, library.<action>, library.status, library.page, library.copyAddress, library.leave, library.leave.confirm, library.leave.cancel, library.member.<id>"
       ]
     },
     "design": [],
@@ -208,6 +210,7 @@
         "status": "partial",
         "source": [
           "js/src/session/web-library.ts#mountWebLibrary",
+          "js/src/session/join-wait.ts#JoinWait",
           "js/src/session/gate.ts#gateContent",
           "js/src/session/gate.ts#TestLibraryWords",
           "js/src/session/worker.ts#testLibraryEnd"
@@ -216,7 +219,7 @@
           "js/test05/unit.test.ts#the gate",
           "js/test05/browser/main.ts#the web join screen shows the check of the request it shows"
         ],
-        "gap": "Not run in a browser against a home in this change. A refused request still looks like a waiting one: Swift's refuse only drops its pairing and publishes nothing a browser can read, so noticing a no needs a published refusal (core and home)."
+        "gap": "A refusal reaches the browser when the request waits at its library's home and a device answers it there; a home of an earlier version takes no app's request, and the waiting screen says so."
       },
       "cli": {
         "status": "not-applicable",
@@ -944,14 +947,28 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#requestEnd",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#checkAgain",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#askAgain"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingToJoinTest.kt#aRequestStaysUpOfflineAndEndsWithAskAgain"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/join-wait.ts#JoinWait",
+          "js/src/session/home-inbox.ts#requestEndsMs",
+          "js/src/session/web-library.ts#waitingLines",
+          "js/src/session/web-library.ts#mountWebLibrary"
+        ],
+        "tests": [
+          "js/test05/join-wait.test.ts#a browser waiting to be let in",
+          "js/test05/browser/main.ts#starting over asks first while changes wait in this browser"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -972,7 +989,7 @@
   {
     "id": "ways-in.home-inbox",
     "title": "A device asking to join waits at the library's home, and hears Don't Allow",
-    "summary": "A device asking to join posts its signed request to the library's home. Every device of the library sees it in Let a Device In and as a notice on the Library page (who asks, what for, when it asked, when it ends) without scanning; one that can change the library's keys offers Allow and Don't Allow. Don't Allow is kept at the home, so the asking device shows \"Not let in on <date>\" with Ask Again and Start Over. The inbox holds no secret, takes only requests for its library signed by the key they name, is capped and rate limited, and forgets a request when it ends (seven days) or its device is let in. The code and copied text still work. Sweep 02 G4, G11 and 03 G10, 13 Dec 2026.",
+    "summary": "A device asking to join posts its signed request to the library's home. Every device of the library sees it in Let a Device In and as a notice on the Library page (who asks, what for, when it asked, when it ends) without scanning; one that can change the library's keys offers Allow and Don't Allow. Don't Allow is kept at the home, so the asking device shows \"Not let in on <date>\" with Ask Again and Start Over. The inbox holds no secret, takes only a device's or an app's requests (a browser asks as an app) for its library signed by the key they name, is capped and rate limited, and forgets a request when it ends (seven days) or its device is let in. The code and copied text still work. Sweep 02 G4, G11 and 03 G10, 13 Dec 2026.",
     "surfaces": [
       "library"
     ],
@@ -1051,14 +1068,36 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/HomeInbox.kt#HomeInbox",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowRequests.kt#askAtHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowRequests.kt#wasTurnedDown",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#refreshRequests",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#dontAllow"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/HomeInboxTest.kt#aWaitingDeviceIsListedHearsDontAllowAndIsLetInByItsCheck",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/HomeInboxTest.kt#aRowIsCheckedAgainOnThisDevice",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/HomeInboxTest.kt#aNoGivenWhileTheFlowIsBusyStopsTheConfirmation"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/home-inbox.ts#postRequest",
+          "js/src/session/home-inbox.ts#requestStatus",
+          "js/src/session/home-inbox.ts#listRequests",
+          "js/src/session/home-inbox.ts#declineRequest",
+          "js/src/session/join-wait.ts#JoinWait",
+          "js/src/session/join-requests.ts#JoinRequestList"
+        ],
+        "tests": [
+          "js/test05/join-wait.test.ts#a browser waiting to be let in",
+          "js/test05/join-requests.test.ts#Don’t Allow, They Don’t Match and Allow each reach the browser that asked",
+          "js/test05/join-requests.test.ts#the home’s word is checked again, a failed read is not an empty list, and Don’t Allow ends a review under way",
+          "js/test05/join-requests.test.ts#Don’t Allow declines the request the person read, never another, and a home that holds none is not an answer"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -1083,7 +1122,7 @@
         "then": "The asking device shows Not let in on that date; replaying the same request does not undo it"
       },
       {
-        "given": "A request signed by another key, for another library, from an app or agent, or ended",
+        "given": "A request signed by another key, for another library, from an agent or a server, or ended",
         "when": "It is posted to the home",
         "then": "The home refuses it and lists nothing"
       },
@@ -1169,14 +1208,45 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#askAnotherDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#watchAnotherDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#joiningCheckMatches",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#joiningCheckDiffers",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#letInByShortCode",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/HomeInbox.kt#meetingId"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/ShortCodeTest.kt#aPhoneIsLetInByAShortCodeAndItsCheck",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/ShortCodeTest.kt#aCodeIsAnsweredOnceAlsoByAPhoneWithALibrary",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/JoinCheckTest.kt#theLibraryOpensOnlyOnceBothDevicesShowTheSame",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/JoinCheckTest.kt#theyDontMatchLeavesNothingBehind",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/JoinCheckTest.kt#aSecondLibraryIsComparedToo",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/JoinCheckTest.kt#cancelStopsAJoinThatTheAnswerStarted",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/ShortCodeTest.kt#aTypedCodeFindsTheMeetingOfTheShownOne"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/short-code.ts#ShortCode",
+          "js/src/session/short-code.ts#MeetingPlace",
+          "js/src/session/short-code.ts#meetingId",
+          "js/src/session/let-in.ts#enterCode",
+          "js/src/session/web-library.ts#showCode",
+          "js/src/session/web-library.ts#stillAsked",
+          "js/src/session/session.ts#wasLetIn"
+        ],
+        "tests": [
+          "js/test05/short-code.test.ts#a code ends after ten minutes, whatever later end the home gives",
+          "js/test05/join-wait.test.ts#let in before the check is compared: it waits for the person, and never past into an end",
+          "js/test05/short-code.test.ts#the device that types the code gets the other’s request, and lets it in after the check",
+          "js/test05/short-code.test.ts#a code that nobody shows, was answered, or ended says so, and one that is given up closes",
+          "js/test05/browser/main.ts#a browser with no address shows a short code, and the device that types it lets it in after the check",
+          "js/test05/browser/main.ts#the check of a short code is asked again after a reload and in every tab",
+          "js/test05/browser/main.ts#a code that was cancelled asks no library, also when it is answered while the home is being asked"
+        ]
       },
       "cli": {
         "status": "missing",

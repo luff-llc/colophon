@@ -635,9 +635,10 @@ internal class LibraryJourneyFlow(
 
     private val askedFile get() = File(folder, "asked.json")
     private fun readAsked(): ExistingLibraryRequest? {
-        val o = runCatching { Json.obj(askedFile.readText()) }.getOrNull() ?: return null
-        return ExistingLibraryRequest(LibraryAddress(o.string("account") ?: return null, o.string("home") ?: return null),
-            o.string("code") ?: return null, o.long("asked") ?: return null)
+        val library = runCatching { Json.obj(askedFile.readText()) }.getOrNull()?.string("account") ?: return null
+        val note = runCatching { joining(library).notes.read() }.getOrNull() ?: return null
+        val asked = note.asked ?: return null
+        return ExistingLibraryRequest(LibraryAddress(library, note.home ?: return null), asked.code, asked.askedAtMs, comparesCheck = asked.mustCompare)
     }
     /** The second library's note until this app is in: the app's own note keeps naming the library it works on. */
     private fun joining(library: String) = keptApp(library, FileDeviceNote(File(keptFolder(library), "joining.json")))
@@ -654,38 +655,67 @@ internal class LibraryJourneyFlow(
     suspend fun joinWithPasskey(target: LibraryAddress): LibraryPair {
         val own = ownLibrary(target)
         val app = joining(target.libraryId)
-        app.notes.write(DeviceNote(target.libraryId, target.home, settings.homeLabel, app.notes.read()?.takeIf { it.home == target.home }?.passkey))
-        val session = (if (ColophonDevice.hasAuthority(app.medium)) quietly { ColophonDevice.openOwn(app, libraryOwner(app)) as? OwnOpening.Opened }?.session else null)
+        val before = app.notes.read()
+        val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, before?.takeIf { it.home == target.home }?.passkey)
+        app.notes.write(attempt)
+        val session = try { signIn(app) } catch (e: Exception) {
+            // A request this app still waits on stays as it was asked.
+            if (before?.asked != null) app.notes.replace(attempt, before)
+            throw e
+        }
+        return joined(own, app, session)
+    }
+    private suspend fun signIn(app: DeviceApp): ColophonSession =
+        (if (ColophonDevice.hasAuthority(app.medium)) quietly { ColophonDevice.openOwn(app, libraryOwner(app)) as? OwnOpening.Opened }?.session else null)
             ?: ColophonDevice.letIn(app, passkeys.authenticator()) { found ->
                 passkeys.restore(found.registrationDescriptor().also { AtomicFile.write(passkeyFile(app), it) })
             }
-        return joined(own, app, session)
-    }
 
-    /** Asks a device that has the library at [target] to let this app in, beside the one it has. */
-    suspend fun ask(target: LibraryAddress) {
+    /** Asks a device that has the library at [target] to let this app in, beside the one it has. [comparesCheck]: a home's meeting place named it. */
+    suspend fun ask(target: LibraryAddress, comparesCheck: Boolean) {
         ownLibrary(target)
         stopAsking()
         val app = joining(target.libraryId)
         // A sign-in with the passkey that didn't get in left only its note.
         if (!ColophonDevice.hasAuthority(app.medium)) app.notes.clear()
-        val code = P256.base64url(ColophonDevice.askToJoin(app, target))
-        val request = ExistingLibraryRequest(target, code, original.now())
-        AtomicFile.write(askedFile, Json.write(mapOf("account" to target.libraryId, "home" to target.home, "code" to code, "asked" to request.askedAtMs)).toByteArray())
-        _asked.value = request
+        ColophonDevice.askToJoin(app, target, comparesCheck)
+        AtomicFile.write(askedFile, Json.write(mapOf("account" to target.libraryId)).toByteArray())
+        _asked.value = readAsked()
     }
 
-    /** The two libraries once the other device let this app in; null while it hasn't. */
-    suspend fun checkAsked(): LibraryPair? {
+    /** A new request takes the place of the one shown; the earlier one counts until then. */
+    suspend fun askAgain(shown: ExistingLibraryRequest) {
+        val asked = ColophonDevice.askAgain(joining(shown.address.libraryId), shown.code)
+        _asked.value = readAsked()
+        if (!asked) throw SessionError.DestinationChanged()
+    }
+
+    /** What the library's home said about the request [code], and the device that answered this one's short code. */
+    fun homeSaid(code: String, said: DeviceLibraryRequests.AtHome?, answeredBy: String?, letIn: Boolean) {
+        _asked.value = readAsked()?.let {
+            if (it.code == code) it.copy(atHome = said?.kept ?: false, declinedAtMs = said?.declinedAtMs, answeredBy = answeredBy, wasLetIn = letIn,
+                comparesCheck = it.comparesCheck && said?.declinedAtMs == null) else it
+        }
+    }
+
+    /** The person said that both devices show the check of [shown]. False: this app doesn't wait on that request any more. */
+    fun checkMatches(shown: ExistingLibraryRequest): Boolean =
+        ColophonDevice.checkMatches(joining(shown.address.libraryId), shown.code).also { _asked.value = readAsked() }
+
+    /** The two libraries once the other device let this app in; null while it hasn't, or the check wasn't compared ([letIn] says which). */
+    suspend fun checkAsked(letIn: (code: String, Boolean) -> Unit): LibraryPair? {
         val request = _asked.value ?: throw SessionError.DestinationChanged()
         val app = joining(request.address.libraryId)
-        val session = (ColophonDevice.openOwn(app, deviceOwner) as? OwnOpening.Opened)?.session ?: return null
-        return joined(ownLibrary(request.address), app, session)
+        if (app.notes.read()?.asked?.code != request.code) throw SessionError.DestinationChanged()
+        return when (val opening = ColophonDevice.openOwn(app, deviceOwner)) {
+            is OwnOpening.NotLetIn -> { letIn(request.code, opening.letIn); null }
+            is OwnOpening.Opened -> joined(ownLibrary(request.address), app, opening.session)
+        }
     }
 
     suspend fun stopAsking() {
         val request = _asked.value ?: return
-        ColophonDevice.leave(joining(request.address.libraryId))
+        ColophonDevice.stopAsking(joining(request.address.libraryId), request.code)
         askedFile.delete()
         _asked.value = null
     }

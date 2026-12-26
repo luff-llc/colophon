@@ -50,6 +50,17 @@ sealed class LibraryFlowNotice {
     data object CannotLetIn : LibraryFlowNotice()
     /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
     data class CompareCheckFirst(val name: String) : LibraryFlowNotice()
+    /**
+     * The person said that this phone, which asked by a short code, and the other device show different checks: it stopped
+     * asking. [keptLibrary]: it has a library of its own, which is as it was.
+     */
+    data class JoiningCheckDiffered(val keptLibrary: Boolean) : LibraryFlowNotice()
+    /** More than ten minutes passed since [name]'s request was read: it is read again before anyone is let in. */
+    data class CheckTooLate(val name: String) : LibraryFlowNotice()
+    /** [name]'s request was turned down on another device: only a new one from it can be allowed. */
+    data class RequestTurnedDown(val name: String) : LibraryFlowNotice()
+    /** [name] asked again since the list was read, so nothing was answered: the list shows the new request. */
+    data class AskedAnew(val name: String) : LibraryFlowNotice()
     /** The person said the two checks differ: the request was turned down. */
     data class ChecksDiffered(val name: String, val kind: DeviceAsking.Kind) : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
@@ -213,7 +224,7 @@ enum class RequestSource {
      * or a link that another camera app opened is [RELAYED], as is a scanner that can't say where its code came from.
      */
     CAMERA,
-    /** Any other way: a pasted line, a picture, a link, a message, a home's list, a short code, [LibraryDeviceRequest.code]. */
+    /** Any other way: a pasted line, a picture, a link, a message, a short code. A row of the home's list is read as this by itself. */
     RELAYED,
 }
 
@@ -222,6 +233,8 @@ sealed class LetInProblem {
     data object NotARequest : LetInProblem()
     data object OtherLibrary : LetInProblem()
     data object ThisDevice : LetInProblem()
+    /** A device of the library turned this request down: its device has to ask anew. */
+    data object TurnedDown : LetInProblem()
     /** Another request's check is still being compared; one is at most ten minutes. */
     data object AnotherBeingChecked : LetInProblem()
     /** Five requests were read within an hour and not confirmed. */
@@ -236,10 +249,26 @@ sealed class LetInProblem {
     data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */
     data class Ended(val atMs: Long) : LetInProblem()
+    /** No device shows that short code now: mistyped, ended (codes last 10 minutes) or answered by another device. */
+    data object CodeNotFound : LetInProblem()
+    /** The home could not be asked about the short code. */
+    data object CannotReachHome : LetInProblem()
 }
 
 /** A device asking to open this library right now; its [code] goes to `read(code, RequestSource.RELAYED)`. */
-data class LibraryDeviceRequest(val id: String, val name: String, val code: String)
+data class LibraryDeviceRequest(val id: String, val name: String, internal val code: String)
+
+/** What [DeviceLibraryFlow.joinRequests] knows of the devices waiting at the library's home. */
+enum class JoinRequestList {
+    /** Not read yet, or there is no library or home to read. */
+    NOT_READ,
+    /** As the home gave it at the last read. */
+    READ,
+    /** The last read failed. The rows are the earlier ones: more devices may be waiting. */
+    FAILED,
+    /** The library's home keeps no such list: a device asks by its code only. */
+    NO_LIST,
+}
 
 /** How well the library survives the loss of this device. */
 enum class LibraryProtection {
@@ -266,6 +295,7 @@ data class LibraryPageFacts(
     val canChangeKeys: Boolean,
     /** The line another device types to use this library (`<library ID> <home>`); null without a home. */
     val libraryAddress: String?,
+    /** The requests this device can answer: those waiting at the home ([DeviceLibraryFlow.joinRequests]) and those it holds, one a device. */
     val devicesAsking: List<LibraryDeviceRequest>,
     /** The end of a test library, while it lasts. */
     val testLibraryEndsMs: Long?,

@@ -14,6 +14,8 @@ import { BunRelayHost } from './relay-bun.ts';
 const here = import.meta.dir;
 const work = mkdtempSync(join(tmpdir(), 'colophon-js-browser-'));
 const relays = new BunRelayHost();
+/** The relay whose meeting place answers at this origin (`/v1/meetings`): the one started last. */
+let meetingPort: number | undefined;
 BunRelayHost.module();
 
 function chrome(): string {
@@ -53,7 +55,7 @@ const server = Bun.serve({
       try {
         switch (url.pathname.slice('/control/'.length)) {
           case 'port': return json({ port: await relays.freePort() });
-          case 'start': await relays.start(body as Parameters<BunRelayHost['start']>[0]); return json({});
+          case 'start': meetingPort = Number(body.port); await relays.start(body as Parameters<BunRelayHost['start']>[0]); return json({});
           case 'stop': await relays.stopAll(); return json({});
           case 'authenticator': await setAuthenticator(body.prf === true); return json({});
           case 'redirect-target-hits': return json({ hits: redirectTargetHits });
@@ -64,14 +66,15 @@ const server = Bun.serve({
       } catch (error) { return json({ error: String(error) }, 500); }
       return json({ error: 'unknown control' }, 404);
     }
+    const meetings = url.pathname.startsWith('/v1/meetings/') ? meetingPort : undefined;
     const proxied = /^\/relay\/([0-9]{1,5})(\/.*)?$/.exec(url.pathname);
-    if (proxied) {
-      const port = Number(proxied[1]);
+    if (proxied || meetings !== undefined) {
+      const port = proxied ? Number(proxied[1]) : meetings!;
       await relays.touchClock(port);
       const headers = new Headers(request.headers);
       for (const name of ['host', 'origin', 'referer', 'connection', 'accept-encoding']) headers.delete(name);
       const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
-      const answer = await fetch(`${relays.local(port)}${proxied[2] ?? ''}${url.search}`, { method: request.method, headers, body, redirect: 'manual' });
+      const answer = await fetch(proxied ? `${relays.local(port)}${proxied[2] ?? ''}${url.search}` : new URL(url.pathname, relays.local(port)), { method: request.method, headers, body, redirect: 'manual' });
       const out = new Headers(answer.headers);
       out.delete('content-encoding'); out.delete('content-length');
       return new Response(await answer.arrayBuffer(), { status: answer.status, headers: out });

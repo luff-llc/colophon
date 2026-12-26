@@ -49,6 +49,8 @@ interface RecordMedium {
      * [StorageException.Conflict] except at a replaceable path (`state/`, `heads/`).
      */
     fun write(writes: List<MediumWrite>)
+    /** Removes `path`, if it is held. Only this device's own request (`requests/<member ID>.json`) is ever removed: no other device needs it. */
+    fun forget(path: String)
     /** Wake-up hints when something changes (this process's own writes included). A hint carries nothing: list again. */
     fun changes(): Flow<Unit>
 }
@@ -118,6 +120,8 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
         synchronized(lock) { files[path] = bytes; generation++; versions[path] = generation }
         hints.tryEmit(Unit)
     }
+
+    override fun forget(path: String) { synchronized(lock) { files.remove(path); versions.remove(path); generation++ } }
 
     override fun listing(): List<MediumEntry> = synchronized(lock) { files.keys.sorted().map { MediumEntry(it, (versions[it] ?: 0).toString()) } }
     override fun read(path: String): ByteArray = synchronized(lock) { files[path] ?: throw StorageException.Unavailable("Missing record: $path") }
@@ -256,6 +260,14 @@ class FolderMedium(val root: File) : RecordMedium {
         commit.delete()
         fsyncDir(control)
         dir.deleteRecursively()
+    }
+
+    override fun forget(path: String) {
+        settle()
+        synchronized(lock) {
+            val f = file(path)
+            if (f.exists() && !f.delete()) throw StorageException.Unavailable("Cannot remove $path")
+        }
     }
 
     override fun listing(): List<MediumEntry> {

@@ -15,6 +15,7 @@ import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountRequestIsPlain
 import com.luff.colophon.accountShownName
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -130,15 +131,25 @@ sealed class LibraryFlowState {
     /**
      * This app asked a device that has the library to let it in: show [code] (one base64url line) for Let a Device In
      * or `colophon approve`, with [askedAtMs]. [DeviceLibraryFlow.checkAgain] opens the library once it is let in;
-     * [DeviceLibraryFlow.stopAsking] goes back to [FirstOpen].
+     * [DeviceLibraryFlow.stopAsking] goes back to [FirstOpen]. [cannotReachHome]: the last check didn't reach the
+     * library's home; the code stays up and checking goes on. [atHome]: the home holds the request, so the library's devices
+     * list it. [declinedAtMs]: one of them chose Don't Allow; show Ask Again ([DeviceLibraryFlow.askAgain]) and Start Over
+     * ([DeviceLibraryFlow.stopAsking]). [answeredBy]: the device that answered this one's short code.
+     *
+     * [comparesCheck]: this app asked by a short code, so a home named the library. Ask whether the other device shows
+     * the same [check] ([DeviceLibraryFlow.joiningCheckMatches], [DeviceLibraryFlow.joiningCheckDiffers]); until then
+     * nothing of that library is stored or opens here. [wasLetIn]: its home says it let this app in, and only that
+     * answer is missing.
      */
-    class Waiting(val code: String, val askedAtMs: Long, val address: LibraryAddress) : LibraryFlowState() {
+    class Waiting(val code: String, val askedAtMs: Long, val address: LibraryAddress, val cannotReachHome: Boolean = false,
+                  val atHome: Boolean = false, val declinedAtMs: Long? = null, val answeredBy: String? = null,
+                  val wasLetIn: Boolean = false, val comparesCheck: Boolean = false) : LibraryFlowState() {
         /** This app's request's check: the device that lets it in shows the same. */
         val check: String? = runCatching { accountRequestCheck(java.util.Base64.getUrlDecoder().decode(code)) }.getOrNull()
         /** When the request stops being one a device can allow ([DeviceLibraryFlow.REQUEST_LIFETIME_MS] after it was made). */
-        val endsMs: Long get() = askedAtMs + DeviceLibraryFlow.REQUEST_LIFETIME_MS
-        /** Whether the request ended unanswered at [nowMs]: show Ask Again and Start Over, not the code. */
-        fun hasEnded(nowMs: Long): Boolean = nowMs >= endsMs
+        val endsMs: Long = DeviceLibraryFlow.requestEnds(code, askedAtMs)
+        /** Whether the request ended unanswered at [nowMs]: show Ask Again ([DeviceLibraryFlow.askAgain]) and Stop Asking, not the code. */
+        fun hasEnded(nowMs: Long): Boolean = !wasLetIn && nowMs >= endsMs
     }
     /** Other LUFF apps on this device are in different libraries: the person picks one ([DeviceLibraryFlow.choose]). */
     class ChooseLibrary(val choices: List<LibraryChoice>) : LibraryFlowState()
@@ -200,8 +211,6 @@ class DeviceLibraryFlow(
     val notice: StateFlow<LibraryFlowNotice?> = _notice.asStateFlow()
     private val lock = Mutex()
     private val descriptorFile get() = File(app.privateDirectory, "library-passkey.json")
-    /** The request this app is waiting on, while it asks another device ([LibraryFlowState.Waiting]). */
-    private val asking get() = File(app.privateDirectory, "library-asking.json")
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
     private val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
     /** This app's own owner key's ID in the library, once known. */
@@ -217,8 +226,21 @@ class DeviceLibraryFlow(
     /** Why the last code read in Let a Device In can't be allowed; null after a request was read. */
     private val _letInProblem = MutableStateFlow<LetInProblem?>(null)
     val letInProblem: StateFlow<LetInProblem?> = _letInProblem.asStateFlow()
-    private var pendingApproval: PendingApproval? = null
-    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing)
+    @Volatile private var pendingApproval: PendingApproval? = null
+    /** One request under review, read at [readAtMs]. */
+    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing, val readAtMs: Long) {
+        /** The person said no: nothing lets it in from now on, also while a confirmation is under way. */
+        @Volatile var turnedAway = false
+    }
+    private val requests = DeviceLibraryRequests(this, { app }, settings)
+    /** The devices waiting at the library's home to be let in, as last read ([refreshRequests]). */
+    val joinRequests: StateFlow<List<LibraryJoinRequest>> = requests.joinRequests.asStateFlow()
+    /** Whether [joinRequests] is what the home has now. An empty list says "nobody asks" only when it is [JoinRequestList.READ]. */
+    val joinRequestList: StateFlow<JoinRequestList> = requests.list.asStateFlow()
+    /** The short code this device shows ([askAnotherDevice] with no address); null otherwise. */
+    val anotherDevice: StateFlow<AnotherDeviceCode?> = requests.codes.anotherDevice.asStateFlow()
+    /** The device that showed the code [letInByShortCode] answered, while its request is awaited. */
+    val awaitingCodeFrom: StateFlow<String?> = requests.codes.awaitingCodeFrom.asStateFlow()
     /** The core's device machine: every launch decision is its (`colophon_core::device`); this flow performs and shows. */
     private val machine = DeviceMachine()
     /** The libraries other apps here are in, from the last launch's facts: what Needs Passkey and Choose Library name. */
@@ -326,14 +348,62 @@ class DeviceLibraryFlow(
     }
 
     /** As [useExistingLibrary], by asking a device that has the library: [existingLibraryRequest] is what to show it. */
-    suspend fun askForExistingLibrary(address: String) = act { secondLibrary(address)?.let { journeys.ask(it) } }
+    suspend fun askForExistingLibrary(address: String) = act { secondLibrary(address)?.let { askBeside(it) } }
+    private suspend fun askBeside(target: LibraryAddress, comparesCheck: Boolean = false) {
+        journeys.ask(target, comparesCheck)
+        existingAtHome()
+    }
+    private suspend fun existingAtHome() {
+        val asked = existingLibraryRequest.value ?: return
+        requests.askAtHome(asked.code, asked.address)
+        journeys.homeSaid(asked.code, requests.said(asked.code), requests.codes.answeredBy(asked.address.libraryId),
+            letIn = requests.letInCode == asked.code)
+    }
 
     /** Opens the library [askForExistingLibrary] asked for if this app was let in, else says it is not yet. */
     suspend fun checkExistingLibrary() = act {
-        if (journeys.checkAsked() == null) _notice.value = LibraryFlowNotice.NotLetInYet else beginJourney()
+        // Past its end no device allows the request: the screen offers Ask Again and Stop Asking instead.
+        if (existingLibraryRequest.value?.hasEnded(settings.now()) == true) return@act
+        if (openExisting()) return@act
+        if (existingLibraryRequest.value?.let { it.declinedAtMs == null && !it.wasLetIn } == true) _notice.value = LibraryFlowNotice.NotLetInYet
     }
 
-    suspend fun stopAskingForExistingLibrary() = act { journeys.stopAsking() }
+    /** Starts the journey once this app was let in and may open the library; else shows what its home says. */
+    private suspend fun openExisting(): Boolean {
+        if (journeys.checkAsked(::wasLetIn) != null) { beginJourney(); return true }
+        existingAtHome()
+        return false
+    }
+    private fun wasLetIn(code: String, yes: Boolean) {
+        if (yes) requests.letInCode = code else if (requests.letInCode == code) requests.letInCode = null
+    }
+
+    /** [joiningCheckMatches] for a library asked for beside the one here. */
+    suspend fun joiningCheckMatches(shown: ExistingLibraryRequest) = act {
+        val asked = existingLibraryRequest.value?.takeIf { it.code == shown.code && it.comparesCheck } ?: return@act
+        if (journeys.checkMatches(asked)) openExisting()
+    }
+
+    /** [joiningCheckDiffers] for a library asked for beside the one here. */
+    suspend fun joiningCheckDiffers(shown: ExistingLibraryRequest) = act {
+        if (existingLibraryRequest.value?.takeIf { it.code == shown.code && it.comparesCheck } == null) return@act
+        journeys.stopAsking()
+        _notice.value = LibraryFlowNotice.JoiningCheckDiffered(keptLibrary = true)
+        requests.codes.stopWaiting()
+    }
+
+    /** Asks for the same second library again once the last request ended or was declined: a new request takes its place. */
+    suspend fun askAgainForExistingLibrary() = act {
+        val asked = existingLibraryRequest.value?.takeIf { it.declinedAtMs != null || it.hasEnded(settings.now()) }
+            ?: throw SessionError.DestinationChanged()
+        journeys.askAgain(asked)
+        existingAtHome()
+    }
+
+    suspend fun stopAskingForExistingLibrary() = act {
+        journeys.stopAsking()
+        requests.codes.stopWaiting()
+    }
 
     private fun secondLibrary(address: String): LibraryAddress? {
         // One second library at a time: what is decided about it is decided first.
@@ -435,6 +505,8 @@ class DeviceLibraryFlow(
         // A step a screen started is under way, or nothing waits: an open library has nothing to open again.
         if (lock.isLocked || (state.value is LibraryFlowState.Open && _wake.value == null)) return JobNext.Idle
         if (state.value is LibraryFlowState.Starting || state.value is LibraryFlowState.OtherLibrary) return JobNext.Idle
+        // A request past its end stops being checked.
+        if ((state.value as? LibraryFlowState.Waiting)?.hasEnded(settings.now()) == true) return JobNext.Idle
         if (trigger == JobTrigger.FOREGROUND) foreground() else wake()
         return JobNext.Idle
     }
@@ -488,7 +560,10 @@ class DeviceLibraryFlow(
                     candidate = opening.session
                     DeviceMachine.Events.opened(openedFacts(opening.session, effect.syncBrieflyMs))
                 }
-                OwnOpening.NotLetIn -> DeviceMachine.Events.waitingForApproval
+                is OwnOpening.NotLetIn -> {
+                    app.notes.read()?.asked?.let { wasLetIn(it.code, opening.letIn) }
+                    DeviceMachine.Events.waitingForApproval
+                }
             }
         }
         is DeviceMachine.Effect.FinishNote -> attempt {
@@ -507,9 +582,14 @@ class DeviceLibraryFlow(
             null
         }
         DeviceMachine.Effect.GatherFacts -> DeviceMachine.Events.launch(gather())
-        // The open session keeps its request at the home and registers nothing per app on Android; the
-        // history is the session's own step here. A removed app keeps its session to read what it holds.
-        DeviceMachine.Effect.AskAtHome, is DeviceMachine.Effect.RegisterApp, DeviceMachine.Effect.AcceptHistory,
+        // The request goes to the home's inbox and its answer is read there, before the waiting screen shows.
+        DeviceMachine.Effect.AskAtHome -> {
+            app.notes.read()?.let { askedFor(it.account) }?.let { requests.askAtHome(it.code, it.address) }
+            null
+        }
+        // Nothing is registered per app on Android; the history is the session's own step here. A removed app keeps
+        // its session to read what it holds.
+        is DeviceMachine.Effect.RegisterApp, DeviceMachine.Effect.AcceptHistory,
         DeviceMachine.Effect.Lock -> null
         DeviceMachine.Effect.DeclareCatalog -> { candidate?.ensureCatalogSoon(); null }
         is DeviceMachine.Effect.LogBug, is DeviceMachine.Effect.Unknown -> null
@@ -557,7 +637,6 @@ class DeviceLibraryFlow(
             is DeviceMachine.State.Open -> {
                 val session = candidate?.takeIf { it.libraryId == state.library }
                 if (session == null) { _state.value = LibraryFlowState.Unavailable; return }
-                asking.delete()
                 opened(session)
             }
             DeviceMachine.State.FoundRecords -> _state.value = LibraryFlowState.FoundRecords(
@@ -570,7 +649,7 @@ class DeviceLibraryFlow(
                 val note = app.notes.read()
                 _state.value = when {
                     note == null -> LibraryFlowState.Unavailable
-                    else -> askedFor(note.account) ?: run { needsPasskey(note); return }
+                    else -> askedFor(note.account, state.cannotReachHome) ?: run { needsPasskey(note); return }
                 }
             }
             is DeviceMachine.State.Removed -> {
@@ -588,7 +667,11 @@ class DeviceLibraryFlow(
                 _state.value = LibraryFlowState.AppsNotAnswering(state.apps.filter { it != UNKNOWN_APP })
             is DeviceMachine.State.CannotOpen -> {
                 _reason.value = state.reason
-                _state.value = when (state.reason.code) {
+                val offline = state.reason.code == "offline" || state.reason.code == "homeBusy"
+                // Started again without the home: this app still waits, so its code stays up. So does the question about a
+                // library a home named, whatever is wrong with that home.
+                val waiting = app.notes.read()?.takeIf { offline || it.asked?.mustCompare == true }?.let { askedFor(it.account, cannotReachHome = true) }
+                _state.value = waiting ?: when (state.reason.code) {
                     "testLibraryEnded" -> LibraryFlowState.TestLibraryEnded((state.reason.fields["endedMs"] as? Number)?.toLong())
                     "offline", "homeBusy" -> LibraryFlowState.Unreachable
                     else -> LibraryFlowState.Unavailable
@@ -666,31 +749,112 @@ class DeviceLibraryFlow(
      */
     suspend fun askAnotherDevice(address: String) = act {
         val target = choosable(address) ?: return@act
+        requests.codes.drop()
         ask(target)
     }
 
-    private suspend fun ask(target: LibraryAddress) {
-        val code = P256.base64url(ColophonDevice.askToJoin(app, target))
-        val asked = app.now()
-        asking.parentFile?.mkdirs()
-        asking.writeText(Json.write(mapOf("code" to code, "asked" to asked, "account" to target.libraryId, "home" to target.home)))
-        _state.value = LibraryFlowState.Waiting(code, asked, target)
+    /**
+     * From Another Device, when the library's address isn't at hand: shows a short code ([anotherDevice]) that a device of
+     * the library types in Let a Device In. Keep [watchAnotherDevice] running while it shows.
+     */
+    suspend fun askAnotherDevice() = act {
+        when (state.value) {
+            is LibraryFlowState.FirstOpen, is LibraryFlowState.AppsNotAnswering -> {}
+            is LibraryFlowState.Open, is LibraryFlowState.FoundRecords -> if (journeys.hasPair) throw SessionError.DestinationChanged()
+            else -> throw SessionError.DestinationChanged()
+        }
+        requests.codes.show()
     }
 
-    /** While [LibraryFlowState.Waiting]: opens the library if this app was let in, else says it is not yet. */
+    /**
+     * Waits for the code's answer, checking every [everyMs]: then this app asks that library ([LibraryFlowState.Waiting],
+     * or [existingLibraryRequest] when it has a library already). That goes on when the caller is cancelled.
+     */
+    suspend fun watchAnotherDevice(everyMs: Long) = requests.codes.watch(everyMs)
+
+    /** Cancel: the code no longer finds this device. One that was answered while it still showed asks for nothing any more. */
+    suspend fun stopAskingAnotherDevice() = requests.codes.stop()
+
+    /** Runs [body] for this flow, whoever waits for it. */
+    internal fun begin(body: suspend () -> Unit): Job = background.launch(start = CoroutineStart.LAZY) { body() }
+
+    /** Cancel came while the library [library] was being asked: nothing asks for it any more. */
+    internal suspend fun stopAsking(library: String) = act {
+        val waiting = (state.value as? LibraryFlowState.Waiting)?.takeIf { it.address.libraryId == library }
+        // The note is written before anything shows.
+        val code = waiting?.code ?: app.notes.read()?.takeIf { it.account == library }?.asked?.code
+        if (code != null) stopAskingFor(code) else if (existingLibraryRequest.value?.address?.libraryId == library) journeys.stopAsking()
+    }
+
+    /** Asks the library a short code's answer named, as a typed address is; the person then compares the check. True when it was asked. */
+    internal suspend fun askAnswered(target: LibraryAddress): Boolean {
+        var asked = false
+        act {
+            when (state.value) {
+                is LibraryFlowState.FirstOpen, is LibraryFlowState.AppsNotAnswering -> ask(target, comparesCheck = true)
+                else -> askBeside(secondLibrary(target.toString()) ?: return@act, comparesCheck = true)
+            }
+            asked = true
+        }
+        return asked
+    }
+
+    private suspend fun ask(target: LibraryAddress, comparesCheck: Boolean = false) {
+        ColophonDevice.askToJoin(app, target, comparesCheck)
+        waitForAnswer()
+    }
+
+    /** The request in this app's note is on its way: shows it, puts it at the home and shows what the home says. */
+    private suspend fun waitForAnswer() {
+        val library = app.notes.read()?.account ?: throw SessionError.DestinationChanged()
+        val waiting = askedFor(library) ?: throw SessionError.DestinationChanged()
+        _state.value = waiting
+        requests.askAtHome(waiting.code, waiting.address)
+        _state.value = requests.shown(waiting)
+    }
+
+    /**
+     * While [LibraryFlowState.Waiting]: opens the library if this app was let in, else reads the home's answer
+     * ([LibraryFlowState.Waiting.declinedAtMs]) or says it is not let in yet. A request past its end is not checked ([LibraryFlowState.Waiting.hasEnded]): the screen offers Ask Again and Stop Asking instead.
+     */
     suspend fun checkAgain() = act {
-        if (state.value !is LibraryFlowState.Waiting) throw SessionError.DestinationChanged()
+        val waiting = state.value as? LibraryFlowState.Waiting ?: throw SessionError.DestinationChanged()
+        if (waiting.hasEnded(settings.now())) return@act
         launch()
-        if (state.value is LibraryFlowState.Waiting) _notice.value = LibraryFlowNotice.NotLetInYet
+        // Not online, turned down, or let in and to be compared: the screen says so itself.
+        if ((state.value as? LibraryFlowState.Waiting)?.let { !it.cannotReachHome && it.declinedAtMs == null && !it.wasLetIn } == true)
+            _notice.value = LibraryFlowNotice.NotLetInYet
     }
 
     /** Stops asking: the request and the note are forgotten, and the first choice shows again. */
     suspend fun stopAsking() = act {
-        if (state.value !is LibraryFlowState.Waiting) throw SessionError.DestinationChanged()
-        ColophonDevice.leave(app)
-        asking.delete()
+        val waiting = state.value as? LibraryFlowState.Waiting ?: throw SessionError.DestinationChanged()
+        stopAskingFor(waiting.code)
+        requests.codes.stopWaiting()
+    }
+    private suspend fun stopAskingFor(code: String) {
+        // Not the one waited on any more: the launch shows what this app has.
+        ColophonDevice.stopAsking(app, code)
         machine.reset()
         launch()
+    }
+
+    /**
+     * They Match, on the phone that asked by a short code: the person says the other device shows the check of [shown]. The
+     * library opens now if this app was let in, else once it is. An answer to a screen that is gone changes nothing.
+     */
+    suspend fun joiningCheckMatches(shown: LibraryFlowState.Waiting) = act {
+        val waiting = (state.value as? LibraryFlowState.Waiting)?.takeIf { it.code == shown.code && it.comparesCheck } ?: return@act
+        ColophonDevice.checkMatches(app, waiting.code)
+        launch()
+    }
+
+    /** They Don't Match: this app stops asking and forgets the request; nothing of that library was kept. */
+    suspend fun joiningCheckDiffers(shown: LibraryFlowState.Waiting) = act {
+        val waiting = (state.value as? LibraryFlowState.Waiting)?.takeIf { it.code == shown.code && it.comparesCheck } ?: return@act
+        stopAskingFor(waiting.code)
+        _notice.value = LibraryFlowNotice.JoiningCheckDiffered(keptLibrary = false)
+        requests.codes.stopWaiting()
     }
 
     /** From [LibraryFlowState.ChooseLibrary]: this app opens [account], the library some apps on this device are in. */
@@ -701,8 +865,16 @@ class DeviceLibraryFlow(
         drive(DeviceMachine.Events.choseLibrary(account))
     }
 
-    /** From [LibraryFlowState.Removed]: this app asks the same library to let it in again. */
+    /**
+     * From [LibraryFlowState.Waiting] once the request ended unanswered or was declined: a new one takes its place. From
+     * [LibraryFlowState.Removed]: this app asks the same library to let it in again.
+     */
     suspend fun askAgain() = act {
+        (state.value as? LibraryFlowState.Waiting)?.let { waiting ->
+            if (waiting.declinedAtMs == null && !waiting.hasEnded(settings.now())) throw SessionError.DestinationChanged()
+            if (ColophonDevice.askAgain(app, waiting.code)) waitForAnswer() else launch()
+            return@act
+        }
         val removed = state.value as? LibraryFlowState.Removed ?: throw SessionError.DestinationChanged()
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
         val home = note.home ?: throw SessionError.NoHome()
@@ -735,13 +907,11 @@ class DeviceLibraryFlow(
     }
 
     /** The request this app is waiting on for [account], when it asked one. */
-    private fun askedFor(account: String): LibraryFlowState.Waiting? {
-        val o = runCatching { Json.obj(asking.readText()) }.getOrNull() ?: return null
-        val code = o.string("code") ?: return null
-        val home = o.string("home") ?: return null
-        val asked = (o["asked"] as? Number)?.toLong() ?: return null
-        if (o.string("account") != account) return null
-        return LibraryFlowState.Waiting(code, asked, LibraryAddress(account, home))
+    private fun askedFor(account: String, cannotReachHome: Boolean = false): LibraryFlowState.Waiting? {
+        val note = app.notes.read()?.takeIf { it.account == account } ?: return null
+        val asked = note.asked ?: return null
+        return requests.shown(LibraryFlowState.Waiting(asked.code, asked.askedAtMs, LibraryAddress(account, note.home ?: return null), cannotReachHome,
+            comparesCheck = asked.mustCompare))
     }
 
     /** Lets this app into the device's library with the passkey: one system prompt. */
@@ -754,9 +924,11 @@ class DeviceLibraryFlow(
             return@act
         }
         // The other apps' library: this app takes their note (and, without a home, their verified history) first.
-        if (app.notes.read() == null) ColophonDevice.adopt(app, LibraryChoice(note, needs?.apps ?: listOf()))
+        val before = app.notes.read()
+        if (before == null) ColophonDevice.adopt(app, LibraryChoice(note, needs?.apps ?: listOf()))
         try { letInWithPasskey(note) } catch (e: Exception) {
-            if (DeviceAuthority.localLibrary(app.medium, app.now()) == null) app.notes.clear()
+            // A request this app waits on stays asked.
+            if (before?.asked == null && DeviceAuthority.localLibrary(app.medium, app.now()) == null) app.notes.clear()
             throw e
         }
     }
@@ -768,7 +940,6 @@ class DeviceLibraryFlow(
             found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore)
         }
         descriptor?.let(::storeDescriptor)
-        asking.delete()
         arrivedByPasskey(session)
     }
 
@@ -844,7 +1015,6 @@ class DeviceLibraryFlow(
             return
         }
         session?.shutdown()
-        asking.delete()
         waitingKeyFile.delete()
         if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(); app = original }
         else {
@@ -852,6 +1022,7 @@ class DeviceLibraryFlow(
             descriptorFile.delete()
         }
         pendingApproval = null
+        requests.clear()
         _testLibraryEndsMs.value = null
         _entryDates.value = mapOf()
         candidate = null
@@ -885,7 +1056,10 @@ class DeviceLibraryFlow(
 
     // MARK: The Library page: devices, keys, access and homes (the twins of Swift's DeviceLibraryFlow)
 
-    /** Everything the Library page shows, built from [sessionState] (collect `session.state` and pass its value). */
+    /**
+     * Everything the Library page shows, built from [sessionState] (collect `session.state` and pass its value). Build it
+     * again when [joinRequests] changes too: the devices asking include those waiting at the home.
+     */
     fun facts(sessionState: SessionState): LibraryPageFacts {
         val keys = keys(sessionState)
         val note = app.notes.read()
@@ -900,8 +1074,10 @@ class DeviceLibraryFlow(
             protection = protection(keys, sessionState),
             canChangeKeys = canChange,
             libraryAddress = sessionState.libraryId?.let { id -> note?.home?.let { LibraryAddress(id, it).toString() } },
-            devicesAsking = if (!canChange) listOf() else sessionState.requests.filter { it.kind == AccountMemberKind.DEVICE }
-                .map { LibraryDeviceRequest(it.id, accountShownName(it.label), P256.base64url(it.record)) },
+            // The home has a device's latest request; this device may hold an earlier one.
+            devicesAsking = if (!canChange) listOf() else (joinRequests.value.map { LibraryDeviceRequest(it.id, it.name, it.code) } +
+                sessionState.requests.filter { it.kind == AccountMemberKind.DEVICE }
+                    .map { LibraryDeviceRequest(it.id, accountShownName(it.label), P256.base64url(it.record)) }).distinctBy { it.id },
             testLibraryEndsMs = _testLibraryEndsMs.value,
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
@@ -1066,8 +1242,7 @@ class DeviceLibraryFlow(
      */
     suspend fun read(code: String, from: RequestSource): DeviceAsking? = lock.withLock {
         val session = session ?: return@withLock null
-        pendingApproval?.let { runCatching { session.abandonApproval(it.pairing) } }
-        pendingApproval = null
+        dropApproval()
         _letInProblem.value = LetInProblem.NotARequest
         val envelope = requestEnvelope(code) ?: return@withLock null
         val obj = Json.obj(envelope.toString(Charsets.UTF_8))
@@ -1075,8 +1250,16 @@ class DeviceLibraryFlow(
         val named = OwnRequest.account(envelope)
         if (named != null && named != session.libraryId) { _letInProblem.value = LetInProblem.OtherLibrary; return@withLock null }
         requestEnd(envelope)?.let { if (it <= settings.now()) { _letInProblem.value = LetInProblem.Ended(it); return@withLock null } }
-        // Everything that would be refused later is refused here, before the person compares anything.
+        // Everything that would be refused later is refused here, before the person compares anything: reviewing one
+        // counts toward five an hour.
         val info = try { accountRequestInfo(envelope) } catch (_: AccountException) { return@withLock null }
+        if (info.member == session.memberId) { _letInProblem.value = LetInProblem.ThisDevice; return@withLock null }
+        val kind = when (info.kind) {
+            AccountMemberKind.DEVICE -> DeviceAsking.Kind.DEVICE
+            AccountMemberKind.APP -> DeviceAsking.Kind.APP
+            AccountMemberKind.AGENT -> DeviceAsking.Kind.AGENT
+            else -> return@withLock null
+        }
         val terms = Json.obj(info.termsJson) ?: return@withLock null
         if (!accountRequestIsPlain(envelope)) {
             // One that isn't written the one way a request is has no check either: it stays "not a request".
@@ -1086,9 +1269,15 @@ class DeviceLibraryFlow(
         if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
+        // Also one read by this camera: the no was about this request, whoever shows it.
+        if (info.kind == AccountMemberKind.DEVICE && requests.wasTurnedDown(info.member, envelope, session)) {
+            _letInProblem.value = LetInProblem.TurnedDown
+            return@withLock null
+        }
         val r: AccessRequest
         val pairing: AccountPairing
         val check: String
+        val began = settings.now()
         try {
             if (from == RequestSource.CAMERA) session.scanRequest(envelope).let { r = it.request; pairing = it.pairing; check = accountRequestCheck(envelope) }
             else session.relayedRequest(envelope).let { r = it.request; pairing = it.pairing; check = it.check }
@@ -1099,45 +1288,66 @@ class DeviceLibraryFlow(
             }
             return@withLock null
         }
-        val kind = when (r.kind) {
-            AccountMemberKind.DEVICE -> DeviceAsking.Kind.DEVICE
-            AccountMemberKind.APP -> DeviceAsking.Kind.APP
-            AccountMemberKind.AGENT -> DeviceAsking.Kind.AGENT
-            else -> null
-        }
-        if (kind == null || r.id == session.memberId) {
-            if (r.id == session.memberId) _letInProblem.value = LetInProblem.ThisDevice
-            runCatching { session.abandonApproval(pairing) }
-            return@withLock null
-        }
         _letInProblem.value = null
         val asking = DeviceAsking(r.id, accountShownName(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
             request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)),
-            services = r.services, asksForMore = terms.any { (key, value) -> key in withheldTerms && key != "services" &&
-                // Sessions sign only for services, so `depth` asks for nothing without them.
-                (key != "depth" || ((value as? Number)?.toInt() != 0 && r.services.isNotEmpty())) })
-        pendingApproval = PendingApproval(asking, r, pairing)
+            services = r.services, asksForMore = asksForMore(r.termsJson, r.services))
+        pendingApproval = PendingApproval(asking, r, pairing, began)
         asking
     }
 
+    /** Reads a request waiting at the library's home ([joinRequests]). The home carried it, so its check is compared before [allow]. */
+    suspend fun read(request: LibraryJoinRequest): DeviceAsking? = read(request.code, RequestSource.RELAYED)
+
+    /** Reads a request from the Library page ([LibraryPageFacts.devicesAsking]). This phone's camera didn't, so its check is compared before [allow]. */
+    suspend fun read(request: LibraryDeviceRequest): DeviceAsking? = read(request.code, RequestSource.RELAYED)
+
     /**
      * They Match: the person says the asking device shows the same [DeviceAsking.check], and [allow] may let it in.
-     * True when the answer was taken; false when this request is no longer the one being asked about ([notice] says so).
+     * True when the answer was taken; false when this request is no longer the one being asked about, was read more than
+     * ten minutes ago ([notice] says so), or was turned down meanwhile.
      */
     suspend fun confirmCheck(asking: DeviceAsking): Boolean {
         var taken = false
         act {
             val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
+            if (approval.turnedAway || !isInTime(approval)) return@act
             if (approval.pairing.stage() == PairingStage.CODE) openSession().confirmPairing(approval.pairing)
-            taken = true
+            taken = !approval.turnedAway
         }
         return taken
     }
 
     /** They Don't Match: the request is turned down and counts toward the five an hour; nothing is signed. */
-    suspend fun checksDiffer(asking: DeviceAsking) = act {
-        turnDown(asking)
-        _notice.value = LibraryFlowNotice.ChecksDiffered(asking.name, asking.kind)
+    suspend fun checksDiffer(asking: DeviceAsking) {
+        turnAway(asking)
+        act {
+            turnDown(asking)
+            _notice.value = LibraryFlowNotice.ChecksDiffered(asking.name, asking.kind)
+        }
+    }
+
+    /** Counts from now on, also while its check is being confirmed. An older review changes nothing for the one in its place. */
+    private fun turnAway(asking: DeviceAsking) {
+        pendingApproval?.takeIf { it.asking.request == asking.request }?.turnedAway = true
+    }
+
+    /**
+     * Whether the review can still end in an approval: the core takes one for ten minutes after the request was read.
+     * Later it is given up, and the notice says to read the request again.
+     */
+    private suspend fun isInTime(approval: PendingApproval): Boolean {
+        if (settings.now() - approval.readAtMs < REVIEW_LASTS_MS) return true
+        dropApproval()
+        _notice.value = LibraryFlowNotice.CheckTooLate(approval.asking.name)
+        return false
+    }
+
+    /** Gives up the review under way: a comparison nobody can finish would keep the next one waiting for ten minutes. */
+    private suspend fun dropApproval() {
+        val approval = pendingApproval ?: return
+        pendingApproval = null
+        try { session?.abandonApproval(approval.pairing) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
     /**
@@ -1148,13 +1358,23 @@ class DeviceLibraryFlow(
         val session = openSession()
         if (!facts(session.state.value).canChangeKeys) { _notice.value = LibraryFlowNotice.CannotLetIn; return@act }
         val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
+        if (approval.turnedAway || !isInTime(approval)) return@act
         if (approval.pairing.stage() == PairingStage.CODE) { _notice.value = LibraryFlowNotice.CompareCheckFirst(asking.name); return@act }
         val asked = approval.asking.askedEndMs
         if (asked != null && (asking.endsMs == null || asking.endsMs > asked)) throw SessionError.InvalidCommand()
-        pendingApproval = null
         val terms = shownTerms(approval.request.termsJson)
         asking.endsMs?.let { terms["expires"] = com.luff.colophon.accountFormatDate(it) }
-        session.approve(approval.request, approval.pairing, Json.write(terms))
+        if (approval.asking.kind == DeviceAsking.Kind.DEVICE && requests.wasTurnedDown(asking.id, approval.request.record, session)) {
+            dropApproval()
+            _notice.value = LibraryFlowNotice.RequestTurnedDown(asking.name)
+            return@act
+        }
+        try { session.approve(approval.request, approval.pairing, Json.write(terms)) { approval.turnedAway } }
+        // The no that stopped it is next, and says so.
+        catch (_: ApprovalStopped) { return@act }
+        catch (e: Exception) { withContext(NonCancellable) { dropApproval() }; throw e }
+        pendingApproval = null
+        requests.answered(asking.id)
         // The other device reads its admission from the home: until the change is there, it keeps waiting.
         val sent = session.homes.isEmpty() || session.syncNow()
         if (approval.asking.services.isNotEmpty() || approval.asking.asksForMore) _notice.value = LibraryFlowNotice.LetInWithLess(asking.name, sent)
@@ -1172,18 +1392,57 @@ class DeviceLibraryFlow(
         return terms.filterKeys { it in givenTerms }.toMutableMap()
     }
 
-    private val givenTerms = setOf("records", "expires", "writes", "conditions")
-    private val withheldTerms = setOf("services", "depth", "serves", "import")
     private fun knowsTerms(terms: Map<String, Any?>) = terms.keys.all { it in givenTerms || it in withheldTerms }
 
-    /** Turns down the request [read] returned; nothing is signed. */
-    suspend fun refuse(asking: DeviceAsking) = act { turnDown(asking) }
+    /**
+     * Turns down the request [read] returned; nothing is signed in the library. One that also waits at the home is
+     * declined there, so the asking device hears the answer.
+     */
+    suspend fun refuse(asking: DeviceAsking) {
+        turnAway(asking)
+        act { turnDown(asking) }
+    }
 
     private suspend fun turnDown(asking: DeviceAsking) {
         val session = openSession()
         val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         pendingApproval = null
-        session.rejectPairing(approval.pairing)
+        // The answer stands even when it can't be written down: nothing approves this request any more.
+        try { session.rejectPairing(approval.pairing) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        if (approval.asking.kind == DeviceAsking.Kind.DEVICE) requests.turnedDown(asking.id, approval.request.record, session)
+    }
+
+    /**
+     * Let a Device In by the short code another device shows: that device hears which library this is, and its request
+     * comes back for the person to check, as from [read]: the home carried it, so its check is compared before [allow]. Null
+     * when none came; [letInProblem] says why. Cancelling the caller stops the wait.
+     */
+    suspend fun letInByShortCode(shortCode: String): DeviceAsking? = requests.codes.letIn(shortCode)
+
+    internal fun say(notice: LibraryFlowNotice) { _notice.value = notice }
+    internal fun letInProblemIs(problem: LetInProblem?) { _letInProblem.value = problem }
+
+    // Devices waiting at the home (DeviceLibraryFlowRequests.kt)
+
+    /** Reads the devices waiting at the library's home into [joinRequests]. When that fails the last list stays, and [joinRequestList] says so. */
+    suspend fun refreshRequests() = requests.refresh()
+
+    /** [refreshRequests] now and every [everyMs], until the caller is cancelled. */
+    suspend fun watchRequests(everyMs: Long) = requests.watch(everyMs)
+
+    /** Don't Allow on a waiting request: the home keeps the answer, and the asking device shows it with Ask Again. */
+    suspend fun dontAllow(request: LibraryJoinRequest) {
+        // Counts from now on, also while its check is being confirmed.
+        pendingApproval?.takeIf { it.asking.id == request.id }?.turnedAway = true
+        val listed = joinRequests.value.any { it.id == request.id }
+        act {
+            val session = openSession()
+            if (!facts(session.state.value).canChangeKeys) { _notice.value = LibraryFlowNotice.CannotLetIn; return@act }
+            if (pendingApproval?.asking?.id == request.id) dropApproval()
+            // Allowed or turned down while this waited: that answer stands.
+            if (listed && joinRequests.value.none { it.id == request.id }) return@act
+            if (!requests.decline(request, session)) _notice.value = LibraryFlowNotice.AskedAnew(request.name)
+        }
     }
 
     // Devices and access
@@ -1444,6 +1703,15 @@ class DeviceLibraryFlow(
          * keep (`JOIN_REQUEST_LIFETIME_MS`). The waiting screen shows when its request ends.
          */
         const val REQUEST_LIFETIME_MS: Long = 7 * 86_400_000L
+        /** How long after a request was read it can be allowed: the core's `CONFIRMED_PAIRING_LIFETIME_MS`. */
+        private const val REVIEW_LASTS_MS = 10 * 60_000L
+        private val givenTerms = setOf("records", "expires", "writes", "conditions")
+        private val withheldTerms = setOf("services", "depth", "serves", "import")
+        /** Whether a request's terms ask for something beside records and services, which Let In never gives. */
+        internal fun asksForMore(termsJson: String, services: List<ServiceTerms>): Boolean =
+            Json.obj(termsJson).orEmpty().any { (key, value) -> key in withheldTerms && key != "services" &&
+                // Sessions sign only for services, so `depth` asks for nothing without them.
+                (key != "depth" || ((value as? Number)?.toInt() != 0 && services.isNotEmpty())) }
         /** The protocol's last date (9999-12-31T23:59:59Z): an end there is no end. */
         const val NO_END_MS: Long = 253_402_300_799_000L
 
@@ -1464,6 +1732,13 @@ class DeviceLibraryFlow(
             else value.string("created")?.let { Instant.parse(it).toEpochMilli() + REQUEST_LIFETIME_MS }
         } catch (_: IllegalArgumentException) { null } catch (_: java.time.format.DateTimeParseException) { null }
 
+        /** When a device's request (an envelope) was made, as it says itself. */
+        internal fun requestMade(raw: ByteArray): Long? = requestEnd(raw)?.let { it - REQUEST_LIFETIME_MS }
+
+        /** The end of the request in [code]; from [askedAtMs] when it doesn't say when it was made. */
+        internal fun requestEnds(code: String, askedAtMs: Long): Long =
+            requestEnvelope(code)?.let(::requestEnd) ?: (askedAtMs + REQUEST_LIFETIME_MS)
+
         /** What a request's envelope signs, as it was signed. */
         private fun requestBody(raw: ByteArray): Map<String, Any?>? {
             val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body") ?: return null
@@ -1482,7 +1757,8 @@ class DeviceLibraryFlow(
         try { body() } catch (e: CancellationException) { throw e } catch (e: Exception) {
             val chain = generateSequence<Throwable>(e) { it.cause }.toList()
             val silent = chain.firstNotNullOfOrNull { it as? AppsNotAnsweringException }
-            val busy = chain.any { it is JoinError.Refused && (it.status == 429 || it.status == 503) }
+            val busy = chain.any { it is JoinError.Refused && (it.status == 429 || it.status == 503) ||
+                it is HomeInbox.Failure.Refused && (it.status == 429 || it.status == 503) }
             val offline = chain.any { it is HomeTransportException }
             val kind: LibraryFlowNotice = when {
                 chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled

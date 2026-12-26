@@ -1,4 +1,4 @@
-import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
+import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE, WouldTakeBack } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import type { ExchangeFault } from './records.js';
 import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
@@ -62,6 +62,18 @@ function refusable<T>(ask: () => T): T {
   }
 }
 
+/** Starts putting a waiting change in force. A refusal that taking it as signed would not meet is about what it would take back. */
+function beginEnact(e: glue.AccountEngine, id: string, asSigned: boolean): glue.AccountAction {
+  if (!asSigned) {
+    try { return e.begin_law_enact(id, NOTHING); } catch (error) {
+      if (!(isAccountFault(error) && error.kind === 'Malformed')) throw error;
+      refusable(() => e.begin_law_enact_as_signed(id, NOTHING)).free();
+      throw new WouldTakeBack(error);
+    }
+  }
+  return refusable(() => e.begin_law_enact_as_signed(id, NOTHING));
+}
+
 /** One operation at a time, in arrival order, across awaits. */
 class Gate {
   private tail: Promise<void> = Promise.resolve();
@@ -96,6 +108,13 @@ export interface ExchangeResult {
   homeUnavailable?: boolean;
 }
 
+/** Each lock a key that changes the library opens, as the keys it takes together. */
+const ownerSlots = (engine: ColophonEngine): string[][] => {
+  const active = plain<Controller[]>(engine.run(e => e.controllers())).filter(c => !c.suspended && !c.provisional);
+  const owners = active.filter(c => c.roles.includes(glue.ControllerRole.Control));
+  return plain<SlotInfo[]>(engine.run(e => e.slots())).map(s => s.controllers.map(c => c.id))
+    .filter(ids => ids.every(id => active.some(c => c.id === id)) && ids.some(id => owners.some(c => c.id === id)));
+};
 const waitingChanges = (engine: ColophonEngine): WaitingChange[] =>
   (JSON.parse(engine.run(e => e.law_waiting_json())) as WaitingRow[]).map(waitingChange);
 
@@ -408,7 +427,7 @@ export class SessionWorker {
     if (!samePhase(phase, this.lastPhase) || !sameRevisions) this.revision++;
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
-      members: more.members ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
+      members: more.members ?? [], libraryKeys: more.libraryKeys ?? [], libraryOwnerSlots: more.libraryOwnerSlots ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
       setupPending: this.journal.setupPending, testLibraryEndsMs: more.testLibraryEndsMs };
   }
 
@@ -474,7 +493,7 @@ export class SessionWorker {
     }
     const notices = await this.currentNotices();
     const duties = await this.hostDuties(notices, homes);
-    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
+    return this.snapshot(phase, { members, libraryKeys: plain<Controller[]>(engine.run(e => e.controllers())), libraryOwnerSlots: ownerSlots(engine), requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async ownerId(): Promise<string | undefined> {
@@ -695,64 +714,77 @@ export class SessionWorker {
         if (this.accountId !== account) throw new SessionError('destinationChanged');
         return this.build();
       }
-      const request = await this.configuration.privateStore.read(`join-${account}.request`);
-      if (!request || this.lockedFlag || !['noLibrary', 'waitingForApproval'].includes(this.lastPhase.kind)) throw new SessionError('notReady');
-      const [home] = this.homes;
-      if (!home) throw new SessionError('noHome');
-      if (!home.isAllowed) throw new SessionError('insecureHome');
-      const endpoint = base(home.endpoint);
-      const waiting = AbortSignal.any([this.waiting(signal), AbortSignal.timeout(this.exchangeTimeMs)]);
-      const { signing } = await this.memberKeys.publicKeys();
-      const member = glue.account_key_id(signing);
-      const get = async (path: string, authorization?: string): Promise<HomeAnswer> => {
-        throwIfAborted(waiting);
-        return raceAbort(home.transport.send({ method: 'GET', url: endpoint + path, body: NOTHING,
-          headers: authorization ? [{ name: 'Authorization', value: authorization }] : [] }, waiting), waiting);
-      };
-      const read = async (path: string): Promise<HomeAnswer> => {
-        const prepared = withEntropy(32, id => glue.AccountHistoryRead.prepare(new glue.HistoryReadSpec(account, 1n, account, signing,
-          endpoint, path, id, glue.account_format_date(BigInt(this.nowMs)))));
-        try {
-          const step = plain<SigningStep>(prepared.step());
-          const signature = await raceAbort(this.memberKeys.sign(step.body, waiting), waiting);
-          const { authorization } = plain<{ authorization: string }>(prepared.finish(new glue.Signature(signature, undefined, undefined)));
-          return get(path, authorization);
-        } finally { prepared.free(); }
-      };
-      const check = (answer: HomeAnswer): Uint8Array => {
-        if (answer.status !== 200) {
-          throw makeFault('Refused', homeRefusal(answer)?.code ?? 'unavailable', `Home history returned HTTP ${answer.status}.`);
-        }
-        return answer.body;
-      };
-      const pending = (): SessionSnapshot => {
+      const { member, stores } = await this.admission(account, signal);
+      if (!stores) {
         this.memberId = member;
         return this.snapshot({ kind: 'waitingForApproval' });
-      };
-      retry: for (let attempt = 1; ; attempt++) {
-        const history = new HistoryPages();
-        for (;;) {
-          const answer = await read(history.path());
-          if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return pending();
-          if (!history.append(check(answer))) continue;
-          let result: { admitted: boolean; stores: Store[] };
-          try {
-            const head = check(await get('/head'));
-            result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
-              history.envelopes(), BigInt(this.nowMs)));
-          } catch (error) {
-            if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
-            throw error;
-          }
-          if (result.admitted) {
-            throwIfAborted(waiting);
-            await this.persist(result.stores);
-            return this.reconcile(signal);
-          }
-          return pending();
-        }
       }
+      await this.persist(stores);
+      return this.reconcile(signal);
     });
+  }
+  /** `join`'s question alone: its home is read and checked the same way, and nothing of the library is stored or opened. */
+  wasLetIn(account: string, signal: AbortSignal): Promise<boolean> {
+    return this.gated(async () => {
+      if (!/^[0-9a-f]{64}$/.test(account)) throw new SessionError('invalidCommand');
+      if (this.accountId !== undefined) throw new SessionError('destinationChanged');
+      return (await this.admission(account, signal)).stores !== undefined;
+    });
+  }
+  /** What the library's first home holds of it, checked, once it let this member in; no `stores` until then. */
+  private async admission(account: string, signal: AbortSignal): Promise<{ member: string; stores?: Store[] }> {
+    const request = await this.configuration.privateStore.read(`join-${account}.request`);
+    if (!request || this.lockedFlag || !['noLibrary', 'waitingForApproval'].includes(this.lastPhase.kind)) throw new SessionError('notReady');
+    const [home] = this.homes;
+    if (!home) throw new SessionError('noHome');
+    if (!home.isAllowed) throw new SessionError('insecureHome');
+    const endpoint = base(home.endpoint);
+    const waiting = AbortSignal.any([this.waiting(signal), AbortSignal.timeout(this.exchangeTimeMs)]);
+    const { signing } = await this.memberKeys.publicKeys();
+    const member = glue.account_key_id(signing);
+    const get = async (path: string, authorization?: string): Promise<HomeAnswer> => {
+      throwIfAborted(waiting);
+      return raceAbort(home.transport.send({ method: 'GET', url: endpoint + path, body: NOTHING,
+        headers: authorization ? [{ name: 'Authorization', value: authorization }] : [] }, waiting), waiting);
+    };
+    const read = async (path: string): Promise<HomeAnswer> => {
+      const prepared = withEntropy(32, id => glue.AccountHistoryRead.prepare(new glue.HistoryReadSpec(account, 1n, account, signing,
+        endpoint, path, id, glue.account_format_date(BigInt(this.nowMs)))));
+      try {
+        const step = plain<SigningStep>(prepared.step());
+        const signature = await raceAbort(this.memberKeys.sign(step.body, waiting), waiting);
+        const { authorization } = plain<{ authorization: string }>(prepared.finish(new glue.Signature(signature, undefined, undefined)));
+        return get(path, authorization);
+      } finally { prepared.free(); }
+    };
+    const check = (answer: HomeAnswer): Uint8Array => {
+      if (answer.status !== 200) {
+        throw makeFault('Refused', homeRefusal(answer)?.code ?? 'unavailable', `Home history returned HTTP ${answer.status}.`);
+      }
+      return answer.body;
+    };
+    retry: for (let attempt = 1; ; attempt++) {
+      const history = new HistoryPages();
+      for (;;) {
+        const answer = await read(history.path());
+        if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return { member };
+        if (!history.append(check(answer))) continue;
+        let result: { admitted: boolean; stores: Store[] };
+        try {
+          const head = check(await get('/head'));
+          result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
+            history.envelopes(), BigInt(this.nowMs)));
+        } catch (error) {
+          if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
+          throw error;
+        }
+        if (result.admitted) {
+          throwIfAborted(waiting);
+          return { member, stores: result.stores };
+        }
+        return { member };
+      }
+    }
   }
   private pendingRequests(members: readonly AccountMember[]): AccessRequest[] {
     const known = new Set(members.map(m => m.id));
@@ -1159,12 +1191,31 @@ export class SessionWorker {
       return asSigned ? undefined : this.finalReview();
     });
     return this.withFinalSync(signal, review, keeping, (owner, custody, ownerId, waiting, check) => this.settled(owner, custody, ownerId, waiting,
-      e => refusable(() => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING)), check, automatic));
+      e => beginEnact(e, id, asSigned), check, automatic));
   }
-  /** Calls off every waiting change of law, signed by the owner key. */
-  cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {
-    return this.ownerOperation(signal, (owner, custody, ownerId, waiting) =>
-      this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'cancel' }), waiting));
+  /**
+   * Removes one key of the library (`key.remove`), which makes the lock it opened again. `keeping`: the library's other
+   * passkeys, asked for theirs. Refused when no other key could open and change the library. A removal that waits already
+   * is not made twice: once its wait is over this finishes it, unless it does more, which `enactChange` finishes by name.
+   */
+  async removeLibraryKey(id: string, keeping: readonly AsyncKeyProvider[] = [], signal?: AbortSignal): Promise<SessionSnapshot> {
+    const waiting = await this.gated(async () => {
+      if (!this.engine) await this.reconcile(signal);
+      const engine = this.requireEngine();
+      if (ownerSlots(engine).every(slot => slot.includes(id))) throw new SessionError('invalidCommand', { message: 'Removing this key would leave no key that changes keys.' });
+      return waitingChanges(engine).find(c => c.dropsKeys.includes(id));
+    });
+    if (!waiting) return this.performAct('key.remove', { key: id }, signal, false, keeping);
+    if (waiting.removesKeyOnly && waiting.recorded && Number(waiting.dueMs) <= this.nowMs) return this.enactChange(waiting.id, keeping, signal);
+    return this.gated(() => this.reconcile(signal));
+  }
+  /** Calls off every waiting change of law, signed by the owner key. With `only`, just when those are the ones that wait. */
+  cancelChanges(signal?: AbortSignal, only?: readonly string[]): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const ids = waitingChanges(owner).map(c => c.id);
+      if (only && (ids.length !== only.length || !ids.every(id => only.includes(id)))) throw new SessionError('staleRevision');
+      await this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'cancel' }), waiting);
+    });
   }
   /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
   previewAct(act: string, args: unknown): string {
@@ -1230,9 +1281,7 @@ export class SessionWorker {
         if (homes.length !== review.homes.size || homes.some(h => h.status !== glue.HomeStatus.Home || !review.homes.has(h.id))) {
           throw new SessionError('staleRevision');
         }
-        const stats = plain<{ unreadPaths: bigint; skippedReads: bigint }>(owner.run(e => e.stats()));
-        if (stats.unreadPaths !== 0n || stats.skippedReads !== 0n || owner.run(e => e.missing_covered()).length ||
-            plain<unknown[]>(owner.run(e => e.source_faults())).length) throw new SessionError('notReady');
+        if (!this.readsAll(owner)) throw new SessionError('notReady');
         checkInputs();
       }
       await body(owner, custody, ownerId, waiting, checkInputs);
@@ -1269,6 +1318,13 @@ export class SessionWorker {
       }
       throw new SessionError('notReady', { message: 'Sync with every home first.' });
     }, keeping);
+  }
+
+  /** Nothing this device should hold is missing or couldn't be read. */
+  private readsAll(engine: ColophonEngine): boolean {
+    const stats = plain<{ unreadPaths: bigint; skippedReads: bigint }>(engine.run(e => e.stats()));
+    return stats.unreadPaths === 0n && stats.skippedReads === 0n && engine.run(e => e.missing_covered()).length === 0
+      && plain<unknown[]>(engine.run(e => e.source_faults())).length === 0;
   }
 
   private removalHead(engine: ColophonEngine): string {
@@ -1770,13 +1826,33 @@ export class SessionWorker {
   suggestions(namespace: string): Suggestion[] {
     const rows = JSON.parse(this.requireEngine().run(e => e.proposals_json(namespace))) as (Omit<Suggestion, 'payloadJson'> & { state: string; payload: unknown })[];
     return rows.filter(r => r.state === 'pending')
-      .map(r => ({ id: r.id, namespace: r.namespace, kind: r.kind, proposer: r.proposer, payloadJson: JSON.stringify(r.payload) }));
+      .map(r => ({ id: r.id, namespace: r.namespace, kind: r.kind, proposer: r.proposer, payloadJson: JSON.stringify(r.payload), ...(r.chatApp ? { chatApp: r.chatApp } : {}) }));
+  }
+  /** A list of suggestions alone can't rule out records that are missing here. */
+  suggestionReadComplete(): boolean {
+    const { engine } = this;
+    if (!engine || this.lockedFlag) return false;
+    try { this.removalHead(engine); return this.readsAll(engine); } catch { return false; }
+  }
+  /**
+   * What the library holds for an answer the person gave: a row can cover two suggestions, each with its own winning
+   * decision (spec §11.6). Undefined while one of them has none, or something is missing here.
+   */
+  suggestionOutcome(namespace: string, id: string, registrationId: string | undefined, accept: boolean): { kind: 'settled' } | { kind: 'differs'; accepted: boolean } | { kind: 'split'; detailsAccepted: boolean } | undefined {
+    const rows = JSON.parse(this.requireEngine().run(e => e.proposals_json(namespace))) as { id: string; state: string }[];
+    if (!this.suggestionReadComplete()) return undefined;
+    const states = [id, ...(registrationId === undefined ? [] : [registrationId])].map(wanted => rows.find(r => r.id === wanted)?.state);
+    if (states.some(state => state !== 'accepted' && state !== 'declined')) return undefined;
+    const accepted = states[0] === 'accepted';
+    if (states.length > 1 && states[1] !== states[0]) return { kind: 'split', detailsAccepted: !accepted };
+    return accepted === accept ? { kind: 'settled' } : { kind: 'differs', accepted };
   }
   /** Accepts or declines suggestions in one namespace, in one signed record. An accepted one then counts as its writer's. */
   resolve(namespace: string, proposals: string[], accept: boolean, observed: number, signal?: AbortSignal): Promise<{ receipts: WriteReceipt[]; snapshot: SessionSnapshot }> {
     return this.gated(async () => {
       let { engine, custody } = await this.writable(observed, signal);
-      if (!this.configuration.namespaces.includes(namespace) || !this.access.includes('write') || proposals.length < 1 || proposals.length > 64) throw new SessionError('invalidCommand');
+      // Any part this session opens: the core still asks for this device's own right to write there.
+      if (![...this.configuration.namespaces, ...this.libraryNamespaces].includes(namespace) || !this.access.includes('write') || proposals.length < 1 || proposals.length > 64) throw new SessionError('invalidCommand');
       if (OWNERS.has(namespace)) engine = await this.markOwnersDevice(namespace, engine, signal);
       const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_resolution(namespace, accept, proposals, entropy)),
         done => this.persist(done.stores), this.waiting(signal));
@@ -2166,6 +2242,29 @@ export class SessionWorker {
         new glue.CallTarget([audience], [], [], []), entropy)), undefined, this.waiting(signal));
       if (!written.artifact) throw makeFault('Internal', 'internal', 'a call returned no envelope');
       return written.artifact;
+    });
+  }
+
+  /**
+   * The `colophon.home.read` call for this library's inbox at its first home, by this device's member key and bound to one
+   * request (`method`, `path`, no body), with the home it goes to. The home takes it from a device of the library only.
+   */
+  inboxCall(method: 'GET' | 'POST', path: string, signal?: AbortSignal): Promise<{ call: Uint8Array; home: ConfiguredHome }> {
+    return this.gated(async () => {
+      if (!this.engine) await this.reconcile(signal);
+      const engine = this.engine; const custody = this.memberCustody; const id = this.memberId; const [home] = this.homes;
+      if (!engine || !custody || id === undefined || !home) throw new SessionError('notReady');
+      if (path !== '/requests' && !/^\/requests\/[0-9a-f]{32}\/decline$/.test(path)) throw new SessionError('invalidCommand');
+      if (!home.isAllowed) throw new SessionError('insecureHome');
+      const audience = base(home.endpoint);
+      const signing = (await custody.provider(id).publicKeys()).signing;
+      plain(engine.run(e => e.advance(BigInt(this.nowMs))));
+      // The SHA-256 of no bytes: the home binds the call to the body it got.
+      const args = canonicalJson({ method, path, body: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' });
+      const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_call(signing, [], audience, 'colophon.home.read', args,
+        new glue.CallTarget([audience], [], [], [audience]), entropy)), undefined, this.waiting(signal));
+      if (!written.artifact) throw makeFault('Internal', 'internal', 'a call returned no envelope');
+      return { call: written.artifact, home };
     });
   }
 

@@ -40,6 +40,72 @@ went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.
 
+## Asking a device that has the library
+
+`flow.askAnotherDevice(address)` shows `Waiting`: its code for the other device, its check and `endsMs`. A request can be
+allowed for seven days. The request also goes to the library's home (`HomeInbox`), so the library's devices list it
+without a scan (`Waiting.atHome`), and Don't Allow is heard here (`declinedAtMs`, the home's word). The request stays one a
+device can allow until `askAgain` has stored a new one. A home that keeps no inbox changes
+nothing: the code is the way in.
+
+```kotlin
+flow.checkAgain()   // Open once let in. Not online: Waiting.cannotReachHome, the code stays up and checking goes on
+flow.askAgain()     // once waiting.declinedAtMs is set or waiting.hasEnded(now): a new request takes its place
+flow.stopAsking()   // the request is forgotten, and the first choice shows again
+```
+
+Without the address at hand, a short code finds the library:
+
+```kotlin
+flow.askAnotherDevice()                 // flow.anotherDevice: a code such as K7Q4-MP2X, for 10 minutes
+flow.watchAnotherDevice(everyMs = 2_000) // while the code shows; once a device typed it: Waiting(…, answeredBy)
+flow.stopAskingAnotherDevice()          // Cancel
+```
+
+The join that starts then runs to its end when the screen that watched goes away; Cancel while the code still shows stops
+it. A home named the library, not the person, so nothing of it is stored or opened before the person said that both
+devices show the same:
+
+```kotlin
+if (waiting.comparesCheck) { /* They Match */ flow.joiningCheckMatches(waiting) /* They Don't Match */ flow.joiningCheckDiffers(waiting) }
+```
+
+`waiting.wasLetIn` says that only this answer is missing. The question stays after a restart, comes again for the request
+`askAgain` makes, and isn't asked where the address was typed or scanned, or came with a passkey or a purchase. They Don't
+Match stops asking and forgets the request. `existingLibraryRequest` has the same two fields and calls. Its
+`waiting()` is what `LibraryFlowWords.screen` takes.
+
+A library asked for beside the one here (`askForExistingLibrary`) has the same: `existingLibraryRequest` with `atHome`,
+`declinedAtMs` and `hasEnded(now)`, `checkExistingLibrary()`, `askAgainForExistingLibrary()` and `stopAskingForExistingLibrary()`. The words are
+`LibraryFlowWords.screen(state)` and `LibraryFlowWords.Waiting`.
+
+## Letting a device in
+
+```kotlin
+flow.watchRequests(everyMs = 15_000)                             // while Let a Device In shows: flow.joinRequests
+val asking = flow.read(request)                                  // then show words.asking(asking)
+if (theyMatch) { if (flow.confirmCheck(asking)) flow.allow(asking) } else flow.checksDiffer(asking)
+flow.refuse(asking)                                              // or, from the list: flow.dontAllow(request)
+val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read; flow.awaitingCodeFrom while it waits
+```
+
+- A request from the list or by a short code was carried by the home, so it is `RELAYED`: `allow` refuses it until the person said that both
+  screens show the same check. An answer counts for ten minutes after the request was read.
+- `flow.joinRequestList` says whether the list is what the home has: after a read that failed the rows stay and it is
+  `FAILED` (show `LetIn.listFailed`, never "nobody asks"); `NO_LIST` is a home that keeps none.
+- A request a device of the library turned down can't be allowed any more, also by scanning it: `read` gives
+  `LetInProblem.TurnedDown`, and its device asks anew. While the home can't be asked this phone knows only its own answers.
+- `dontAllow` answers the request on the row. When its device asked again since, nothing is answered and the list shows
+  the new request (`LibraryFlowNotice.AskedAnew`).
+- Null from `read` or `letInByShortCode`: `letInProblem` says why (`LibraryFlowWords.letInProblem`): a request to become a
+  key, one for another library, this phone's own, one that ended, a code no device shows, or no request at all.
+- `refuse` and `checksDiffer` also decline the request at the home when it waits there, so the asking device hears it. A
+  newer request from the same device is left waiting.
+- `facts(sessionState).devicesAsking` includes the devices waiting at the home. Build the facts again when
+  `joinRequests` changes. Only a device that can change the library's keys answers; the others can show `joinRequests`. Both kinds of
+  row are read with `flow.read(row)`, always as relayed.
+- Listing and declining are `colophon.home.read` calls by this app's own key (`ColophonSession.inboxListCall`, `inboxDeclineCall`).
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, from -> reply }` is the device side

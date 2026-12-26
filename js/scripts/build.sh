@@ -11,6 +11,7 @@ fi
 cargo build --locked -p colophon-wasm --target wasm32-unknown-unknown --profile release-wasm
 rm -rf js/dist
 mkdir -p js/dist/wasm
-wasm-bindgen --target web --out-dir js/dist/wasm --out-name colophon_wasm "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release-wasm/colophon_wasm.wasm"
+# The function names take more room than the code. The module in the target directory keeps them.
+wasm-bindgen --target web --remove-name-section --out-dir js/dist/wasm --out-name colophon_wasm "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release-wasm/colophon_wasm.wasm"
 cd js
 ./node_modules/.bin/tsc -p tsconfig.json
