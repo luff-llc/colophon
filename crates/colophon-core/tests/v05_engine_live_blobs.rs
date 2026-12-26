@@ -201,6 +201,20 @@ fn a_last_position_written_in_time_survives_the_end_of_its_writers_access() {
 }
 
 #[test]
+fn a_writer_given_more_time_after_its_access_ran_out_keeps_its_last_position() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    limit(&mut s, &id, "write", NOW, NOW + HOUR);
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    let later = NOW + 3 * HOUR;
+    limit(&mut s, &id, "write", later, later + 48 * HOUR);
+    let reader = member_engine(&s.f, &s.host, &s.src, &id, later);
+    assert_eq!(reader.account().live_heads().len(), 1);
+    assert_eq!(seconds(&reader), 20.0);
+}
+
+#[test]
 fn an_entry_after_a_writers_access_ran_out_leaves_its_last_position() {
     let mut s = shared(&[LISTEN]);
     let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
