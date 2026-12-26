@@ -3687,8 +3687,8 @@ import os
                        accepted: AdmittedHistory, deviceOwns: Bool)?
         // How far the history went is known of the library, wherever the address came from.
         let notes = [asking, try app.keychain.selected(), try app.keychain.savedLibrary(account)]
-        let known = KnownHead.further(notes.first { $0?.account == account }??.knownHead,
-                                      try app.keychain.historyMark(of: account))
+        let known = notes.compactMap { $0 }.filter { $0.account == account }.map(\.knownHead)
+            .reduce(try app.keychain.historyMark(of: account), KnownHead.further)
         var anchor = (seq: known?.seq ?? 1, digest: known?.digest ?? account)
         while admitted == nil {
             attempt += 1

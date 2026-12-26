@@ -52,6 +52,14 @@ class ComeBackTest {
             }
         }
         suspend fun head() = transport.send(com.luff.colophon.HttpRequest(0uL, "", com.luff.colophon.HttpMethod.GET, "$base/head", listOf(), ByteArray(0)))
+        /** Something else here writes the note right before it is next replaced. */
+        var beforeNextReplace: ((DeviceNoteStore) -> Unit)? = null
+        private val note = object : DeviceNoteStore by FileDeviceNote(File(dir, "note.json")) {
+            override fun replace(expected: DeviceNote, new: DeviceNote?): Boolean {
+                beforeNextReplace?.let { beforeNextReplace = null; it(this) }
+                return super.replace(expected, new)
+            }
+        }
         var flow = made(); private set
         /** The app starts again. */
         suspend fun restart() { runCatching { flow.session?.shutdown() }; flow = made(); flow.start() }
@@ -60,7 +68,7 @@ class ComeBackTest {
         private fun made() = DeviceLibraryFlow(
             DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
                 privateDirectory = File(dir, "session"), memberKeys = keys, deviceSecrets = MemoryDeviceSecrets(),
-                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = line).also { device = it },
+                notes = note, homeTransport = line).also { device = it },
             LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
                 homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }),
             object : LibraryPasskeys {
@@ -276,14 +284,45 @@ class ComeBackTest {
         asker.wentBack = then to back
         asker.flow.letIn()
         assertIs<LibraryFlowState.Waiting>(asker.flow.state.value)
+        val signed = passkey.changeCount
         val why = assertFailsWith<JoinError.Rejected> { ColophonDevice.letIn(asker.device, passkey.authenticator()) { passkey } }
         assertEquals("refused:conflict", why.code)
+        assertEquals(signed, passkey.changeCount, "the passkey signed no change")
         assertEquals(held, entries(asker.medium), "nothing is signed here")
         settled(library)
         assertEquals(whole, entries(owner.medium), "nor at the home")
         asker.wentBack = null
         asker.flow.letIn()
         assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+        assertTrue(passkey.changeCount > signed, "and the count tells a change")
+    }
+
+    /** The home's history is as long as the one here, and ends in another entry: the passkey signs nothing on either. */
+    @Test(timeout = 300_000)
+    fun thePasskeySignsNothingOverAnotherHistory() = inWorld {
+        fun entries(medium: MemoryMedium) = medium.listing().map { it.path }.filter { it.startsWith("authority/") }.sorted()
+        asker.open().shutdown()
+        asker.online = false
+        val here = ColophonSession(asker.device.configuration(assertNotNull(asker.device.notes.read()), passkey))
+        here.restore()
+        here.addController(SoftwareKeys(), "Tablet", listOf(com.luff.colophon.ControllerRole.APPROVE, com.luff.colophon.ControllerRole.CONTROL))
+        here.shutdown()
+        library.revoke(asker.keys.id)
+        settled(library)
+        assertEquals(entries(owner.medium), entries(asker.medium))
+        val last = entries(owner.medium).last()
+        assertFalse(owner.medium.read(last).contentEquals(asker.medium.read(last)))
+        val held = entries(asker.medium).map { asker.medium.read(it).toList() }
+        asker.online = true
+        asker.flow.leave()
+        asker.flow.askAnotherDevice(address)
+        val signed = passkey.changeCount
+        val why = assertFailsWith<JoinError.Rejected> { ColophonDevice.letIn(asker.device, passkey.authenticator()) { passkey } }
+        assertTrue(why.code == "refused:conflict" || why.code == "refused:fork", why.code)
+        assertEquals(signed, passkey.changeCount, "the passkey signed no change")
+        assertEquals(held, entries(asker.medium).map { asker.medium.read(it).toList() })
+        settled(library)
+        assertEquals(entries(asker.medium), entries(owner.medium), "nor is one at the home")
     }
 
     /** Stopped while it asked or gave up: its records are never left without what they are for. */
@@ -299,6 +338,18 @@ class ComeBackTest {
         asker.restart()
         assertEquals(library.libraryId, asker.open().libraryId, "it was never removed")
         assertEquals(key, asker.keys.id)
+    }
+
+    /** Let in at the moment it gives up asking: its records stay in use. */
+    @Test(timeout = 300_000)
+    fun anAppLetInWhileItStopsAskingStaysIn() = inWorld {
+        asker.flow.leave()
+        asker.flow.askAnotherDevice(address)
+        val asked = assertNotNull(asker.device.notes.read()?.asked)
+        asker.beforeNextReplace = { it.write(it.read()!!.copy(asked = null)) }
+        assertFalse(ColophonDevice.stopAsking(asker.device, asked.code))
+        asker.restart()
+        assertEquals(library.libraryId, asker.open().libraryId)
     }
 
     /** The person's passkey lets the app in at once, with its new key. */
