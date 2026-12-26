@@ -71,6 +71,31 @@ class ShortCodeTest {
     }
 
     /** A phone with a library of its own asks for the other one beside it; the code is answered once. */
+    /** The place comes from the library's records and the home's answer, not from a person: it is asked as it stands. */
+    @Test(timeout = 300_000) fun aLibraryAtAnUnusualPlaceIsJoinedAndOpensAgain() = runBlocking<Unit> {
+        val phones = PhonesAtAHome("unusual", base = "https://phones.test/v1/accounts/Not_Plain~1")
+        try {
+            val old = phones.Phone("Old phone")
+            phones.library(old)
+            phones.pass(11 * 60_000) // its first syncs behind it, as in the test above
+            val new = phones.Phone("New phone")
+            new.flow.start()
+            new.flow.askAnotherDevice()
+            val code = assertNotNull(new.flow.anotherDevice.value, "${new.flow.notice.value}").code
+            val watch = launch { new.flow.watchAnotherDevice(1_000) }
+            val asking = assertNotNull(old.flow.letInByShortCode(code), "${old.flow.letInProblem.value}")
+            watch.join()
+            assertTrue(old.flow.confirmCheck(asking))
+            old.flow.allow(asking)
+            assertNull(old.flow.notice.value)
+            new.flow.joiningCheckMatches(new.waiting)
+            assertIs<LibraryFlowState.Open>(new.flow.state.value, "${new.flow.notice.value}")
+            val again = old.launch()
+            again.start()
+            assertIs<LibraryFlowState.Open>(again.state.value, "${again.notice.value}")
+        } finally { phones.close() }
+    }
+
     @Test(timeout = 300_000) fun aCodeIsAnsweredOnceAlsoByAPhoneWithALibrary() = runBlocking<Unit> {
         val phones = PhonesAtAHome("answered")
         try {

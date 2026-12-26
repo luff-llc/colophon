@@ -79,10 +79,18 @@ import Testing
         }
     }
 
+    /// The place comes from the library's record and the home's answer, not from a person: nobody could add it today.
+    @Test func aLibraryAtANumberOpensAndIsJoinedByAShortCode() async throws {
+        let world = try await World(base: "https://10.1/v1/accounts/joined")
+        #expect(world.owner.session?.libraryID == world.library)
+        let (asking, waiting) = try await world.meet()
+        #expect(asking.check == waiting.check)
+    }
+
     /// A library with a home on one device, and another device with a library and an item of its own.
     @MainActor struct World {
         let fixture: Fixture
-        let home = SimHome(base: "https://home.example/v1/accounts/joined")
+        let home: SimHome
         let place: Meetings
         let owner: DeviceLibraryFlow
         let joiner: DeviceLibraryFlow
@@ -91,8 +99,9 @@ import Testing
         let library: String
         let own: String
 
-        init(joinerItems: MemoryKeychainItems = MemoryKeychainItems()) async throws {
+        init(joinerItems: MemoryKeychainItems = MemoryKeychainItems(), base: String = "https://home.example/v1/accounts/joined") async throws {
             fixture = try Fixture()
+            home = SimHome(base: base)
             place = Meetings(home)
             var app = fixture.app("Owner", transport: place)
             app.deviceLabel = "iPad"

@@ -42,9 +42,10 @@ extension DeviceLibraryFlow {
                 notice = LibraryNotice(kind: .homeNeedsSecondKey)
                 return
             }
-            var parts = URLComponents()
-            parts.scheme = typed.scheme; parts.host = host; parts.port = typed.port
-            guard let origin = parts.url else {
+            // By its text: `host()` gives an IPv6 address without its brackets.
+            let text = typed.absoluteString
+            let end = text.range(of: "://").flatMap { text[$0.upperBound...].firstIndex(of: "/") } ?? text.endIndex
+            guard let origin = URL(string: String(text[..<end])) else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return
             }

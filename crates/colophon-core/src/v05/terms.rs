@@ -81,17 +81,27 @@ pub(crate) fn valid_address(s: &str) -> bool {
     s.starts_with("https://") && valid_audience(s)
 }
 
-/// What a person typed or pasted as the address of a home, in the one spelling a signed call can
-/// name: `https://` and the host in lowercase, no port 443, no last slash, and a library's ID in
-/// lowercase where it names the library's place. Blanks around it don't count. `None` where no home
-/// can have it, or where its host is a number that programs read in several ways.
-/// With `loopback_http` a home on this machine may have a plain `http://` address, for tests.
+/// What a person typed or pasted as the address of a home a library is to have, in the one
+/// spelling a signed call can name ([`spelled_address`]). `None` where no home can have it, or where
+/// its host ends in a number and isn't an IPv4 address in full: programs read `10.1` in several ways,
+/// and one home would have several addresses.
 ///
 /// Every SDK and the `colophon` command ask this, on the text as it was typed: a URL parser may
-/// already have turned other letters into ones that pass here. An address that a history or a home
-/// gives goes through it too: it takes every one that a signed call can name, save such numbers.
+/// already have turned other letters into ones that pass here.
 /// The cases are `conformance/device/addresses.json`.
 pub fn typed_address(typed: &str, loopback_http: bool) -> Option<String> {
+    let address = spelled_address(typed, loopback_http)?;
+    let (_, rest) = address.split_once("://")?;
+    let host = rest.split(['/', ':']).next().unwrap_or(rest);
+    plain_number(host).then_some(address)
+}
+
+/// The one spelling of an address a home has: `https://` and the host in lowercase, no port 443,
+/// no last slash, and a library's ID in lowercase where it names the library's place. Blanks around
+/// it don't count. It takes every address that a signed call can name, so a library that is already
+/// at one is found there. With `loopback_http` a home on this machine may have a plain `http://`
+/// address, for tests.
+pub fn spelled_address(typed: &str, loopback_http: bool) -> Option<String> {
     let (scheme, rest) = typed.trim().split_once("://")?;
     let (host, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
     let (scheme, host) = (scheme.to_ascii_lowercase(), host.to_ascii_lowercase());
@@ -104,7 +114,7 @@ pub fn typed_address(typed: &str, loopback_http: bool) -> Option<String> {
         "https" => {
             let host = host.strip_suffix(":443").unwrap_or(&host);
             let address = format!("https://{host}{path}");
-            if !valid_address(&address) || !plain_number(host.split(':').next().unwrap_or(host)) {
+            if !valid_address(&address) {
                 return None;
             }
             address
@@ -120,7 +130,7 @@ pub fn typed_address(typed: &str, loopback_http: bool) -> Option<String> {
                     &host[name.len()..]
                 }
             };
-            if !port.is_empty() && !port.strip_prefix(':').is_some_and(|port| port == "443" || valid_port(port))
+            if !port.is_empty() && !port.strip_prefix(':').is_some_and(|port| port == "443" || port != "80" && valid_port(port))
                 || !valid_address(&format!("https://localhost{path}"))
             {
                 return None;
@@ -134,14 +144,15 @@ pub fn typed_address(typed: &str, loopback_http: bool) -> Option<String> {
 
 /// A library's address as people copy it, `<library ID> <home>`: the ID in lowercase and the
 /// library's place at its home. A home given without a path keeps the library under its ID, at
-/// `/v1/libraries/<library ID>`; one with a path is that place. The rules are [`typed_address`]'s.
+/// `/v1/libraries/<library ID>`; one with a path is that place. The library is there already, so its
+/// home has any address it can have ([`spelled_address`]).
 pub fn typed_library(typed: &str, loopback_http: bool) -> Option<(String, String)> {
     let mut parts = typed.split_whitespace();
     let (Some(id), Some(home), None) = (parts.next(), parts.next(), parts.next()) else {
         return None;
     };
     let id = Some(id).filter(|id| is_library_id(id))?.to_ascii_lowercase();
-    let home = typed_address(home, loopback_http)?;
+    let home = spelled_address(home, loopback_http)?;
     let (_, rest) = home.split_once("://")?;
     let place = if rest.contains('/') { home } else { format!("{home}/v1/libraries/{id}") };
     Some((id, place))
@@ -831,20 +842,36 @@ mod tests {
         }
     }
 
-    /// An address in a history from before 1.0 that this refuses is one that no call goes to, so
-    /// no device could have been let in there.
+    /// A library that is at such an address today takes in new devices there.
     #[test]
-    fn an_address_that_calls_can_name_is_never_refused() {
-        for recorded in ["https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", "https://h:0", "https://.h",
-            "https://h.", "https://-h-", "https://a..b", "https://127.1/../x", "https://a:1", "https://a:65535/b", "https://xn--a-0.example/B/~c_1.d-e/"] {
-            assert!(older_address(recorded), "{recorded}");
-            let taken = typed_address(recorded, false);
-            if valid_address(recorded) {
-                assert_eq!(taken.as_deref(), Some(recorded.trim_end_matches('/')), "{recorded}");
-            } else if let Some(taken) = taken {
-                assert!(valid_address(&taken), "{recorded}");
+    fn a_library_address_takes_every_home_that_calls_can_name() {
+        let id = "ab".repeat(32);
+        let (mut named, mut numbers) = (0, 0);
+        for host in ["home.example", "h", "xn--a-0.example", "127.0.0.1", "10.1", "nas.1", "home.5", "3232235781", "192.168.01.5", "0xc0.0xa8.1.5",
+            "Home.example", "a..b", ".h", "h.", "-h", "my_home.example", "[::1]"] {
+            for port in ["", ":1", ":80", ":8443", ":65535", ":443", ":0", ":08443"] {
+                for path in ["", "/", "/a", "/B/~c_1.d-e/", "/v1/libraries/slot0001", "/a//b", "/%2e"] {
+                    let recorded = format!("https://{host}{port}{path}");
+                    let library = typed_library(&format!("{id} {recorded}"), false);
+                    // A library that was combined into another names that one's home by the same rule.
+                    let combined = crate::v05::history::CombinedLibrary::check_address(&recorded).is_ok();
+                    assert_eq!(combined, valid_address(&recorded), "{recorded}");
+                    if !valid_address(&recorded) {
+                        assert!(library.is_none_or(|(_, place)| valid_address(&place)), "{recorded}");
+                        continue;
+                    }
+                    named += 1;
+                    let bare = recorded.strip_suffix('/').unwrap_or(&recorded);
+                    let place = if matches!(path, "" | "/") { format!("{bare}/v1/libraries/{id}") } else { bare.to_owned() };
+                    assert_eq!(library, Some((id.clone(), place)), "{recorded}");
+                    // Only a home that is to be added has the stricter rule for numbers.
+                    let typed = typed_address(&recorded, false);
+                    numbers += usize::from(typed.is_none());
+                    assert_eq!(typed.is_none(), !plain_number(host), "{recorded}");
+                }
             }
         }
+        assert_eq!((named, numbers), (10 * 5 * 5, 6 * 5 * 5));
     }
 
     #[test]

@@ -38,6 +38,8 @@ public enum HomeInbox {
         public var ends: Date
         /// The library the answering device named (its ID and its place at its home), and its own name.
         public var answer: (account: String, home: URL, from: String)?
+        /// The device answered with an address that no home can have, so there is nothing to join.
+        var answerNamesNoHome = false
         /// The new device's signed request for that library, once sent.
         public var request: Data?
         public static func == (a: Meeting, b: Meeting) -> Bool {
@@ -176,8 +178,10 @@ public enum HomeInbox {
         guard let label = fields["label"] as? String, let ends = date(fields["endsMs"]) else { return nil }
         var meeting = Meeting(label: label, ends: ends, answer: nil, request: nil)
         if let answer = fields["answer"] as? [String: Any], let account = answer["account"] as? String,
-           let text = answer["home"] as? String, let home = DeviceLibraryFlow.typedHome(text, allowingLoopbackHTTP: true), let from = answer["from"] as? String {
-            meeting.answer = (account, home, from)
+           let text = answer["home"] as? String, let from = answer["from"] as? String {
+            // Loopback http is judged where the answer is used, by what the app allows.
+            if let home = DeviceLibraryFlow.parseAddress("\(account) \(text)", allowingLoopbackHTTP: true)?.home { meeting.answer = (account, home, from) }
+            else { meeting.answerNamesNoHome = true }
         }
         meeting.request = (fields["request"] as? String).flatMap { Data(base64Encoded: $0) }
         return meeting

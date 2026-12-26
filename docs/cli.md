@@ -1307,9 +1307,10 @@ Homes > Add a Home) takes effect at once. `docs/self-hosting/second-home.md` run
 own computer.
 
 Wherever a command takes a home's address, it takes what the apps take: `https://`, a name of letters,
-digits, dots and hyphens or a whole IPv4 address, a port if it isn't 443, and a path. Capital letters in
+digits, dots and hyphens or an IPv4 address written in full, a port if it isn't 443, and a path. Capital letters in
 the name, `:443` and a last slash are dropped. An IPv6 address, a `_`, a user, a last dot or plain `http`
-to another machine is refused with exit 1.
+to another machine is refused with exit 1. A library that is already at a number such as `https://10.1`
+is still joined there.
 
 `colophon homes main <home>` makes another home the one that orders the library's changes, and
 `colophon homes remove <home>` removes one (a home is named by its address, as `homes` lists it).

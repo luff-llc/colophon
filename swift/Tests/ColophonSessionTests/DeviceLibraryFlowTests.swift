@@ -268,7 +268,8 @@ import ColophonHosts
 
     @Test(arguments: [false, true])
     func bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary(interrupt: Bool) async throws {
-        let fixture = try Fixture()
+        // Once at an address that nobody could add today: the kept library is still found by its record.
+        let fixture = try Fixture(at: interrupt ? nil : "https://10.1/libraries/")
         let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
         let home = FlowHome(clock: clock)
         var phone = fixture.app("Phone", folder: true, transport: home)
@@ -1573,6 +1574,19 @@ import ColophonHosts
         await flow.session?.lock()
     }
 
+    /// An address an app has stored is never judged by the rule for a typed one: it is kept as it stands.
+    @Test func aStoredAddressIsTakenAsItStands() throws {
+        let account = String(repeating: "ab", count: 32)
+        for stored in ["https://Home.Example:443/v1/a%20b/", "https://10.1/v1/x", "https://my_home.example/V1//x", "https://[fd00::1]:8443/v1/x"] {
+            let place = try #require(URL(string: stored))
+            let home = HomeConfiguration(endpoint: place, transport: SimHome())
+            #expect(home.isAllowed && home.endpoint == place, "\(stored)")
+            let joiner = Device(homes: [home], createWithoutHome: false)
+            #expect(ColophonJoin(configuration: joiner.configuration, account: account, home: place, seq: 1, head: account).home == place)
+            #expect(ExistingLibrary(account: account, home: place, homeLabel: "Home", oldMemberID: "", admit: { _, _ in }).home == place)
+        }
+    }
+
     /// The text goes to the core as it was typed: `URL` would make the first two into names that pass.
     @Test func anAddressNoHomeCanHaveIsRefusedAsTyped() async throws {
         let fixture = try Fixture()
@@ -1590,6 +1604,8 @@ import ColophonHosts
         // A good one goes on to what a second home needs.
         await flow.addHome(address: " HTTPS://Home.Example:443/ ", setupCode: nil)
         #expect(flow.notice?.kind == .homeNeedsSecondKey)
+        await flow.useLibrary(address: String(repeating: "ab", count: 32) + " https://h\u{f6}me.example")
+        #expect(flow.notice?.kind == .notALibraryAddress)
         await flow.session?.lock()
     }
 
@@ -2180,7 +2196,9 @@ import ColophonHosts
         #expect(!DeviceLibraryFlow.isLibraryAddress("\(id) https://h\u{43e}me.example"))
         // A home recorded in another spelling is still the same place.
         #expect(DeviceLibraryFlow.place("https://Home.Example:443/") == "https://home.example")
-        #expect(DeviceLibraryFlow.place("https://home.example/a%20b/") == "https://home.example/a%20b")
+        // One that no call can name stays as it is, capital letters too.
+        #expect(DeviceLibraryFlow.place("https://Home.Example/a%20b/") == "https://Home.Example/a%20b")
+        #expect(DeviceLibraryFlow.place("https://10.1/") == "https://10.1")
     }
 
     /// Passkey sign-in for a library whose only home is one the person runs: they type the home's address (or the whole
@@ -4454,8 +4472,8 @@ import ColophonHosts
         let home = SimHome()
         let homeBase: URL
 
-        init(expiring: Bool = false) throws {
-            let base = expiring ? "https://localhost/v1/libraries/" : "https://home.example/libraries/"
+        init(expiring: Bool = false, at place: String? = nil) throws {
+            let base = place ?? (expiring ? "https://localhost/v1/libraries/" : "https://home.example/libraries/")
             homeBase = try #require(URL(string: base))
         }
 

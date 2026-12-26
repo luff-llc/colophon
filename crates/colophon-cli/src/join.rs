@@ -22,7 +22,7 @@ use colophon_core::v05::join::{
     check_history_size, history_page_path, parse_history_page, verify_at_head, AtHead,
 };
 use colophon_core::v05::vault::SoftwareIdentity;
-use colophon_core::v05::terms::{typed_address, typed_library};
+use colophon_core::v05::terms::{spelled_address, typed_address, typed_library};
 use colophon_core::v05::write::calls::{
     finish_history_read, prepare_history_read, prepare_key_history_read, HistoryReadSpec, RequestSpec,
 };
@@ -80,15 +80,22 @@ pub fn address(account: &str, home: &str) -> String {
     }
 }
 
-/// A home's address in its one spelling, as every app takes it. A plain `http` one is taken for a
-/// home on this machine; asking it still needs `COLOPHON_ALLOW_LOOPBACK_HTTP=1`.
+/// The address of a home to add, in its one spelling, as every app takes it. A plain `http` one is
+/// taken for a home on this machine; asking it still needs `COLOPHON_ALLOW_LOOPBACK_HTTP=1`.
 pub(crate) fn typed_home(home: &str) -> CliResult<String> {
-    typed_address(home, true).ok_or_else(|| {
-        CliError::Usage(format!(
-            "no home can have the address `{}`: it is https:// and a name of letters, digits, dots and hyphens, with a port only if it isn't 443, such as https://home.example or https://home.example:8443",
-            home.escape_debug()
-        ))
-    })
+    typed_address(home, true).ok_or_else(|| no_home(home))
+}
+
+/// The same for a home that a library is at already, which has any address a home can have.
+pub(crate) fn home_of(home: &str) -> CliResult<String> {
+    spelled_address(home, true).ok_or_else(|| no_home(home))
+}
+
+fn no_home(home: &str) -> CliError {
+    CliError::Usage(format!(
+        "no home can have the address `{}`: it is https:// and a name of letters, digits, dots and hyphens or an IPv4 address written in full, with a port only if it isn't 443, such as https://home.example or https://home.example:8443",
+        home.escape_debug()
+    ))
 }
 
 /// Parse an invite: a library's address `<library ID> <home>` (see [`address`]),
@@ -109,9 +116,9 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
         });
     }
     // A library's ID with a home that no home can be: said as that, not as a missing file.
-    let home = t.split_once(char::is_whitespace).filter(|(id, _)| id.len() == 64).map_or(t, |(_, home)| home);
+    let home = t.split_once(char::is_whitespace).filter(|(id, _)| id.len() == 64).map_or(t, |(_, home)| home.trim_start());
     if ["https://", "http://"].iter().any(|scheme| home.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme))) {
-        let home = typed_home(home)?;
+        let home = home_of(home)?;
         if t.contains(char::is_whitespace) {
             return Err(CliError::Usage("that is not a library's address (`<library id> <home>`)".into()));
         }
@@ -147,7 +154,7 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
             }
         };
         return Ok(Invite {
-            home: typed_home(home)?,
+            home: home_of(home)?,
             account,
             head,
         });
@@ -814,9 +821,13 @@ mod tests {
         for typed in ["HTTPS://Home.Example:443/".to_string(), "{\"home\":\"HTTPS://Home.Example/\"}".into()] {
             assert_eq!(parse_invite(&typed).unwrap().home, "https://home.example", "{typed}");
         }
+        // A library that is at a number already is still found there.
+        for typed in ["https://10.1".to_string(), format!("{a} https://10.1"), "{\"home\":\"https://10.1\"}".into()] {
+            assert!(parse_invite(&typed).unwrap().home.starts_with("https://10.1"), "{typed}");
+        }
         assert_eq!(parse_invite("http://LOCALHOST:8080").unwrap().home, "http://localhost:8080");
         for bad in ["http://home.example", "https://my_home.example", "https://[::1]:8443", "https://home.example//", "https://home.example."] {
-            for typed in [bad.to_string(), format!("{a} {bad}"), format!("{{\"home\":\"{bad}\"}}")] {
+            for typed in [bad.to_string(), format!("{a} {bad}"), format!("{a}  {bad}"), format!("{{\"home\":\"{bad}\"}}")] {
                 let Err(CliError::Usage(said)) = parse_invite(&typed) else { panic!("{typed}") };
                 assert!(said.starts_with("no home can have the address"), "{typed}: {said}");
             }

@@ -697,7 +697,9 @@ class DeviceAppsTest {
                 LibraryAddress.parse(case["typed"] as String)?.let { "${it.libraryId} ${it.home}" }, "$case")
             // A home recorded in another spelling is still the same place.
             assertEquals("https://home.example", placeOf("https://Home.Example:443/"))
-            assertEquals("https://home.example/a%20b", placeOf("https://home.example/a%20b/"))
+            // One that no call can name stays as it is, capital letters too.
+            assertEquals("https://Home.Example/a%20b", placeOf("https://Home.Example/a%20b/"))
+            assertEquals("https://10.1", placeOf("https://10.1/"))
 
             // Existing records without a note can be opened only with their own library’s passkey.
             val now = System.currentTimeMillis()

@@ -390,7 +390,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.NeedsHomeFirst -> "Add a passkey first: it gives your library a home, which a security key needs."
         LibraryFlowNotice.NotAvailableYet -> "Security keys can’t be added on $thisDevice yet. Add one from an iPhone or Mac that has your library."
         LibraryFlowNotice.HomeNeedsSecondKey -> "Add a second key first, such as a passkey. With one key, a home that went away could never be removed."
-        LibraryFlowNotice.HomeAddressInvalid -> "No home can have that address. It is https:// and a name of letters, digits, dots and hyphens, such as https://home.example.org."
+        LibraryFlowNotice.HomeAddressInvalid -> "No home can have that address. It is https:// and a name of letters, digits, dots and hyphens, or an IPv4 address written in full, such as https://home.example.org."
         LibraryFlowNotice.HomeRefused -> "That home didn’t take your library. Check the address and setup code, then try again."
         LibraryFlowNotice.HomeCannotRemove -> "The main home can’t be removed. Make another home the main one first."
         LibraryFlowNotice.LastKey -> "This is the last key that can change your library’s keys, so it can’t be removed. Add another key first."

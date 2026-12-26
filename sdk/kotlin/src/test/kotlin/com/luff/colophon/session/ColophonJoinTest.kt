@@ -91,6 +91,17 @@ class ColophonJoinTest {
         assertIs<JoinError.Rejected>(kotlin.runCatching { ColophonJoin.bounded(0, ColophonJoin.MAX_ENTRIES, page.take(1), ColophonJoin.MAX_HISTORY_BYTES, ColophonJoin.MAX_ENTRIES) }.exceptionOrNull())
     }
 
+    /** An address an app has stored is never judged by the rule for a typed one: it is kept and asked as it stands. */
+    @Test fun aStoredAddressIsTakenAsItStands() = runBlocking<Unit> {
+        for (stored in listOf("https://Home.Example:443/v1/a%20b/", "https://my-home.example/V1//x", "https://[fd00::1]:8443/v1/x")) {
+            val home = HomeConfiguration(stored, transport = { error("not asked") })
+            assertEquals(stored, home.endpoint); assertTrue(home.isAllowed, stored)
+            val joiner = Device(homes = listOf(home), createWithoutHome = false)
+            assertEquals(stored, ColophonJoin(joiner.configuration, "ab".repeat(32), stored, 1, "ab".repeat(32)).home)
+            joiner.close()
+        }
+    }
+
     /** An accepted history and an owner passkey cannot be made outside the SDK, from Kotlin or Java. */
     @Test fun acceptanceValuesHaveNoPublicConstructor() {
         for (type in listOf(JoinHistory.Admitted::class.java, OwnerPasskey::class.java)) {
