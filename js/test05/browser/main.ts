@@ -302,7 +302,11 @@ async function main(): Promise<void> {
     views.at(-1)!.address!.onSubmit(`${owner.session.libraryId} ${relay.base}`);
 
     // While it waits to be let in.
-    const waiting = await at('join.waiting');
+    await at('join.waiting');
+    // Its request waits at the home too, where a Don't Allow reaches it, and the screen says when it ends.
+    for (let n = 0; n < 400 && !views.at(-1)!.lines[0]!.includes('listed there'); n++) await sleep(25);
+    const waiting = views.at(-1)!;
+    assert(waiting.lines[0]!.includes('listed there') && waiting.lines.some(line => line.includes('The request ends on ')), () => waiting.lines.join(' | '));
     const library = Library.shared!;
     const early = await library.write(change('early'));
     press(waiting, 'join.startOver');
