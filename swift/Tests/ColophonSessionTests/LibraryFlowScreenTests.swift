@@ -330,7 +330,7 @@ import Testing
             sentences += [words.phaseLine(phase)].compactMap { $0 }
         }
         let status: [LibrarySyncStatus] = [.synced(at: Date()), .offline(lastSynced: Date()), .refused(.homeFull, lastSynced: nil),
-                                           .notAccepted(lastSynced: Date()), .updateNeeded(lastSynced: Date())]
+                                           .notAccepted(lastSynced: Date()), .updateNeeded(lastSynced: Date()), .removed(lastSynced: Date())]
         sentences += status.compactMap { words.syncLine($0) } + [words.testLibraryEnds(Date()), words.waitingChecked(Date()) ?? ""]
         sentences += [LibraryFlowWords.homeNeedsUpdate(LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)),
                       LibraryFlowWords.homeUnreachable(lastSynced: Date())]
