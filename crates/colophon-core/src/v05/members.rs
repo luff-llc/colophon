@@ -163,6 +163,16 @@ impl Request {
     /// its `raw` signature under `member.signing`. With `embedded` (inside a grant), the
     /// envelope bytes must be canonical too. Unknown content is kept in `unknown`.
     pub fn parse(envelope: &[u8], embedded: bool) -> Result<Self> {
+        Self::parse_by(super::terms::valid_address, envelope, embedded)
+    }
+    /// The request that a signed entry carries, `v1` as [`super::history::State::is_v1`] says of its library.
+    /// Apps from before 1.0 let a home in by almost any address that begins with `https://`, and the entry stays
+    /// in the history when that home is gone. For reading such a history only: what a key is asked to sign, and
+    /// all of a 1.0 library, is [`Self::parse`].
+    pub(crate) fn parse_recorded(envelope: &[u8], embedded: bool, v1: bool) -> Result<Self> {
+        Self::parse_by(if v1 { super::terms::valid_address } else { super::terms::older_address }, envelope, embedded)
+    }
+    fn parse_by(is_address: fn(&str) -> bool, envelope: &[u8], embedded: bool) -> Result<Self> {
         let mut sink = Unknown::default();
         let unknown = &mut sink;
         let env = RawEnvelope::parse(envelope, bounds::REQUEST_BODY, embedded)?;
@@ -229,7 +239,7 @@ impl Request {
                 let list = items
                     .into_iter()
                     .map(|v| match v {
-                        Value::String(e) if super::terms::valid_address(&e) => Ok(e),
+                        Value::String(e) if is_address(&e) => Ok(e),
                         _ => Err(malformed("invalid service endpoint")),
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -459,10 +469,11 @@ pub(crate) fn check_granted_terms(
 pub(crate) fn read_granted(
     fields: &mut Obj,
     account: &AccountId,
+    v1: bool,
 ) -> Result<(Request, Terms, Unknown)> {
     let mut unknown = Unknown::default();
     let request_bytes = fields.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)?;
-    let request = Request::parse(&request_bytes, true)?;
+    let request = Request::parse_recorded(&request_bytes, true, v1)?;
     unknown.0.extend(request.unknown.0.iter().cloned());
     require(&request.account == account, "request names another account")?;
     let terms = Terms::parse(fields.value("terms")?, TermsKind::Member)?;
@@ -511,6 +522,7 @@ pub(crate) fn check_granted(
 /// (§9.3). The component is exactly `{"request","terms"}`: `shares`, or any other member, is
 /// `malformed`. It meets every rule an immediate grant meets ([`check_granted`]); an appointed
 /// home (`home`) also serves `home`. Returns the request, the terms and their unknown content.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_transition_grant(
     component: Value,
     path: &str,
@@ -519,9 +531,10 @@ pub(crate) fn parse_transition_grant(
     known_keys: &BTreeSet<Vec<u8>>,
     issued_ms: i64,
     home: bool,
+    v1: bool,
 ) -> Result<(Request, Terms, Unknown)> {
     let mut fields = Obj::new(component, path)?;
-    let (request, terms, unknown) = read_granted(&mut fields, account)?;
+    let (request, terms, unknown) = read_granted(&mut fields, account, v1)?;
     fields.finish_closed()?;
     check_granted(&request, &terms, namespaces, known_keys, issued_ms)?;
     if home {
@@ -545,8 +558,13 @@ impl Grant {
         self.request.member_id()
     }
     /// Validate the fields of a `grant` entry (`request`, `terms`, `shares`) under §9.2–§9.3.
-    pub fn parse(mut fields: Obj, ctx: GrantContext<'_>) -> Result<Self> {
-        let (request, terms, mut sink) = read_granted(&mut fields, ctx.account)?;
+    pub fn parse(fields: Obj, ctx: GrantContext<'_>) -> Result<Self> {
+        Self::parse_recorded(fields, ctx, true)
+    }
+    /// The same of a member that comes in in a history, which is of a 1.0 library or not
+    /// ([`Request::parse_recorded`]).
+    pub(crate) fn parse_recorded(mut fields: Obj, ctx: GrantContext<'_>, v1: bool) -> Result<Self> {
+        let (request, terms, mut sink) = read_granted(&mut fields, ctx.account, v1)?;
         let unknown = &mut sink;
         let shares = parse_epochs(fields.array("shares")?, "shares", unknown)?;
         fields.finish(unknown);

@@ -18,9 +18,9 @@ struct LibraryRecords: Sendable {
     /// Also the listing it read, for the open that follows at once.
     @concurrent static func inspectListed(_ location: StorageLocation, now: Date) async throws -> (records: Self, listing: [MediumEntry]) {
         let medium = try location.resolve()
-        let entries = try medium.listing()
-        let files = try DeviceAuthorityCopy.files(in: medium, entries: entries)
-        let report = try DeviceAuthorityCopy.verify(files, now: now)
+        let entries = try await OpenTiming.measure("inspect.listing") { try medium.listing() }
+        let files = try await OpenTiming.measure("inspect.read") { try DeviceAuthorityCopy.files(in: medium, entries: entries) }
+        let report = try await OpenTiming.measure("inspect.verify") { try DeviceAuthorityCopy.verify(files, now: now) }
         let items = itemCount(entries)
         let localOnly = report?.account != nil && files.keys.allSatisfy {
             !$0.hasPrefix("heads/") && !$0.hasPrefix("receipts/")

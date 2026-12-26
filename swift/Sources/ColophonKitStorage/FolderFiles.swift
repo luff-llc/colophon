@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 
 /// An open directory: every path below it is resolved one component at a time with `openat(…, O_NOFOLLOW)`, so a
 /// symbolic link swapped in after a check is never followed (there is no check-then-use gap: the check is the open).
@@ -116,7 +117,13 @@ final class DirectoryHandle: @unchecked Sendable {
         if unlinkat(fd, name, AT_REMOVEDIR) != 0, errno != ENOENT { throw FolderFiles.failure(errno, name) }
     }
 
-    struct Entry { let name: String; let isDirectory: Bool; let isSymlink: Bool; let isRegular: Bool; let info: stat }
+    struct Entry {
+        let name: String, info: stat
+        private var kind: mode_t { info.st_mode & S_IFMT }
+        var isDirectory: Bool { kind == S_IFDIR }
+        var isSymlink: Bool { kind == S_IFLNK }
+        var isRegular: Bool { kind == S_IFREG }
+    }
 
     func info(_ name: String) throws -> stat? {
         var info = stat()
@@ -133,13 +140,102 @@ final class DirectoryHandle: @unchecked Sendable {
         return String(decoding: buffer.prefix(while: { $0 != 0 }), as: UTF8.self)
     }
 
-    /// The entries of this directory (not `.` or `..`), with `lstat` information taken relative to the handle.
-    func entries() throws -> [Entry] {
-        try names().compactMap { name in
-            guard let info = try info(name) else { return nil }
-            let kind = info.st_mode & S_IFMT
-            return Entry(name: name, isDirectory: kind == S_IFDIR, isSymlink: kind == S_IFLNK, isRegular: kind == S_IFREG, info: info)
+    /// `ATTR_CMN_OBJTYPE` answers a vnode type (`VREG`, `VDIR`, `VLNK`): <sys/vnode.h>, which the iOS SDK leaves out.
+    private static let regular: UInt32 = 1, folder: UInt32 = 2, link: UInt32 = 5
+    /// The entries of this directory (not `.` or `..`), with their own (`lstat`) type, inode, size, change time and flags.
+    /// The kernel answers for hundreds of entries at a time: a library of 40,000 episodes is about 120,000 files, and one
+    /// call for each was most of the time its opening took. Not a `FileVersion`: the device and the change of status are not asked for.
+    ///
+    /// Speed only: whatever goes wrong with it, the listing starts over one entry at a time, and that way's answer or error
+    /// is the one that counts.
+    func entries() throws -> [Entry] { try entries(answer: getattrlistbulk) }
+
+    typealias ManyAnswer = (Int32, UnsafeMutableRawPointer, UnsafeMutableRawPointer, Int, UInt64) -> Int32
+    /// `answer`: the kernel's call, for the tests to replace.
+    func entries(answer: ManyAnswer) throws -> [Entry] {
+        do { return try entriesAtOnce(answer) } catch {
+            Self.fellBack(error)
+            return try entriesOneByOne()
         }
+    }
+
+    private static let saidFallback = OSAllocatedUnfairLock(initialState: false)
+    /// Once for a process: a launch lists many folders. Names no file.
+    private static func fellBack(_ error: any Error) {
+        guard saidFallback.withLock({ said in defer { said = true }; return !said }) else { return }
+        // An error about one entry carries its name, which stays out of the log.
+        var cause = "one entry"
+        if case StorageError.unavailable(let what)? = error as? StorageError, what.hasPrefix("directory") { cause = what }
+        Logger(subsystem: "works.luff.colophon", category: "storage")
+            .error("listing many files at once failed, one by one instead: \(cause, privacy: .public)")
+    }
+
+    private func entriesAtOnce(_ answer: ManyAnswer) throws -> [Entry] {
+        let own = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard own >= 0 else { throw FolderFiles.failure(errno, "directory") }
+        defer { close(own) }
+        var wanted = attrlist()
+        wanted.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        let common = UInt32(ATTR_CMN_NAME) | UInt32(ATTR_CMN_OBJTYPE) | UInt32(ATTR_CMN_MODTIME) | UInt32(ATTR_CMN_FLAGS) | UInt32(ATTR_CMN_FILEID)
+        wanted.commonattr = ATTR_CMN_RETURNED_ATTRS | attrgroup_t(ATTR_CMN_ERROR) | common
+        wanted.fileattr = attrgroup_t(ATTR_FILE_DATALENGTH)
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: 256 << 10, alignment: 8)
+        defer { buffer.deallocate() }
+        guard let base = buffer.baseAddress else { throw StorageError.unavailable("directory: no buffer") }
+        let end = base + buffer.count, odd = StorageError.unavailable("directory: an answer of another shape")
+        // What follows the name in a record: type, change time, flags, inode.
+        let rest = 4 + MemoryLayout<timespec>.size + 4 + 8
+        var out: [Entry] = []
+        while true {
+            let count = answer(own, &wanted, base, buffer.count, 0)
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw FolderFiles.failure(errno, "directory")
+            }
+            if count == 0 { return out }
+            var record = base
+            for _ in 0..<count {
+                guard end - record >= 4 else { throw odd }
+                let length = Int(record.loadUnaligned(as: UInt32.self))
+                guard length >= 4 + MemoryLayout<attribute_set_t>.size, length <= end - record else { throw odd }
+                defer { record += length }
+                var at = record + 4
+                func next<T>(_ type: T.Type) -> T { defer { at += MemoryLayout<T>.size }; return at.loadUnaligned(as: type) }
+                let got = next(attribute_set_t.self)
+                if got.commonattr & attrgroup_t(ATTR_CMN_ERROR) != 0 { _ = next(UInt32.self) }
+                guard got.commonattr & attrgroup_t(ATTR_CMN_NAME) != 0, record + length - at >= MemoryLayout<attrreference_t>.size else { throw odd }
+                let nameAt = at, reference = next(attrreference_t.self)
+                let offset = (nameAt - record) + Int(reference.attr_dataoffset), size = Int(reference.attr_length)
+                guard size > 1, offset >= 0, offset + size <= length, record.load(fromByteOffset: offset + size - 1, as: UInt8.self) == 0 else { throw odd }
+                let name = String(cString: (record + offset).assumingMemoryBound(to: CChar.self))
+                guard got.commonattr & common == common, record + length - at >= rest else {
+                    // This entry alone could not be read whole.
+                    if let info = try info(name) { out.append(Entry(name: name, info: info)) }
+                    continue
+                }
+                let type = next(UInt32.self)
+                var info = stat()
+                info.st_mtimespec = next(timespec.self)
+                info.st_flags = next(UInt32.self)
+                info.st_ino = next(UInt64.self)
+                switch type {
+                case Self.regular:
+                    guard got.fileattr & attrgroup_t(ATTR_FILE_DATALENGTH) != 0, record + length - at >= MemoryLayout<off_t>.size else {
+                        if let info = try self.info(name) { out.append(Entry(name: name, info: info)) }
+                        continue
+                    }
+                    info.st_mode = S_IFREG; info.st_size = next(off_t.self)
+                case Self.folder: info.st_mode = S_IFDIR
+                case Self.link: info.st_mode = S_IFLNK
+                default: break
+                }
+                out.append(Entry(name: name, info: info))
+            }
+        }
+    }
+
+    func entriesOneByOne() throws -> [Entry] {
+        try names().compactMap { name in try info(name).map { Entry(name: name, info: $0) } }
     }
 
     func names() throws -> [String] {
