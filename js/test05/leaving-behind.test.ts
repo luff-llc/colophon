@@ -20,6 +20,9 @@ class FakeEngine {
   constructor(public left: LeftBehind[]) {}
   left_behind_json(): string { return JSON.stringify(this.left); }
   home_behind(): string | undefined { return this.home; }
+  /** The homes this engine still has. */
+  kept: string[] = [];
+  homes(): { id: string; label: string }[] { return this.kept.map(id => ({ id, label: `Name ${id}` })); }
   finish(action: FakeAction): { stores: never[] } {
     if (this.late) throw makeFault('Unavailable', 'unavailable', this.late);
     if (this.left.length > 0 && !action.chosen) throw new Error('the core refuses this');
@@ -70,6 +73,22 @@ test('an owner engine asks the device’s own engine, which has the homes’ wor
   device.left = [row('b')];
   expect((await refusal(on)).who.map(w => w.id)).toEqual(['b']);
   expect(owner.finished).toBe(1);
+});
+
+test('a home the owner engine already let go holds nothing up, though the device’s own engine hasn’t heard', async () => {
+  const owner = new FakeEngine([]), device = new FakeEngine([{ ...row('attic'), home: true }]);
+  const on = lane(owner);
+  on.follower = lane(device);
+  owner.kept = ['attic'];
+  expect((await refusal(on)).who.map(w => w.id)).toEqual(['attic']);
+  owner.kept = ['cellar'];
+  await run(on);
+  device.left = [];
+  device.home = 'Name attic';
+  await run(on);
+  expect(owner.finished).toBe(2);
+  owner.kept = ['attic'];
+  await expect(run(on)).rejects.toBeInstanceOf(HomeNeedsUpdateError);
 });
 
 test('a home that can’t read a write stops it, and no choice of the person’s passes that', async () => {

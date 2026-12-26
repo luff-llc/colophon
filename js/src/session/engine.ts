@@ -3,7 +3,7 @@ import { closeAll } from './secrets.js';
 import { descriptorView, toEpochAnswers, toPrfAnswers, toSignatures, toUnlockSecrets, type HostEpochAnswer, type HostUnlockSecret, type KeyCustody } from './keys.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
 import type { SavedStateData } from './private.js';
-import type { AccountDenial, Changes, KeyDescriptor, PrfRequest, SigningStep, Written } from './records.js';
+import type { AccountDenial, Changes, Home, KeyDescriptor, PrfRequest, SigningStep, Written } from './records.js';
 import { SecretBytes } from './secrets.js';
 import { glue, isAccountFault, makeFault, plain, type AccountAction, type AccountEngine } from './wasm.js';
 
@@ -155,9 +155,11 @@ export class ColophonEngine {
   private judge(action: AccountAction): void {
     const own = this.follower;
     const judge = own && !own.isLocked ? own : this;
+    // The device's own engine may not have heard yet that this one let a home go.
+    const kept = (is: (home: Home) => boolean): boolean => judge === this || plain<Home[]>(this.run(e => e.homes())).some(is);
     const home = judge.homeBehind(action);
-    if (home !== undefined) throw new HomeNeedsUpdateError(home);
-    const left = judge.leftBehind(action);
+    if (home !== undefined && kept(h => h.label === home)) throw new HomeNeedsUpdateError(home);
+    const left = judge.leftBehind(action).filter(l => !l.home || kept(h => h.id === l.id));
     if (left.some(l => !this.chosen.some(c => c.id === l.id))) throw new LeavesBehindError(left);
     // With nobody left behind, this only answers for an owner engine, which has no home's word and would refuse.
     if (left.length > 0 || judge !== this) action.leave_behind();
