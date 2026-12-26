@@ -4,12 +4,13 @@
 #![allow(clippy::unwrap_used)]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
-use colophon_core::v05::account::{Admission, HomeRequestFetched, Identity};
+use colophon_core::v05::account::{Account, Admission, HomeRequestFetched, Identity, LawChange};
 use colophon_core::v05::encoding::decode_base64;
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response};
 use colophon_core::v05::engine::{Engine, EngineOptions, Saved};
-use colophon_core::v05::readers::{Follows, HEADER, IN_USE_MS, LIST_FRESH_MS, READS, STUCK_MS};
+use colophon_core::v05::readers::{Follows, HEADER, IN_USE_MS, LIST_FRESH_MS, READS, STUCK_MS, V1_ASKS};
 use colophon_core::v05::Failure;
+use colophon_law::{Grant, Law, Validator};
 use serde_json::{json, Value};
 use support::*;
 
@@ -421,7 +422,7 @@ fn a_device_let_in_since_the_list_is_asked_for_until_it_is_on_it() {
     assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + 3 * MINUTE)), 1);
     let mut listed = w.list(0, READS, NOW);
     let head = w.owner.account().head().0;
-    let called = row(&format!("member:{tablet}"), READS, head, NOW);
+    let called = row(&format!("member:{tablet}"), READS, head, NOW + 3 * SEC);
     listed["readers"].as_array_mut().unwrap().push(called);
     assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + 7 * MINUTE)), 1);
     assert!(named(&mut w).is_empty());
@@ -640,4 +641,255 @@ fn an_engine_that_meets_an_entry_it_does_not_know_says_so_also_after_a_restart()
         let after = e.cannot_follow().map(|c| c.since_ms);
         assert_eq!(after, stopped.then_some(met), "{marker} {kind}");
     }
+}
+
+const BOOKS: &str = "reading.books";
+
+const WRITES: [&str; 4] = ["notes.read", "notes.propose", "notes.write", "notes.accept"];
+
+/// A library from before 1.0 with two devices that write notes and read books, a grant of the laptop's that does both,
+/// and rules that ask for two of three keys. Nothing in it is too new for its home, which has an older version. `limited`
+/// holds the laptop to its notes, until then (seconds).
+fn world_with_rules(limited: Option<u64>) -> World {
+    before_v1();
+    let mut f = create(&[NOTES, BOOKS]);
+    let home = appoint_home(&mut f);
+    let mut let_in = |label: &str, seed: u8| {
+        let id = f.host.identity(seed);
+        let terms = || terms_for(&[(NOTES, "write"), (BOOKS, "read")]);
+        admit(&mut f, &id, label, "device", terms(), terms());
+        id
+    };
+    let (phone, laptop) = (let_in("Phone", 31), let_in("Laptop", 32));
+    let mut law = in_force(&f.account);
+    law.grants.push(Grant {
+        id: "app:notes".into(),
+        holder: Validator::Key(laptop.clone()),
+        acts: WRITES.iter().chain(&["reading.books.read"]).map(|a| (*a).to_owned()).collect(),
+        pass_on: false,
+        expires: None,
+        reach: colophon_law::Level::Use,
+        since: 0,
+        cap: None,
+        budget: None,
+    });
+    if limited.is_some() {
+        let own = law.grants.iter_mut().find(|g| g.id == laptop).unwrap();
+        own.acts.extend(WRITES.map(str::to_owned));
+        own.expires = limited;
+    }
+    let two = two_of(&[&f.d, &f.p, &f.k]);
+    (law.use_, law.sensitive, law.veto, law.recovery) = (two.clone(), two.clone(), two.clone(), two.clone());
+    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], std::slice::from_ref(&f.d)).unwrap();
+    run(&mut f.account, &f.host, evidence);
+    let authority = MemSource::new();
+    authority.store_account(&f.account);
+    let sim = SimHome::new(&f, &home, "https://home.example", f.account.now_ms());
+    let s = Setup { f, home, sim, authority };
+    let src = device_source(&s);
+    let owner = controller_engine(&s.f, &s.f.host, &src, &s.f.d, NOW);
+    let mut w = World { s, owner, src, phone, laptop };
+    w.pass(None, NOW);
+    w
+}
+fn in_force(a: &Account) -> Law {
+    let (me, world) = a.law_world();
+    world.law(&me).unwrap().clone()
+}
+fn two_of(keys: &[&str]) -> Validator {
+    Validator::AtLeast(2, keys.iter().map(|k| Validator::Key((*k).to_owned())).collect())
+}
+impl World {
+    /// Whether the law `new` only takes: then the old home may be left behind and no device is asked about. Any other change
+    /// that asks as much waits for that home.
+    fn takes(&self, new: Law) -> bool {
+        let signers = std::slice::from_ref(&self.s.f.d);
+        let evidence = self.owner.account().begin_law_evidence(LawChange::Amend(new), vec![], signers).unwrap();
+        let (home, left) = self.owner.law_leaves_behind(&evidence).unwrap();
+        let takes = !left.is_empty() && left.iter().all(|l| l.home);
+        assert_eq!(home.is_none(), takes, "it asks for what the home doesn't read: {left:?}");
+        takes
+    }
+    /// The law with the phone out and `change` made: putting the phone out asks for more than 0.7.0 reads, whatever else
+    /// the change does.
+    fn draft(&self, change: impl FnOnce(&mut Law)) -> Law {
+        let mut law = self.owner.account().act_draft("device.remove", &json!({"key": self.phone})).unwrap();
+        change(&mut law);
+        law
+    }
+    /// The laptop's grant, or its app's, in `law`.
+    fn grant<'a>(&self, law: &'a mut Law, app: bool) -> &'a mut Grant {
+        let id = &self.laptop;
+        law.grants.iter_mut().find(|g| if app { g.id.starts_with("app:") } else { g.id == *id }).unwrap()
+    }
+}
+
+/// A key that goes hides no rule that asks for less, nor any other way to give somebody more.
+#[test]
+fn taking_a_key_out_and_loosening_a_rule_is_no_removal() {
+    let w = world_with_rules(None);
+    let (d, p, k) = (&w.s.f.d, &w.s.f.p, &w.s.f.k);
+    let out = w.owner.account().act_draft("key.remove", &json!({"key": k})).unwrap();
+    assert_eq!(out.veto, two_of(&[d, p]), "two voices still");
+    let mut base = out;
+    base.grants.retain(|g| g.id != w.phone);
+    assert!(w.takes(base.clone()), "the key and the phone go, and nothing else");
+    let one = Validator::AtLeast(1, vec![Validator::Key(d.clone()), Validator::Key(p.clone())]);
+    let looser: [(&str, fn(&mut Law) -> &mut Validator); 4] =
+        [("use", |l| &mut l.use_), ("sensitive", |l| &mut l.sensitive), ("veto", |l| &mut l.veto), ("recovery", |l| &mut l.recovery)];
+    for (door, of) in looser {
+        for less in [one.clone(), Validator::Key(d.clone()), Validator::Anyone] {
+            let mut law = base.clone();
+            *of(&mut law) = less.clone();
+            assert!(!w.takes(law), "{door}: {less:?}");
+        }
+    }
+    // The key gone from one place and given another is no removal either.
+    let mut law = base.clone();
+    law.use_ = Validator::Key(k.clone());
+    assert!(!w.takes(law));
+    for change in [
+        (|l| l.amend_delay += 1) as fn(&mut Law),
+        |l| l.recovery_delay += 1,
+        |l| l.prove_new_keys = !l.prove_new_keys,
+        |l| l.default_level = colophon_law::Level::Sensitive,
+    ] {
+        let mut law = base.clone();
+        change(&mut law);
+        assert!(!w.takes(law));
+    }
+}
+
+/// Less access is a change that only takes, a member's, an app's or an earlier end; one row that says less hides none
+/// that says more.
+#[test]
+fn narrowing_one_row_and_widening_another_is_no_removal() {
+    let w = world_with_rules(None);
+    let takes = |own: Option<&[&str]>, app: &[&str]| {
+        let listed = |acts: &[&str]| acts.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>();
+        w.takes(w.draft(|law| {
+            if let Some(own) = own {
+                w.grant(law, false).acts = listed(&[&["member"], own].concat());
+            }
+            w.grant(law, true).acts = listed(app);
+        }))
+    };
+    let whole = [&WRITES[..], &["reading.books.read"]].concat();
+    let wider = [&whole[..], &["reading.books.propose"]].concat();
+    let reads = ["notes.read", "reading.books.read"];
+    let mixed = ["notes.read", "reading.books.read", "reading.books.propose"];
+    assert!(takes(None, &whole));
+    assert!(takes(None, &reads));
+    assert!(takes(Some(&reads), &whole), "less than its terms give it");
+    assert!(takes(Some(&reads), &reads));
+    // Its terms let it only read books: a rule that says more is no less, though nothing said it before.
+    assert!(!takes(Some(&mixed), &whole));
+    assert!(!takes(Some(&mixed), &reads));
+    assert!(!takes(None, &mixed));
+    assert!(!takes(Some(&reads), &mixed));
+    assert!(!takes(None, &wider));
+
+    let ends = u64::try_from(NOW / 1000).unwrap() + 86_400;
+    let w = world_with_rules(Some(ends));
+    let changed = |app: bool, change: &dyn Fn(&mut Grant)| w.takes(w.draft(|law| change(w.grant(law, app))));
+    assert!(changed(false, &|_| ()));
+    assert!(changed(false, &|g| g.acts.retain(|a| a != "notes.accept")));
+    assert!(changed(false, &|g| g.expires = Some(ends - 60)));
+    assert!(changed(true, &|g| g.expires = Some(ends)), "an end where there was none");
+    assert!(!changed(false, &|g| g.expires = Some(ends + 60)), "later");
+    assert!(!changed(false, &|g| g.expires = None), "for good");
+    assert!(!changed(false, &|g| g.acts.push("reading.books.read".into())), "its terms say so, the rules didn't");
+    // A grant that lists no records holds a member to nothing: fewer words, and more access.
+    assert!(!changed(false, &|g| g.acts.retain(|a| a == "member")));
+    assert!(!changed(true, &|g| g.pass_on = true));
+    assert!(!changed(true, &|g| g.budget = Some(5)));
+    let d = w.s.f.d.clone();
+    assert!(!changed(true, &|g| g.holder = Validator::either(g.holder.clone(), Validator::Key(d.clone()))));
+    assert!(!changed(true, &|g| g.id = "app:another".into()), "a new row");
+}
+
+/// The home a change puts out needn't read it, and the one that stays has to. The law names a home by a grant of its own
+/// (`home:<ID>`).
+#[test]
+fn a_home_is_not_left_behind_by_its_own_removal() {
+    let mut w = world();
+    w.finish(true).unwrap();
+    w.pass(None, NOW + SEC);
+    let old = w.s.home.clone();
+    let new = w.owner.account().homes().into_iter().map(|h| h.id).find(|h| *h != old).unwrap();
+    let without = |out: &str, main: Option<&str>| {
+        let account = w.owner.account();
+        let mut law = match main {
+            Some(main) => account.act_draft("home.main", &json!({"home": main})).unwrap(),
+            None => in_force(account),
+        };
+        let homes = law.grants.len();
+        law.grants.retain(|g| g.id != format!("home:{out}"));
+        assert_eq!(law.grants.len(), homes - 1);
+        // Asks for more than either home is known to read.
+        law.prove_new_keys = false;
+        let evidence = account.begin_law_evidence(LawChange::Amend(law), vec![], std::slice::from_ref(&w.s.f.d)).unwrap();
+        let (home, left) = w.owner.law_leaves_behind(&evidence).unwrap();
+        (home.map(|h| h.id), left.into_iter().filter(|l| l.home).count())
+    };
+    assert_eq!(without(&new, None), (Some(old.clone()), 0), "the old home stays, and doesn't read it");
+    assert_eq!(without(&old, Some(&new)), (None, 0), "it goes, and the new one never said");
+}
+
+/// A key that was in the library before and is let in again hasn't called since: its old row is of the app it had. This
+/// build asks for a new key, other writers needn't, so here a device let in today has a row from before.
+#[test]
+fn a_device_let_in_again_is_unlisted_until_it_calls() {
+    let mut w = world();
+    let tablet = w.s.f.host.identity(33);
+    w.s.f.account.advance(NOW + 2 * SEC).unwrap();
+    admit(&mut w.s.f, &tablet, "Tablet", "device", terms_for(&[(NOTES, "write")]), terms_for(&[(NOTES, "write")]));
+    w.src.store_account(&w.s.f.account);
+    let mut may = |tablet_at: i64, now: i64| {
+        let mut listed = w.list(NOW - 2 * IN_USE_MS, READS, now);
+        let head = w.owner.account().head().0;
+        listed["readers"].as_array_mut().unwrap().push(row(&format!("member:{tablet}"), READS, head, tablet_at));
+        let seen = w.pass(Some(listed), now);
+        (readers_asked(&seen), w.owner.may_pack())
+    };
+    assert!(!may(NOW - HOUR, NOW + MINUTE).1);
+    assert!(!may(NOW - HOUR, NOW + 13 * MINUTE).1);
+    assert_eq!(may(NOW + 20 * MINUTE, NOW + 25 * MINUTE), (1, true));
+}
+
+/// A removal that waited comes due beside devices and a home that are too old: what puts it in force asks nothing of them.
+#[test]
+fn a_removal_that_comes_due_asks_nothing_of_readers() {
+    let mut w = world();
+    let phone = w.phone.clone();
+    let d = [w.s.f.d.clone()];
+    let do_act = |w: &mut World, act: &str, args: Value| {
+        let seed = w.s.f.host.fresh();
+        let evidence = w.owner.account().begin_act(act, &args, vec![], &d, Some(seed)).unwrap();
+        let votes = w.s.f.host.vote(&evidence);
+        let mut action = w.owner.account().begin_law(evidence, votes).unwrap();
+        action.leave_behind();
+        engine_finish(&mut w.owner, &w.s.f.host, &w.src, action);
+        w.owner.account().head().1
+    };
+    do_act(&mut w, "delay.set", json!({"seconds": 3600, "veto": {"key": d[0]}}));
+    let proposal = do_act(&mut w, "device.remove", json!({"key": phone}));
+    let mut listed = w.list(0, 0, NOW);
+    listed["readers"][1]["reads"] = json!(0);
+    w.pass(Some(listed.clone()), NOW + SEC);
+    let due = NOW + 2 * HOUR;
+    listed["readers"][1]["at"] = json!(due);
+    w.pass(Some(listed), due);
+    let enact = w.owner.account().begin_law_enact(&proposal).unwrap();
+    assert_eq!((w.owner.home_behind(&enact), w.owner.left_behind(&enact)), (None, vec![]));
+    engine_finish(&mut w.owner, &w.s.f.host, &w.src, enact);
+    assert!(w.owner.account().members().iter().all(|m| m.member.id != phone || m.member.revoked_at.is_some()));
+}
+
+/// What a 1.0 library asks is the format's own number, which stays when a build reads more.
+#[test]
+fn a_1_0_library_asks_for_what_its_format_does() {
+    let (s, _) = setup(NOTES, &[]);
+    let owner = controller_engine(&s.f, &s.f.host, &device_source(&s), &s.f.d, NOW);
+    assert_eq!(owner.library_needs(), V1_ASKS);
 }

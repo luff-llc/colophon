@@ -29,6 +29,11 @@ use std::collections::{BTreeMap, BTreeSet};
 /// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]). 6 reads the
 /// settlement of a fork: test builds that said 5 were made before that operation.
 pub const READS: u32 = 6;
+/// What the 1.0 format asks of every reader of a 1.0 library, whatever is in it (`reads` in
+/// `conformance/1.0/format.json`). Until that format is frozen it is raised with [`READS`] when a
+/// rule changes under entries that look the same. Once it is frozen it stays, while [`READS`] goes on.
+pub const V1_ASKS: u32 = 6;
+const _: () = assert!(READS >= V1_ASKS, "a build reads the format it writes");
 /// What a reader has to say to show what an accepted suggestion of several records
 /// (`colophon.suggest`) wrote. An earlier build follows the library past it and shows its records
 /// as if nobody had accepted anything, so no entry asks for this: the answer that accepts the
@@ -60,10 +65,8 @@ const AHEAD_MS: i64 = 300_000;
 /// `body` is the entry's body. What this build doesn't know itself asks for more than it reads;
 /// what it folds never does (`history::state` asserts that in debug builds).
 ///
-/// This is what is known to be needed, entry by entry. Until the 1.0 format is frozen a 1.0
-/// library as a whole asks for the newest level ([`library_needs`]), since its rules still change
-/// under entries that look the same. Once it is frozen, the frozen build's [`READS`] is the least
-/// any 1.0 library asks, and only an entry that uses something newer asks for more, here. So the
+/// This is what is known to be needed, entry by entry. A 1.0 library as a whole asks for
+/// [`V1_ASKS`] ([`library_needs`]), and only an entry that uses something newer asks for more, here. So the
 /// receipts that every entry of a 1.0 library may carry (`recorded`, and `receipt` of an `enact`)
 /// ask for nothing of their own: no change could spare anyone them.
 pub fn needs(body: &Value) -> u32 {
@@ -143,14 +146,11 @@ fn signed_home(proof: &Value) -> Option<String> {
 }
 
 /// What the library asks of a reader who meets it for the first time: a home about to keep it, or
-/// a device about to be let in. A 1.0 library asks for the newest level until its format is
-/// frozen (see [`needs`]).
+/// a device about to be let in. A 1.0 library asks for [`V1_ASKS`], or more once it holds an entry
+/// that does.
 pub fn library_needs(account: &Account) -> u32 {
-    if account.record_authority().state().is_v1() {
-        READS
-    } else {
-        Asked::of(account).through(account.head().0)
-    }
+    let format = if account.record_authority().state().is_v1() { V1_ASKS } else { 0 };
+    Asked::of(account).through(account.head().0).max(format)
 }
 
 /// Whether a home reads an entry that asks for `need`: it says so in its [`HEADER`] (`says`), or it
@@ -441,17 +441,20 @@ fn current(account: &Account) -> Vec<MemberInfo> {
         .collect()
 }
 
-/// Whether a member let in after `since_ms` has no row.
+/// Whether a member let in after `since_ms` has no row since then. An older row is of an earlier
+/// time in the library: it was removed, and let in again.
 pub(crate) fn unlisted_since(account: &Account, rows: &[Row], since_ms: i64) -> bool {
-    let listed = |id: &str| rows.iter().any(|r| r.signer.strip_prefix("member:") == Some(id));
-    let mut unlisted = current(account);
-    unlisted.retain(|m| m.member.id != account.identity().id() && !listed(&m.member.id));
-    if unlisted.is_empty() {
+    let mut others = current(account);
+    others.retain(|m| m.member.id != account.identity().id());
+    if others.is_empty() {
         return false;
     }
     let asked = Asked::of(account);
+    let listed = |id: &str, joined: i64| {
+        rows.iter().any(|r| r.signer.strip_prefix("member:") == Some(id) && r.at >= joined)
+    };
     let joined = |m: &MemberInfo| asked.issued(m.member.since);
-    unlisted.iter().any(|m| joined(m).is_some_and(|at| at > since_ms))
+    others.iter().any(|m| joined(m).is_some_and(|at| at > since_ms && !listed(&m.member.id, at)))
 }
 
 /// The keys that call for themselves (never a passkey), by ID with their label.
@@ -605,8 +608,9 @@ pub fn any_in_use(left: &[LeftBehind], listed: Option<&Listed>, now: i64) -> boo
 
 /// Whether every version in use by the library's members and keys says it reads at least `level`:
 /// false while a home has kept readers for less than [`IN_USE_MS`], since one it hasn't met may be
-/// there, and while a current member, device or agent, isn't on the list at all. `listed` is a list
-/// no older than [`LIST_FRESH_MS`]: a member let in since may be missing here too.
+/// there, and while a current member, device or agent, hasn't called since it was let in: the row
+/// of one that was removed and let in again is of the app it had before. `listed` is a list no
+/// older than [`LIST_FRESH_MS`]: a member let in since may be missing here too.
 pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
     let now = account.now_ms();
     let until = noted_until(listed, now);
@@ -615,12 +619,15 @@ pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
     }
     let calls: Vec<(&Row, i64)> =
         listed.readers.iter().filter_map(|r| Some((r, noted_at(r, now)?))).collect();
-    let members = current(account).into_iter().map(|m| (format!("member:{}", m.member.id), true));
+    let asked = Asked::of(account);
+    let members = current(account).into_iter().map(|m| {
+        (format!("member:{}", m.member.id), Some(asked.issued(m.member.since).unwrap_or(0)))
+    });
     // A device that founded a library may call with its key, and no key has to.
-    let keys = keys(account).into_iter().map(|(id, _)| (format!("controller:{id}"), false));
-    members.chain(keys).all(|(signer, listed)| {
-        let mut mine = calls.iter().filter(|(r, _)| r.signer == signer).peekable();
-        (mine.peek().is_some() || !listed)
+    let keys = keys(account).into_iter().map(|(id, _)| (format!("controller:{id}"), None));
+    members.chain(keys).all(|(signer, joined)| {
+        let mut mine = calls.iter().filter(|(r, _)| r.signer == signer);
+        joined.is_none_or(|joined| mine.clone().any(|(_, at)| *at >= joined))
             && mine.all(|(r, at)| until.saturating_sub(*at) >= IN_USE_MS || r.reads >= level)
     })
 }

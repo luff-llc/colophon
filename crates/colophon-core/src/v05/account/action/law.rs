@@ -1341,12 +1341,8 @@ impl Account {
     ) -> Result<()> {
         let ground = self.ground(&evidence_for.change)?;
         require(evidence_for.signers.iter().any(|s| s == signer), "that key does not sign this change")?;
-        let c = ground
-            .state()
-            .signer_directory()
-            .get(signer)
-            .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
-        check_statement(c, &evidence_for.statement_bytes(), signature)
+        let added = added_signers(ground.state(), evidence_for)?;
+        check_statement(law_signer(ground.state(), &added, signer)?, &evidence_for.statement_bytes(), signature)
     }
 
     /// Build the law entry from the evidence signatures (one per signer, in order)
@@ -1377,24 +1373,12 @@ impl Account {
                 key.label
             )));
         }
-        let mut added = match &evidence_for.change {
-            LawChange::Leave { .. } => st.leaving_directory()?,
-            _ => BTreeMap::new(),
-        };
-        for value in &evidence_for.keys {
-            let c = Controller::parse(value.clone(), "keys[]")?;
-            added.insert(c.id(), c);
-        }
+        let added = added_signers(st, &evidence_for)?;
         self.keeps_what_it_lists(&evidence_for)?;
         let statement_bytes = evidence_for.statement_bytes();
         let mut proofs = BTreeMap::new();
         for (id, sig) in evidence_for.signers.iter().zip(signatures) {
-            let c = st
-                .signer_directory()
-                .get(id)
-                .or_else(|| added.get(id))
-                .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
-            check_statement(c, &statement_bytes, &sig)?;
+            check_statement(law_signer(st, &added, id)?, &statement_bytes, &sig)?;
             proofs.insert(id.clone(), signature_proof(&sig));
         }
         let body = self.law_change_body(st, &evidence_for, &proofs)?;
@@ -1700,6 +1684,25 @@ fn law_asks(st: &State, evidence_for: &LawEvidence, need: u32) -> Asks {
         _ => {}
     }
     asks
+}
+
+/// The keys that may sign this change beside those the law names: the ones it brings in, and for
+/// a grant given up, the ones that hold it.
+fn added_signers(st: &State, evidence: &LawEvidence) -> Result<BTreeMap<String, Controller>> {
+    let mut added = match &evidence.change {
+        LawChange::Leave { .. } => st.leaving_directory()?,
+        _ => BTreeMap::new(),
+    };
+    for value in &evidence.keys {
+        let c = Controller::parse(value.clone(), "keys[]")?;
+        added.insert(c.id(), c);
+    }
+    Ok(added)
+}
+
+fn law_signer<'a>(st: &'a State, added: &'a BTreeMap<String, Controller>, id: &str) -> Result<&'a Controller> {
+    let known = st.signer_directory().get(id).or_else(|| added.get(id));
+    known.ok_or_else(|| malformed("a law signer is not in the law's directory"))
 }
 
 /// One signer's signature over a law statement.
