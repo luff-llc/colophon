@@ -51,9 +51,16 @@ import Foundation
     func follow(_ session: ColophonSession?, _ stream: HomeStreamHost?) {
         generation += 1
         work?.cancel()
-        ending = work ?? ending
+        let earlier = work ?? ending
         work = nil
-        cell?.close()
+        if let cell {
+            // Turned off, or another library: the others hear that it stopped here, and the role is free, rather than
+            // take the last "playing" for live.
+            cell.onEvent = nil
+            ending = Task { await cell.leave(); cell.close(); await earlier?.value }
+        } else {
+            ending = earlier
+        }
         cell = nil
         sent = nil
         home = session.flatMap { session in stream.map { (session, $0) } }

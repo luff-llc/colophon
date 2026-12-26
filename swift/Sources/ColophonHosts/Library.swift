@@ -179,6 +179,11 @@ public final class Library: Sendable {
     /// Calls `handler` now and each time the open library or the live stream to its main home is another one: what a
     /// session cell joins over (`NowPlayingPublisher`). Both are nil while no library is open or it has no stream. The
     /// Library starts and stops the stream; the last handler given is the one called.
+    ///
+    /// This stream isn't behind the person's follow-along switch: what an app says in a cell of its own over it
+    /// (`NowPlayingSession`, to hand playback over between the person's devices) is heard by every member that may read
+    /// that part, agents included. An app that shows the switch joins such a cell only while `LibraryFlow.followAlong` is
+    /// true; one that only says what plays uses `NowPlayingPublisher`, which keeps to it.
     @MainActor public func onHomeStream(_ handler: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
         host.onHomeStream = handler
     }
@@ -381,7 +386,7 @@ private actor Opener {
 
     private func reportHomeStream() {
         let stream = streams?.main
-        onHomeStream?(stream == nil ? nil : flow.session, stream)
+        onHomeStream?(stream == nil ? nil : streams?.session, stream)
         reportFollowed()
     }
 
@@ -409,7 +414,7 @@ private actor Opener {
     private func reportFollowed() {
         let on = flow.followAlong == true
         var now: (session: ColophonSession, stream: HomeStreamHost)?
-        if on, let session = flow.session, let stream = streams?.main { now = (session, stream) }
+        if on, let streams, let stream = streams.main { now = (streams.session, stream) }
         guard now?.session !== followed?.session || now?.stream !== followed?.stream else { return }
         followed = now
         for follower in followers { follower(now?.session, now?.stream) }

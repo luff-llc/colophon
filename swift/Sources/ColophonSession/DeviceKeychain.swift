@@ -339,13 +339,15 @@ public struct DeviceKeychain: Sendable {
     }
 
     public func forget() throws {
-        try items.remove(followAlongItem)
+        // The keys go even when the switch can't be removed; that is reported once they are gone.
+        let switched = Result { try items.remove(followAlongItem) }
         try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
         try secrets.removeAll()
         try clearAccount()
         try items.remove(KeychainItem(service: Self.service + ".authority", account: nil, accessGroup: accessGroup))
+        try switched.get()
     }
 }
 

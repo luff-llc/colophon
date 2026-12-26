@@ -91,6 +91,12 @@ switch for every app of the device's keychain group). An app whose person reads 
 is open the same way, with `OpenItemPublisher` in ColophonHosts: `show(_:on:)` when a screen shows or changes an
 article, a book or a note, `close(_:)` when it goes ([§S13](../spec/colophon-0.6-sessions.md#s13-cell-namespaceopen)).
 
+When the person turns it off while something plays, it says that it stopped here and gives the role up, so nobody takes the
+last "playing" for live.
+
+`Library.onHomeStream` is not behind that switch. A `NowPlayingSession` over it is heard by every member that may read
+`listening.podcasts`, agents included, so an app that shows the switch opens one only while `followAlong` is true.
+
 ## 2. The anchor and presence
 
 The anchor is the cell's snapshot and the payload of each ordered message. Its bytes are the canonical JSON

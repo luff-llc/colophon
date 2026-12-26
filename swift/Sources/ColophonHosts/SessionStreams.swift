@@ -4,7 +4,7 @@ import ColophonSession
 
 /// Runs a library’s home streams for as long as the app holds the open session.
 @MainActor public final class SessionStreams {
-    private let session: ColophonSession
+    let session: ColophonSession
     private let socket: SocketFactory?
     private let fallback: Duration
     /// Recheck an approval after catching up, a notice, or a change to the accepted history.

@@ -42,4 +42,29 @@ import ColophonSession
         // Paused, it lets the role go.
         guard case .play = await listener.requestPlayback() else { Issue.record("a paused device kept the role"); return }
     }
+    /// Turned off while an episode plays: the others hear that it stopped here, and nothing said later reaches them.
+    @Test func turningItOffSaysThatNothingPlaysHere() async throws {
+        let (relay, a, b) = try await world()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("colophon-publisher-\(UUID().uuidString)")
+        defer { a.close(); b.close(); relay.stop(); try? FileManager.default.removeItem(at: dir) }
+        try await a.startStream(); try await b.startStream()
+        try await a.when("A's stream is live") { await a.stream.live }
+        try await b.when("B's stream is live") { await b.stream.live }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let listener = await NowPlayingSession.open(session: b.device.session, stream: b.stream,
+                                                    claimsDatabase: dir.appendingPathComponent("b.sqlite"), options: NowPlayingOptions(label: "Agent"))
+        defer { listener.close() }
+        let phone = NowPlayingPublisher(label: "Phone", folder: dir.appendingPathComponent("a"))
+        phone.follow(a.device.session, a.stream)
+        phone.update(NowPlayingPlayback(episode: "ep-1", show: "show-1", positionMs: 600_000, playing: true))
+        try await b.when("B hears the episode") {
+            listener.state.holder?.id == a.id && listener.state.lastAnchor?.playing == true
+        }
+        phone.follow(nil, nil)
+        try await b.when("B hears that it stopped") { listener.state.lastAnchor?.playing == false && listener.state.holder?.id != a.id }
+        phone.update(NowPlayingPlayback(episode: "ep-2", show: "show-1", positionMs: 0, playing: true))
+        try await Task.sleep(for: .seconds(2))
+        #expect(listener.state.lastAnchor?.episode == "ep-1")
+        #expect(listener.state.lastAnchor?.playing == false)
+    }
 }
