@@ -1170,9 +1170,12 @@ impl Account {
     /// When the law ends a member's membership (`member.limit` with an end), ms; none when
     /// only its terms end it.
     pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
-        colophon_law::modules::grants::member_grant(&self.d.auth.state().standing_law(), id)
-            .and_then(|g| g.expires)
-            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+        self.d.auth.state().member_law_end_ms(id)
+    }
+
+    /// Whether time alone keeps a member out now: its terms' end or the law's passed, and nobody removed it.
+    pub fn member_ran_out(&self, id: &str) -> bool {
+        self.d.auth.state().member_ran_out(id, self.now_ms)
     }
 
     /// The home that orders this library's changes: the law's main home while it is current,

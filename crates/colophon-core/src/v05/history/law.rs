@@ -1086,6 +1086,26 @@ impl State {
             && self.member_has_law_grant_at(id, delegate, at_ms)
     }
 
+    /// When the law ends a member's membership (`member.limit` with an end), ms; none when
+    /// only its terms end it.
+    pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
+        colophon_law::modules::grants::member_grant(&self.standing_law(), id)
+            .and_then(|g| g.expires)
+            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+    }
+
+    /// Whether time alone keeps a member from being current at `at_ms`: its terms' end or the law's passed, and
+    /// nobody removed it.
+    pub fn member_ran_out(&self, id: &str, at_ms: i64) -> bool {
+        let record = self.members.iter().rev().find(|m| m.request.member_id() == id);
+        let Some(m) = record.filter(|m| m.revoked_seq.is_none() && m.provisional.is_none()) else {
+            return false;
+        };
+        let law_end = self.member_law_end_ms(id).filter(|end| *end < at_ms);
+        (law_end.is_some() || m.expires_ms.is_some_and(|end| at_ms > end))
+            && self.member_granted_at(id, false, law_end.unwrap_or(at_ms))
+    }
+
     /// The namespaces key `id` writes as an everyday act of an app or machine the library
     /// granted them to: the write is at the use level of the library's law, and the key runs
     /// the account at its use level. Nothing asks for a person there, so a host need not lock
