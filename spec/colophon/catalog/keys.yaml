@@ -219,6 +219,7 @@
       "not supported",
       "blocked by the browser's or system's settings",
       "no home can push",
+      "no home can use this browser's push service",
       "off",
       "on, home not told yet",
       "on"
@@ -293,7 +294,8 @@
         ],
         "tests": [
           "js/test05/web-push.test.ts#a click turns it on at the home, the next open keeps it, and turning off leaves nothing",
-          "js/test05/web-push.test.ts#leaving the library ends it, also while the home is offline"
+          "js/test05/web-push.test.ts#leaving the library ends it, also while the home is offline",
+          "js/test05/web-push.test.ts#a home that can’t use this browser’s push service gets no address, and says so"
         ]
       },
       "cli": {

@@ -745,7 +745,8 @@ export class ColophonSession {
 
   /**
    * The person asked to be told, also while the page is closed, of a change that waits. Call it in their click, before
-   * anything is awaited: the browser asks for its permission then and at no other time. `state.push` says how it stands.
+   * anything is awaited: the browser asks for its permission then and at no other time. Call `keepPush` at the open before it:
+   * then it is known whether a home can push. Without that the homes are asked first, for two seconds at most. `state.push` says how it stands.
    * Works before the library is open, and while its home can't be reached: it is finished after the next sync.
    */
   turnOnPush(options: PushOptions): Promise<PushState> { return this.push.turnOn(options); }

@@ -193,6 +193,7 @@ export class LibraryFlowWords {
       case 'unsupported': return { line: state.homeScreen ? `To get notifications here, add ${app} to your Home Screen and open it from there.` : `${sentenceCase(here)} can’t get notifications from ${app}.` };
       case 'blocked': return { line: `${sentenceCase(here)} doesn’t allow notifications from ${app}. Allow them for this site in its settings, then reload ${app}.` };
       case 'noHome': return { line: `Your library’s home can’t send notifications to ${here}. ${app} shows a change that waits when you open it.` };
+      case 'noService': return { line: `Your library’s home can’t use the push service of ${here}. ${app} shows a change that waits when you open it.` };
       case 'off': return { line: `${app} can tell you when a change to your library is waiting, also while it’s closed.`, button: PushWords.turnOn };
       case 'waiting': return { line: `Notifications start once your library’s home answers. ${app} tries again by itself.`, button: PushWords.turnOff };
       case 'on': return { line: `${app} tells you when a change to your library is waiting, also while it’s closed.`, button: PushWords.turnOff };

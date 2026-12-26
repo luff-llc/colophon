@@ -4,7 +4,8 @@
  * The twin of Swift's `registerForPush` and `turnOffPush`. What a push shows is the service worker's
  * (`@colophon/core/service-worker`).
  *
- * The address is never stored here: the browser holds the subscription. The journal keeps only that the person turned this on.
+ * The address is never stored here: the browser holds the subscription. The journal keeps only that the person turned this on,
+ * and the site's storage a digest of a subscription the browser hasn't ended yet.
  */
 import { raceAbort } from './errors.js';
 import { homeRefusal, HomeLimits, type HomeAnswer } from './transport.js';
@@ -22,6 +23,8 @@ export type PushState =
   | { kind: 'blocked' }
   /** No home of the library sends notifications to browsers, or none took this one. */
   | { kind: 'noHome' }
+  /** Homes of the library send notifications, but none through the push service this browser uses. */
+  | { kind: 'noService' }
   | { kind: 'off' }
   /** Turned on, but no home could be told yet. It goes on after the next sync, and at the next `keepPush`. */
   | { kind: 'waiting' }
@@ -32,9 +35,15 @@ export interface PushOptions {
   registration: ServiceWorkerRegistration;
 }
 
-/** The longest leaving a library waits for the homes to delete the address. */
-const FORGET_MS = 5000;
+/** The longest leaving a library waits for all of it, and of that for the homes to delete the address. */
+const FORGET_MS = 5000, FORGET_HOMES_MS = 4000;
+/** The longest a click waits to learn whether any home can push, before the person is asked: a browser remembers a click only for some seconds. */
+const LOOK_MS = 2000;
+/** The digest of the subscription that is to end, from before the browser is asked until it did; `*` while it isn't known which. */
+const endingKey = 'colophon.push.ending';
 
+/** What a home says of pushes to browsers: its key, and the hosts it sends to. */
+interface Offer { key: string; services: string[] }
 type Answer = 'registered' | 'absent' | 'refused';
 /** A home, the one that orders the library's changes first. @internal */
 export interface PushHome { id: string; home: ConfiguredHome; /** It asked for time: nothing goes to it before then. */ paused: boolean }
@@ -47,8 +56,8 @@ export class BrowserPush {
   private answers = new Map<string, Answer>();
   /** Homes that refused once: before a sync a home may not know this browser yet, so each is asked once more. */
   private readonly refusals = new Set<string>();
-  /** The key each home gave, `undefined` for one that can't push to browsers. */
-  private keys = new Map<string, string | undefined>();
+  /** What each home that answered offers, `undefined` for one that can't push to browsers. */
+  private offers = new Map<string, Offer | undefined>();
   /** Ended when the person asks for something else: a round for what was asked before stops at once. */
   private turn = new AbortController();
   /** A home hasn't answered yet: asked again after the next sync. */
@@ -67,17 +76,31 @@ export class BrowserPush {
     return state;
   }
 
-  /** The permission prompt opens before anything is waited for: a browser shows it only inside the click. */
+  /** The permission prompt opens before anything is waited for when `keep` found a home that can push: a browser shows it only
+   *  inside the click. Else the homes are asked first, briefly, and nobody is asked for a permission that no home can use. */
   async turnOn({ registration }: PushOptions): Promise<PushState> {
     const unable = unsupported(registration);
     if (unable) return this.show(unable);
     // Known already: no reason to ask the person for anything.
     if (this.current.kind === 'noHome' && this.refusals.size === 0) return this.current;
+    if (Notification.permission === 'default' && ![...this.offers.values()].some(Boolean) && !await this.mayPush(registration)) return this.show({ kind: 'noHome' });
     const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
     if (permission !== 'granted') return this.show({ kind: permission === 'denied' ? 'blocked' : 'off' });
     await this.worker.pushAsked(true);
     this.begin(registration);
     return this.inTurn(() => this.round());
+  }
+
+  /** False only when every home answered that it can't push. */
+  private async mayPush(registration: ServiceWorkerRegistration): Promise<boolean> {
+    this.begin(registration);
+    const looked = this.inTurn(async () => {
+      const homes = await this.worker.pushHomes();
+      if (!homes) return true;
+      await this.learn(homes);
+      return homes.some(({ id }) => !this.offers.has(id) || this.offers.get(id) !== undefined);
+    }).catch(() => true);
+    return await within(looked, LOOK_MS) ?? true;
   }
 
   /** At each open: asks the person nothing. */
@@ -91,15 +114,36 @@ export class BrowserPush {
   /** Whether every home deleted this browser's address. Whatever they answer, the browser gives the address up. */
   turnOff(within?: AbortSignal): Promise<boolean> {
     this.begin(this.registration);
+    const { signal } = this.turn;
     return this.inTurn(async () => {
+      const ended = this.endSubscription();
       await this.worker.pushAsked(false);
-      this.offOwed = true;
+      this.offOwed = !signal.aborted;
       await this.askHomesToForget(within);
-      const registration = this.registration ?? await globalThis.navigator?.serviceWorker?.getRegistration().catch(() => undefined);
-      await registration?.pushManager?.getSubscription().then(held => held?.unsubscribe()).catch(() => { /* the homes no longer have it */ });
+      await ended;
       if (this.current.kind !== 'unsupported' && this.current.kind !== 'blocked') this.show({ kind: 'off' });
       return !this.offOwed;
     });
+  }
+  /** Never fails: what the browser couldn't end is ended at the next `keep`. */
+  private async endSubscription(): Promise<void> {
+    try {
+      ending('*');
+      const registration = this.registration ?? await globalThis.navigator?.serviceWorker?.getRegistration();
+      const held = await registration?.pushManager?.getSubscription();
+      if (held) { ending(await digestOf(held)); await held.unsubscribe(); }
+      ending(null);
+    } catch { /* `endingKey` stays */ }
+  }
+  /** Ends what an earlier page couldn't. Another subscription, or one that is wanted again, stays. */
+  private async endOwed(registration: ServiceWorkerRegistration, wanted: boolean): Promise<void> {
+    const owed = ending();
+    if (!owed) return;
+    try {
+      const held = wanted ? null : await registration.pushManager.getSubscription();
+      if (held && (owed === '*' || owed === await digestOf(held))) await held.unsubscribe();
+      ending(null);
+    } catch { /* again at the next one */ }
   }
   private async askHomesToForget(within?: AbortSignal): Promise<void> {
     const homes = await this.worker.pushHomes();
@@ -107,12 +151,17 @@ export class BrowserPush {
     if (homes?.every(({ id }) => this.answers.get(id) === 'absent')) this.offOwed = false;
   }
 
-  /** The person leaves the library. Never fails, and a home that doesn't answer keeps nobody in. Whether it was on. */
+  /** The person leaves the library. Never fails, and nothing that doesn't answer, a home or the browser, keeps anybody in
+   *  longer than `FORGET_MS`. Whether it was on. */
   async forget(): Promise<boolean> {
-    if (!await this.worker.pushAsked().catch(() => false)) return false;
-    await this.turnOff(AbortSignal.timeout(FORGET_MS)).catch(() => { /* this browser's key and address are deleted next */ });
+    let on = false;
+    await within((async () => {
+      on = await this.worker.pushAsked();
+      if (on) await this.turnOff(AbortSignal.timeout(FORGET_HOMES_MS));
+    })().catch(() => { /* this browser's key and address are deleted next */ }), FORGET_MS);
+    this.turn.abort();
     this.offOwed = false;
-    return true;
+    return on;
   }
   /** Leaving failed: on again as it was. */
   async restore(): Promise<void> {
@@ -133,13 +182,24 @@ export class BrowserPush {
     this.registration = registration;
     this.turn.abort();
     this.turn = new AbortController();
-    this.answers = new Map(); this.keys = new Map(); this.refusals.clear();
+    this.answers = new Map(); this.offers = new Map(); this.refusals.clear();
     this.owing = false; this.offOwed = false;
   }
   private inTurn<T>(body: () => Promise<T>): Promise<T> {
     const run = this.tail.then(body);
     this.tail = run.catch(() => {});
     return run;
+  }
+
+  /** Asks each home that hasn't answered yet what it can push to. */
+  private async learn(homes: PushHome[]): Promise<void> {
+    const { signal } = this.turn;
+    await Promise.all(homes.filter(({ id, paused }) => !paused && !this.offers.has(id)).map(async home => {
+      try {
+        const offer = offerOf(await this.ask(home, 'GET', ''));
+        if (!signal.aborted) this.offers.set(home.id, offer);
+      } catch { /* not known: asked again after the next sync */ }
+    }));
   }
 
   /** Brings the browser's subscription and the homes to what the person asked, as far as they answer now. */
@@ -153,29 +213,29 @@ export class BrowserPush {
     };
     if (!registration || signal.aborted) return this.current;
     const wanted = await this.worker.pushAsked();
+    await this.endOwed(registration, wanted);
     // The site's permission may have been taken back, or reset, in the browser's settings.
     if (Notification.permission === 'denied') return end('blocked');
     const homes = await this.worker.pushHomes();
     if (!homes) return end(wanted ? 'waiting' : 'off', true);
-    await Promise.all(homes.filter(({ id, paused }) => !paused && !this.keys.has(id)).map(async home => {
-      try {
-        const key = webKey(await this.ask(home, 'GET', ''));
-        if (!signal.aborted) this.keys.set(home.id, key);
-      } catch { /* not known: asked again after the next sync */ }
-    }));
-    const chosen = homes.find(({ id }) => this.keys.get(id) !== undefined);
-    const unasked = homes.findIndex(({ id }) => !this.keys.has(id));
-    if (!chosen && unasked < 0) return end('noHome');
+    await this.learn(homes);
+    const unasked = homes.findIndex(({ id }) => !this.offers.has(id));
+    /** The first home that can push, to `host` when the browser's push service is known. */
+    const first = (host?: string) => homes.find(({ id }) => { const offer = this.offers.get(id); return offer && (host === undefined || sendsTo(offer, host)); });
+    if (!first() && unasked < 0) return end('noHome');
     if (!wanted || Notification.permission !== 'granted') return end('off', unasked >= 0);
 
     let subscription = await registration.pushManager.getSubscription();
-    const held = subscription && keyOf(subscription);
-    // A subscription holds one key: that of the first home that has one. While a home before it hasn't answered, the
-    // subscription may be for that home, and stays.
-    const key = held && unasked >= 0 && (!chosen || unasked < homes.indexOf(chosen)) ? held : chosen && this.keys.get(chosen.id);
-    if (key === undefined || signal.aborted) return end('waiting', true);
-    if (subscription && held !== key) { await subscription.unsubscribe(); subscription = null; }
-    if (!subscription) {
+    // Which push service a browser uses shows only in a subscription. The first may show that another home is the one to subscribe for.
+    for (let made = 0; made < 2; made++) {
+      const held = subscription && keyOf(subscription);
+      const chosen = first(subscription ? hostOf(subscription) : undefined);
+      // A subscription holds one key: that of the first home that has one. While a home before it hasn't answered, the
+      // subscription may be for that home, and stays. It also stays where no home can use it: another would be no better.
+      const key = held && (!chosen || unasked >= 0 && unasked < homes.indexOf(chosen)) ? held : chosen && this.offers.get(chosen.id)?.key;
+      if (key === undefined || signal.aborted) return end('waiting', true);
+      if (subscription && held === key) break;
+      if (subscription) { await subscription.unsubscribe(); subscription = null; }
       this.answers = new Map();
       try {
         subscription = await raceAbort(registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytesOf(key) }), signal);
@@ -184,11 +244,16 @@ export class BrowserPush {
         return error instanceof DOMException && error.name === 'NotAllowedError' ? end('blocked') : end('waiting', true);
       }
     }
-    const address = `web:${subscription.endpoint}`;
-    const usable = homes.filter(({ id }) => this.keys.get(id) === key);
+    if (!subscription) return end('waiting', true);
+    const address = `web:${subscription.endpoint}`, key = keyOf(subscription), host = hostOf(subscription);
+    const usable = homes.filter(({ id }) => { const offer = this.offers.get(id); return offer?.key === key && sendsTo(offer, host); });
+    // A home that can push, but not with this subscription, may hold an address from before its key or its services changed.
+    const others = homes.filter(home => this.offers.get(home.id) && !usable.includes(home));
     await this.askAll(usable, home => this.register(home, address));
-    const answers = usable.map(({ id }) => this.answers.get(id)), owing = unasked >= 0 || answers.includes(undefined);
-    return end(answers.includes('registered') ? 'on' : owing ? 'waiting' : 'noHome', owing);
+    await this.askAll(others, home => this.removeRoutes(home, undefined));
+    const answers = usable.map(({ id }) => this.answers.get(id)), waits = unasked >= 0 || answers.includes(undefined);
+    return end(answers.includes('registered') ? 'on' : waits ? 'waiting' : usable.length === 0 ? 'noService' : 'noHome',
+      waits || others.some(({ id }) => !this.answers.has(id)));
   }
 
   private async askAll(homes: PushHome[], ask: (home: PushHome) => Promise<Answer>): Promise<void> {
@@ -265,10 +330,30 @@ function fields(answer: HomeAnswer): Record<string, unknown> {
   } catch { return {}; }
 }
 const isRouteId = (id: unknown): id is string => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id);
-/** The key in a home's answer for its base: an uncompressed P-256 point, or undefined when it names none. */
-function webKey(base: HomeAnswer): string | undefined {
-  const { web } = (fields(base).push ?? {}) as { web?: unknown };
-  return typeof web === 'string' && /^B[A-Za-z0-9_-]{86}$/.test(web) ? web : undefined;
+/** What a home's answer for its base offers browsers: an uncompressed P-256 point and the hosts it sends to. Undefined without a key. */
+function offerOf(base: HomeAnswer): Offer | undefined {
+  const { web, services } = (fields(base).push ?? {}) as { web?: unknown; services?: unknown };
+  if (typeof web !== 'string' || !/^[A-Za-z0-9_-]{87}$/.test(web)) return undefined;
+  const point = bytesOf(web);
+  // Written again from its bytes, as `keyOf` writes the browser's: two spellings of one key are one key.
+  return point[0] === 4 ? { key: base64url(point), services: Array.isArray(services) ? services.filter(s => typeof s === 'string') : [] } : undefined;
+}
+/** The home's own rule (relay/push-web.js): a host, or `*.` for every name under one. */
+const sendsTo = ({ services }: Offer, host: string): boolean => services.some(s => s.startsWith('*.') ? host.endsWith(s.slice(1)) : host === s);
+const hostOf = (subscription: PushSubscription): string => new URL(subscription.endpoint).hostname;
+const digestOf = async ({ endpoint }: PushSubscription): Promise<string> => base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint))));
+/** Reads `endingKey`, or sets it, or with null removes it. A site without storage has none. */
+function ending(to?: string | null): string | null {
+  try {
+    if (to === null) localStorage.removeItem(endingKey); else if (to !== undefined) localStorage.setItem(endingKey, to);
+    return localStorage.getItem(endingKey);
+  } catch { return null; }
+}
+/** What `work` gives, or undefined after `ms`: it goes on, unwaited for. */
+async function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([work, new Promise<undefined>(resolve => { timer = setTimeout(resolve, ms, undefined); })]); }
+  finally { clearTimeout(timer); }
 }
 const keyOf = (subscription: PushSubscription): string | null => {
   const key = subscription.options?.applicationServerKey;

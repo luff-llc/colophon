@@ -20,14 +20,17 @@ beforeAll(async () => {
   const der = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey('pkcs8', privateKey))));
   writeFileSync(join(dir, 'web.pem'), `-----BEGIN PRIVATE KEY-----\n${der}\n-----END PRIVATE KEY-----\n`);
 });
-afterAll(async () => { await host.stopAll(); rmSync(dir, { recursive: true, force: true }); delete (globalThis as { Notification?: unknown }).Notification; });
+afterAll(async () => { await host.stopAll(); rmSync(dir, { recursive: true, force: true }); delete (globalThis as { Notification?: unknown }).Notification; delete (globalThis as { localStorage?: unknown }).localStorage; });
 
+const fcm = 'fcm.googleapis.com';
 const point = (byte: number): string => base64url(new Uint8Array(65).fill(byte).fill(4, 0, 1));
 /** The site's permission for notifications, and what the person answers when they are asked. */
 let asked = 0;
 let permission: NotificationPermission, answer: NotificationPermission;
 function freshSite(): void {
   asked = 0; permission = 'default'; answer = 'granted';
+  const kept = new Map<string, string>();
+  (globalThis as { localStorage?: unknown }).localStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => { kept.set(k, v); }, removeItem: (k: string) => { kept.delete(k); } };
   (globalThis as { Notification?: unknown }).Notification = { get permission() { return permission; }, requestPermission: async () => { asked++; permission = answer; return permission; } };
 }
 
@@ -36,6 +39,8 @@ class Browser {
   held: { endpoint: string; key: string } | undefined;
   made = 0;
   offline = false;
+  /** What the browser does when a subscription is to end. */
+  ending: 'ends' | 'fails' | 'hangs' = 'ends';
   constructor() { freshSite(); }
   readonly registration = { scope: 'https://reader.example.org/', pushManager: {
     getSubscription: async () => this.held ? this.subscription(this.held) : null,
@@ -48,7 +53,10 @@ class Browser {
   } } as unknown as ServiceWorkerRegistration;
   private subscription(of: { endpoint: string; key: string }) {
     const key = Uint8Array.from(atob(of.key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer;
-    return { endpoint: of.endpoint, options: { applicationServerKey: key }, unsubscribe: async () => { if (this.held === of) this.held = undefined; return true; } };
+    return { endpoint: of.endpoint, options: { applicationServerKey: key }, unsubscribe: async () => {
+      if (this.ending === 'hangs') await new Promise(() => {});
+      if (this.ending === 'fails') throw new DOMException('not now', 'AbortError');
+      if (this.held === of) this.held = undefined; return true; } };
   }
 }
 
@@ -65,7 +73,7 @@ async function library(push = true) {
     const { address } = about && request.method === 'POST' ? JSON.parse(new TextDecoder().decode(request.body)) as { address?: string } : {};
     const answered = await real.send(request, signal);
     if (about) log.push(`${request.method} ${path.slice(0, 7)} ${answered.status}${address ? ` ${address}` : ''}${request.headers.some(h => h.name === 'Authorization') ? '' : ' unsigned'}`);
-    if (path === '' && home.key) return { ...answered, body: new TextEncoder().encode(JSON.stringify({ push: { web: home.key } })) };
+    if (path === '' && home.key) return { ...answered, body: new TextEncoder().encode(JSON.stringify({ push: { web: home.key, services: [fcm] } })) };
     return answered;
   } };
   const device = await Device.make({ now: clock, homes: [{ endpoint: `${relay.base}/`, transport, request: async (account: string) => {
@@ -149,6 +157,7 @@ test('an offline home is told after the next sync, for on and for off', async ()
   const { device, session, browser, home, routes, sync } = await library();
   home.online = false;
   expect(await session.turnOnPush(browser)).toEqual({ kind: 'waiting' });
+  expect(asked).toBe(1); // it may be able to: only an answer says no
   home.online = true;
   await sync();
   expect(session.state.push).toEqual({ kind: 'on' });
@@ -181,6 +190,12 @@ test('who can’t be told is told why, and nobody is asked for nothing', async (
   } finally { delete (navigator as { standalone?: boolean }).standalone; }
   device.close();
 
+  // Also in a click before any keepPush.
+  const unasked = await library(false);
+  expect(await unasked.session.turnOnPush(unasked.browser)).toEqual({ kind: 'noHome' });
+  expect([asked, unasked.browser.made]).toEqual([0, 0]);
+  unasked.device.close();
+
   const other = await library();
   answer = 'denied';
   expect(await other.session.turnOnPush(other.browser)).toEqual({ kind: 'blocked' });
@@ -190,23 +205,25 @@ test('who can’t be told is told why, and nobody is asked for nothing', async (
 }, 60_000);
 
 /** Homes that only answer, for what one real home can't show. */
-function homes(...all: { id: string; key?: string; offline?: boolean; routes?: number }[]) {
-  const posted: string[] = [];
+function homes(...all: { id: string; key?: string; services?: string[]; offline?: boolean; hangs?: boolean; routes?: number }[]) {
+  const posted: string[] = [], deleted: string[] = [], held = new Set<string>();
   let on = false;
   const worker = { memberId: 'm', homeCall: async () => new Uint8Array(1), pauseHome: () => {}, pushAsked: async (to?: boolean) => { on = to ?? on; return on; },
     pushHomes: async () => all.map((home): PushHome => ({ id: home.id, paused: false, home: { endpoint: `https://${home.id}.test`, transport: { send: async (request: HomeRequest) => {
       if (home.offline) throw new HomeTransportError('offline', 'offline');
+      if (home.hangs) await new Promise(() => {});
       const answered = (status: number, body: unknown = {}) => ({ status, headers: [], body: new TextEncoder().encode(JSON.stringify(body)) });
       if (request.url.endsWith('/routes')) {
-        if (request.method === 'GET') return answered(200, { routes: [] });
+        if (request.method === 'GET') return answered(200, { routes: held.has(home.id) ? [{ id: 'a'.repeat(64), kind: 'push', by: 'member:m', reaches: 'reader.example.org' }] : [] });
         if (home.routes) return answered(home.routes, { result: 'refused:overQuota' });
-        posted.push(home.id);
+        posted.push(home.id); held.add(home.id);
         return answered(201, { id: 'a'.repeat(64) });
       }
-      return answered(200, home.key ? { push: { web: home.key } } : {});
+      if (request.method === 'DELETE') { deleted.push(home.id); held.delete(home.id); return answered(204); }
+      return answered(200, home.key ? { push: { web: home.key, services: home.services ?? [fcm] } } : {});
     } } } as unknown as PushHome['home'] })) };
   const states: PushState['kind'][] = [];
-  return { posted, states, push: new BrowserPush(worker as unknown as SessionWorker, new AbortController().signal, state => { states.push(state.kind); }) };
+  return { posted, deleted, states, push: new BrowserPush(worker as unknown as SessionWorker, new AbortController().signal, state => { states.push(state.kind); }) };
 }
 
 test('one subscription has one home’s key: the first that has one, and not another while the first is away', async () => {
@@ -218,6 +235,62 @@ test('one subscription has one home’s key: the first that has one, and not ano
   await both.push.keep(browser);
   expect([browser.held?.key, browser.made]).toEqual([point(1), 1]);
 });
+
+test('a home that can’t use this browser’s push service gets no address, and says so', async () => {
+  const elsewhere = { id: 'one', key: point(1), services: ['push.example.org', '*.googleapis.org', 'googleapis.com'] };
+  const browser = new Browser(), only = homes(elsewhere);
+  expect(await only.push.turnOn(browser)).toEqual({ kind: 'noService' });
+  expect(only.posted).toEqual([]);
+  expect(new LibraryFlowWords('Notes', 'browser').push({ kind: 'noService' }).button).toBeUndefined();
+  await only.push.keep(browser);
+  expect(browser.made).toBe(1); // not another one at every open
+
+  const second = new Browser(), both = homes(elsewhere, { id: 'two', key: point(2), services: ['*.googleapis.com'] });
+  expect(await both.push.turnOn(second)).toEqual({ kind: 'on' });
+  expect([second.held?.key, both.posted]).toEqual([point(2), ['two']]);
+});
+
+test('a home whose key is no longer the subscription’s forgets the address', async () => {
+  const browser = new Browser(), two = { id: 'two', key: point(1) }, both = homes({ id: 'one', key: point(1) }, two);
+  await both.push.turnOn(browser);
+  expect(both.posted).toEqual(['one', 'two']);
+  two.key = point(2);
+  expect(await both.push.keep(browser)).toEqual({ kind: 'on' });
+  expect(both.deleted).toEqual(['two']);
+});
+
+test('one key written in two ways is one key', async () => {
+  const browser = new Browser(), key = point(1), home = { id: 'one', key };
+  const both = homes(home);
+  await both.push.turnOn(browser);
+  home.key = key.slice(0, -1) + String.fromCharCode(key.charCodeAt(86) + 1);
+  await both.push.keep(browser);
+  expect(browser.made).toBe(1);
+});
+
+test('leaving waits for nothing longer than five seconds, and what the browser didn’t end is ended at the next open', async () => {
+  const browser = new Browser(), home = { id: 'one', key: point(1), hangs: false }, one = homes(home);
+  await one.push.turnOn(browser);
+  home.hangs = true; browser.ending = 'hangs';
+  const began = Date.now();
+  expect(await one.push.forget()).toBe(true);
+  expect(Date.now() - began).toBeLessThan(5500);
+  expect(browser.held).toBeDefined();
+
+  browser.ending = 'fails';
+  const next = homes({ id: 'other' });
+  await next.push.keep(browser);
+  expect(browser.held).toBeDefined();
+  browser.ending = 'ends';
+  // Only that one: with another subscription in its place there is nothing left to end.
+  const mark = localStorage.getItem('colophon.push.ending')!, left = browser.held;
+  browser.held = { endpoint: 'https://fcm.googleapis.com/fcm/send/other', key: point(3) };
+  await next.push.keep(browser);
+  expect([browser.held?.endpoint, localStorage.getItem('colophon.push.ending')]).toEqual(['https://fcm.googleapis.com/fcm/send/other', null]);
+  localStorage.setItem('colophon.push.ending', mark); browser.held = left;
+  await next.push.keep(browser);
+  expect(browser.held).toBeUndefined();
+}, 20_000);
 
 test('a home that refuses twice is left alone', async () => {
   const full = homes({ id: 'full', key: point(1), routes: 507 });

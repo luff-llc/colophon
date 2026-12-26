@@ -365,17 +365,24 @@ off.onclick = () => { void session.turnOffPush(); };
 | `unsupported` | The browser can't. `homeScreen`: Safari on iPhone and iPad, where only a page added to the Home Screen can. That page keeps its own data, so it asks to be let in like a new browser |
 | `blocked` | The person, or the browser's settings, said no. A page can't ask again |
 | `noHome` | No home of the library sends notifications to browsers, or none took this one's address. `turnOnPush` then asks for no permission |
+| `noService` | Homes of the library send notifications, but not through the push service this browser uses. Whoever runs a home can add it (`push.web.services`) |
 | `off`, `on` | |
 | `waiting` | Turned on, but no home has the address yet. It goes on after the next sync |
 
 `keepPush` registers the address again at each open. It makes a new subscription when the browser dropped the old one or the
 home's key changed, and what this browser registered before is deleted. Nothing about the address is stored by the SDK.
 `turnOffPush` deletes the address at every home and ends the subscription; it returns false when a home couldn't be asked, which
-then drops the address at its next push. Leaving the library does the same, and waits at most 5 seconds for the homes.
+then drops the address at its next push. Leaving the library does the same, and waits at most 5 seconds in all. A subscription the
+browser couldn't end is ended at the next `keepPush`.
+
+Call `keepPush` at every open, before the button can be pressed. It finds out whether a home can push, so the browser's prompt opens at once in the
+click. Without it `turnOnPush` asks the homes first, for two seconds at most, and a slow answer can cost the click its prompt.
 
 * **One subscription holds one key.** A library with several homes uses the key of the home that orders its changes, or of the
-  first after it that has one, and registers at each home with that same key. Homes run by one operator can share a key; another
-  home doesn't push to this browser.
+  first after it that has one and sends to this browser's push service, and registers at each home with that same key. Homes run by one operator can share a key; another
+  home doesn't push to this browser, and an address it still holds is deleted.
+* **There is no `pushsubscriptionchange` handler.** The service worker holds no key of the library and can't sign a home's request. When the browser
+  replaces the subscription by itself, pushes stop until the app is next opened, and `keepPush` then registers the new address.
 * The service worker's one push subscription becomes the library's. An app with pushes of its own needs another service worker for them.
 * A push has no content. The worker shows the same fixed words each time, under one tag, also while the app is open: a browser
   takes the subscription from a site that shows nothing. Each push alerts again, in browsers that know `renotify`: it doesn't
