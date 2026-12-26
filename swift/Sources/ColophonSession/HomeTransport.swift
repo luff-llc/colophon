@@ -174,12 +174,7 @@ public enum HomeProblem: Error, Equatable, Sendable {
     /// device is waiting for approval, not revoked. A device that holds its own verified revocation is `denied`.
     case waitingForApproval
 
-    var isUnavailable: Bool {
-        switch self {
-        case .offline, .tooSlow, .homeUnavailable, .remoteCallRefused(_, .some): true
-        default: false
-        }
-    }
+    var isUnavailable: Bool { bearing == .unavailable }
     /// What the issue says of the sync it came up in.
     var bearing: SyncBearing {
         switch self {
