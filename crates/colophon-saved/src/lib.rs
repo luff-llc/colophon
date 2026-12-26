@@ -1889,7 +1889,7 @@ mod policy_tests {
 
     #[test]
     fn operation_specs_and_role_rules_are_consistent() {
-        module_contract::check(&ReadingSaved, |kind| {
+        module_contract::check(&ReadingSaved, &["setQueue"], |kind| {
             protected_kind(kind) && operation_spec(kind).is_some()
         });
     }

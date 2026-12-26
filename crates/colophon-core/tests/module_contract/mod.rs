@@ -4,7 +4,8 @@ use colophon_core::{
     model::MemberKind,
 };
 
-pub fn check(module: &'static dyn DomainModule, fenced: impl Fn(&str) -> bool) {
+/// `proposed` are the kinds an agent only suggests, by name; every other kind it is not fenced from it writes.
+pub fn check(module: &'static dyn DomainModule, proposed: &[&str], fenced: impl Fn(&str) -> bool) {
     let registry = ModuleRegistry::default().with(module);
     let ns = module.namespace();
     let ops = module.operations();
@@ -51,9 +52,15 @@ pub fn check(module: &'static dyn DomainModule, fenced: impl Fn(&str) -> bool) {
             }
         }
         if ops.iter().any(|op| op.name == kind) {
+            let agent = match (fenced, proposed.contains(&kind)) {
+                (true, _) => AgentPolicy::Withheld,
+                (false, true) => AgentPolicy::ProposeOnly,
+                (false, false) => AgentPolicy::Allowed,
+            };
             assert_eq!(
-                registry.agent_policy(ns, kind, MemberKind::Agent) == AgentPolicy::Allowed,
-                !fenced
+                registry.agent_policy(ns, kind, MemberKind::Agent),
+                agent,
+                "{kind}"
             );
             assert_eq!(
                 registry.agent_policy(ns, kind, MemberKind::Device),
