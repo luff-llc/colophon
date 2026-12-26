@@ -1938,6 +1938,46 @@ fn a_write_that_names_its_basis_moves() {
     assert!(!state.to_string().contains(&taken), "it names the write that is here: {state:#}");
 }
 
+/// The new library gets its private name once it was found the same. A run that stopped with the name
+/// written goes on with that library, and does not call the name a difference.
+#[test]
+fn an_upgrade_stopped_as_it_gives_the_name_goes_on() {
+    let run = |rig: &Rig, old: &str| {
+        let preview = rig.owner_ok(&["upgrade", "--from", old]);
+        rig.owner(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]).unwrap()
+    };
+    let named = || {
+        let rig = Rig::new();
+        let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+        let old = made["account"].as_str().unwrap().to_owned();
+        let (device, this) = (format!("{old}/device"), made["device"].as_str().unwrap());
+        rig.owner_ok(&["namespace", "add", "library.names", "--kinds",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../kinds/library.names.kinds.json")]);
+        let proof = rig.owner_ok(&["members", "link", this, "--project", &old]);
+        rig.owner_ok(&["members", "link", this, "--proof", proof["proof"].as_str().unwrap()]);
+        rig.owner_ok(&["--as", &device, "rename", &old, "Private name"]);
+        rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", r#"{"id":"one","title":"One"}"#]);
+        (rig, old)
+    };
+    let names = |rig: &Rig, id: &str| rig.owner_ok(&["--as", &format!("{id}/device"), "read", "library.names"]).to_string();
+    // The name is the last record that a move sends.
+    let (rig, old) = named();
+    let moved = run(&rig, &old).value;
+    assert!(names(&rig, moved["into"].as_str().unwrap()).contains("Private name"));
+    let last = rig.home_ops() - 1;
+
+    let (rig, old) = named();
+    rig.world.borrow_mut().stop_at_ops = Some(last);
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&rig, &old)));
+    assert!(stopped.is_err() && rig.home_ops() == last, "it stopped as the name was sent");
+    rig.world.borrow_mut().stop_at_ops = None;
+    let into = rig.owner_ok(&["upgrade", "--from", &old])["into"].as_str().unwrap().to_owned();
+    let again = run(&rig, &old);
+    assert_eq!((again.exit, &again.value["into"]), (0, &json!(into)), "{:#}", again.value);
+    assert!(names(&rig, &into).contains(&format!(r#""{into}":"Private name""#)), "{}", names(&rig, &into));
+    assert_eq!(rig.home_ops(), last + 1);
+}
+
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
 /// of it goes on with that library, and does not make another.
 #[test]
