@@ -221,6 +221,10 @@ class DeviceLibraryFlow(
         private set
     /** Whether this app's own key was a key of the open library when last looked; null until its keys are known. */
     internal var ownKeyIsKey: Boolean? = null
+    /** Whether the person made this app's own key a key of the library since it was opened. */
+    internal var ownKeyAsked = false
+    /** Whether an app that came in with the passkey signs with its own key since, until the library is opened again. */
+    internal var ownKeySigns = false
     internal val approvalAsked = MutableStateFlow<LibraryKeyApproval?>(null)
     /** The one command that makes this app's own key a key of the library, for a computer that has its key ([makeThisDeviceAKey]). */
     val keyApproval: StateFlow<LibraryKeyApproval?> = approvalAsked.asStateFlow()
@@ -1067,6 +1071,8 @@ class DeviceLibraryFlow(
         _testLibraryEndsMs.value = ends
         deviceOwnerId = try { KeyCustody.keyId(deviceOwner) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         ownKeyIsKey = null
+        ownKeyAsked = false
+        ownKeySigns = false
         approvalAsked.value = null
         followPasskey(session)
         chooseSigner(session)
@@ -1079,12 +1085,12 @@ class DeviceLibraryFlow(
 
     /**
      * Which key signs owner steps in [session], as on Apple. An app that came in with the passkey signs with it, at each
-     * open. Any other signs with its own key while that is a key of the library that opens it alone: it asks nobody, and a
+     * open; once the person makes its own key a key of the library, with that until the next. Any other signs with its own key while that is a key of the library that opens it alone: it asks nobody, and a
      * change it signed is finished with it after a relaunch too.
      */
     internal suspend fun chooseSigner(session: ColophonSession) {
         val st = session.state.value
-        if (st.opensAlone(deviceOwnerId) && app.notes.read()?.signsWithPasskey != true) session.worker.useLibraryOwner(deviceOwner)
+        if (st.opensAlone(deviceOwnerId) && (ownKeySigns || app.notes.read()?.signsWithPasskey != true)) session.worker.useLibraryOwner(deviceOwner)
         if (st.libraryKeys.isNotEmpty()) ownKeyIsKey = st.opensAlone(deviceOwnerId)
         signingKeyId = session.worker.signingKeyId()
     }

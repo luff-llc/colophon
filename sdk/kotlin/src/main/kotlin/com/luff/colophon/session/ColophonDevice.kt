@@ -315,13 +315,8 @@ object ColophonDevice {
     /** After [letIn]: an app whose [own] key was a key of this library already goes on signing with that. */
     internal suspend fun keepsItsOwnSigner(app: DeviceApp, session: ColophonSession, own: AsyncKeyProvider) {
         val id = try { KeyCustody.keyId(own) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-        if (opensAlone(id, session)) app.notes.read()?.let { app.notes.write(it.copy(signsWithPasskey = false)) }
+        if (session.state.value.opensAlone(id)) app.notes.read()?.let { app.notes.write(it.copy(signsWithPasskey = false)) }
     }
-
-    /** Whether the key [id] is one of the library's that may change it, with a lock of its own. */
-    internal fun opensAlone(id: String?, session: ColophonSession): Boolean = id != null &&
-        session.libraryKeys.any { it.id == id && com.luff.colophon.ControllerRole.CONTROL in it.roles && !it.suspended && !it.provisional } &&
-            setOf(id) in session.libraryOwnerSlots
 
     /**
      * Creates a library with this app as its first member and [owner] as its controller, appointing [home] when given:

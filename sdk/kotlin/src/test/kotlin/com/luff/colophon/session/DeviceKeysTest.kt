@@ -130,9 +130,11 @@ class DeviceKeysTest {
             assertEquals(tawny.owner.id, second.page().devices.single { it.isThisDevice }.keyId)
             settle(second.open())
 
-            // It signs from now on, in this process and after a relaunch, and the passkey is never asked.
-            prompts = passkeys.prompts.get()
-            for (name in listOf("Sepia", "Fawn")) {
+            // It signs from now on without a prompt. After a relaunch the passkey this app came in with signs again, until
+            // the keys are checked.
+            for ((name, asks) in listOf("Sepia" to false, "Fawn" to true, "Umber" to false)) {
+                if (name == "Umber") second.checkKeys()
+                prompts = passkeys.prompts.get()
                 val asking = App(name, mutableListOf(), home.transport)
                 try {
                     val address = LibraryAddress.parse(second.page().libraryAddress!!)!!
@@ -141,10 +143,10 @@ class DeviceKeysTest {
                     assertEquals(null, second.notice.value)
                     assertTrue(second.page().devices.any { it.name == "$name on Pixel" })
                 } finally { asking.close() }
+                assertEquals(asks, passkeys.prompts.get() > prompts, "$name: ${passkeys.prompts.get() - prompts} prompts")
                 settle(second.open())
-                second = tawny.launch(home.settings("Tawny"), passkeys)
+                if (name == "Sepia") second = tawny.launch(home.settings("Tawny"), passkeys)
             }
-            assertEquals(prompts, passkeys.prompts.get())
 
             // The passkey is replaced. The first try stops at the new passkey's prompt; the next goes on with the same one.
             settle(first.open())

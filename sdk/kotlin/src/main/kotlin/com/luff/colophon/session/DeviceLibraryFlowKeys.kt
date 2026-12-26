@@ -90,6 +90,7 @@ internal fun DeviceLibraryFlow.becomeKey(st: SessionState): BecomeKey? {
 
 internal suspend fun DeviceLibraryFlow.becomeKeyNow() {
     val session = openSession()
+    ownKeyAsked = true
     when (val way = becomeKey(session.state.value)) {
         null -> {}
         BecomeKey.WithPasskey -> addOwnKey(session)
@@ -99,7 +100,7 @@ internal suspend fun DeviceLibraryFlow.becomeKeyNow() {
     }
 }
 
-/** The passkey agrees to this app's own key, which then opens the library by itself and signs from then on. */
+/** The passkey agrees to this app's own key, which then opens the library by itself and signs until the library is opened again. */
 private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
     // Where changes wait, a passkey can't finish one: a home takes its signature only for reading the history.
     delayEnd(session)?.let { return say(LibraryFlowNotice.ChangeNeedsProposal(it)) }
@@ -122,9 +123,10 @@ private suspend fun stillOpen(session: ColophonSession) {
     try { session.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
 }
 
-/** Signs with this app's own key from now on, and says so. */
+/** Says that this app's own key is a key of the library, and signs with it from now on where the person asked for that here. */
 internal suspend fun DeviceLibraryFlow.becameKey(session: ColophonSession) {
     approvalAsked.value = null
+    if (ownKeyAsked) ownKeySigns = true
     chooseSigner(session)
     if (notice.value == null) say(LibraryFlowNotice.BecameKey)
 }
@@ -152,7 +154,11 @@ internal suspend fun DeviceLibraryFlow.checkKeysNow() {
     val st = session.state.value
     val waiting = st.notices.waiting.firstOrNull { change -> change.addsKeys.any { it.id == own } }
     when {
-        st.opensAlone(own) -> if (ownKeyIsKey == false) becameKey(session) else approvalAsked.value = null
+        st.opensAlone(own) -> {
+            ownKeyAsked = true
+            ownKeySigns = true
+            if (ownKeyIsKey == false) becameKey(session) else { approvalAsked.value = null; chooseSigner(session) }
+        }
         waiting != null -> say(LibraryFlowNotice.KeyWaiting(waiting.addsKeys.first { it.id == own }.label, waiting.knownEnd(settings.now())))
         !synced -> say(LibraryFlowNotice.HomeNotAnswering)
     }

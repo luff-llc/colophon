@@ -130,7 +130,8 @@ says how its own Keystore key can become a key of the library (null once it is o
   The next sync finds the key; `checkKeys()` looks at once.
 - `NotYet(device)`: only another device holds a key, and it can't make this one a key yet.
 
-From then on the app's own key signs, without a prompt and without a relaunch (`BecameKey`). It names the app's member as
+From then on the app's own key signs, without a prompt and without a relaunch (`BecameKey`). An app that came in with the
+passkey signs with the passkey again at the next open, until `checkKeys()`, as on Apple. The key names the app's member as
 its holder, so removing the app in Devices removes its key too. While its change waits, letting a device in says until when
 (`WaitsForKeyChange`).
 
