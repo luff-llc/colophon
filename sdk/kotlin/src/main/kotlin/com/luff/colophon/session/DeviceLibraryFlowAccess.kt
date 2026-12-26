@@ -95,8 +95,8 @@ internal suspend fun DeviceLibraryFlow.changeAccessNow(id: String, reads: List<S
     val grant = reviewed.takeIf { agent }
     val terms = records.map { (part, level) -> buildMap<String, Any?> {
         put("namespace", part); put("access", level.name.lowercase())
-        // An agent is given the operations the person read, never all of them.
-        if (grant != null && level != LibraryRenewal.Level.READ)
+        // An agent is given the operations the person read, never all of them, and no level the review doesn't offer: reading too.
+        if (grant != null)
             put("kinds", grant.operations(part, level)?.takeIf { it.isNotEmpty() } ?: throw SessionError.StaleRevision())
     } }
     val renew = if (endsMs == had) null else endsMs ?: DeviceLibraryFlow.NO_END_MS

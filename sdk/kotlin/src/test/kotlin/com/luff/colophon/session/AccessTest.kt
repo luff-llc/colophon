@@ -61,6 +61,11 @@ class AccessTest {
             assertEquals(listOf(LibraryRenewal.Record(books, LibraryRenewal.Level.PROPOSE, listOf("addBook"))), read.records)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.AccessChanged, give(end + 86_400_000, read), "one thing at a time")
             assertEquals(row, phone.row(id))
+            // Reading a part is a level like the others: what the review doesn't offer isn't given.
+            assertNull(read.operations("notes", LibraryRenewal.Level.READ))
+            phone.flow.changeAccess(id, listOf("notes"), listOf(), listOf(), end, read)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.AccessChanged, phone.flow.notice.value)
+            assertEquals(row, phone.row(id))
             assertNull(give(end, read), "${phone.session.lastError}")
             val wider = phone.row(id)
             assertEquals(listOf(books), wider.changes)
