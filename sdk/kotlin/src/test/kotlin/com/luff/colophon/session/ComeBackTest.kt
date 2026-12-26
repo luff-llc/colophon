@@ -166,28 +166,47 @@ class ComeBackTest {
         assertNull(member(asker.keys.id).revokedAt)
     }
 
-    /** An app whose time only ran out was not removed: it keeps its key, and a renewal brings it back. */
-    @Test(timeout = 300_000)
-    fun anAppWhoseTimeRanOutKeepsItsKey() = inWorld {
+    /** Lets [asker] in anew until [forMs] from now, and waits that long. The key whose time ran out. */
+    private suspend fun World.ranOut(forMs: Long = 15_000): String {
         library.revoke(asker.keys.id)
         settled(library)
         asker.open().syncNow()
         asker.flow.askToBeLetInAgain()
-        val ends = System.currentTimeMillis() / 1000 * 1000 + 15_000
+        val ends = System.currentTimeMillis() / 1000 * 1000 + forMs
         letIn(ends)
         settled(library)
         asker.flow.checkAgain()
-        val key = asker.keys.id
         settled(asker.open())
         delay(ends + 1_500 - System.currentTimeMillis())
-        asker.open().syncNow()
+        val session = asker.open()
+        session.syncNow()
+        // It is refused, and by nobody's word was it removed.
+        assertEquals(SessionPhase.Denied, session.phase)
+        assertEquals("refused:expired", (session.state.value.homeIssues.single().problem as? HomeProblem.CallRefused)?.code)
+        assertFalse(session.state.value.removedAtHome)
+        assertNull(session.state.value.members.first { it.id == session.memberId }.revokedAt)
+        return asker.keys.id
+    }
+
+    /** It only ran out of time, and the person leaves: the key was not removed, so it stays and may be let in again. */
+    @Test(timeout = 300_000)
+    fun anAppWhoseTimeRanOutLeavesWithItsKey() = inWorld {
+        val key = ranOut()
+        asker.flow.leave()
+        assertEquals(key, asker.keys.id)
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value)
+    }
+
+    /** An app whose time only ran out was not removed: it keeps its key, and a renewal brings it back. */
+    @Test(timeout = 300_000)
+    fun anAppWhoseTimeRanOutKeepsItsKey() = inWorld {
+        val key = ranOut()
         asker.flow.noticeRemoved()
         assertFalse(asker.flow.state.value is LibraryFlowState.Removed)
         asker.flow.askToBeLetInAgain()
         assertEquals(key, asker.keys.id)
         asker.restart()
-        assertFalse(asker.flow.state.value is LibraryFlowState.Removed)
-        assertFalse(asker.flow.state.value is LibraryFlowState.Open)
+        assertIs<LibraryFlowState.Unavailable>(asker.flow.state.value)
         asker.flow.askToBeLetInAgain()
         assertEquals(key, asker.keys.id)
 
@@ -196,6 +215,12 @@ class ComeBackTest {
         asker.restart()
         assertEquals(library.libraryId, asker.open().libraryId)
         assertEquals(key, asker.keys.id)
+        settled(asker.open())
+        assertEquals(SessionPhase.Ready, asker.open().phase)
+        note(asker.open(), "renewed")
+        settled(asker.open())
+        settled(library)
+        assertTrue(owner.medium.listing().any { it.path.startsWith("ops/$key/notes/") }, "what it writes arrives")
     }
 
     /** One call from the open library, once its home says that this app was removed. */
