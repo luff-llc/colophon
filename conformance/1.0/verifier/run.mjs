@@ -184,7 +184,7 @@ expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(
 expectSame("what settles a fork", FORK, (({ act, kept }) => ({ act, kept }))(json("../format.json").fork));
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
-expectSame("what an entry says of writing it closes", RETAINED, (({ stays: _, ...row }) => row)(json("../format.json").retained));
+expectSame("what an entry says of writing it closes", RETAINED, (({ stays: _, otherEntries: __, ...row }) => row)(json("../format.json").retained));
 expectSame("what a suggestion may hold", SUGGESTION, json("../format.json").suggestion);
 expectSame("how an import is read", IMPORT, json("../format.json").import);
 expectSame("the fields of a record listed", RECORD, json("../format.json").record);
