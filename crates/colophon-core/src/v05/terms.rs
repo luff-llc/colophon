@@ -26,8 +26,9 @@ pub fn valid_purpose(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".:_/-".contains(&b))
 }
 /// Audience grammar (§10.1): 1–512 printable ASCII bytes, either an `https://` URL whose
-/// host follows the `rp` grammar, with an optional path and no port, query, fragment or user
-/// information, or a `urn:` URI. A path is written in one way: segments of `A–Z a–z 0–9 - . _ ~`,
+/// host follows the `rp` grammar, with an optional port and path and no query, fragment or user
+/// information, or a `urn:` URI. A port is written only where it isn't 443, which `https://` alone
+/// already says, and with no leading zero. A path is written in one way: segments of `A–Z a–z 0–9 - . _ ~`,
 /// none empty, `.` or `..`, and a last slash or none. A server that resolves `..` or decodes `%2e`
 /// would else be asked at one address and signed for at another. With and without the last slash are
 /// two audiences: compare the text, as a server that is asked does.
@@ -38,11 +39,18 @@ pub fn valid_audience(s: &str) -> bool {
     if let Some(rest) = s.strip_prefix("https://") {
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
         let path = path.strip_suffix('/').unwrap_or(path);
-        return super::descriptor::valid_rp(host)
+        let (name, port) = host.split_once(':').map_or((host, None), |(name, port)| (name, Some(port)));
+        return super::descriptor::valid_rp(name)
+            && port.is_none_or(valid_port)
             && (path.is_empty() && !rest.ends_with("//")
                 || path.split('/').all(|part| !matches!(part, "" | "." | "..") && part.bytes().all(unreserved)));
     }
     s.strip_prefix("urn:").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b == b':' || unreserved(b)))
+}
+
+/// A port as an address names it: 1 to 65535 with no leading zero, and never 443.
+fn valid_port(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0') && s != "443" && s.parse::<u16>().is_ok()
 }
 
 /// The characters an address holds that need no escaping.
@@ -710,12 +718,20 @@ mod tests {
     #[test]
     fn grammar() {
         assert!(valid_audience(AUD));
-        for good in ["urn:example:x", "https://a", "https://a/", "https://a/b/", "https://a/...", "https://a/B/~c_1.d-e"] {
+        for good in ["urn:example:x", "https://a", "https://a:1", "https://a:65535/b", "https://a:4430", "https://a:80/", "https://a/", "https://a/b/", "https://a/...", "https://a/B/~c_1.d-e"] {
             assert!(valid_audience(good), "{good}");
         }
         for bad in [
             "http://a",
-            "https://a:1",
+            "https://a:",
+            "https://a:0",
+            "https://a:08443",
+            "https://a:443",
+            "https://a:443/b",
+            "https://a:65536",
+            "https://a:+1",
+            "https://a:1:2",
+            "https://:1",
             "https://a/x?y",
             "https://a#x",
             "https://A",

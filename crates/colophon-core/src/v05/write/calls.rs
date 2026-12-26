@@ -26,7 +26,7 @@ use crate::v05::ids::{is_key_id, key_id, AccountId};
 use crate::v05::members::Request;
 use crate::v05::replay::MemoryReplayStore;
 use crate::v05::signature::challenge;
-use crate::v05::terms::{Terms, TermsKind};
+use crate::v05::terms::{valid_address, valid_audience, Terms, TermsKind};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
 
@@ -107,6 +107,12 @@ pub fn prepare_request(spec: &RequestSpec<'_>) -> Result<PreparedRequest> {
     date(spec.created, "created")?;
     crate::v05::names::check_shown(spec.label, 200)?;
     spec.operator.map_or(Ok(()), |operator| crate::v05::names::check_shown(operator, 200))?;
+    // What no reader would take is refused before a key signs it.
+    Terms::parse(spec.terms.clone(), TermsKind::Member)?;
+    require(
+        spec.endpoints.iter().flatten().all(|e| valid_address(e)),
+        "invalid service endpoint",
+    )?;
     let mut body = json!({
         "protocol": "colophon/request/5",
         "account": account_text(spec.account),
@@ -348,6 +354,7 @@ pub fn prepare_call(spec: &CallSpec<'_>) -> Result<PreparedCall> {
         matches!(spec.signer, CallSignerSpec::Controller(_)) || !spec.webauthn,
         "only a controller's call carries an assertion",
     )?;
+    require(valid_audience(spec.audience), "invalid audience")?;
     require(spec.args.is_object(), "args must be an object")?;
     require(
         canonical(&spec.args)?.len() <= bounds::CALL_ARGS,
@@ -542,8 +549,8 @@ fn history_read(spec: &HistoryReadSpec<'_>, reader: HistoryReader) -> Result<Pre
     )?;
     let base = spec.audience.trim_end_matches('/');
     require(
-        base.starts_with("https://") || base.starts_with("http://"),
-        "the audience is a home's http(s) base",
+        valid_address(base),
+        "the audience is a home's https:// address",
     )?;
     require(
         spec.path.starts_with('/') && spec.path.len() <= 4_096,

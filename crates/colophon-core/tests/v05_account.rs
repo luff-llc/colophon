@@ -6038,16 +6038,23 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
         home = accepted.state;
     }
     let account = host.left.account.id();
-    let reading = prepare_history_read(&HistoryReadSpec {
-        account,
-        as_of: (1, account.as_str()),
-        signing: &host.left.host.ids[&writer].public().signing,
-        audience: "https://home.example",
-        path: &join::history_page_path(0),
-        request_id: [7; 32],
-        created: &colophon_core::v05::write::format_date(now_later),
-    })
-    .unwrap();
+    let (path, created) = (join::history_page_path(0), colophon_core::v05::write::format_date(now_later));
+    let read_at = |audience| {
+        prepare_history_read(&HistoryReadSpec {
+            account,
+            as_of: (1, account.as_str()),
+            signing: &host.left.host.ids[&writer].public().signing,
+            audience,
+            path: &path,
+            request_id: [7; 32],
+            created: &created,
+        })
+    };
+    for bad in ["https://home.example:443", "https://HOME.example", "https://home.example:", "http://home.example"] {
+        assert!(read_at(bad).is_err(), "{bad}");
+    }
+    assert!(read_at("https://home.example:8443").is_ok());
+    let reading = read_at("https://home.example").unwrap();
     let call = finish_history_read(
         &reading,
         &host.left.host.sign(std::slice::from_ref(reading.step()))[0],
@@ -6275,11 +6282,17 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
     assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_err());
 
     let successor = create_v(&["notes"], 1);
+    // The address of the library that keeps the records is checked before a key signs.
+    for bad in ["https://other.example:443/library", "https://other.example:0", "https://OTHER.example", "https://other.example/%2e"] {
+        let into = successor.account.id().clone();
+        let refused = copy.account.begin_library_combined(into, bad.into(), None, std::slice::from_ref(&copy.d));
+        assert!(matches!(refused, Err(Failure::Malformed(_))), "{bad}");
+    }
     let action = copy
         .account
         .begin_library_combined(
             successor.account.id().clone(),
-            "https://other.example/library".into(),
+            "https://other.example:8443/library".into(),
             None,
             std::slice::from_ref(&copy.d),
         )

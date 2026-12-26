@@ -11,7 +11,7 @@ import {
   readStatement, same, seenHolds, speaks, spokenFor, visible, RULES,
 } from "./law.mjs";
 import { isNamed, isNamespace, readEpoch } from "./epochs.mjs";
-import { ACCESS, HOST, RP, covered, date, isAddress, isAudience, readTerms, rising } from "./terms.mjs";
+import { ACCESS, RP, covered, date, isAddress, isAudience, readTerms, rising } from "./terms.mjs";
 import { isPlainLine, isVisible, readDeclaration, updateKind } from "./kinds.mjs";
 
 const ROLES = ["approve", "control", "recover", "sign"];
@@ -1034,12 +1034,11 @@ function readLinks(s, items) {
     need(Number.isSafeInteger(body.seq) && body.seq >= 1, "seq");
     // A library that links its own member needs no address to be found at.
     need(typeof body.home === "string" && ((body.home === "" && body.person === body.project) ||
-      (body.home.length <= 512 && HOME.test(body.home))), "a home's address");
+      (isAddress(body.home) && !body.home.endsWith("/"))), "a home's address");
     need(body.project === s.library, "a link to another library");
     return { raw, body, signature: bytes(env.signature), assertion: enveloped(env.assertion) };
   });
 }
-const HOME = new RegExp(`^https://${HOST}(/[!-~]*)?$(?<!/)(?<![?#@\\\\].*)`);
 
 /** Only a link by this library's own owner can be judged here; another's needs that library. */
 function checkLink(s, { raw, body, signature, assertion }, at) {
