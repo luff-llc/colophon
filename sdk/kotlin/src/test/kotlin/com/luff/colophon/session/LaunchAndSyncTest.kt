@@ -81,14 +81,18 @@ class LaunchAndSyncTest {
                 assertEquals("Not syncing", words.rowStatus(left, page().homes.first()))
                 assertTrue("didn’t finish" in words.syncLine(left)!!)
             }
-            // Before the first exchange of a launch ended nothing is known, and a stopped library has no more of them.
+            // Before the first exchange of a launch ended nothing is known.
             for (state in listOf(HomeSyncState.Idle, HomeSyncState.Disabled)) {
                 val fresh = whole.copy(settledSyncState = state, lastSyncedMs = null).syncStatus
                 assertEquals<LibrarySyncStatus>(LibrarySyncStatus.NotYet, fresh)
                 assertEquals("Not synced yet", words.rowStatus(fresh, page().homes.first()))
             }
-            assertIs<LibrarySyncStatus.Off>(whole.copy(phase = SessionPhase.Stopped(2, null)).syncStatus)
-            assertIs<LibrarySyncStatus.Off>(whole.copy(settledSyncState = HomeSyncState.Disabled).syncStatus)
+            // A stopped library was moved to a newer format: only the update helps, whatever the last exchange met.
+            for (stopped in listOf(whole.copy(settledSyncState = HomeSyncState.Disabled),
+                whole.copy(phase = SessionPhase.Stopped(2, null), homeIssues = listOf(HomeIssue("home", HomeProblem.Offline))))) {
+                assertEquals<LibrarySyncStatus>(LibrarySyncStatus.UpdateNeeded(whole.lastSyncedMs), stopped.syncStatus)
+                assertTrue("until you update" in words.syncLine(stopped.syncStatus)!!)
+            }
 
             // A change this version can't read: the update is what helps.
             val unread = HomeFault("home", ExchangeFault(ExchangeFaultKind.NO_PROGRESS, "home", null, "authority", "newerFormat", null, null, null, null, listOf(), null))

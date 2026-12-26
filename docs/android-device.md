@@ -146,7 +146,7 @@ val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read
 paid for, access ended), not accepted, or an update needed, each with the last sync. `words.rowStatus` is the Library row and
 `words.syncLine` the line under it. Only an
 exchange that ended with nothing left undone at any home is `Synced` and moves `lastSyncedMs`; before the first one ended it is
-`NotYet`, one that left something undone is `Unfinished`, and a stopped library is `Off`.
+`NotYet`, one that left something undone is `Unfinished`, and a stopped library (moved to a newer format) is `UpdateNeeded`.
 
 ## Keys that wait
 

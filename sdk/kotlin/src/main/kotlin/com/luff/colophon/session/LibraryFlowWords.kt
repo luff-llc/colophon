@@ -307,7 +307,6 @@ class LibraryFlowWords(
             is LibrarySyncStatus.Synced -> if (nowMs - status.atMs < 60_000) "Synced just now" else "Synced ${soon(status.atMs, nowMs)}"
             LibrarySyncStatus.NotYet -> "Not synced yet since you opened $appName. Changes stay on $thisDevice until it has."
             is LibrarySyncStatus.Unfinished -> since(status.lastSyncedMs) + "The last sync didn’t finish, so some changes may not have reached your home or $thisDevice yet. $appName tries again by itself."
-            is LibrarySyncStatus.Off -> since(status.lastSyncedMs) + "Your library doesn’t sync any more. Changes stay on $thisDevice."
             is LibrarySyncStatus.Offline -> since(status.lastSyncedMs) + "Changes stay on $thisDevice until your home answers; $appName tries again by itself."
             is LibrarySyncStatus.HomeBusy -> since(status.lastSyncedMs) + "Your home can’t take changes right now. They stay on $thisDevice; $appName tries again by itself."
             is LibrarySyncStatus.Refused -> since(status.lastSyncedMs) + when (status.refusal) {
