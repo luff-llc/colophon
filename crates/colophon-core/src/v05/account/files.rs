@@ -42,7 +42,7 @@ impl Account {
                 used.insert(digest.clone());
             }
         }
-        named_in(&state.records_json().ok()?, state.blobs(), &mut used);
+        named_in(&state.records_text().ok()?, state.blobs(), &mut used);
 
         let refused = state.refused();
         let pending: BTreeSet<&str> = self
