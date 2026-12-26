@@ -193,6 +193,12 @@ public struct WaitingForDevice: Sendable, Equatable {
     /// What this device shows of its own request: twelve characters in three groups, such as `K7QF 9M2T XC4D`. Show it as
     /// long as this device waits. The device that lets it in shows the same, unless its camera read the request.
     public var check: String?
+    /// The library's address came by a short code, through a home: ask with `LibraryFlowWords.Check` whether the other
+    /// device shows the same check, and answer `joiningCheckMatches(_:)` or `joiningCheckDiffers(_:)`. The library opens
+    /// here in no app before They Match.
+    public var comparesCheck = false
+    /// This device was let in, and only `comparesCheck` keeps the library closed here: show the check, not the code.
+    public var wasLetIn = false
     public init(code: String, link: URL?, approvers: [String], canUsePasskey: Bool) {
         self.code = code; self.link = link; self.approvers = approvers; self.canUsePasskey = canUsePasskey
     }
@@ -374,6 +380,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case joinFailed(JoinProblem, restored: Bool)
         /// This device stopped asking. `restored`: the library it had before is back.
         case joinStopped(restored: Bool)
+        /// The person said the device that answered this one's code shows another check: this device stopped asking.
+        /// `restored`: the library it had before is back.
+        case joiningCheckDiffered(restored: Bool)
         /// The device was let in, but the change has not reached the home yet: it gets in once this device syncs.
         case letInNotSent(name: String)
         /// It was let in without everything it asked for: a service the screen didn't allow, or something never given here.
@@ -683,8 +692,8 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     public var ends: Date?
     /// The end the request itself asked for, kept so the screen cannot offer a later one.
     public let askedEnd: Date?
-    /// The check of a request that came another way than the camera, as the asking device shows its own: twelve
-    /// characters in three groups, such as `K7QF 9M2T XC4D`.
+    /// The check of the request, as the asking device shows its own: twelve characters in three groups, such as
+    /// `K7QF 9M2T XC4D`. Shown for a device also when the camera read it, as the other device may ask its person.
     public internal(set) var check: String?
     /// The request came another way than the camera: `allow` refuses it until the person says that the asking device
     /// shows the same `check` (`confirmCheck(of:)`). When it doesn't, `checkDoesNotMatch(of:)`.
@@ -902,6 +911,11 @@ public enum SuggestionAnswer: Sendable, Equatable {
     func stopWaiting() async
     /// After the request ended unanswered: makes a new request and waits again.
     func askAgain() async
+    /// They Match, on the device that joins by a short code (`WaitingForDevice.comparesCheck`): the other device shows the
+    /// check of `shown`, the screen the person answered on.
+    func joiningCheckMatches(_ shown: WaitingForDevice) async
+    /// They Don’t Match there: this device stops asking and opens nothing of that library.
+    func joiningCheckDiffers(_ shown: WaitingForDevice) async
 
     /// Whether this device can let another in (it can change the library's keys, itself or with its passkey).
     var canLetDevicesIn: Bool { get }
@@ -1069,6 +1083,8 @@ public extension LibraryFlow {
     func contentsIfSetAside() async -> LibraryContents? { nil }
     var signInNeedsLeaveFirst: Bool { false }
     func askAgain() async {}
+    func joiningCheckMatches(_ shown: WaitingForDevice) async {}
+    func joiningCheckDiffers(_ shown: WaitingForDevice) async {}
     func useLibrary(address: String) async {}
     func findHostedLibrary(setupCode: String?) async {}
     func keyRequest(named name: String) async -> String? { nil }

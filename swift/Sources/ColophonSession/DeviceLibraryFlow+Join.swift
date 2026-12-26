@@ -13,9 +13,10 @@ extension DeviceLibraryFlow {
         // A check already running answers this one too.
         guard !isWorking else { return }
         if waiting.hasEnded { return }
-        if let ends = waiting.ends, ends <= settings.now() {
+        if !waiting.wasLetIn, let ends = waiting.ends, ends <= settings.now() {
             // Past its end no device allows the request: the screen offers Ask Again and Stop Asking instead.
             waiting.hasEnded = true
+            waiting.comparesCheck = false
             state = .waiting(waiting)
             return
         }
@@ -26,34 +27,103 @@ extension DeviceLibraryFlow {
     /// otherwise the app opens a new library of its own on this device.
     public func stopWaiting() async {
         guard case .waiting = state, !isWorking else { return unavailableAction() }
+        guard let restored = await stopAsking(forgettingRequest: false) else { return }
+        if case .open = state { notice = LibraryNotice(kind: .joinStopped(restored: restored)) }
+    }
+
+    /// They Match, for the joining device: the device that answered this one's code shows the same check as `shown`, the
+    /// screen the person looked at. The library then opens as soon as this device is let in. It may be answered before that.
+    public func joiningCheckMatches(_ shown: WaitingForDevice) async {
+        // Not in the screen's task: an answer isn't dropped because the screen goes away.
+        await Task { await untilIdle() }.value
+        guard !isWorking, let library = Self.requestedLibrary(shown), comparing(shown) else { return }
+        do {
+            guard let request = Self.requestEnvelope(shown.code) else { throw SessionError.destinationChanged }
+            try app.keychain.confirmAsked(library, request: request)
+        } catch SessionError.destinationChanged {
+            // Another app here went on without this one: the launch below shows what it left.
+        } catch {
+            notice = failed(error)
+            return
+        }
+        await performLaunch(quietPasskey: false, checking: true)
+    }
+
+    /// They Don't Match, for the joining device: nothing of that library opens here. This device stops asking, forgets the
+    /// request, and has the library it had before again (or a new one).
+    public func joiningCheckDiffers(_ shown: WaitingForDevice) async {
+        // Not in the screen's task: an answer isn't dropped because the screen goes away.
+        await Task { await untilIdle() }.value
+        guard !isWorking, comparing(shown), let restored = await stopAsking(forgettingRequest: true) else { return }
+        if case .open = state { notice = LibraryNotice(kind: .joiningCheckDiffered(restored: restored)) }
+    }
+
+    /// `shown` is still what this device asks the person about.
+    private func comparing(_ shown: WaitingForDevice) -> Bool {
+        guard case .waiting(let waiting) = state else { return false }
+        return waiting.comparesCheck && waiting.code == shown.code
+    }
+
+    /// The library a waiting screen's request asks to join.
+    private static func requestedLibrary(_ waiting: WaitingForDevice) -> String? {
+        requestEnvelope(waiting.code).flatMap(OwnRequest.account)
+    }
+
+    /// While this app waited, another app on this device stopped asking or opened another library: this app stops waiting
+    /// too, and its next launch opens what the device now has. False while the device still asks for the library shown.
+    func leftWaiting() throws -> Bool {
+        guard case .waiting(let waiting) = state, let library = Self.requestedLibrary(waiting),
+              try app.keychain.selected()?.account != library else { return false }
+        app = ownApp
+        asideLibraries = nil
+        atHome = nil
+        answeredMeeting = nil
+        state = .starting
+        return true
+    }
+
+    /// The request to show when that library's home gives no usable answer and its check isn't compared yet.
+    static func uncomparedRequest(_ note: DeviceAccount?, member: String, library: String) -> DeviceRequest? {
+        guard let note, note.account == library, note.comparesCheck == true, let home = note.home, let raw = note.joiningRequest,
+              OwnRequest.account(raw) == library, (try? accountRequestInfo(raw: raw))?.member == member else { return nil }
+        var request = DeviceRequest(account: library, home: home.absoluteString, memberID: member, request: raw)
+        request.cannotReachHome = true
+        return request
+    }
+
+    /// Gives up the join on the screen and opens what this device had before it. Whether that library is back; nil when
+    /// nothing was given up: another app here opened the library, stopped asking or asked again, and that is shown instead.
+    private func stopAsking(forgettingRequest: Bool) async -> Bool? {
+        guard case .waiting(let shown) = state, let library = Self.requestedLibrary(shown),
+              let request = Self.requestEnvelope(shown.code) else { return nil }
+        let member = try? accountRequestInfo(raw: request).member
+        let restored: Bool
+        do {
+            restored = try app.keychain.stopAsking(for: library, request: request)
+        } catch SessionError.destinationChanged {
+            do { _ = try leftWaiting() } catch { notice = failed(error); return nil }
+            await performLaunch(quietPasskey: false, checking: true)
+            return nil
+        } catch {
+            notice = failed(error)
+            return nil
+        }
         isWorking = true
         atHome = nil
+        if forgettingRequest, let member { try? OwnRequest.remove(medium: app.records.resolve(), memberID: member) }
         if let meeting = answeredMeeting {
             answeredMeeting = nil
             await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
         }
-        var restored = false
-        do {
-            if let note = try app.keychain.account() {
-                if let library = note.joiningInsteadOf {
-                    // Asked by address: nothing was moved, so the earlier library is only selected again.
-                    app = ownApp
-                    asideLibraries = nil
-                    restored = (try? app.keychain.reselect(library, abandoning: note.account)) != nil
-                }
-                if !restored {
-                    Self.forgetPutBack(app.keychain, note.account)
-                    try app.keychain.deselect(note.account)
-                }
-            }
-        } catch {
-            isWorking = false
-            notice = failed(error)
-            return
+        if restored {
+            // Asked by address: nothing was moved, so the earlier library is only selected again.
+            app = ownApp
+            asideLibraries = nil
         }
+        state = .starting
         isWorking = false
         await performLaunch(quietPasskey: false)
-        if case .open = state { notice = LibraryNotice(kind: .joinStopped(restored: restored)) }
+        return restored
     }
 
     /// Makes a new request after the last one ended unanswered, and waits again.
@@ -66,11 +136,14 @@ extension DeviceLibraryFlow {
         // The new request takes the declined or ended one's place at the home, with no answer yet.
         atHome = nil
         do {
-            guard let note = try app.keychain.account(), let member = note.memberID,
-                  let medium = try app.records.resolve() as? FolderMedium else { throw SessionError.destinationChanged }
-            // The ended request is this device's own, unanswered: a new one (a new `created`) takes its place.
-            let stored = medium.folder.appendingPathComponent(OwnRequest.path(member))
-            if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
+            guard try !leftWaiting() else { return try await launch(tryQuietPasskey: false, expires: nil) }
+            guard let note = try app.keychain.selected() else { throw SessionError.destinationChanged }
+            // The ended request is this device's own, unanswered: a new one (a new `created`) takes its place, for every
+            // app here. Another app may have asked again already: that request is the one to show.
+            let ended = Self.requestEnvelope(waiting.code)
+            let new = try await OwnRequest.make(app.configuration(home: nil), keys: app.keychain.keys, account: note.account,
+                                                nowMs: Int64((settings.now().timeIntervalSince1970 * 1000).rounded()))
+            try app.keychain.askAgain(for: note.account, ended: ended, new: new)
             try await launch(tryQuietPasskey: false, expires: nil)
         } catch {
             notice = failed(error)
@@ -95,7 +168,7 @@ extension DeviceLibraryFlow {
     public func contentsIfSetAside() async -> LibraryContents? {
         guard canUseAnotherLibrary || canSignInWithPasskey, let account = session?.libraryID,
               let parts = try? await LibraryRecords.contents(app.records), !parts.isEmpty else { return nil }
-        let note = try? app.keychain.account()
+        let note = try? app.keychain.selected()
         let apps = note?.account == account ? note?.apps ?? [] : []
         return LibraryContents(parts: parts, otherApps: apps.filter { $0 != settings.appName })
     }
@@ -160,6 +233,7 @@ extension DeviceLibraryFlow {
     private static func forgetPutBack(_ keychain: DeviceKeychain, _ account: String) {
         try? keychain.updateAccount(account) { note in
             note.joiningInsteadOf = nil
+            note.joiningRequest = nil
         }
     }
 
@@ -170,7 +244,7 @@ extension DeviceLibraryFlow {
             return
         }
         guard canUseAnotherLibrary else { return unavailableAction() }
-        await switchLibrary(to: target)
+        await switchLibrary(to: target, comparesCheck: false) // the person gave the address
     }
 
     /// Whether `text` has the shape of a library address (`<library ID> <https home>`), for a screen to check as it is typed.
@@ -179,13 +253,14 @@ extension DeviceLibraryFlow {
     /// Asks to join `target`, keeping this app's records where they are: the joined library opens beside them (as the
     /// kept library of a bring-in does), so once this device is let in the journey offers to bring them in, and a
     /// join that fails or is given up only selects the earlier library again. Nothing is moved or set aside.
-    func switchLibrary(to target: (account: String, home: URL)) async {
+    /// `comparesCheck`: the address came from a home's meeting place, so nothing opens before `joiningCheckMatches`.
+    func switchLibrary(to target: (account: String, home: URL), comparesCheck: Bool) async {
         var previous: (library: String, records: String)?
         await manage { session in
             // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
             // failed join selects it again.
             guard target.account != session.libraryID, let account = session.libraryID,
-                  let selected = try app.keychain.account()?.account, target.account != selected,
+                  let selected = try app.keychain.selected()?.account, target.account != selected,
                   selected == account || asideLibraries == LibraryPair(source: account, kept: selected)
             else { throw SessionError.destinationChanged }
             guard let records = try await LibraryRecords.inspect(ownApp.records, now: settings.now()).account
@@ -206,19 +281,18 @@ extension DeviceLibraryFlow {
         do {
             let kept = try keptApp(target.account)
             let opening = try await ColophonDevice.join(kept, account: target.account, home: target.home,
-                                                        homeLabel: target.home.host() ?? "")
-            // Remember the library to go back to, so Stop Asking can after a relaunch too, and that this app's own
-            // records stay beside the joined library while it waits.
-            try? kept.keychain.updateAccount(target.account) { note in
+                                                        homeLabel: target.home.host() ?? "") { note in
+                // Remember the library to go back to, so Stop Asking can after a relaunch too, and that this app's own
+                // records stay beside the joined library while it waits.
                 note.joiningInsteadOf = previous.library
-                note.joiningKeptLabel = nil
                 note.joiningKeptFrom = previous.records
+                note.comparesCheck = comparesCheck ? true : nil
             }
             app = kept
             asideLibraries = LibraryPair(source: previous.records, kept: target.account)
             switch opening {
             case .waiting(let request):
-                state = .waiting(waitingScreen(for: request, note: try? app.keychain.account()))
+                state = .waiting(waitingScreen(for: request, note: try? app.keychain.selected()))
                 await askAtHome(request)
             case .noAccount: throw SessionError.destinationChanged
             case .opened(let candidate):
@@ -233,7 +307,7 @@ extension DeviceLibraryFlow {
             asideLibraries = nil
             // Nothing was joined: the library this device had is selected again, as it was.
             let restored = (try? app.keychain.reselect(previous.library, abandoning: target.account)) != nil
-            if !restored, let note = try? app.keychain.account(), note.account == target.account {
+            if !restored, let note = try? app.keychain.selected(), note.account == target.account {
                 Self.forgetPutBack(app.keychain, note.account)
                 try? app.keychain.deselect(note.account)
             }
@@ -317,6 +391,12 @@ extension DeviceLibraryFlow {
             waiting.declined = atHome.declined
         }
         waiting.answeredBy = answeredMeeting?.from
+        if request.wasLetIn {
+            waiting.wasLetIn = true
+            waiting.hasEnded = false
+            waiting.declined = nil
+        }
+        waiting.comparesCheck = note?.comparesCheck == true && !waiting.hasEnded && waiting.declined == nil
         return waiting
     }
 
@@ -327,11 +407,16 @@ extension DeviceLibraryFlow {
         guard let base = URL(string: request.home) else { return }
         let transport = inboxTransport
         var answer: HomeInbox.Status?
-        if atHome?.member == request.memberID, atHome?.kept == true {
+        // Let in already: the home lists it no more, and asking again would only list it once more.
+        if request.wasLetIn {
+            atHome = nil
+        } else if atHome?.member == request.memberID, atHome?.kept == true {
             answer = try? await HomeInbox.status(memberID: request.memberID, base: base, transport: transport)
         }
-        if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport) }
-        atHome = (request.memberID, answer != nil, answer?.declined)
+        if !request.wasLetIn {
+            if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport) }
+            atHome = (request.memberID, answer != nil, answer?.declined)
+        }
         if let meeting = answeredMeeting, !meeting.delivered, OwnRequest.account(request.request) == request.account {
             if (try? await HomeInbox.deliverMeeting(id: meeting.id, request: request.request, place: meeting.place,
                                                      transport: transport)) != nil {
@@ -341,6 +426,7 @@ extension DeviceLibraryFlow {
         guard case .waiting(var waiting) = state, waiting.code == SessionWorker.base64url(request.request) else { return }
         waiting.atHome = answer != nil
         waiting.declined = answer?.declined
+        if waiting.declined != nil { waiting.comparesCheck = false }
         waiting.answeredBy = answeredMeeting?.from
         state = .waiting(waiting)
     }
