@@ -32,7 +32,7 @@ let depth = 0;
 
 /**
  * One `AccountEngine` and its lifecycle. Every engine call is synchronous and JavaScript has one thread, so calls are
- * ordered by construction; what this adds is the rule of docs/bindings-05.md §3b: `lock` before the object is freed,
+ * ordered by construction; what this adds is the rule of docs/bindings-05.md §3b: the object is freed when its session ends,
  * and a locked or discarded engine answers `Locked` instead of a dead wasm object's plain `Error`.
  */
 export class ColophonEngine {
@@ -64,12 +64,15 @@ export class ColophonEngine {
   }
   get isLocked(): boolean { return this.engine === undefined; }
 
-  /** Overwrites the engine's keys and opened plaintext and frees it. Further calls are `Locked`. Never throws. */
+  /**
+   * Frees the engine: its keys, opened plaintext and folded state are zeroed as each block is freed (the wasm build's
+   * allocator). Further calls are `Locked`. Never throws. `AccountEngine.lock` is not called first: it keeps an engine
+   * open for its verified history, and for that it judges every record it holds again.
+   */
   lock(): void {
     const engine = this.engine;
     if (!engine) return;
     this.engine = undefined;
-    try { engine.lock(); } catch { /* an engine that cannot lock is freed all the same */ }
     try { engine.free(); } catch { /* already freed */ }
   }
   /** Drops the engine after a call that ended in `Integrity` (it is unusable). */

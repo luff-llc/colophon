@@ -13,6 +13,7 @@ import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/sessio
 import { libraryAddress, parseAddress } from '../src/session/address.js';
 import { keyIdOf } from '../src/session/keys.js';
 import { decodeSavedHeader, encodeSavedHeader, SavedStateCache, SessionJournal } from '../src/session/private.js';
+import wasmInit from '../dist/wasm/colophon_wasm.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -483,6 +484,34 @@ describe('a session without a home', () => {
     expect(await admitted(again.session)).toBe(1);
     expect(again.session.worker.engineForTests()!.run(e => e.open_info().mode)).toBe(glue.OpenMode.Resumed);
     again.close();
+  });
+
+  test('a locked session leaves neither what it opened nor its device key in the engine memory, and verifies nothing again', async () => {
+    const { memory } = await wasmInit();
+    const holds = (what: Uint8Array): boolean => {
+      const all = new Uint8Array(memory.buffer);
+      for (let at = all.indexOf(what[0]!); at >= 0; at = all.indexOf(what[0]!, at + 1)) if (what.every((b, i) => all[at + i] === b)) return true;
+      return false;
+    };
+    const secrets = new MemoryDeviceSecrets();
+    const device = await Device.make({ secrets });
+    await device.session.create();
+    const text = 'plaintext-' + crypto.randomUUID();
+    await note(device.session, text);
+    const account = device.session.libraryId!;
+    const key = await secrets.key(account);
+    const deviceKey = key.lend(k => k.slice());
+    key.close();
+    // The control: while the session is open both are there to be found.
+    expect([holds(bytes(text)), holds(deviceKey)]).toEqual([true, true]);
+    // `AccountEngine.lock` keeps the engine usable by judging every record again; an engine that is freed needs none of it.
+    let rebuilt = 0;
+    const lock = glue.AccountEngine.prototype.lock;
+    glue.AccountEngine.prototype.lock = function () { rebuilt++; return lock.call(this); };
+    try { device.session.lock(); } finally { glue.AccountEngine.prototype.lock = lock; }
+    expect(rebuilt).toBe(0);
+    expect([holds(bytes(text)), holds(deviceKey)]).toEqual([false, false]);
+    device.close();
   });
 
   test('a waiting change goes in without what came late only when that is asked', async () => {
