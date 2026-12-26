@@ -2,6 +2,7 @@
 //! work. The law lets their account do what the module asks; what a key opens and writes is also
 //! in the terms it was let in on, so what those lack travels in the same change.
 use super::{authority, Account, Built};
+use crate::catalog::TRANSLATIONS;
 use crate::v05::terms::Access as Terms;
 use crate::v05::{malformed, require, Result};
 use colophon_law::modules::grants::{self, parse_record_act, Access, RecordAct, Scope};
@@ -63,9 +64,11 @@ impl Account {
         let st = self.d.auth.state();
         let keys = self.module_keys(act, args, &module, built)?;
         let scope = scope(&module);
+        // The library's translations start with the first module that brings one.
+        let starts = |namespace: &str| namespace == TRANSLATIONS.namespace && !module.translations.is_empty();
         for namespace in scope.keys() {
             require(
-                st.namespaces().contains(namespace) || module.kinds.contains_key(namespace),
+                st.namespaces().contains(namespace) || module.kinds.contains_key(namespace) || starts(namespace),
                 &format!("{} asks for {namespace}, which this library does not keep: add it first", module.name),
             )?;
         }

@@ -262,7 +262,7 @@ pub(super) enum Keeps {
     /// What the waiting change says, now put in force.
     Proposal(String),
     /// The rows the change itself carries.
-    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize },
+    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize, after: Option<Box<crate::v05::history::State>> },
 }
 
 impl std::fmt::Debug for PendingAction {
@@ -1836,11 +1836,14 @@ impl Account {
     /// holds: possession, audience, window, the signer's and every link's standing now, and that
     /// it is for `purpose` (another purpose is `refused:outOfScope`). `replay` is the service's
     /// own store: a call it has seen is refused. A key of the library may call by its law.
+    /// `call_origins` names, per relying party, where the service takes a passkey's or security
+    /// key's calls from; from anywhere else they are `refused:origin`.
     pub fn check_call(
         &self,
         envelope: &[u8],
         audience: &str,
         purpose: &str,
+        call_origins: &std::collections::BTreeMap<String, Vec<String>>,
         replay: &mut dyn crate::v05::replay::ReplayStore,
     ) -> Result<crate::v05::calls::VerifiedCall> {
         use crate::v05::calls::{verify_call_parsed, CallConfig, ParsedCall};
@@ -1856,7 +1859,7 @@ impl Account {
         let config = CallConfig {
             now_ms: self.now_ms,
             audiences: &audiences,
-            call_origins: &Default::default(),
+            call_origins,
             controller_purposes: &purposes,
             home_endpoints: &[],
         };
@@ -2043,7 +2046,9 @@ impl Account {
     fn check_keeps(&self, keeps: Option<&Keeps>) -> Result<()> {
         match keeps {
             Some(Keeps::Proposal(id)) => self.keeps_all(id),
-            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop),
+            Some(Keeps::Listed { removed, retained, laws, after }) => {
+                self.keeps(removed, retained, *laws, after.as_deref()).map(drop)
+            }
             None => Ok(()),
         }
     }

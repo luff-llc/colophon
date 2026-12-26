@@ -184,6 +184,43 @@ colophon --dir .agent session end      # ends every session this key started
 
 The file holds the session's secret (mode 0600) and is all the helper needs.
 
+## Sign only after a person touches a key
+
+For what an agent must not do alone, such as a production deploy, let the call be signed by a key that waits for a
+touch: this Mac's Touch ID, or a USB security key. The agent runs the command, the person sees what is being signed and
+touches the key, or doesn't.
+
+```sh
+colophon keys request "$address" --label 'My Mac' --touch touch-id     # or --touch security-key; prints a line
+colophon keys add "$line" --signs production.deploy --expires 365d     # where the library's key is
+call=$(colophon --dir .agent sign --touch --audience https://deploy.example/production \
+  --purpose production.deploy --args '{"commit":"4f1c…"}')
+colophon --dir .gate check "$call" --audience https://deploy.example/production --purpose production.deploy \
+  --touch --key "$key"                                                 # the key ID `keys request` gave with --json
+```
+
+- The key signs for the purposes in `--signs` until its end, and does nothing else in the library. A purpose is words with
+  dots between, such as `production.deploy`, and never one of the library's own acts. Running `keys add` again replaces both.
+  `keys` lists the key and `keys remove` ends it.
+- `check --touch` refuses a call nobody touched a key for, without using it up. Its answer has `touch`, and `verified`: whether
+  the key also checked who it was. Touch ID does. A security key shows only that someone was there, unless it always asks for
+  its PIN or a fingerprint.
+- A script compares `args` with what it is about to do. The touch covers them, and the answer of `check` repeats them.
+- Nothing is stored on this computer: the library keeps what finds the key again. A Touch ID key works on the Mac that made
+  it only, and stops working when a fingerprint is added there: make another.
+- **Whoever adds the key vouches for it.** A request can't prove that it came from Touch ID or a security key: a program could
+  make a key that says it was touched. So add only a key you made yourself just now, compare its check, and name it at the gate:
+  `check --touch --key <id>[,<id>]` refuses every other key. Without `--key` it takes any key that the library's own key ever
+  adds with `--signs`, so a gate that matters names them.
+- Each call is accepted once per `--dir`, so a gate keeps to one folder. While one check runs there, a second is refused as
+  in use: run it again.
+- A security key needs libfido2's tools (`brew install libfido2`, `apt install fido2-tools`). Touch ID needs the helper
+  `colophon-touch-id` beside `colophon`. A packaged copy for the Mac has it; from a checkout, `scripts/build-touch-id.sh <folder>`
+  makes it.
+- To try it with your own finger or key in a made-up library that is gone afterwards: `scripts/try-touch.sh [touch-id|security-key]`.
+- A touch shows that a person was there and agreed. A security key has no screen, and a program that has taken over the computer
+  can say one thing and ask the key for another. What is signed is what `check` reports, so the gate's own record of it counts.
+
 ## Your library on a second computer
 
 ```sh
@@ -319,6 +356,33 @@ watch makes about a dozen signed calls an hour after its first few minutes; a me
 brings the wait back to 30 seconds. When the allowance is used up, it waits as long as
 the home asks, then goes on.
 
+`sync --watch` is for a program that has to act when something changes, such as a standing agent
+that works through this command. It follows the stream of each of the library's homes, makes an
+ordinary sync when one says that something changed, and prints one JSON line when parts of the
+library changed elsewhere:
+
+```
+{"at":"2026-12-26T08:00:00Z","changed":["garden"],"stream":true}
+```
+
+- `changed` names every part that changed since the line before, also when another command
+  fetched the change in between. What this member writes itself makes no line.
+- Read once when you start it. After that a line is the reason to read again.
+- `stream` is false when a home couldn't be followed. Then it asks every 30 seconds, or as often
+  as `--every` says (5 seconds or more), and longer apart while the home can't be reached. While
+  every home is followed it makes a sync of its own only every 5 minutes, about four signed calls.
+- It holds the member only for a sync, never while it waits. A command started during that sync
+  waits for it, up to 10 seconds, where it is refused beside any other command.
+- It goes on when the home or the network is away, and ends with exit 3 when the key's access
+  ends, once the library's home has said so: a member that is offline when its end passes may have
+  been given more time. It goes by this computer's clock, and it stays when an answer of the home
+  can't be read, also past the end. Its last line then says why (`"ok":false`). It also ends, with exit 2,
+  when the library needs a newer `colophon`. What it says to a person goes to standard error.
+- A signal ends it at once and leaves nothing behind: what a sync has fetched is kept, and the
+  system lets go of the member. It ends too when nobody reads its lines any more.
+- The stream goes straight to the home and not through a proxy from `HTTPS_PROXY`. Where only a
+  proxy gets out, it asks on the timer.
+
 ## Namespaces with your own record kinds
 
 An account can gain a namespace after it exists. Its record kinds are JSON documents, not
@@ -381,6 +445,8 @@ colophon --dir .owner module remove scribe
   modules and apps ask for and no more.
 - `--set <rule>.<field>=<value>` changes a setting the document suggests. `upgrade` keeps the
   settings and the key it finds.
+  Records written before a rule leaves less time stay as they were. That goes for what this computer
+  has seen, so sync the agent first.
 - `--dry-run` signs and sends nothing. Without it the command asks first; `--yes` skips that.
 - New kinds of record go in before the grants. This computer's device does not use a new part
   until `colophon namespace add <part>`.
@@ -665,7 +731,7 @@ colophon --as "$NEW/owner" keys add "$line"                             # shows 
 colophon --dir "$FRESH" status                                          # it takes up the key
 ```
 
-**Two security keys.** This program can't reach a security key; an app can. This prints what to do:
+**Two security keys.** A security key that can change the library's keys is made in an app. This prints what to do:
 
 ```sh
 colophon --dir "$FRESH" keys request "$address" --label 'Blue' --security-key
@@ -989,8 +1055,22 @@ A person can also ask the agent in a chat outside the app. The agent then answer
 `agent_look` with `said`, their exact words, and the app shows them with who reported them
 (`heard`). The library can't check such a report, so it counts only where the person allows it:
 `agent mcp --save` for an agent on this computer, `mcp-approve --save <section>` for a chat app
-that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Pressing a button
-on a card that shows one change is a yes to that change (`agent_take`), under the same permission.
+that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Under the same
+permission a chat app can report a yes to one change (`agent_take`). That is the chat app's word, not the person's press: the answer keeps
+who reported it, `agent replay` says `reported` and not `taken` (as it does for any yes that the agent's own key wrote), and a change that can't be undone is refused.
+
+An app can also say which of its controls an agent may use, and show how that goes ([agent access](agent-access.md) §5.2;
+examples: `crates/colophon-agent/conformance/area-list.json` and `showcase-list.json`):
+
+```sh
+colophon agent area area.json --page ui://kitchen/list.html   # checks it and prints its tools
+colophon agent play showcase.json --area area.json            # the steps of a sample; --json gives the frames
+colophon agent rule press pressed.json                        # {"area", "by", "action", "input"}; - reads standard input
+colophon --dir .owner agent replay <request id> --brief brief.json --area area.json
+```
+
+`area`, `play` and `rule` need no library. `rule` asks one rule, for a program in a language without an SDK. `replay` tells what an agent did for a request and what became of it, as this computer has the
+library; it writes nothing.
 
 ### Ligature relay
 
@@ -1006,7 +1086,8 @@ colophon --dir .library-agent mcp --relay https://relay.example
 `--through <command>` serves an app's own tools in place of the key's: the command is an MCP server that holds no
 key and gets the library through this server, by the rules of each chat app's pairing
 ([agent access](agent-access.md) §5.1). A chat app can't save there. `mcp-approve` shows the program and its
-tools and asks before it lets a chat app in (`--yes` for scripts; `mcp-pairings` shows them too); `mcp-approve --tools a,b <pairing id>` lets a chat app use tools that came later.
+tools and asks before it lets a chat app in (`--yes` for scripts; `mcp-pairings` shows them too); `mcp-approve --tools a,b <pairing id>` lets a chat app use tools that came later. It also
+says which tools bring a page that the chat app shows.
 
 `https://relay.example` stands for the Ligature relay you use; a staging home pairs with
 its staging relay. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,
