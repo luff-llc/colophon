@@ -718,8 +718,9 @@ class DeviceLibraryFlow(
                 if (session == null) { _state.value = LibraryFlowState.Unavailable; return }
                 opened(session)
             }
-            DeviceMachine.State.FoundRecords -> _state.value = LibraryFlowState.FoundRecords(
-                runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
+            // Records of the library this app asks for are the ones it kept when it left: it goes on waiting.
+            DeviceMachine.State.FoundRecords -> _state.value = app.notes.read()?.let { askedFor(it.account) }
+                ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
             is DeviceMachine.State.OtherLibrary -> {
                 if (app.notes.read()?.account != state.kept) _state.value = LibraryFlowState.Unavailable
                 else journeys.arrive(LibraryPair(state.earlier, state.kept))
@@ -983,6 +984,7 @@ class DeviceLibraryFlow(
         val home = note.home ?: throw SessionError.NoHome()
         removed.session.shutdown()
         ColophonDevice.leave(app)
+        app.replaceMemberKey()
         descriptorFile.delete()
         ask(LibraryAddress(note.account, home))
     }
@@ -1135,8 +1137,10 @@ class DeviceLibraryFlow(
             return
         }
         val open = session
-        open?.endPush()
+        val removed = state.value is LibraryFlowState.Removed || open?.state?.value?.removedAtHome == true
+        if (!removed) open?.endPush() // a home keeps no address of a removed device
         open?.shutdown()
+        var noKey: KeyCustodyException.NoSecureHardware? = null
         keyWatch?.cancel()
         waitingKeyFile.delete()
         approvalAsked.value = null
@@ -1145,6 +1149,8 @@ class DeviceLibraryFlow(
             ColophonDevice.leave(app, endsPushes = open == null)
             descriptorFile.delete()
             unsurePasskeyFile.delete()
+            // Leaving is done either way; the person hears that this device can't make the key it would ask with.
+            if (removed) try { app.replaceMemberKey() } catch (e: KeyCustodyException.NoSecureHardware) { noKey = e }
         }
         pendingApproval = null
         requests.clear()
@@ -1153,6 +1159,7 @@ class DeviceLibraryFlow(
         candidate = null
         machine.reset()
         launch()
+        noKey?.let { throw it }
     }
 
     private suspend fun opened(session: ColophonSession) {

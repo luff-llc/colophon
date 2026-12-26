@@ -119,7 +119,10 @@ class DeviceApp(
     val medium: RecordMedium,
     /** This app's own session directory. */
     val privateDirectory: File,
-    /** This app's member key: on Android a non-exportable Android Keystore key (`AndroidSession.memberKeys`). */
+    /**
+     * This app's member key: on Android a non-exportable Android Keystore key (`AndroidDevice.memberKeys`). Give a
+     * [ReplaceableKeyProvider], or an app that was removed from its library can't be let in to it again.
+     */
     private val memberKeys: AsyncKeyProvider,
     val deviceSecrets: DeviceSecretStore,
     val notes: DeviceNoteStore,
@@ -143,6 +146,12 @@ class DeviceApp(
 
     /** This app's member key's ID: what the library knows this app by. */
     internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
+
+    /** Opens the records of a library this app left, to ask it again. */
+    internal suspend fun rejoin(session: ColophonSession) = session.rejoin(memberKeys)
+
+    /** This app was removed and has left: it goes on with a new key. */
+    internal suspend fun replaceMemberKey() { (memberKeys as? ReplaceableKeyProvider)?.replace() }
 
     internal fun configuration(note: DeviceNote?, owner: AsyncKeyProvider, home: HomeConfiguration? = note?.home?.let {
         HomeConfiguration(it, note.homeLabel, transport = homeTransport) }, recoveryKeys: AsyncKeyProvider? = null,
@@ -244,6 +253,11 @@ object ColophonDevice {
             }
         }
         val session = restore(app, app.configuration(note, owner), note)
+        // Let in again beside the records it kept: its home serves this app's new key the history.
+        if (session.phase == SessionPhase.WaitingForApproval && note.home != null) {
+            note.asked?.let { asked -> DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, app.memberKeyId()) } }
+            session.syncNow(); session.refresh()
+        }
         if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return OwnOpening.NotLetIn() }
         // Let in and open: nothing waits any more.
         if (note.asked != null && !app.notes.replace(note, note.copy(asked = null))) { session.shutdown(); throw SessionError.DestinationChanged() }
@@ -448,10 +462,16 @@ object ColophonDevice {
      * person ([JoinAsked.comparesCheck]).
      */
     suspend fun askToJoin(app: DeviceApp, address: LibraryAddress, comparesCheck: Boolean = false): ByteArray {
-        if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
+        // An app that left this library, or was removed from it, still holds its records: they stay, and it asks beside them.
+        val here = hasAuthority(app.medium)
+        if (app.notes.read() != null || here && DeviceAuthority.localLibrary(app.medium, app.now()) != address.libraryId)
+            throw SessionError.DestinationChanged()
         val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
         if (!home.isAllowed) throw SessionError.InsecureHome()
         val note = DeviceNote(address.libraryId, address.home, "", null)
+        if (here) ColophonSession(app.configuration(note, NoOwner)).let { session ->
+            try { app.rejoin(session) } finally { session.shutdown() }
+        }
         // One an earlier try left counts while a device can still allow it; one for another library, or past its end, doesn't.
         val stored = try { app.medium.read(OwnRequest.path(app.memberKeyId())) } catch (_: StorageException) { null }
             ?.takeIf { raw -> OwnRequest.account(raw) == note.account && (DeviceLibraryFlow.requestEnd(raw) ?: 0) > app.now() }
@@ -496,6 +516,10 @@ object ColophonDevice {
         // A request given up on is never the one a later ask shows. One that stays asked is stored again from the note.
         app.medium.forget(OwnRequest.path(app.memberKeyId()))
         if (!app.notes.replace(note, null)) return false
+        // Records it kept from before it asked are again those of a library it left.
+        if (hasAuthority(app.medium)) ColophonSession(app.configuration(note, NoOwner)).let { session ->
+            try { session.leave() } finally { session.shutdown() }
+        }
         app.deviceSecrets.remove(note.account)
         return true
     }

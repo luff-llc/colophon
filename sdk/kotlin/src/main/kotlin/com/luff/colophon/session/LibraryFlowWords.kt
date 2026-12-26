@@ -696,6 +696,7 @@ class LibraryFlowWords(
 
     fun confirmLeave(unsentItems: Int?): Screen = Screen("Leave your library on $thisDevice?", listOfNotNull(
         "$appName stops opening your library here. Your other devices and apps keep it.",
+        "Leaving doesn’t end this app’s access: to do that, remove it on another of your devices.",
         unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. Leaving removes them from $thisDevice." }))
 
     companion object {

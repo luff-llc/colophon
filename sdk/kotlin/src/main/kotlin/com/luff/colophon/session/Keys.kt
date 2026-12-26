@@ -106,6 +106,14 @@ interface AsyncKeyProvider {
     suspend fun prf(salt: ByteArray): SecretBytes? = null
 }
 
+/**
+ * An app's member key that can be replaced. A library never lets a removed key in again, so an app that was removed goes
+ * on with a new one: every use after [replace] is of the new key.
+ */
+interface ReplaceableKeyProvider : AsyncKeyProvider {
+    suspend fun replace()
+}
+
 /** A provider failure, classified at its origin (the session keeps storage and core errors apart from it). */
 class SessionKeyFailure(val detail: String, cause: Throwable? = null) : Exception(detail, cause)
 
