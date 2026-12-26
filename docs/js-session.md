@@ -387,11 +387,13 @@ own prompt is not the way to ask.
 
 `await flow.suggestions.read()` gives what apps and agents suggested in the session's own namespaces and waits for the
 person: `rows`, `complete` (false: something couldn't be read, so no rows doesn't mean that nothing waits) and
-`mayBeOutOfDate`. Read it again when `flow.subscribe` calls. List `library` in the session's `namespaces` to show the apps
-that offer themselves. Show `flow.words.suggestion(row)`, the title with its line breaks, and offer Accept only while
+`mayBeOutOfDate`. Read it again when `flow.subscribe` calls. What waits in `library`, such as an app that offers itself, is
+listed too where the session opens that part: list `library` in `namespaces`, or in `libraryNamespaces` once
+`ensureCatalog` gave this device access to it. Show `flow.words.suggestion(row)`, the title with its line breaks, and offer Accept only while
 `row.canAccept`. An app that offers itself as the default is one row for its two suggestions. A change to a book is shown
-whole beside the book as it is, or can't be accepted; several records in one suggestion are answered by the app whose they
-are.
+whole beside the book as it is, or can't be accepted, and neither can a value that can't be shown as it was written. In
+`library` only an app and a default can be accepted here. Several records in one suggestion are answered by the app whose
+they are. What a suggester wrote is shown by the core's rule for a shown name.
 
 `suggestions.accept(row)` and `decline(row)` take the row that was shown. It is read again first, and if it reads
 differently nothing is signed. The outcome is read after a sync: no notice when the answer stands, else that another device

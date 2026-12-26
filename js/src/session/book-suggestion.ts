@@ -5,6 +5,7 @@
 import { BOOKS } from './books.js';
 import { QueryRefusal, readNow } from './records-read.js';
 import type { ColophonSession } from './session.js';
+import { shownText } from './shown-text.js';
 
 type Fields = Record<string, unknown>;
 export interface BookReview {
@@ -26,16 +27,14 @@ const own = <T>(map: Record<string, T>, key: string): T | undefined => Object.ha
 const object = (value: unknown): Fields | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 3 });
 
-/** A value as it was written, told apart from the words around it: in quotation marks, and what would break the line or turn it spelled out. */
-function quoted(value: string): string {
-  if (value === '') return 'Empty';
-  const spelled: Record<string, string> = { '"': '\\"', '\\': '\\\\', '\n': '\\n', '\r': '\\r', '\t': '\\t' };
-  return `"${value.replace(/["\\\p{Cc}\p{Zl}\p{Zp}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, c => own(spelled, c) ?? `\\u{${c.codePointAt(0)!.toString(16)}}`)}"`;
-}
+/** A value, told apart from the words around it: on one line between curly quotes, which the core's rule makes straight inside it. */
+const quoted = (value: string): string => value === '' ? 'Empty' : `“${shownText(value).text}”`;
 
 /** @internal */
 export function reviewBook(session: ColophonSession, kind: string, fields: Fields): BookReview {
   const action = own(ACTIONS, kind) ?? 'Change a book', review = [action], shown = new Set(['id']), heads: string[] = [];
+  // Text that can't be shown as it was written is never signed from here.
+  let exact = true;
   const cannot = (why?: string): BookReview => ({ line: why === undefined ? `${action}\nThe full change isn’t available here.` : `${review.join('\n')}\n${why}`, whole: false, heads });
   const { id } = fields;
   if (typeof id !== 'string' || id === '') return cannot();
@@ -50,6 +49,7 @@ export function reviewBook(session: ColophonSession, kind: string, fields: Field
     const value = own(fields, key);
     const text = value === null ? 'Remove' : typeof value === 'string' ? quoted(value) : Number.isSafeInteger(value) ? String(value) : undefined;
     if (text === undefined) return;
+    if (typeof value === 'string' && !shownText(value).exact) exact = false;
     review.push(`${label} — ${text}`);
     shown.add(key);
   };
@@ -115,5 +115,5 @@ export function reviewBook(session: ColophonSession, kind: string, fields: Field
   }
   const line = review.join('\n');
   // Only a complete review can be accepted: a shortened one is never signed.
-  return Object.keys(fields).every(key => shown.has(key)) && line.length <= 1200 ? { line, whole: true, heads } : cannot();
+  return exact && Object.keys(fields).every(key => shown.has(key)) && line.length <= 1200 ? { line, whole: true, heads } : cannot();
 }

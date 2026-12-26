@@ -1,7 +1,7 @@
 // What apps and agents suggest, as a browser with a key of the library shows and answers it, over the real relay: whole
 // changes, an answer only for what was shown, and what became of it when another device answered too.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { bookDetail, defaultApp, glue, init, libraryApp, libraryAppCommand, libraryDefaultCommand, LibraryFlow, type DomainCommand, type HomeTransport, HomeTransportError, type LibraryApp, type MemoryMedium } from '../src/session/index.js';
+import { bookDetail, defaultApp, glue, init, libraryApp, libraryAppCommand, libraryDefaultCommand, LibraryCatalog, LibraryFlow, type DomainCommand, type HomeTransport, HomeTransportError, type LibraryApp, type MemoryMedium } from '../src/session/index.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { approveByCode, Device, note, RelayHome } from './support.ts';
@@ -15,7 +15,7 @@ const write = (device: Device, command: DomainCommand) => device.session.perform
 const suggest = (device: Device, command: DomainCommand) => device.session.propose(command, device.session.observedRevision);
 
 /** A library with a home, the owner's browser, and a helper that may only suggest. */
-async function library() {
+async function library(ownerOpens: { namespaces: string[]; libraryNamespaces?: string[] } = { namespaces }) {
   let now = Date.parse('2026-12-01T09:00:00Z'), online = true;
   const clock = (): number => now;
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/answers-${crypto.randomUUID().slice(0, 8)}`, clock);
@@ -35,7 +35,7 @@ async function library() {
       if (n === 8) throw new Error(`did not settle: ${device.describe()}`);
     }
   };
-  const owner = await Device.make({ now: clock, namespaces, homes: [{ ...home, request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+  const owner = await Device.make({ now: clock, ...ownerOpens, homes: [{ ...home, request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
   devices.push(owner);
   await owner.session.create();
   owner.session.stopSync();
@@ -114,16 +114,16 @@ test('a change to a book is shown whole beside the book as it is, and read again
     await suggest(helper, { namespace: 'notes', kind: 'note.put', payloadJson: JSON.stringify({ id: 'x', text: 'Buy\nmilk\u202e' }) });
     await settle(helper, owner);
     const { rows } = await flow.suggestions.read(), titles = rows.map(r => [flow.words.suggestion(r).title, r.canAccept]);
-    const current = '"Old title" by "A. Reader"';
+    const current = '“Old title” by “A. Reader”';
     expect(titles).toEqual([
       ['Buy milk', true],
-      ['Add book\nTitle — "Dune"\nAuthor — "Frank Herbert"', true],
+      ['Add book\nTitle — “Dune”\nAuthor — “Frank Herbert”', true],
       // Text that says Remove is not the same as removing it.
-      [`Edit book\n${current}\nISBN — "Remove"`, true], [`Edit book\n${current}\nISBN — Remove`, true],
-      [`Edit note\n${current}\nCurrent note — "First note"\nNew text — "Better\\nISBN — Remove"`, true],
+      [`Edit book\n${current}\nISBN — “Remove”`, true], [`Edit book\n${current}\nISBN — Remove`, true],
+      [`Edit note\n${current}\nCurrent note — “First note”\nNew text — “Better ISBN — Remove”`, true],
       [`Change reading plan\n${current}\nFinished`, true],
       ['Edit book\nThe full change isn’t available here.', false],
-      [`Add note\n${current}\nNew text — "Ask June"`, true],
+      [`Add note\n${current}\nNew text — “Ask June”`, true],
       ['Several changes at once', false],
     ]);
     expect(rows[7]!.from).toBe('a chat app that calls itself “Chat”, through Test device');
@@ -134,7 +134,7 @@ test('a change to a book is shown whole beside the book as it is, and read again
     await flow.suggestions.accept(edit);
     expect(flow.state.notice).toEqual({ kind: 'couldNotFinish', cause: 'changedMeanwhile' });
     const again = (await flow.suggestions.read()).rows.find(r => r.id === edit.id)!;
-    expect(again.line).toContain('Current note — "Changed meanwhile"');
+    expect(again.line).toContain('Current note — “Changed meanwhile”');
     await flow.suggestions.accept(again);
     expect(flow.state.notice).toBeUndefined();
 
@@ -148,6 +148,35 @@ test('a change to a book is shown whole beside the book as it is, and read again
     await flow.suggestions.decline(several!);
     expect(flow.state.notice).toBeUndefined();
     expect((await flow.suggestions.read()).rows.map(r => r.id)).toEqual([rows[2]!.id, rows[3]!.id, rows[5]!.id, long!.id]);
+  } finally { await close(); }
+}, 120_000);
+
+test('text a suggester wrote shows by the core’s rule and whole, and what no row describes can’t be accepted', async () => {
+  const { owner, helper, flow, settle, close } = await library({ namespaces: ['notes', BOOKS], libraryNamespaces: namespaces });
+  try {
+    // The app doesn't list `library`: it opens it, and asked for the right to answer there.
+    await owner.session.ensureCatalog(LibraryCatalog.defaultNamespaces.filter(n => n.namespace === 'library'));
+    await owner.session.updateKind('library', { name: 'later', version: 1, merge: 'fields', fields: { title: { type: 'string', max: 200 } }, required: ['title'], maxBytes: 4096 });
+    await settle(owner, helper);
+    const long = 'One long line of more than sixty characters, which is not cut, with “quotes” in it.';
+    await suggest(helper, book('addBook', { id: 'long', title: long, creator: 'C' }));
+    await suggest(helper, book('addBook', { id: 'turned', title: 'Dune\u202e trebreH', creator: 'C' }));
+    await suggest(helper, { namespace: 'library', kind: 'later', payloadJson: JSON.stringify({ id: 'x', title: 'Looks fine' }) });
+    await suggest(helper, libraryAppCommand({ id: helper.session.memberId!, name: 'Blue\u202ebird', publisher: 'Ex\nample', link: 'bluebird://record/{id}' }));
+    await settle(helper, owner);
+    const { rows } = await flow.suggestions.read();
+    expect(rows.map(r => [r.line, r.canAccept])).toEqual([
+      [`Add book\nTitle — “${long.replace(/[“”]/gu, '"')}”\nAuthor — “C”`, true],
+      ['Add book\nThe full change isn’t available here.', false],
+      ['Looks fine', false],
+      ['Use Blue bird by Ex ample to open items', true],
+    ]);
+    await flow.suggestions.accept(rows[2]!);
+    expect(flow.state.notice?.kind).toBe('couldNotFinish');
+    await flow.suggestions.accept(rows[3]!);
+    expect(flow.state.notice).toBeUndefined();
+    await flow.suggestions.decline(rows[2]!);
+    expect((await flow.suggestions.read()).rows.map(r => r.id)).toEqual([rows[0]!.id, rows[1]!.id]);
   } finally { await close(); }
 }, 120_000);
 

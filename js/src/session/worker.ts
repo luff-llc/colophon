@@ -1851,7 +1851,8 @@ export class SessionWorker {
   resolve(namespace: string, proposals: string[], accept: boolean, observed: number, signal?: AbortSignal): Promise<{ receipts: WriteReceipt[]; snapshot: SessionSnapshot }> {
     return this.gated(async () => {
       let { engine, custody } = await this.writable(observed, signal);
-      if (!this.configuration.namespaces.includes(namespace) || !this.access.includes('write') || proposals.length < 1 || proposals.length > 64) throw new SessionError('invalidCommand');
+      // Any part this session opens: the core still asks for this device's own right to write there.
+      if (![...this.configuration.namespaces, ...this.libraryNamespaces].includes(namespace) || !this.access.includes('write') || proposals.length < 1 || proposals.length > 64) throw new SessionError('invalidCommand');
       if (OWNERS.has(namespace)) engine = await this.markOwnersDevice(namespace, engine, signal);
       const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_resolution(namespace, accept, proposals, entropy)),
         done => this.persist(done.stores), this.waiting(signal));

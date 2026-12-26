@@ -11,6 +11,7 @@ import type { LibraryFlow, LibraryFlowNotice } from './library-flow.js';
 import { partWords, SuggestionsWords } from './library-words.js';
 import { recordNow } from './records-read.js';
 import type { ColophonSession } from './session.js';
+import { shownText } from './shown-text.js';
 import type { Suggestion } from './types.js';
 import { glue } from './wasm.js';
 
@@ -61,7 +62,8 @@ export class SuggestionList {
     if (!session.hasUsableContent) return { rows, complete: false, mayBeOutOfDate: this.mayBeOutOfDate };
     let complete = true;
     // Without a wait in between, so all of it is one state of the library.
-    for (const namespace of session.worker.configuration.namespaces) {
+    // `library` too, whether the app opens it or not: an app from another maker offers itself there.
+    for (const namespace of new Set([...session.worker.configuration.namespaces, 'library'])) {
       try { rows.push(...review(session, session.worker.suggestions(namespace))); } catch { complete = false; }
     }
     return { rows, complete: complete && session.worker.suggestionReadComplete(), mayBeOutOfDate: this.mayBeOutOfDate };
@@ -150,7 +152,7 @@ function review(session: ColophonSession, asSigned: readonly Suggestion[]): Libr
   const names = new Map(session.state.members.map(m => [m.id, m.label]));
   const rows = waiting.map((item): LibrarySuggestion => {
     const name = names.get(item.proposer), suggester = name ? glue.account_shown_name(name) : SuggestionsWords.unknownSuggester;
-    const from = item.chatApp ? SuggestionsWords.chatApp(item.chatApp.callsItself, suggester) : suggester;
+    const from = item.chatApp ? SuggestionsWords.chatApp(glue.account_shown_name(item.chatApp.callsItself), suggester) : suggester;
     const fields = objectOf(item.payloadJson);
     const row = (line: string | undefined, canAccept: boolean, basis: unknown, registrationId?: string): LibrarySuggestion => ({
       id: item.id, namespace: item.namespace, from, kind: item.kind, ...(line === undefined ? {} : { line }), canAccept,
@@ -174,7 +176,7 @@ function review(session: ColophonSession, asSigned: readonly Suggestion[]): Libr
     if (item.namespace === 'library' && item.kind === 'default') {
       const { id: part, app: id } = fields;
       if (typeof part !== 'string' || typeof id !== 'string') return row(textLine(fields), false, undefined);
-      const existing = lookUp(session, id), subject = partWords(part);
+      const existing = lookUp(session, id), subject = glue.account_shown_name(partWords(part));
       const group = waiting.filter(s => s.namespace === 'library' && !s.chatApp && s.proposer === id);
       const registration = id === item.proposer && !item.chatApp && group.length === 2 ? group.find(s => s.kind === 'app') : undefined;
       const offered = registration && appOf(objectOf(registration.payloadJson));
@@ -187,7 +189,8 @@ function review(session: ColophonSession, asSigned: readonly Suggestion[]): Libr
       return row(`Open ${subject} with ${by(existing)}`, true, existing);
     }
     // Several records at once are shown by the app whose they are, not in one line here.
-    return row(textLine(fields), item.kind !== SEVERAL, undefined);
+    // In `library` only the two kinds above say what a yes would do.
+    return row(textLine(fields), item.kind !== SEVERAL && item.namespace !== 'library', undefined);
   });
   return rows.filter(row => !paired.has(row.id));
 }
@@ -217,13 +220,11 @@ function lookUp(session: ColophonSession, id: string): LibraryApp | 'failed' | u
 const sameApp = (a: LibraryApp, b: LibraryApp): boolean => a.id === b.id && a.name === b.name && a.publisher === b.publisher && a.link === b.link;
 const same = (a: LibrarySuggestion, b: LibrarySuggestion): boolean => a.id === b.id && a.namespace === b.namespace && a.from === b.from && a.kind === b.kind
   && a.line === b.line && a.canAccept === b.canAccept && a.registrationId === b.registrationId && a.basis === b.basis;
-/** What the suggester wrote, as plain words on one line. */
-const oneLine = (text: string): string => text.replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu, '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
 const by = (app: LibraryApp): string => `${glue.account_shown_name(app.name)} by ${glue.account_shown_name(app.publisher)}`;
 /** The first text a record has under a common name, cut to one short line. */
 function textLine(fields: Record<string, unknown>): string | undefined {
   for (const key of ['title', 'text', 'note', 'body', 'name', 'quote']) {
-    const value = fields[key], text = typeof value === 'string' ? [...oneLine(value)] : [];
+    const value = fields[key], text = typeof value === 'string' ? [...shownText(value.slice(0, 2000)).text] : [];
     if (text.length > 0) return text.length > 140 ? `${text.slice(0, 139).join('')}…` : text.join('');
   }
   return undefined;
