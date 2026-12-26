@@ -883,7 +883,7 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
                 now[remove] = json!(false);
                 stands(c, Some(&now), remove).then(|| named(c, Map::from_iter([(remove.to_string(), json!(false))])))?
             };
-            // A record is put away after all else the item writes into it: nothing more could be written there.
+            // A record is put away after all else the item writes into it: `apply` writes nothing into one that is put away.
             let away = c["set"][remove] == true;
             let last = lasts(c, kinds, remove) || away && parts.iter().any(|(_, p)| card::same_record(p, c) && lasts(p, kinds, remove));
             out.push(((last, away), (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));

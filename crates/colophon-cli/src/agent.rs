@@ -621,6 +621,7 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
             colophon_agent::item(&r["changes"], &head).into_iter().map(|(n, c)| (n.to_string(), c.clone())).collect();
         // A record is put away after all else that is written into it.
         parts.sort_by_key(|(_, c)| c["set"][brief.put_away()] == true);
+        let whole: Vec<(&str, &Value)> = parts.iter().map(|(n, c)| (n.as_str(), c)).collect();
         let mut made: Vec<(Value, &Value)> = Vec::new();
         for (n, c) in &parts {
             // Made before this run stopped: this answer's own, and taken back with the rest.
@@ -634,7 +635,7 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
                 let made_it = match apply(c, now.as_ref(), brief.put_away()) {
                     Some(fields) => write(s, brief, &kind, fields.clone()).map(|_| Some(fields)).map_err(|e| e.detail().to_string()),
                     // It stood already, by someone else's hand: not this answer's to take back.
-                    None if colophon_agent::stands(c, now.as_ref(), brief.put_away()) => Ok(None),
+                    None if colophon_agent::stands_in(&whole, c, now.as_ref(), brief.put_away()) => Ok(None),
                     None => Err("the record was changed meanwhile".into()),
                 };
                 match made_it {
