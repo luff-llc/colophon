@@ -60,7 +60,21 @@ export async function putBlob(session: ColophonSession, data: Uint8Array, option
   const lease = session.context;
   const { namespace, mediaType, reference } = options; const required = options.required ?? false;
   const digest = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(data))));
-  if (lease !== session.context) throw new SessionError('destinationChanged');
+  const publish = () => {
+    if (lease !== session.context) throw new SessionError('destinationChanged');
+    return publishBlob(session, lease, data, digest, { namespace, mediaType, reference, required });
+  };
+  try { return await publish(); } catch (error) {
+    if (!(error instanceof SessionError && error.code === 'staleRevision')) throw error;
+    // Refused before anything was signed: another app on the same store wrote while the chunks were stored, maybe this
+    // same file. The caller saw no revision to review, and this session has read the change now, so once more.
+    return publish();
+  }
+}
+
+/** Stores the file's chunks and writes its manifest, or a reference when it is published already. */
+async function publishBlob(session: ColophonSession, lease: string, data: Uint8Array, digest: string,
+  { namespace, mediaType, reference, required }: { namespace: string; mediaType: string; reference: string; required: boolean }): Promise<ColophonBlob> {
   const worker = session.worker;
   const existing = await worker.inGate(async () => {
     try { return parseManifest(worker.requireEngine().run(e => e.blob_manifest_json(namespace, digest))); } catch (error) { if (isAccountFault(error)) return undefined; throw error; }

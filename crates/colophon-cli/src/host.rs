@@ -1676,6 +1676,10 @@ fn failure_of(f: &Fault) -> Option<CliError> {
         Fault::Malformed { .. } => Some(CliError::transport(
             "The library's home sent an answer this computer couldn't read. Try again later.",
         )),
+        Fault::NoProgress { code: Some(_), .. } => refused(
+            "newerFormat",
+            "The library has a change this version of colophon can't read. Update colophon, then try again.",
+        ),
         Fault::NoProgress { .. } => Some(CliError::transport(
             "The library's home stopped sending more. Try again later, and update this app if that doesn't help.",
         )),

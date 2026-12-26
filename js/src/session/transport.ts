@@ -214,6 +214,8 @@ export type HomeProblem =
 export const HomeWords = {
   /** A home could not be reached or asked the session to retry later. */
   unavailable: 'The home is not available right now. This app will try again.',
+  /** The home has a change to the library that this version can't read, so nothing is sent. */
+  cannotRead: 'This app can’t read the library’s latest changes, so it sends nothing. Update the app.',
 } as const;
 
 /** What a session reads from a home's error answer (`homeRefusal`). */

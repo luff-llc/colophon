@@ -920,14 +920,20 @@ fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure
     if env.value["seq"] == 1 && env.value["protocol"].as_str().is_some_and(later_marker) {
         return Err(Failure::NewerFormat("the first entry says it is in a later format, which this version cannot check".into()));
     }
-    let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
+    let (protocol, entry) = entry_of_any_version(env, bytes)?;
     // Whether the marker is this library's is judged in the state, which has read its genesis.
-    if h.protocol != law::PROTOCOL && (h.kind == "law" || h.protocol != BEFORE_V1) {
+    if protocol != law::PROTOCOL && (entry.kind == "law" || protocol != BEFORE_V1) {
         return Err(crate::v05::malformed(
             "unknown authority entry version or kind",
         ));
     }
-    Ok(Entry {
+    Ok(entry)
+}
+
+/// The entry with its marker, whether or not this version knows the marker.
+fn entry_of_any_version(env: AuthEnvelope, bytes: &[u8]) -> Result<(String, Entry), Failure> {
+    let (h, _) = crate::v05::members::AuthorityHeader::split(env.value.clone())?;
+    let entry = Entry {
         raw: bytes.to_vec(),
         size: env.body.len(),
         env,
@@ -937,6 +943,32 @@ fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure
         issued: h.issued.1,
         by: h.by,
         kind: h.kind,
+    };
+    Ok((h.protocol, entry))
+}
+
+/// Whether one of `entries`, which a home serves as part of the history, follows the verified history and is
+/// signed by keys of this library, yet `verdict` could not read it. The home took it, so a later version may read it.
+/// An entry nobody signed, a signature that does not verify, or one by a key that may not make it says nothing of
+/// the sort.
+pub(crate) fn serves_unreadable(verdict: &Verdict, entries: &[Vec<u8>]) -> bool {
+    use crate::v05::encoding::bounds::AUTHORITY_BODY;
+    let Some(state) = verdict.state.as_ref().filter(|s| !s.combined_frozen()) else {
+        return false;
+    };
+    entries.iter().any(|bytes| {
+        AuthEnvelope::parse(bytes, AUTHORITY_BODY, AUTHORITY_BODY.saturating_mul(2), false)
+            .and_then(|env| entry_of_any_version(env, bytes))
+            .is_ok_and(|(_, e)| {
+                e.seq == verdict.branch.len() as u64 + 1
+                    && e.previous.as_ref() == verdict.branch.last()
+                    && (parse_entry(bytes).is_err()
+                        || matches!(
+                            verdict.set_aside.get(&crate::v05::encoding::digest(bytes)),
+                            Some(Failure::Malformed(_) | Failure::NewerFormat(_))
+                        ))
+                    && state::signed_by_known_keys(state, &e)
+            })
     })
 }
 

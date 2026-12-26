@@ -2946,19 +2946,24 @@ const KINDS: [&str; 18] = [
     "namespace.add.v2", "kind.update", "member.link", "keyring", "vault", "activate", "vetoed", "final", "suspend",
 ];
 
+/// Whether keys this library knows signed the entry, every signature of it. Says nothing of what they may do.
+pub(super) fn signed_by_known_keys(s: &State, e: &Entry) -> bool {
+    e.env.primary.is_some()
+        && e.env.primary.iter().chain(&e.env.cosignatures).all(|sig| {
+            s.signer_directory().get(&sig.signer).is_some_and(|c| {
+                let rule = s.immediate_signature_rule(&e.kind);
+                let assertion = sig.assertion_bytes();
+                verify_authority_signature_with(c, &e.env.body, &sig.signature, assertion, rule, Some(&s.prepared))
+                    .is_ok_and(|checked| checked == Checked::Verified)
+            })
+        })
+}
+
 /// Whether a later version may read an entry this one cannot: it is of a kind this version does
 /// not have, and by signers the law may let make it, or whether they may turns on a rule this
 /// version cannot run. In a 1.0 library nothing else asks for a newer one: the marker says which
 /// fields the known kinds have.
 pub(super) fn needs_a_newer_reader(s: &State, e: &Entry) -> bool {
-    let signed = |sig: &SigItem| {
-        s.signer_directory().get(&sig.signer).is_some_and(|c| {
-            let rule = s.immediate_signature_rule(&e.kind);
-            let assertion = sig.assertion_bytes();
-            verify_authority_signature_with(c, &e.env.body, &sig.signature, assertion, rule, Some(&s.prepared))
-                .is_ok_and(|checked| checked == Checked::Verified)
-        })
-    };
     let known = KINDS.contains(&e.kind.as_str());
     // More shares for a member are sent by whoever may do either.
     let acts: &[&str] = if e.kind == "renew" { &["renew", "rekey"] } else { &[&e.kind] };
@@ -2968,8 +2973,7 @@ pub(super) fn needs_a_newer_reader(s: &State, e: &Entry) -> bool {
         false => s.answer_at(&e.env.signer_ids(), &later_act(s, act), Asked::MightFrom(e.issued)) == Answer::Yes,
     };
     e.kind != CombinedLibrary::KIND
-        && e.env.primary.is_some()
-        && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
+        && signed_by_known_keys(s, e)
         && acts.iter().any(turns)
 }
 

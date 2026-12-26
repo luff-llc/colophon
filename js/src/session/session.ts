@@ -12,7 +12,7 @@ import { glue, isAccountFault } from './wasm.js';
 import { Modules } from './modules.js';
 import { homeRefusalOf, reasonFor, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
-import { canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult } from './worker.js';
+import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
@@ -759,7 +759,7 @@ export class ColophonSession {
       const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
       this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok ? { lastSyncedMs: Date.now() } : {}),
         syncState: result.unauthorized ? { kind: 'unauthorized' }
-          : result.failed ? { kind: 'error', reason: 'A home exchange could not finish.' }
+          : result.failed ? { kind: 'error', reason: result.faults.some(f => cannotReadHistory(f.fault)) ? HomeWords.cannotRead : 'A home exchange could not finish.' }
           : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
       if (result.changed || this.phase.kind !== 'ready') await this.refreshKeeping(true);
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
