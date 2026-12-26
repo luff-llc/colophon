@@ -21,7 +21,7 @@ internal fun SessionState.opensAlone(id: String?): Boolean = id != null && setOf
 
 /** Whether a change adding key [id] was signed: it waits, or the key is in the library. */
 internal fun ColophonSession.hasSigned(id: String): Boolean =
-    libraryKeys.any { it.id == id } || notices.waiting.any { change -> change.addsKeys.any { it.id == id } }
+    libraryKeys.any { it.id == id } || notices.addsKey(id)
 
 /** When this change can take effect; null while no home recorded it and its earliest time has passed. */
 internal fun WaitingChange.knownEnd(nowMs: Long): Long? = dueMs.takeIf { recorded || it > nowMs }
