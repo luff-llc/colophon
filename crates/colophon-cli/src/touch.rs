@@ -18,7 +18,6 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use colophon_core::v05::account::{new_key_statement, proven_key, Account};
 use colophon_core::v05::descriptor::Controller;
-use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::pairing::request_check;
 use colophon_core::v05::replay::MemoryReplayStore;
 use colophon_core::v05::signature::challenge;
@@ -135,12 +134,10 @@ pub fn request(env: &mut Env, address: &str, label: &str, kind: Kind) -> CliResu
     let statement = new_key_statement(&account, &controller)?;
     let touch = signed(env.touch.as_mut(), kind, &credential, &statement, &format!("offer the key \"{label}\" to a library"))?;
     let proven = proven_key(&account, &controller, &touch)?;
-    let line = URL_SAFE_NO_PAD.encode(
-        json!({"keyRequest": 1, "account": account, "controller": controller, "proof": proven["proof"]}).to_string(),
-    );
+    let raw = json!({"keyRequest": 1, "account": account, "controller": controller, "proof": proven["proof"]}).to_string();
+    let line = URL_SAFE_NO_PAD.encode(&raw);
     let key = Controller::parse(controller, "controller")?;
-    let check = request_check(&AccountId::parse(&account)?, &point)
-        .map_err(|_| CliError::local("the new key can't be read"))?;
+    let check = request_check(raw.as_bytes());
     env.say(&format!("Its check: {check}. Whoever adds this key should see the same one."));
     env.say(
         "On a computer that keeps the library's key, say what it may sign for: \

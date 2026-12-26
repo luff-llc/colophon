@@ -323,7 +323,8 @@ fn a_key_that_is_touched_signs_for_production_and_nothing_else() {
     let give = |line: &str, purposes: &str, expires: &str| {
         touch(&owner, &["keys", "add", line, "--signs", purposes, "--expires", expires, "--yes"])
     };
-    touch(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--dry-run"]);
+    touch(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--check", finger["check"].as_str().unwrap(), "--dry-run"]);
+    assert!(no(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--check", "2222 2222 2222", "--dry-run"]).contains("check"));
     assert_eq!(touch(&owner, &["keys"])["keys"].as_array().unwrap().len(), 1, "a preview adds nothing");
     assert_eq!(give(line, "production.deploy", "7d")["signer"], true);
     let listed = touch(&owner, &["keys"]);

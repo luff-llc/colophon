@@ -124,7 +124,8 @@ code made from it. Exactly three pairings approve:
    `pairing:invalidRequest`, another account `pairing:wrongAccount`; each counts as a failure). It carries no nonces and cannot move the seed.
 3. **The request carried by someone else**: a home's meeting place, its list of requests, a message. That is
    never a scan. `AccountPairing.relayed_request(account, request, limiter, now_ms)` is at the code: `digits()`
-   is the request's check, twelve characters such as `K7QF 9M2T XC4D`, and `confirm()` or `reject` ends it as
+   is the request's check, twelve characters such as `K7QF 9M2T XC4D` made from the exact bytes of the request, its
+   signature with them (`requestCheck` in `conformance/1.0/format.json`), and `confirm()` or `reject` ends it as
    for the six digits. The joining device shows `account_request_check(request)` of the request it sent, and
    opens the library only once the person says the two are the same.
    A sentence that quotes the asker's name takes it from `account_shown_name(name)`, between “ and ”: the asker chose it. A name that shows nothing

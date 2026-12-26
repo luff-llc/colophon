@@ -1075,6 +1075,10 @@ fn a_key_request_proves_the_device_holds_its_key() {
     // A proof over another library's request does not carry over.
     let elsewhere = new_key_statement(&"b".repeat(64), &controller).unwrap();
     assert!(key_request_proven(&line(Some(phone.sign(&elsewhere)))).is_err());
+    // The check two people compare is of the whole request, its proof with it.
+    let check = |line: &str| colophon_core::v05::pairing::request_check(&URL_SAFE_NO_PAD.decode(line).unwrap());
+    assert_ne!(check(&line(Some(phone.sign(&body)))), check(&line(None)));
+    assert_ne!(check(&line(Some(phone.sign(&body)))), check(&line(Some(phone.sign(&elsewhere)))));
     // Roles changed after signing are refused.
     let mut wider = controller.clone();
     wider["roles"] = json!(["approve"]);
