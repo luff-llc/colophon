@@ -138,6 +138,8 @@ final class MembersOnly: HomeTransport, @unchecked Sendable {
             var caller = SimHome.caller(call).map { String($0.dropFirst("member:".count)) }
             if caller == nil { caller = try await KeyCustody.keyID(of: keys) }
             if let caller, lock.withLock({ gone.contains(caller) }) {
+                // A request without a call is asked for one first, as every home does.
+                if call == nil { return HttpAnswer(status: 401, headers: [Header(name: "WWW-Authenticate", value: "Colophon")], body: Data()) }
                 let body = try JSONSerialization.data(withJSONObject: ["result": "refused:revoked"])
                 return HttpAnswer(status: 403, headers: [], body: body)
             }
