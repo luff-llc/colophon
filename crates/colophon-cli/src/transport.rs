@@ -34,8 +34,94 @@ pub trait Transport {
     /// Send `req` and return the answer, whatever its status.
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String>;
 
+    /// Open a WebSocket at a `wss://` address a home's stream gave.
+    fn socket(&mut self, _url: &str) -> Result<Socket, NoSocket> {
+        Err(NoSocket::Unreachable("this transport opens no sockets".into()))
+    }
+
     /// From now on no request goes on past `end`, for whoever waits for it no longer than that; None lifts it.
     fn until(&mut self, _end: Option<Instant>) {}
+}
+
+/// Why there is no socket.
+pub enum NoSocket {
+    /// The home answered the upgrade with something else.
+    Refused(Response),
+    /// The home was not reached.
+    Unreachable(String),
+}
+
+/// The largest message read: a home's own bound is far below, and the stream refuses anything past 64 KiB.
+const MAX_SOCKET_MESSAGE: usize = 128 * 1024;
+/// How long connecting, and each step of the handshake, may take.
+const SOCKET_DEADLINE: Duration = Duration::from_secs(10);
+
+/// An open WebSocket to a home.
+pub struct Socket(tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>);
+
+impl Socket {
+    fn open(url: &str) -> Result<Self, NoSocket> {
+        use tungstenite::client::IntoClientRequest;
+        let lost = |e: String| NoSocket::Unreachable(e);
+        let request = url.into_client_request().map_err(|_| lost("not a stream's address".into()))?;
+        let host = request.uri().host().unwrap_or_default().trim_matches(['[', ']']).to_string();
+        let port = request.uri().port_u16().unwrap_or(if request.uri().scheme_str() == Some("ws") { 80 } else { 443 });
+        let addresses = std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), port)).map_err(|e| lost(e.to_string()))?;
+        let mut tcp = Err(lost(format!("{host} has no address")));
+        for address in addresses {
+            tcp = std::net::TcpStream::connect_timeout(&address, SOCKET_DEADLINE).map_err(|e| lost(e.to_string()));
+            if tcp.is_ok() {
+                break;
+            }
+        }
+        let tcp = tcp?;
+        let ready = tcp.set_nodelay(true).and_then(|()| tcp.set_read_timeout(Some(SOCKET_DEADLINE)));
+        ready.and_then(|()| tcp.set_write_timeout(Some(SOCKET_DEADLINE))).map_err(|e| lost(e.to_string()))?;
+        let config = tungstenite::protocol::WebSocketConfig::default()
+            .max_message_size(Some(MAX_SOCKET_MESSAGE))
+            .max_frame_size(Some(MAX_SOCKET_MESSAGE));
+        match tungstenite::client_tls_with_config(request, tcp, Some(config), None) {
+            Ok((socket, _)) => Ok(Self(socket)),
+            Err(tungstenite::HandshakeError::Failure(tungstenite::Error::Http(answer))) => {
+                let (parts, body) = answer.into_parts();
+                let headers = parts.headers.iter().filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string()))).collect();
+                Err(NoSocket::Refused(Response { status: parts.status.as_u16(), headers, body: body.unwrap_or_default() }))
+            }
+            // The address holds the ticket, so no error names it.
+            Err(_) => Err(lost("the stream could not be opened".into())),
+        }
+    }
+
+    /// The next text, or none within `ms`; an error when the socket is closed, with the code it was closed with.
+    pub fn read(&mut self, ms: u64) -> Result<Option<String>, Option<u16>> {
+        use tungstenite::stream::MaybeTlsStream;
+        use tungstenite::{Error, Message};
+        let wait = Some(Duration::from_millis(ms.max(1)));
+        let set = match self.0.get_mut() {
+            MaybeTlsStream::Plain(tcp) => tcp.set_read_timeout(wait),
+            MaybeTlsStream::NativeTls(tls) => tls.get_mut().set_read_timeout(wait),
+            _ => Ok(()),
+        };
+        set.map_err(|_| None)?;
+        match self.0.read() {
+            Ok(Message::Text(text)) => Ok(Some(text.to_string())),
+            Ok(Message::Close(frame)) => Err(frame.map(|f| f.code.into())),
+            Ok(_) => Ok(None),
+            Err(Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(None),
+            Err(_) => Err(None),
+        }
+    }
+
+    /// Sends a text; false when the socket is gone.
+    pub fn send(&mut self, text: &str) -> bool {
+        self.0.send(tungstenite::Message::text(text)).is_ok()
+    }
+
+    /// Closes it with this code.
+    pub fn close(mut self, code: u16) {
+        let _ = self.0.close(Some(tungstenite::protocol::CloseFrame { code: code.into(), reason: "".into() }));
+        let _ = self.0.flush();
+    }
 }
 
 /// Whether `url` may be sent to: `https`, or plain `http` to a literal loopback address when
@@ -212,6 +298,12 @@ pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn T
             local.url = format!("http://127.0.0.1:{}{path}", self.port);
             self.inner.send(&local)
         }
+        fn socket(&mut self, url: &str) -> Result<Socket, NoSocket> {
+            let host = self.origin.trim_start_matches("https");
+            let path = url.strip_prefix("wss").and_then(|u| u.strip_prefix(host));
+            let path = path.ok_or_else(|| NoSocket::Unreachable(format!("expected test home {}", self.origin)))?;
+            self.inner.socket(&format!("ws://127.0.0.1:{}{path}", self.port))
+        }
         fn until(&mut self, end: Option<Instant>) {
             self.inner.until(end);
         }
@@ -231,6 +323,13 @@ pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn T
 }
 
 impl Transport for HttpTransport {
+    fn socket(&mut self, url: &str) -> Result<Socket, NoSocket> {
+        // The same rule as for a request: `wss`, or plain `ws` to this machine where that is allowed.
+        let plain = url.strip_prefix("ws").map_or_else(|| url.to_string(), |rest| format!("http{rest}"));
+        allowed_url(&plain, self.loopback_http).map_err(|_| NoSocket::Unreachable("not a home's address".into()))?;
+        Socket::open(url)
+    }
+
     fn until(&mut self, end: Option<Instant>) {
         self.end = end;
     }
