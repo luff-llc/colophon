@@ -201,8 +201,6 @@ class DeviceLibraryFlow(
     val notice: StateFlow<LibraryFlowNotice?> = _notice.asStateFlow()
     private val lock = Mutex()
     private val descriptorFile get() = File(app.privateDirectory, "library-passkey.json")
-    /** The request this app is waiting on, while it asks another device ([LibraryFlowState.Waiting]). */
-    private val asking get() = File(app.privateDirectory, "library-asking.json")
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
     private val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
     /** This app's own owner key's ID in the library, once known. */
@@ -339,7 +337,7 @@ class DeviceLibraryFlow(
     /** Asks for the same second library again once the last request ended: a new request takes its place. */
     suspend fun askAgainForExistingLibrary() = act {
         val asked = existingLibraryRequest.value?.takeIf { it.hasEnded(settings.now()) } ?: throw SessionError.DestinationChanged()
-        journeys.ask(asked.address)
+        journeys.askAgain(asked)
     }
 
     suspend fun stopAskingForExistingLibrary() = act { journeys.stopAsking() }
@@ -568,7 +566,6 @@ class DeviceLibraryFlow(
             is DeviceMachine.State.Open -> {
                 val session = candidate?.takeIf { it.libraryId == state.library }
                 if (session == null) { _state.value = LibraryFlowState.Unavailable; return }
-                asking.delete()
                 opened(session)
             }
             DeviceMachine.State.FoundRecords -> _state.value = LibraryFlowState.FoundRecords(
@@ -684,11 +681,13 @@ class DeviceLibraryFlow(
     }
 
     private suspend fun ask(target: LibraryAddress) {
-        val code = P256.base64url(ColophonDevice.askToJoin(app, target))
-        val asked = app.now()
-        asking.parentFile?.mkdirs()
-        asking.writeText(Json.write(mapOf("code" to code, "asked" to asked, "account" to target.libraryId, "home" to target.home)))
-        _state.value = LibraryFlowState.Waiting(code, asked, target)
+        ColophonDevice.askToJoin(app, target)
+        waitForAnswer()
+    }
+
+    /** The request in this app's note is on its way: shows it. */
+    private fun waitForAnswer() {
+        _state.value = app.notes.read()?.let { askedFor(it.account) } ?: throw SessionError.DestinationChanged()
     }
 
     /**
@@ -705,10 +704,9 @@ class DeviceLibraryFlow(
 
     /** Stops asking: the request and the note are forgotten, and the first choice shows again. */
     suspend fun stopAsking() = act {
-        if (state.value !is LibraryFlowState.Waiting) throw SessionError.DestinationChanged()
-        app.forgetRequest()
-        ColophonDevice.leave(app)
-        asking.delete()
+        val waiting = state.value as? LibraryFlowState.Waiting ?: throw SessionError.DestinationChanged()
+        // Not the one waited on any more: the launch shows what this app has.
+        ColophonDevice.stopAsking(app, waiting.code)
         machine.reset()
         launch()
     }
@@ -728,9 +726,7 @@ class DeviceLibraryFlow(
     suspend fun askAgain() = act {
         (state.value as? LibraryFlowState.Waiting)?.let { waiting ->
             if (!waiting.hasEnded(settings.now())) throw SessionError.DestinationChanged()
-            if (!app.forgetRequest()) throw SessionError.DestinationChanged()
-            app.notes.clear()
-            ask(waiting.address)
+            if (ColophonDevice.askAgain(app, waiting.code)) waitForAnswer() else launch()
             return@act
         }
         val removed = state.value as? LibraryFlowState.Removed ?: throw SessionError.DestinationChanged()
@@ -765,13 +761,10 @@ class DeviceLibraryFlow(
     }
 
     /** The request this app is waiting on for [account], when it asked one. */
-    private fun askedFor(account: String, cannotReachHome: Boolean): LibraryFlowState.Waiting? {
-        val o = runCatching { Json.obj(asking.readText()) }.getOrNull() ?: return null
-        val code = o.string("code") ?: return null
-        val home = o.string("home") ?: return null
-        val asked = (o["asked"] as? Number)?.toLong() ?: return null
-        if (o.string("account") != account) return null
-        return LibraryFlowState.Waiting(code, asked, LibraryAddress(account, home), cannotReachHome)
+    private fun askedFor(account: String, cannotReachHome: Boolean = false): LibraryFlowState.Waiting? {
+        val note = app.notes.read()?.takeIf { it.account == account } ?: return null
+        val asked = note.asked ?: return null
+        return LibraryFlowState.Waiting(asked.code, asked.askedAtMs, LibraryAddress(account, note.home ?: return null), cannotReachHome)
     }
 
     /** Lets this app into the device's library with the passkey: one system prompt. */
@@ -798,7 +791,6 @@ class DeviceLibraryFlow(
             found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore)
         }
         descriptor?.let(::storeDescriptor)
-        asking.delete()
         arrivedByPasskey(session)
     }
 
@@ -874,7 +866,6 @@ class DeviceLibraryFlow(
             return
         }
         session?.shutdown()
-        asking.delete()
         waitingKeyFile.delete()
         if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(); app = original }
         else {

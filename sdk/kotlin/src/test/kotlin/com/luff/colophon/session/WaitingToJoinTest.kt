@@ -2,6 +2,7 @@ package com.luff.colophon.session
 
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -50,21 +51,33 @@ class WaitingToJoinTest {
             assertTrue(new.waiting.hasEnded(phones.now.get()))
             assertEquals("Your other device didn’t let this phone in", words.screen(new.waiting, phones.now.get())!!.title)
 
+            // The new request counts from the one write that puts it in the note, whatever the records can take just then.
+            new.storageFull = true
             new.flow.askAgain()
+            new.storageFull = false
             val second = new.waiting
             assertNotEquals(first.code, second.code)
+            new.online = false
+            new.launch().start()
+            new.online = true
+            assertEquals(second.code, new.waiting.code)
+            assertContentEquals(DeviceLibraryFlow.requestEnvelope(second.code), new.medium().listing().single { it.path.startsWith("requests/") }.let { new.medium().read(it.path) })
             assertTrue(!second.hasEnded(phones.now.get()))
             old.flow.allow(assertNotNull(old.flow.read(second.code, RequestSource.CAMERA), "${old.flow.letInProblem.value}"))
             assertNull(old.flow.notice.value)
             new.flow.checkAgain()
             assertIs<LibraryFlowState.Open>(new.flow.state.value, "${new.flow.notice.value}")
 
-            // Stop Asking forgets the request, so another library can be asked.
+            // Stop Asking forgets the request, so another library can be asked. An answer meant for a request that is not
+            // asked any more changes nothing.
             val third = phones.Phone("Third phone")
             third.flow.start()
             third.flow.askAnotherDevice(address)
+            assertTrue(!ColophonDevice.stopAsking(third.app, first.code) && !ColophonDevice.askAgain(third.app, first.code))
+            assertEquals(third.waiting.code, third.app.notes.read()?.asked?.code)
             third.flow.stopAsking()
             assertEquals(LibraryFlowState.FirstOpen, third.flow.state.value)
+            assertTrue(third.medium().listing().none { it.path.startsWith("requests/") })
             third.flow.askAnotherDevice("${"cd".repeat(32)} https://phones.test/v1/accounts/waiting/")
             assertEquals("cd".repeat(32), third.waiting.address.libraryId)
 

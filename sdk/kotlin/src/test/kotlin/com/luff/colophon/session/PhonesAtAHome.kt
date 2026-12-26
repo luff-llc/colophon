@@ -24,8 +24,16 @@ class PhonesAtAHome(name: String) {
         @Volatile var online = true
         /** What this phone sent, as "METHOD path". */
         val sent: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+        /** The app's records, in storage of its own making. While [storageFull] nothing can be stored there. */
+        private val records = File(dir, "records")
+        @Volatile var storageFull = false
+        fun medium(): RecordMedium = object : RecordMedium by FolderMedium(records) {
+            private val folder = FolderMedium(records)
+            override fun write(writes: List<MediumWrite>) { if (storageFull) throw StorageException.Unavailable("full"); folder.write(writes) }
+        }
         /** Runs before a request goes out. */
         @Volatile var before: suspend (HttpRequest) -> Unit = {}
+        lateinit var app: DeviceApp private set
         lateinit var flow: DeviceLibraryFlow private set
         init { phones.add(this); launch() }
 
@@ -43,7 +51,7 @@ class PhonesAtAHome(name: String) {
                     plain.send(HttpRequest(r.ticket, r.home, r.method, r.url.replace("https://phones.test", "http://127.0.0.1:${relay.port}"), r.headers, r.body))
                 }
             }
-            val app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = listOf("notes"), medium = FolderMedium(File(dir, "records")),
+            app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = listOf("notes"), medium = medium(),
                 privateDirectory = File(dir, "session"), memberKeys = memberKeys, deviceSecrets = secrets,
                 notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get)
             val passkeys = object : LibraryPasskeys {

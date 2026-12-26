@@ -635,9 +635,9 @@ internal class LibraryJourneyFlow(
 
     private val askedFile get() = File(folder, "asked.json")
     private fun readAsked(): ExistingLibraryRequest? {
-        val o = runCatching { Json.obj(askedFile.readText()) }.getOrNull() ?: return null
-        return ExistingLibraryRequest(LibraryAddress(o.string("account") ?: return null, o.string("home") ?: return null),
-            o.string("code") ?: return null, o.long("asked") ?: return null)
+        val library = runCatching { Json.obj(askedFile.readText()) }.getOrNull()?.string("account") ?: return null
+        val note = runCatching { joining(library).notes.read() }.getOrNull() ?: return null
+        return ExistingLibraryRequest(LibraryAddress(library, note.home ?: return null), note.asked?.code ?: return null, note.asked.askedAtMs)
     }
     /** The second library's note until this app is in: the app's own note keeps naming the library it works on. */
     private fun joining(library: String) = keptApp(library, FileDeviceNote(File(keptFolder(library), "joining.json")))
@@ -669,10 +669,16 @@ internal class LibraryJourneyFlow(
         val app = joining(target.libraryId)
         // A sign-in with the passkey that didn't get in left only its note.
         if (!ColophonDevice.hasAuthority(app.medium)) app.notes.clear()
-        val code = P256.base64url(ColophonDevice.askToJoin(app, target))
-        val request = ExistingLibraryRequest(target, code, original.now())
-        AtomicFile.write(askedFile, Json.write(mapOf("account" to target.libraryId, "home" to target.home, "code" to code, "asked" to request.askedAtMs)).toByteArray())
-        _asked.value = request
+        ColophonDevice.askToJoin(app, target)
+        AtomicFile.write(askedFile, Json.write(mapOf("account" to target.libraryId)).toByteArray())
+        _asked.value = readAsked()
+    }
+
+    /** A new request takes the place of the one shown; the earlier one counts until then. */
+    suspend fun askAgain(shown: ExistingLibraryRequest) {
+        val asked = ColophonDevice.askAgain(joining(shown.address.libraryId), shown.code)
+        _asked.value = readAsked()
+        if (!asked) throw SessionError.DestinationChanged()
     }
 
     /** The two libraries once the other device let this app in; null while it hasn't. */
@@ -685,10 +691,7 @@ internal class LibraryJourneyFlow(
 
     suspend fun stopAsking() {
         val request = _asked.value ?: return
-        val app = joining(request.address.libraryId)
-        // A request given up on is never the one a later ask shows.
-        app.forgetRequest()
-        ColophonDevice.leave(app)
+        ColophonDevice.stopAsking(joining(request.address.libraryId), request.code)
         askedFile.delete()
         _asked.value = null
     }
