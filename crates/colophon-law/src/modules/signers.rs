@@ -12,7 +12,7 @@ use super::{drop_grant, put_grant, refuse, Refused};
 use crate::model::{Grant, Law, Level, Validator, STRUCTURAL};
 
 /// First words of acts the account itself knows beside the named acts.
-const OWN: [&str; 6] = ["access", "colophon", "kinds", "law", "library", "owners"];
+const OWN: [&str; 8] = ["access", "colophon", "kind", "kinds", "law", "library", "module", "owners"];
 
 /// The grant a signer holds: `signer:<key>`.
 pub fn signer_id(key: &str) -> String {
@@ -72,7 +72,7 @@ pub fn signer_add(law: &Law, key: &str, purposes: &[String], expires: u64) -> Re
     Ok(next)
 }
 
-/// The key signs nothing any more.
+/// The key signs nothing any more. Its purposes keep their level, so no weaker key gains them.
 pub fn signer_remove(law: &Law, key: &str) -> Result<Law, Refused> {
     let mut next = law.clone();
     drop_grant(&mut next, &signer_id(key))?;

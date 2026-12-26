@@ -343,6 +343,48 @@ fn a_key_that_is_touched_signs_for_production_and_nothing_else() {
     let call = touch(&agent, &sign("production.deploy"));
     assert!(check(&call, "staging.deploy", &[]).is_err());
 
+    // What the gate itself refuses, whoever made it: the same call signed again by the same key, saying otherwise about
+    // the touch. A security key can be asked to sign without one, and a program could then send that.
+    let good = touch(&agent, &sign("production.deploy"));
+    let again = |flags: u8, rp: &str, client: &dyn Fn(&mut Value)| {
+        use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+        use base64::Engine as _;
+        let mut call: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(good["call"].as_str().unwrap()).unwrap()).unwrap();
+        let part = |name: &str| STANDARD.decode(call["assertion"][name].as_str().unwrap()).unwrap();
+        let (mut data, mut said) = (part("authenticatorData"), serde_json::from_slice::<Value>(&part("clientData")).unwrap());
+        data[..32].copy_from_slice(&Sha256::digest(rp));
+        data[32] = flags;
+        client(&mut said);
+        let signed = SyntheticAuthenticator::from_scalar(&[41; 32]).unwrap()
+            .sign_bytes(data, serde_json::to_vec(&said).unwrap(), false).unwrap();
+        call["signature"] = STANDARD.encode(signed.signature).into();
+        call["assertion"]["authenticatorData"] = STANDARD.encode(signed.assertion.authenticator_data).into();
+        call["assertion"]["clientData"] = STANDARD.encode(signed.assertion.client_data).into();
+        let line = URL_SAFE_NO_PAD.encode(colophon_core::records::canonical(&call).unwrap());
+        check(&serde_json::json!({"call": line}), "production.deploy", &["--touch"])
+    };
+    let (mac, usb) = (Kind::TouchId.rp(), Kind::SecurityKey.rp());
+    let as_said = |_: &mut Value| {};
+    let refusals = [
+        ("nobody touched it", again(0x00, mac, &as_said)),
+        ("a finger checked, and no touch", again(0x04, mac, &as_said)),
+        ("touched, and no finger checked", again(0x01, mac, &as_said)),
+        ("made for another name", again(0x05, usb, &as_said)),
+        ("from a web page", again(0x05, mac, &|c| c["origin"] = "https://deploy.example".into())),
+        ("a registration", again(0x05, mac, &|c| c["type"] = "webauthn.create".into())),
+        ("for another call", again(0x05, mac, &|c| c["challenge"] = "AAAA".into())),
+    ];
+    for (what, said) in refusals {
+        let why = said.expect_err(what);
+        assert!(["badSignature", "origin"].contains(&why.reason()), "{what}: {why:?}");
+    }
+    // Only the keys the gate names, when it names any, and a call it refused is not used up.
+    let id = row["key"].as_str().unwrap();
+    let other = "0".repeat(32);
+    let by = |key: &str| check(&good, "production.deploy", &["--touch", "--key", key]);
+    assert_eq!(by(&other).unwrap_err().reason(), "otherKey");
+    assert_eq!(by(&format!("{other},{id}")).unwrap()["id"], id);
+
     // A key that signs without a touch signs nothing.
     hands.0.borrow_mut().untouched = true;
     assert!(try_touch(&agent, &sign("production.deploy")).is_err());

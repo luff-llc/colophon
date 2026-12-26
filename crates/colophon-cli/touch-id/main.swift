@@ -8,7 +8,7 @@
 //   sign    {"credential", "message", "reason"} -> {"signature"}
 //
 // Bytes are base64. `credential` is the key as the Secure Enclave wrapped it: only this Mac can
-// use it, and only after a finger it knows. Nothing is kept here or in the keychain.
+// use it, and only after a finger it knew when it made the key: enrolling another ends the key. Nothing is kept here or in the keychain.
 import CryptoKit
 import Foundation
 import LocalAuthentication
@@ -35,7 +35,7 @@ func create() throws -> [String: Any] {
     }
     guard
         let access = SecAccessControlCreateWithFlags(
-            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryAny], nil)
+            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryCurrentSet], nil)
     else { throw Failure(words: "this Mac can't make a key that needs Touch ID") }
     let key = try Key(accessControl: access)
     return [

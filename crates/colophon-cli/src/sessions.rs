@@ -158,8 +158,9 @@ pub fn sign(env: &Env, path: &str, audience: &str, purpose: &str, args: Value) -
 
 /// `check <call>`: whether the library lets this call do `purpose` at `audience`, now. It
 /// catches up with the home first, so access ended a moment ago is refused, and it accepts a
-/// call once. With `touched` it also refuses, and does not use up, a call no person touched a key for.
-pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose: &str, touched: bool) -> CliResult<Reply> {
+/// call once. With `touched` it also refuses, and does not use up, a call no person
+/// touched a key for, or, when keys are named there, one by any other key.
+pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose: &str, touched: Option<&[String]>) -> CliResult<Reply> {
     s.sync_required(env)?;
     let envelope = URL_SAFE_NO_PAD
         .decode(call.trim().trim_end_matches('='))
@@ -195,11 +196,18 @@ pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose:
     }
     let accepted = s.engine.account().check_call(&envelope, audience, purpose, &crate::touch::call_origins(), &mut store)?;
     let verified = accepted.call.user_verified();
-    if touched && verified.is_none() {
+    if touched.is_some() && verified.is_none() {
         return Err(CliError::refused(
             "notTouched",
             "nobody touched a key for that call: sign it with `colophon sign --touch`",
         ));
+    }
+    let (kind, id) = match &accepted.call.signer {
+        CallSigner::Member(id) => ("member", id.clone()),
+        CallSigner::Controller(id) => ("key", id.clone()),
+    };
+    if touched.is_some_and(|keys| !keys.is_empty() && !keys.contains(&id)) {
+        return Err(CliError::refused("otherKey", &format!("the key that signed that call ({id}) is not one named with --key")));
     }
     seen.push((accepted.replay_key.clone(), accepted.call.digest.clone(), now));
     let rows: Vec<Value> = seen
@@ -209,10 +217,6 @@ pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose:
         })
         .collect();
     dir.write_atomic(SEEN_FILE, &serde_json::to_vec(&rows).map_err(|e| CliError::local(e.to_string()))?)?;
-    let (kind, id) = match &accepted.call.signer {
-        CallSigner::Member(id) => ("member", id.clone()),
-        CallSigner::Controller(id) => ("key", id.clone()),
-    };
     let label = s.engine.account().key_labels().get(&id).cloned().unwrap_or_default();
     let session = accepted.call.has_links();
     Ok(ok(

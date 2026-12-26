@@ -3095,14 +3095,21 @@ fn session(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
 }
 
 fn check(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
-    let o = Opts::parse(rest, &["--audience", "--purpose"], &["--touch"])?;
+    let o = Opts::parse(rest, &["--audience", "--purpose", "--key"], &["--touch"])?;
     let ([call], Some(audience), Some(purpose)) =
         (o.positionals.as_slice(), o.get("--audience"), o.get("--purpose"))
     else {
-        return Err(usage("check <the signed call> --audience <a> --purpose <p> [--touch]"));
+        return Err(usage("check <the signed call> --audience <a> --purpose <p> [--touch [--key <id>[,<id>]]]"));
     };
+    let keys: Vec<String> = o.get("--key").into_iter().flat_map(|ids| ids.split(',')).map(|id| id.trim().to_owned()).collect();
+    if !keys.is_empty() && !o.has("--touch") {
+        return Err(usage("--key goes with --touch"));
+    }
+    if !keys.iter().all(|id| colophon_core::v05::encoding::is_lower_hex(id, 32)) {
+        return Err(usage("--key is the whole ID of a key: `colophon --json keys` shows it"));
+    }
     let s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
-    crate::sessions::check(env, s, call, audience, purpose, o.has("--touch"))
+    crate::sessions::check(env, s, call, audience, purpose, o.has("--touch").then_some(keys.as_slice()))
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -206,7 +206,10 @@ colophon --dir .gate check "$call" --audience https://deploy.example/production 
   its PIN or a fingerprint.
 - A script compares `args` with what it is about to do. The touch covers them, and the answer of `check` repeats them.
 - Nothing is stored on this computer: the library keeps what finds the key again. A Touch ID key works on the Mac that made
-  it only.
+  it only, and stops working when a fingerprint is added there: make another.
+- **Whoever adds the key vouches for it.** A request can't prove that it came from Touch ID or a security key: a program could
+  make a key that says it was touched. So add only a key you made yourself just now, compare its check, and name it at the gate:
+  `check --touch --key <id>[,<id>]` refuses every other key, one that someone with the library's key added later too.
 - A security key needs libfido2's tools (`brew install libfido2`, `apt install fido2-tools`). Touch ID needs the helper
   `colophon-touch-id` beside `colophon`. A packaged copy for the Mac has it; from a checkout, `scripts/build-touch-id.sh <folder>`
   makes it.

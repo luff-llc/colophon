@@ -157,10 +157,11 @@ keeping a library (in its own --dir):
   session end         end every session this key started
   sign --session <file> --audience <a> --purpose <p> [--args <json>]
                       a signed call with a session's key, on any computer
-  check <call> --audience <a> --purpose <p> [--touch]
+  check <call> --audience <a> --purpose <p> [--touch [--key <id>[,<id>]]]
                       for a service or a script before it acts: whether the library lets this
                       signed call do that, now; each call is accepted once.
-                      --touch refuses one nobody touched a key for
+                      --touch refuses one nobody touched a key for, and
+                      --key one by any other key than these
   copy --from <key> [--expires 7d] [--dry-run] | --resume <copy> | --delete <library> | --gc
                       copy what <key> reads into a test library on COLOPHON_STAGING_PREFIX or a
                       local home; --resume continues a copy; --gc removes ended test libraries

@@ -7,7 +7,9 @@
 //!
 //! The library keeps what finds the key again (its credential), so nothing is stored here. A
 //! touch shows that someone was at the key and agreed to a signature. It can't show that they
-//! read what the computer said it was for.
+//! read what the computer said it was for. Nor does a request show that its key is one of these:
+//! a program could make a key that claims a touch. Whoever adds the key vouches for it, and a gate
+//! can name the keys it takes (`check --touch --key`).
 use crate::commands::{ok, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
@@ -123,6 +125,7 @@ pub fn request(env: &mut Env, address: &str, label: &str, kind: Kind) -> CliResu
     let mut controller = json!({
         "key": {"form": "webauthn", "signing": STANDARD.encode(&point), "rp": kind.rp(),
                 "credential": STANDARD.encode(&credential), "origins": [ORIGIN]},
+        // Every descriptor has a role. Only the law's grants say what this key may do.
         "label": label, "roles": ["approve"],
     });
     // Touch ID says whose finger it was; a security key without a PIN can't.
@@ -437,5 +440,17 @@ impl Touch for ThisComputer {
             }
         }
         Err(CliError::refused("noKeyHere", "that security key is not plugged in any more: nothing was signed"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn no_purpose_a_home_serves_is_given_to_a_key_that_only_signs() {
+        use colophon_core::v05::calls::HOME_PURPOSES;
+        use colophon_law::modules::signers::check_purpose;
+        for purpose in HOME_PURPOSES.into_iter().chain(["kind:later", "kind.later", "module.install"]) {
+            assert!(check_purpose(purpose).is_err(), "{purpose}");
+        }
     }
 }
