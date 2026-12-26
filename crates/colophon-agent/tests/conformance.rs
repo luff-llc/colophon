@@ -36,9 +36,9 @@ fn judging() {
     let all = cases();
     let core = Kinds::parse(kinds()).unwrap();
     each("judge", |c| {
-        // A case may bring its own brief and records.
+        // A case may bring its own brief, kinds and records.
         let of = |k: &str| c.get(k).unwrap_or(&all[k]).clone();
-        let input = json!({"brief": of("brief"), "kinds": all["kinds"], "records": of("records"), "ground": c["ground"], "answer": c["answer"]});
+        let input = json!({"brief": of("brief"), "kinds": of("kinds"), "records": of("records"), "ground": c["ground"], "answer": c["answer"]});
         let got = match rule("judge", &input) {
             Err(why) => json!({"refused": why}),
             Ok(j) => {

@@ -1195,7 +1195,10 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
         }
         ("decline", _, _) if !standing => (Vec::new(), "declined"),
         ("undo", _, Some(writes)) => (writes, "undone"),
-        ("undo", _, None) if parts.iter().any(|(_, c)| c["lasting"] == true) => {
+        ("undo", _, None) if parts.iter().any(|(_, c)| {
+            c["lasting"] == true && c["quiet"] != true && colophon_agent::stands(c, record(&text(c, "kind"), &text(c, "id")).as_ref(), put_away(brief))
+        }) =>
+        {
             return Err(CliError::refused("lasting", "the app's own rules know no way back from that change; it was said when it was offered"));
         }
         _ => return Err(CliError::refused("answered", "that change does not stand that way now")),

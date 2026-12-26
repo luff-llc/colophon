@@ -34,11 +34,14 @@
 //! a required field and one under `once` or `transitions` can't be taken away, and `transitions` may know no way back. A
 //! library refuses such an undo whole, the record's other fields too. So [`judge`] reads the app's kinds, and a change that
 //! can't be undone is never done by the agent, whoever asked for it: it is an offer with `lasting` true. An app says so
-//! where the person says yes, and shows no Undo after it ([`undo`] and [`put_back`] give none).
+//! where the person says yes, and shows no Undo after it ([`undo`] and [`put_back`] give none). Whoever may write a request
+//! can leave `lasting` out of an offer: the library still refuses the undo. An item best holds one such change at most: when the
+//! library refuses a second one, the first is made and stays.
 //!
 //! An offer to fill a field is gone once someone has filled it. When they empty it again, the offer stands again only if
 //! the app takes the field away (`null` in a write, `clear-fields` in a tool call). An app that writes `""` instead leaves
-//! a value someone set, and the offer stays gone: so write `""` only where it means something else than empty.
+//! a value someone set, and the offer stays gone: so write `""` only where it means something else than empty. A field that a
+//! reader hands over as `null` is one that isn't there.
 //!
 //! These rules came with `request` 4 and `agent` 2. A library that has an older version of the two kinds can't take
 //! them: an app that has records there makes new kinds, or a new section, and moves what it wants to keep.
@@ -376,7 +379,7 @@ pub struct Ground<'a> {
     pub begun: &'a Value,
     /// Now, as the library writes a date (`YYYY-MM-DDTHH:MM:SSZ`).
     pub now: &'a str,
-    /// The app's kind documents, which say what can be undone. A kind that isn't there has no rules.
+    /// The app's kind documents, which say what can be undone: one for every kind the brief touches.
     pub kinds: &'a [Value],
     /// Nothing is done, everything is offered: for an agent reached in a way the person trusts less.
     pub offers_only: bool,
@@ -398,7 +401,8 @@ pub struct Judged {
     pub dropped: Vec<(usize, &'static str)>,
 }
 
-/// Decides what becomes of an answer. `Err` when it is no answer at all: the job is tried again.
+/// Decides what becomes of an answer. `Err` when it is no answer at all: the job is tried again. Also when
+/// [`Ground::kinds`] doesn't say what can be undone in every kind the brief touches: no answer mends that.
 ///
 /// Reasons a change is dropped: `malformed`, `tooMany`, `kind` or `field` (outside the brief),
 /// `record` (no such record), `mismatch` (the record does not hold what `is` says), `same` (nothing
@@ -407,6 +411,9 @@ pub struct Judged {
 /// `item` (it goes with a change that was dropped, or one of those that go with it was),
 /// `declined`, `undone` (the person took back the same change), `offered` (the same offer stands), `enough` ([`MAX_OPEN_OFFERS`]).
 pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judged, &'static str> {
+    if !brief.touch.keys().all(|kind| tells(ground.kinds, kind)) {
+        return Err("the kinds don't say what can be undone in every kind the agent may touch");
+    }
     let map = answer.as_object().ok_or("the answer is not an object")?;
     let reply = map.get("reply").and_then(Value::as_str).ok_or("the answer has no reply")?.trim();
     let given = map.get("changes").and_then(Value::as_array).ok_or("the answer has no list of changes")?;
@@ -541,7 +548,10 @@ fn one(
         None | Some(Value::Null) => (format!("{}.{n}", ground.job), None),
         Some(id) => {
             let id = id.as_str().ok_or("malformed")?;
-            let now = (ground.record)(kind, id).ok_or("record")?;
+            let mut now = (ground.record)(kind, id).ok_or("record")?;
+            if let Some(now) = now.as_object_mut() {
+                now.retain(|_, v| !v.is_null());
+            }
             let is = change.get("is").and_then(Value::as_object).filter(|m| m.keys().any(|f| f != "id")).ok_or("mismatch")?;
             if is.iter().any(|(f, v)| now.get(f) != Some(v)) {
                 return Err("mismatch");
@@ -627,6 +637,20 @@ fn one(
         out["condition"] = json!(cut(&c, 1000));
     }
     Ok(out)
+}
+
+/// Whether the documents hold a kind, once, with rules this reader can read. A caller that hands over other documents
+/// would otherwise have everything pass for a change that can be undone.
+fn tells(kinds: &[Value], kind: &str) -> bool {
+    let mut found = kinds.iter().filter(|k| k["name"] == kind);
+    let (Some(kind), None) = (found.next(), found.next()) else { return false };
+    let or_none = |v: &Value, is: fn(&Value) -> bool| v.is_null() || is(v);
+    let (rules, steps) = (&kind["rules"], &kind["rules"]["transitions"]);
+    or_none(&kind["required"], Value::is_array)
+        && or_none(rules, Value::is_object)
+        && or_none(&rules["once"], Value::is_array)
+        && or_none(steps, Value::is_object)
+        && steps.as_object().into_iter().flatten().all(|(_, s)| s.is_object())
 }
 
 /// Whether the library would refuse to put back what a change wrote over in a record. One that is made can be put away.
@@ -772,11 +796,12 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
 
 /// The writes that take an [`item`] back, last part first: each part by [`undo`], so what a person changed since
 /// stays theirs. None when the first part doesn't stand: the rest would be left without what it speaks of. A
-/// `quiet` part stays. None too when a part is `lasting`: the library would refuse it, and the rest would be taken back alone.
+/// `quiet` part stays. None too while a part that is `lasting` stands: the library would refuse it, and the rest would be
+/// taken back alone.
 pub fn put_back(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, remove: &str) -> Option<Vec<(String, Value)>> {
     let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands(c, Some(now), remove));
     let parts = item(changes, place);
-    if parts.iter().any(|(_, c)| c["lasting"] == true && c["quiet"] != true) {
+    if parts.iter().any(|(_, c)| c["lasting"] == true && c["quiet"] != true && standing(c).is_some()) {
         return None;
     }
     standing(parts.first()?.1)?;
@@ -801,10 +826,11 @@ pub fn apply(change: &Value, now: Option<&Value>, remove: &str) -> Option<Value>
             if now[remove] == true && was[remove] != true {
                 return None;
             }
+            let held = |of: &Value, f: &str| of.get(f).filter(|v| !v.is_null()).cloned();
             let open: Vec<_> = set.iter().filter(|(f, v)| now.get(*f) != Some(v)).collect();
             // An app that brings a record back by hand may write `false` where nothing was: that is as good.
-            let back = |f: &str| f == remove && now[f] == false && was.get(f).is_none();
-            if open.iter().any(|(f, _)| now.get(*f) != was.get(*f) && !back(f)) {
+            let back = |f: &str| f == remove && now[f] == false && held(was, f).is_none();
+            if open.iter().any(|(f, _)| held(now, f) != held(was, f) && !back(f)) {
                 return None;
             }
             open.into_iter().map(|(f, v)| (f.clone(), v.clone())).collect()
