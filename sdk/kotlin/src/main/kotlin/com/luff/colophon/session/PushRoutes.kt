@@ -57,15 +57,25 @@ internal class PushHome(val id: String, val configured: HomeConfiguration, val p
  * `Library.registerForPush` has it. A home first says, to an unsigned request, which key it pushes with; only then is
  * anything signed. A home that can't be asked is asked after the next sync, and one that refuses twice is left alone.
  * It gets only an address made with its key at a push service it sends to.
+ *
+ * A home may drop the address later: it does when a push fails for good, and when this app's access ends. So each is asked
+ * again after the first sync an hour later (a return to the foreground syncs), and once access that had ended is back.
  */
 internal class PushRoutes private constructor(private val worker: SessionWorker) {
     private enum class Answer { REGISTERED, ABSENT, REFUSED, OTHER_KEY, NO_SERVICE }
     private class Refused(status: Int) : Exception("the home answered $status")
-    private class Asked(val push: PushRequest) {
+    private class Asked(val push: PushRequest, var at: Long) {
         val answers = HashMap<String, Answer>()
+        /** What the homes answered the time before: it stands until they answer again. */
+        val earlier = HashMap<String, Answer>()
         /** Before a sync a home may not know this device yet, so each is asked once more. */
         val refusals = HashSet<String>()
+        fun again(now: Long) { at = now; earlier.putAll(answers); answers.clear(); refusals.clear() }
     }
+    /** This app's access ended: no home holds its address any more. The next round asks them all, once the library is open. */
+    @Volatile var accessEnded = false
+    /** The homes that said so at the last sync, whatever this device knows: none holds the address, or takes it. */
+    @Volatile private var refusing = setOf<String>()
     @Volatile private var asked: Asked? = null
     @Volatile private var running: Deferred<Unit>? = null
     /** One round at a time, so turning off always comes after a registration under way. */
@@ -76,7 +86,7 @@ internal class PushRoutes private constructor(private val worker: SessionWorker)
 
     /** Whether each home did it. */
     suspend fun set(push: PushRequest): Boolean {
-        val mine = Asked(push)
+        val mine = Asked(push, worker.configuration.now())
         asked = mine
         _state.value = if (push.endpoint == null) PushState.OFF else PushState.WAITING
         running?.cancel()
@@ -84,6 +94,13 @@ internal class PushRoutes private constructor(private val worker: SessionWorker)
         val homes = worker.pushHomes() ?: return false
         val wanted = if (push.endpoint == null) Answer.ABSENT else Answer.REGISTERED
         return asked === mine && homes.all { mine.answers[it.id] == wanted }
+    }
+
+    /** After a sync, which left [state]. */
+    suspend fun afterSync(state: SessionState) {
+        refusing = state.homeIssues.filter { (it.problem as? HomeProblem.RemoteCallRefused)?.code in ENDED || (it.problem as? HomeProblem.CallRefused)?.code in ENDED }
+            .mapTo(HashSet()) { it.home }
+        round()
     }
 
     /** Asks the homes that haven't answered yet. */
@@ -101,15 +118,23 @@ internal class PushRoutes private constructor(private val worker: SessionWorker)
     val registered: PushRequest? get() = asked?.push?.takeIf { it.endpoint != null }
 
     private suspend fun ask(now: Asked) {
-        val homes = worker.pushHomes() ?: return
-        for (home in homes) {
-            if (home.paused || home.id in now.answers) continue
+        val time = worker.configuration.now()
+        if (now.push.endpoint != null && time - now.at !in 0 until AGAIN_MS) now.again(time)
+        val refusing = refusing
+        val all = accessEnded.also { accessEnded = false }
+        for (ids in listOf(now.answers.keys, now.earlier.keys, now.refusals)) if (all) ids.clear() else ids.removeAll(refusing)
+        val homes = worker.pushHomes()
+        for (home in homes.orEmpty()) {
+            if (home.paused || home.id in refusing || home.id in now.answers) continue
             try { now.answers[home.id] = settle(now.push, home) } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 val refused = e is Refused || e is AccountException.Refused || e is AccountException.Denied
                 if (refused && !now.refusals.add(home.id)) now.answers[home.id] = Answer.REFUSED
             }
         }
-        if (now.push.endpoint != null && asked === now) _state.value = standing(homes.map { now.answers[it.id] })
+        if (now.push.endpoint != null && asked === now) {
+            if (homes != null) _state.value = standing(homes.map { now.answers[it.id] ?: now.earlier[it.id] })
+            else if (now.answers.isEmpty() && now.earlier.isEmpty()) _state.value = PushState.WAITING
+        }
     }
     /** [answers] in the order of the homes; null for one that hasn't answered. */
     private fun standing(answers: List<Answer?>): PushState = when {
@@ -181,6 +206,8 @@ internal class PushRoutes private constructor(private val worker: SessionWorker)
     companion object {
         /** Synthetic, so Java code can't reach the worker through it. */
         @JvmSynthetic internal fun over(worker: SessionWorker) = PushRoutes(worker)
+        private const val AGAIN_MS = 3_600_000L
+        private val ENDED = setOf("refused:revoked", "refused:expired")
         private val ID = Regex("[0-9a-f]{64}")
         /** An uncompressed P-256 point in unpadded base64url. */
         private val KEY = Regex("B[A-Za-z0-9_-]{86}")

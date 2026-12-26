@@ -157,6 +157,7 @@ export class ColophonSession {
   private set(change: Partial<SessionState>): void {
     const settled = change.syncState && change.syncState.kind !== 'syncing' ? { settledSyncState: change.syncState } : {};
     this.current = Object.freeze({ ...this.current, ...settled, ...change });
+    if (change.phase?.kind === 'denied') this.push.accessEnded = true;
     for (const listener of [...this.listeners]) { try { listener(this.current); } catch { /* a listener's failure is its own */ } }
   }
 
@@ -844,7 +845,7 @@ export class ColophonSession {
       if (ok && !more && result.faults.length === 0 && result.issues.length === 0) await this.keepUp(signal);
       if (ok) await this.openCatalog();
       // Beside the sync, which never waits for it.
-      void this.push.afterSync().catch(() => { /* asked again after the next one */ });
+      void this.push.afterSync(this.current).catch(() => { /* asked again after the next one */ });
       return { ok, more };
     } catch (error) {
       ended(reasonFor(error));

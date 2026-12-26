@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { showPushNotices, PushNotice, type PushNoticeScope } from '../src/service-worker/index.js';
 import { base64url } from '../src/session/keys.js';
-import { HomeTransportError, init, LibraryFlowWords, type HomeRequest, type PushState } from '../src/session/index.js';
+import { HomeTransportError, init, LibraryFlowWords, type HomeRequest, type MemoryMedium, type PushState } from '../src/session/index.js';
 import { BrowserPush, type PushHome } from '../src/session/web-push.js';
 import type { SessionWorker } from '../src/session/worker.js';
 import { BunRelayHost } from './relay-bun.ts';
-import { Device, RelayHome } from './support.ts';
+import { authorityOnly } from './journey.ts';
+import { Device, equal, RelayHome } from './support.ts';
 
 const host = new BunRelayHost();
 const dir = mkdtempSync(join(tmpdir(), 'colophon-js-push-'));
@@ -92,7 +93,7 @@ async function library(push = true) {
     const got = await real.send({ method: 'GET', url: `${relay.base}/routes`, headers: [{ name: 'Authorization', value: `Colophon ${base64url(call)}` }], body: new Uint8Array() });
     return (JSON.parse(new TextDecoder().decode(got.body)) as { routes: { kind: string; reaches: string }[] }).routes;
   };
-  return { device, session, browser: new Browser(), home, log, sync, routes };
+  return { device, session, browser: new Browser(), home, log, sync, routes, relay, transport, clock, pass: (ms: number): void => { now += ms; } };
 }
 
 test('a click turns it on at the home, the next open keeps it, and turning off leaves nothing', async () => {
@@ -134,6 +135,78 @@ test('a home whose key changed gets a subscription made with the new one', async
   expect((await routes()).length).toBe(1);
   device.close();
 }, 60_000);
+
+test('a home that dropped the address has it again after the first sync an hour later', async () => {
+  const { device, session, browser, home, log, routes, sync, pass } = await library();
+  await session.turnOnPush(browser);
+  const states: string[] = [];
+  session.subscribe(({ push }) => { if (push && push.kind !== states.at(-1)) states.push(push.kind); });
+  const { home: at } = (await session.worker.pushHomes())![0]!;
+  const drop = async (): Promise<void> => {
+    const send = async (method: 'GET' | 'DELETE', path: string) => at.transport.send({ method, url: at.endpoint.replace(/\/$/, '') + path, body: new Uint8Array(),
+      headers: [{ name: 'Authorization', value: `Colophon ${base64url(await session.worker.homeCall(at, method, path, new Uint8Array()))}` }] });
+    const { routes: held } = JSON.parse(new TextDecoder().decode((await send('GET', '/routes')).body)) as { routes: { id: string }[] };
+    for (const { id } of held) await send('DELETE', `/routes/${id}`);
+  };
+  await drop();
+  expect(await routes()).toEqual([]);
+  const told = log.length;
+  await sync();
+  expect(log.length).toBe(told);
+  pass(3_600_000);
+  // Until the home answers, what it said before stands.
+  home.online = false;
+  await sync();
+  expect(session.state.push).toEqual({ kind: 'on' });
+  home.online = true;
+  await sync();
+  expect((await routes()).length).toBe(1);
+  expect(states).toEqual(['on']);
+  expect([asked, browser.made]).toEqual([1, 1]);
+  device.close();
+}, 60_000);
+
+for (const [name, late] of [['ended', true], ['was ended by the rules while it was away', false]] as const) {
+  test(`access that ${name} and is given again registers the address again at once`, async () => {
+    const { device: owner, log, relay, transport, clock, pass, routes, sync } = await library();
+    const app = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), homes: [{ endpoint: `${relay.base}/`, transport }] });
+    const { session } = app, browser = new Browser(), start = clock();
+    const iso = (ms: number): string => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+    const appSync = async (): Promise<void> => { pass(1000); await session.syncNow(); await relay.tick(); await session.push.afterSync(); };
+    await session.restore();
+    session.stopSync();
+    const { request, pairing } = await owner.session.scanRequest(await session.exportRequest());
+    await owner.session.approve(request, pairing, { expires: iso(start + (late ? 600_000 : 86_400_000)) });
+    await sync();
+    for (let n = 0; n < 4; n++) await appSync();
+    equal(session.phase.kind, 'ready', app.describe());
+    expect(await session.turnOnPush(browser)).toEqual({ kind: 'on' });
+
+    const member = session.memberId!, soon = Math.floor(clock() / 1000) + 60;
+    if (!late) await owner.session.performAct('member.limit', { member, scope: { notes: 'write' }, expires: soon });
+    await sync(); await sync();
+    pass(late ? 600_000 : 61_000);
+    await sync();
+    const told = log.length;
+    // Its own clock tells it of an end, without a sync; of the rules it hears from the home.
+    if (late) await session.refresh(); else for (let n = 0; n < 3; n++) await appSync();
+    expect(log.slice(told)).toEqual([]); // a home that refuses it isn't asked at each sync
+    equal(session.phase.kind, late ? 'denied' : 'ready', app.describe());
+    expect(await routes()).toEqual([]);
+    if (!late) expect(session.state.push).toEqual({ kind: 'waiting' });
+
+    if (!late) await owner.session.performAct('member.limit', { member, scope: { notes: 'write' } });
+    await owner.session.performAct('member.access', { member, records: [], expires: iso(start + 90 * 86_400_000) });
+    await sync(); await sync();
+    for (let n = 0; n < 4; n++) await appSync();
+    equal(session.phase.kind, 'ready', app.describe());
+    expect(session.state.push).toEqual({ kind: 'on' });
+    expect((await routes()).length).toBe(1);
+    expect(log.slice(told).filter(l => l.startsWith('POST')).length).toBe(1);
+    expect(clock() - start).toBeLessThan(3_600_000); // not for the hour
+    app.close(); owner.close();
+  }, 60_000);
+}
 
 test('leaving the library ends it, also while the home is offline', async () => {
   const first = await library();
@@ -208,7 +281,7 @@ test('who can’t be told is told why, and nobody is asked for nothing', async (
 function homes(...all: { id: string; key?: string; services?: string[]; offline?: boolean; hangs?: boolean; routes?: number }[]) {
   const posted: string[] = [], deleted: string[] = [], held = new Set<string>();
   let on = false;
-  const worker = { memberId: 'm', homeCall: async () => new Uint8Array(1), pauseHome: () => {}, pushAsked: async (to?: boolean) => { on = to ?? on; return on; },
+  const worker = { memberId: 'm', configuration: {}, homeCall: async () => new Uint8Array(1), pauseHome: () => {}, pushAsked: async (to?: boolean) => { on = to ?? on; return on; },
     pushHomes: async () => all.map((home): PushHome => ({ id: home.id, paused: false, home: { endpoint: `https://${home.id}.test`, transport: { send: async (request: HomeRequest) => {
       if (home.offline) throw new HomeTransportError('offline', 'offline');
       if (home.hangs) await new Promise(() => {});

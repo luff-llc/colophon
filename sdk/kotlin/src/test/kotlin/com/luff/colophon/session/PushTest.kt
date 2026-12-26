@@ -121,6 +121,80 @@ class PushTest {
         until("deleted") { held(test, phone.session).isEmpty() }
     }
 
+    /** The home drops an address when a push to it fails for good. */
+    @Test(timeout = 300_000)
+    fun aHomeThatDroppedTheAddressHasItAgainAfterTheFirstSyncAnHourLater() = phones("push-dropped") { test, phone, library ->
+        assertTrue(phone.session.setPush(PushRequest("Taupe", "https://fcm.googleapis.com/fcm/send/one", assertNotNull(library.pushKey()))))
+        val home = checkNotNull(phone.session.worker.pushHomes()).single().configured
+        suspend fun call(method: String, path: String) = listOf(com.luff.colophon.Header("Authorization", "Colophon " + P256.base64url(phone.session.worker.homeCall(home, method, path, ByteArray(0)))))
+        val routes = test.relay.transport().send(HttpRequest(0uL, "", com.luff.colophon.HttpMethod.GET, "${test.base}/routes", call("GET", "/routes"), ByteArray(0)))
+        val id = (checkNotNull(Json.obj(routes.body.toString(Charsets.UTF_8))?.list("routes")).single() as Map<*, *>)["id"]
+        test.relay.transport().delete("${test.base}/routes/$id", call("DELETE", "/routes/$id"))
+        assertTrue(held(test, phone.session).isEmpty())
+        val told = phone.asked().size
+        assertTrue(phone.session.syncNow()); delay(300)
+        assertEquals(told, phone.asked().size)
+        test.pass(3_600_000)
+        // Until the home answers, what it said before stands.
+        phone.online = false
+        assertFalse(phone.session.syncNow()); delay(300)
+        assertEquals(PushState.ON, phone.session.pushState.value)
+        phone.online = true
+        assertTrue(phone.session.syncNow())
+        until("registered") { held(test, phone.session).size == 1 }
+        assertEquals(PushState.ON, phone.session.pushState.value)
+    }
+
+    /** By its terms, which its own clock tells it without a sync, or by the library's rules, which it hears from the home. */
+    @Test(timeout = 300_000)
+    fun accessGivenAgainRegistersTheAddressAgainAtOnce() {
+        for (late in listOf(true, false)) phones("push-ended-$late") { test, phone, _ ->
+            val owner = phone.session
+            val start = test.now.get()
+            val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+            val inner = test.relay.transport()
+            val transport = object : HomeTransport by inner {
+                override suspend fun send(request: HttpRequest): HttpAnswer { if ("/routes" in request.url) asked.add("${request.method}"); return inner.send(request) }
+            }
+            val from = phone.medium()
+            val app = Device(medium = MemoryMedium(from.listing().filter { it.path.startsWith("authority/") }.associate { it.path to from.read(it.path) }),
+                homes = listOf(HomeConfiguration("${test.base}/", transport = transport)), createWithoutHome = false, now = test.now::get)
+            try {
+                val session = app.session
+                suspend fun sync(session: ColophonSession, times: Int) = repeat(times) { test.pass(1000); session.syncNow(); test.relay.tick(); delay(200) }
+                fun iso(ms: Long) = java.time.Instant.ofEpochMilli(ms / 1000 * 1000).toString()
+                session.restore(); session.stopSync()
+                val scanned = owner.scanRequest(session.exportRequest())
+                owner.approve(scanned.request, scanned.pairing, ServiceGrant(expires = iso(start + if (late) 600_000 else 86_400_000)))
+                sync(owner, 2); sync(session, 4)
+                assertEquals(SessionPhase.Ready, session.phase, app.describe())
+                assertTrue(session.setPush(PushRequest("Taupe", "https://fcm.googleapis.com/fcm/send/one", assertNotNull(session.pushKey()))))
+
+                val member = assertNotNull(session.memberId)
+                val scope = "\"member\":\"$member\",\"scope\":{\"notes\":\"write\"}"
+                if (!late) owner.performAct("member.limit", "{$scope,\"expires\":${test.now.get() / 1000 + 60}}")
+                sync(owner, 2)
+                test.pass(if (late) 600_000 else 61_000)
+                sync(owner, 1)
+                val told = asked.size
+                if (late) session.refresh() else sync(session, 3)
+                assertEquals(told, asked.size, "a home that refuses it isn't asked at each sync")
+                assertEquals(if (late) SessionPhase.Denied else SessionPhase.Ready, session.phase, app.describe())
+                assertTrue(held(test, owner).isEmpty())
+                if (!late) assertEquals(PushState.WAITING, session.pushState.value)
+
+                if (!late) owner.performAct("member.limit", "{$scope}")
+                owner.performAct("member.access", "{\"member\":\"$member\",\"records\":[],\"expires\":\"${iso(start + 90 * 86_400_000L)}\"}")
+                sync(owner, 2); sync(session, 4)
+                assertEquals(SessionPhase.Ready, session.phase, app.describe())
+                until("on") { session.pushState.value == PushState.ON }
+                assertEquals(1, held(test, owner).size)
+                assertEquals(1, asked.drop(told).count { it == "POST" })
+                assertTrue(test.now.get() - start < 3_600_000, "not for the hour")
+            } finally { app.session.shutdown() }
+        }
+    }
+
     @Test(timeout = 300_000)
     fun leavingDeletesTheAddress() = phones("push-leave") { _, phone, library ->
         assertTrue(phone.session.setPush(PushRequest("Taupe", "https://fcm.googleapis.com/fcm/send/one", assertNotNull(library.pushKey()))))

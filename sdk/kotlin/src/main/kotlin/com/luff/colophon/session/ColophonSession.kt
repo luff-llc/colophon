@@ -124,8 +124,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
 
     internal val context: String get() = _state.value.context
-    private inline fun set(change: SessionState.() -> SessionState) = _state.update { st ->
-        st.change().let { if (it.syncState == HomeSyncState.Syncing) it else it.copy(settledSyncState = it.syncState) }
+    private inline fun set(change: SessionState.() -> SessionState) {
+        _state.update { st -> st.change().let { if (it.syncState == HomeSyncState.Syncing) it else it.copy(settledSyncState = it.syncState) } }
+        if (phase == SessionPhase.Denied) push.accessEnded = true
     }
 
     internal suspend fun <T> facade(body: suspend () -> T): T = withContext(lane) { body() }
@@ -835,7 +836,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         return syncMutex.withLock { facade {
             worker.startsReadingHomes()
             runSync().also { tellWhatHomesShowed() }
-        } }.also { scope.launch { try { push.round() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
+        } }.also { scope.launch { try { push.afterSync(state.value) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
     }
     /**
      * [syncNow], true only when it left nothing undone at any home, by the rule of [SessionState.syncStatus]. `syncNow` is also

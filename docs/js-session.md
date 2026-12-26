@@ -376,6 +376,8 @@ off.onclick = () => { void session.turnOffPush(); };
 
 `keepPush` registers the address again at each open. It makes a new subscription when the browser dropped the old one or the
 home's key changed, and what this browser registered before is deleted. Nothing about the address is stored by the SDK.
+A home drops an address when a push to it fails for good, and when this browser's access ends. While the page stays open the
+session does the same as `keepPush` by itself: at the first sync an hour after the last time, and at once when access that had ended is given again.
 `turnOffPush` deletes the address at every home and ends the subscription; it returns false when a home couldn't be asked, which
 then drops the address at its next push. Leaving the library does the same, and waits at most 5 seconds in all. A subscription the
 browser couldn't end is ended at the next `keepPush`.

@@ -4,13 +4,16 @@
  * The twin of Swift's `registerForPush` and `turnOffPush`. What a push shows is the service worker's
  * (`@colophon/core/service-worker`).
  *
+ * A home may drop the address later: it does when a push fails for good, and when this browser's access ends. So the homes are
+ * asked again after the first sync an hour later (a page that is shown again syncs), and once access that had ended is back.
+ *
  * The address is never stored here: the browser holds the subscription. The journal keeps only that the person turned this on,
  * and the site's storage a digest of a subscription the browser hasn't ended yet.
  */
 import { raceAbort } from './errors.js';
 import { homeRefusal, HomeLimits, type HomeAnswer } from './transport.js';
 import { base64url } from './keys.js';
-import type { ConfiguredHome } from './types.js';
+import type { ConfiguredHome, SessionState } from './types.js';
 import { isAccountFault } from './wasm.js';
 import { canonicalJson, type SessionWorker } from './worker.js';
 
@@ -39,6 +42,8 @@ export interface PushOptions {
 const FORGET_MS = 5000, FORGET_HOMES_MS = 4000;
 /** The longest a click waits to learn whether any home can push, before the person is asked: a browser remembers a click only for some seconds. */
 const LOOK_MS = 2000;
+/** How long the homes' answers hold. */
+const AGAIN_MS = 3_600_000;
 /** The digest of the subscription that is to end, from before the browser is asked until it did; `*` while it isn't known which. */
 const endingKey = 'colophon.push.ending';
 
@@ -54,6 +59,14 @@ export class BrowserPush {
   private registration: ServiceWorkerRegistration | undefined;
   /** What each home answered to the last thing asked. */
   private answers = new Map<string, Answer>();
+  /** What the homes said the time before: it stands until they answer again. */
+  private earlier: { answers: Map<string, Answer>; offers: Map<string, Offer | undefined> } = { answers: new Map(), offers: new Map() };
+  /** When they were asked. */
+  private at = 0;
+  /** This browser's access ended: no home holds its address any more. The next round asks them all, once the library is open. */
+  accessEnded = false;
+  /** The homes that said so at the last sync, whatever this browser knows: none holds the address, or takes it. */
+  private refusing = new Set<string>();
   /** Homes that refused once: before a sync a home may not know this browser yet, so each is asked once more. */
   private readonly refusals = new Set<string>();
   /** What each home that answered offers, `undefined` for one that can't push to browsers. */
@@ -83,7 +96,7 @@ export class BrowserPush {
     if (unable) return this.show(unable);
     // Known already: no reason to ask the person for anything.
     if (this.current.kind === 'noHome' && this.refusals.size === 0) return this.current;
-    if (Notification.permission === 'default' && ![...this.offers.values()].some(Boolean) && !await this.mayPush(registration)) return this.show({ kind: 'noHome' });
+    if (Notification.permission === 'default' && ![...this.earlier.offers.values(), ...this.offers.values()].some(Boolean) && !await this.mayPush(registration)) return this.show({ kind: 'noHome' });
     const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission;
     if (permission !== 'granted') return this.show({ kind: permission === 'denied' ? 'blocked' : 'off' });
     await this.worker.pushAsked(true);
@@ -170,8 +183,13 @@ export class BrowserPush {
     await this.inTurn(() => this.round());
   }
 
-  /** After a sync, beside it: homes that haven't answered are asked again. */
-  afterSync(): Promise<unknown> {
+  /** After a sync, which left `state`, and beside it: homes that haven't answered are asked again, or all when it is time. */
+  afterSync(state?: SessionState): Promise<unknown> {
+    if (state) {
+      this.refusing = new Set(state.homeIssues.filter(({ problem: p }) => (p.kind === 'remoteCallRefused' || p.kind === 'callRefused')
+        && (p.code === 'refused:revoked' || p.code === 'refused:expired')).map(i => i.home));
+    }
+    if (this.registration && !this.offOwed && (this.isTime || this.accessEnded || [...this.refusing].some(id => this.answers.has(id)))) this.owing = true;
     if (!this.offOwed && !this.owing) return Promise.resolve();
     return this.inTurn(async () => {
       if (this.offOwed) await this.askHomesToForget(); else if (this.owing) await this.round();
@@ -182,8 +200,17 @@ export class BrowserPush {
     this.registration = registration;
     this.turn.abort();
     this.turn = new AbortController();
-    this.answers = new Map(); this.offers = new Map(); this.refusals.clear();
+    this.askAgain();
+    this.earlier = { answers: new Map(), offers: new Map() };
     this.owing = false; this.offOwed = false;
+  }
+  private get now(): number { return (this.worker.configuration.now ?? Date.now)(); }
+  private get isTime(): boolean { const since = this.now - this.at; return since < 0 || since >= AGAIN_MS; }
+  /** What the homes said stands until they answer again. */
+  private askAgain(): void {
+    this.at = this.now;
+    this.earlier = { answers: new Map([...this.earlier.answers, ...this.answers]), offers: new Map([...this.earlier.offers, ...this.offers]) };
+    this.answers = new Map(); this.offers = new Map(); this.refusals.clear();
   }
   private inTurn<T>(body: () => Promise<T>): Promise<T> {
     const run = this.tail.then(body);
@@ -200,6 +227,7 @@ export class BrowserPush {
         if (!signal.aborted) this.offers.set(home.id, offer);
       } catch { /* not known: asked again after the next sync */ }
     }));
+    if (!signal.aborted) for (const { id } of homes) if (!this.offers.has(id) && this.earlier.offers.has(id)) this.offers.set(id, this.earlier.offers.get(id));
   }
 
   /** Brings the browser's subscription and the homes to what the person asked, as far as they answer now. */
@@ -212,6 +240,9 @@ export class BrowserPush {
       return this.show({ kind });
     };
     if (!registration || signal.aborted) return this.current;
+    if (this.isTime) this.askAgain();
+    for (const of of [this.answers, this.earlier.answers, this.refusals]) if (this.accessEnded) of.clear(); else for (const id of this.refusing) of.delete(id);
+    this.accessEnded = false;
     const wanted = await this.worker.pushAsked();
     await this.endOwed(registration, wanted);
     // The site's permission may have been taken back, or reset, in the browser's settings.
@@ -236,7 +267,7 @@ export class BrowserPush {
       if (key === undefined || signal.aborted) return end('waiting', true);
       if (subscription && held === key) break;
       if (subscription) { await subscription.unsubscribe(); subscription = null; }
-      this.answers = new Map();
+      this.answers = new Map(); this.earlier.answers.clear();
       try {
         subscription = await raceAbort(registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytesOf(key) }), signal);
       } catch (error) {
@@ -251,9 +282,9 @@ export class BrowserPush {
     const others = homes.filter(home => this.offers.get(home.id) && !usable.includes(home));
     await this.askAll(usable, home => this.register(home, address));
     await this.askAll(others, home => this.removeRoutes(home, undefined));
-    const answers = usable.map(({ id }) => this.answers.get(id)), waits = unasked >= 0 || answers.includes(undefined);
-    return end(answers.includes('registered') ? 'on' : waits ? 'waiting' : usable.length === 0 ? 'noService' : 'noHome',
-      waits || others.some(({ id }) => !this.answers.has(id)));
+    const answers = usable.map(({ id }) => this.answers.get(id) ?? this.earlier.answers.get(id));
+    return end(answers.includes('registered') ? 'on' : unasked >= 0 || answers.includes(undefined) ? 'waiting' : usable.length === 0 ? 'noService' : 'noHome',
+      unasked >= 0 || [...usable, ...others].some(({ id }) => !this.answers.has(id)));
   }
 
   private async askAll(homes: PushHome[], ask: (home: PushHome) => Promise<Answer>): Promise<void> {
@@ -261,7 +292,7 @@ export class BrowserPush {
     for (const home of homes) {
       const { id } = home;
       if (signal.aborted) return;
-      if (home.paused || this.answers.has(id)) continue;
+      if (home.paused || this.refusing.has(id) || this.answers.has(id)) continue;
       try {
         const answer = await ask(home);
         if (!signal.aborted) this.answers.set(id, answer);

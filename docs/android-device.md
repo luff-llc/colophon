@@ -185,6 +185,8 @@ library.turnOffPush()                        // the person turned them off; end 
 - `registerForPush` returns at once. An offline home is asked again after the next sync. An address works with one key only,
   so a home that pushes with another key isn't told of it, and deletes the one it had: compare `pushKey()` at each start with
   the key you used, and ask for a new endpoint when it differs.
+- A home drops an address when a push to it fails for good, and when this app's access ends. The SDK registers it again by
+  itself: at the first sync an hour after the last time, and at once when access that had ended is given again.
 - `library.pushState` says how it stands. Show pushes as on only at `ON`: a home has the address and sends to its push
   service. `WAITING`: no home answered yet. `NO_HOME`: no home sends such pushes. `OTHER_KEY`: ask for a new endpoint with
   `pushKey()`. `NO_SERVICE`: the home doesn't send to this push service; say so, and that whoever runs the home can add it.
