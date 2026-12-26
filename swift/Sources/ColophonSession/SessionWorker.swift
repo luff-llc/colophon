@@ -675,6 +675,13 @@ actor SessionWorker {
     }
     func unlock() async throws -> SessionSnapshot { try await gated { locked = false; return try await reconcile() } }
 
+    /// While true, every write, the owner's too, is refused as not ready and reads answer as usual (`ColophonSession.holdWrites`).
+    private var writesHeld = false
+    /// Inside the gate: a write under way finishes first, so nothing lands after this returns.
+    func holdWrites() async throws { try await gated { writesHeld = true } }
+    /// Outside the gate, which refuses a cancelled task: a hold always ends.
+    func releaseWrites() { writesHeld = false }
+
     private func listed(_ entries: [MediumEntry]) -> [ListedPath] { entries.map { ListedPath(path: $0.path, version: $0.version) } }
 
     private func reconcile(listing given: [MediumEntry]? = nil) async throws -> SessionSnapshot {
@@ -1306,7 +1313,7 @@ actor SessionWorker {
     func writeAgain() async throws -> (made: Bool, snapshot: SessionSnapshot) {
         try await gated {
             try await unlockIfPossible()
-            guard let engine, let custody = memberCustody, !locked, !combining else { throw SessionError.notReady }
+            guard let engine, let custody = memberCustody, !locked, !combining, !writesHeld else { throw SessionError.notReady }
             var made = false
             // Each round leaves fewer waiting. One that doesn't is the last.
             var before = UInt64.max
@@ -2326,7 +2333,7 @@ actor SessionWorker {
     }
     private func withOwner<T: Sendable>(finalSyncDevice: ColophonEngine? = nil,
                                        _ body: (ColophonEngine, KeyCustody, String) async throws -> T) async throws -> T {
-        guard let account = accountID else { throw SessionError.notReady }
+        guard let account = accountID, !writesHeld else { throw SessionError.notReady }
         let custody = try await ownerCustody()
         let ownerID = try await KeyCustody.keyID(of: ownerController)
         let entries = try storage().listing()
@@ -2538,7 +2545,7 @@ actor SessionWorker {
     /// anything was made, which the next exchange publishes.
     func keepUp() async throws -> Bool {
         try await gated {
-            guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return false }
+            guard let engine, !locked, !combining, !writesHeld, let ownerID = try await silentOwner(engine) else { return false }
             // The device's own engine says whether anything is due, so the owner's is opened only then.
             let due: Bool
             do {
@@ -2641,7 +2648,7 @@ actor SessionWorker {
     /// The next change this device's owner key signed whose delay has passed. One device does it, so two never race to
     /// record the same change. One that would ask a person for a passkey waits for `enactChange`.
     private func nextOwnDue(besides tried: Set<String>) async throws -> String? {
-        guard let engine, !locked, !combining, let ownerID = try await silentOwner(engine) else { return nil }
+        guard let engine, !locked, !combining, !writesHeld, let ownerID = try await silentOwner(engine) else { return nil }
         let due = try await due(engine, ownerID: ownerID, holds: { _ in false }).filter { !tried.contains($0.id) }
         guard !due.isEmpty else { return nil }
         let held = try await heldNow(engine)
@@ -3889,6 +3896,7 @@ actor SessionWorker {
     /// refusal builds the full snapshot it carries.
     private func writable(observed: UInt64, namespaces: [String: UInt64]? = nil, touched: Set<String> = []) async throws -> (ColophonEngine, KeyCustody) {
         guard !combining else { throw SessionError.destinationChanged }
+        guard !writesHeld else { throw SessionError.notReady }
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
         if let settled = try await reconcileEngine() {
             if settled.phase.isStopped { throw await stoppedWriteError() }
