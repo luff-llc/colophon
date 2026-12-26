@@ -1,10 +1,16 @@
 package org.luff.colophon
 
+import android.security.keystore.KeyProperties
+import com.luff.colophon.session.KeyCustodyException
+import com.luff.colophon.session.P256
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.fail
 import org.junit.Test
 import java.security.InvalidAlgorithmParameterException
+import java.security.KeyPair
 import java.security.ProviderException
 
 class KeystoreFallbackTest {
@@ -93,5 +99,38 @@ class KeystoreFallbackTest {
         } catch (_: IllegalStateException) {
         }
         assertEquals(2, deletes)
+    }
+
+    /** Keystore's pairs, kept at [level] ([agreementLevel] for the agreement key, when it is another). */
+    private class Pairs(var level: Int, var agreementLevel: Int = level) : KeystorePairs {
+        val held = mutableMapOf<String, KeyPair>()
+        override fun contains(alias: String) = alias in held
+        override fun generate(alias: String, purpose: Int, strongBox: Boolean, presence: KeystorePresence?) {
+            if (strongBox) throw ProviderException("no StrongBox")
+            held[alias] = P256.generate()
+        }
+        override fun load(alias: String) = held.getValue(alias)
+        override fun checkPresence(alias: String, presence: KeystorePresence?) {}
+        override fun securityLevel(alias: String) = if (alias.endsWith(".agreement")) agreementLevel else level
+        override fun deleteQuietly(alias: String) { held.remove(alias) }
+    }
+
+    /** A released app makes no key that software would keep, and one it already has goes on opening the library. */
+    @Test
+    fun onlyANewPairIsRefusedForWhatKeepsIt() = runBlocking {
+        val safe = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+        for (level in listOf(KeyProperties.SECURITY_LEVEL_SOFTWARE, KeyProperties.SECURITY_LEVEL_UNKNOWN)) {
+            for (pairs in listOf(Pairs(level, safe), Pairs(safe, level))) {
+                try { KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys(); fail("made at $level") }
+                catch (_: KeyCustodyException.NoSecureHardware) {}
+                assertEquals("nothing is left behind", 0, pairs.held.size)
+                val made = KeystoreKeys.over(pairs, "app", softwareAllowed = true)
+                assertFalse(made.inSecureHardware)
+                val later = KeystoreKeys.over(pairs, "app", softwareAllowed = false)
+                assertArrayEquals(made.publicKeys().signing, later.publicKeys().signing)
+                assertEquals(level to false, later.securityLevel to later.inSecureHardware)
+            }
+        }
+        assertEquals(safe to true, KeystoreKeys.over(Pairs(safe), "app", softwareAllowed = false).let { it.securityLevel to it.inSecureHardware })
     }
 }

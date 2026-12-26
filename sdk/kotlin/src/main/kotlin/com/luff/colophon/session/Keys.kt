@@ -212,6 +212,8 @@ sealed class KeyCustodyException(message: String) : Exception(message) {
     class MissingChallenge : KeyCustodyException("A WebAuthn step carried no challenge.")
     /** The provider cannot do what was asked (no PRF, no assertion, an unknown signing form). */
     class Unsupported : KeyCustodyException("This key cannot perform the requested ceremony.")
+    /** This device would keep a new key in software, which a released app refuses. No key was made. */
+    class NoSecureHardware : KeyCustodyException("This device keeps no key in secure hardware.")
 }
 
 /** The host's answer to a `PrfRequest`, its output held as [SecretBytes] until the export call that takes it. */

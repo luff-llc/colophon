@@ -1,8 +1,10 @@
 package org.luff.colophon.keys
 
+import android.security.keystore.KeyProperties
 import com.luff.colophon.KeyJson
 import com.luff.colophon.PlatformKeys
 import com.luff.colophon.keyObject
+import com.luff.colophon.session.KeyCustodyException
 import java.security.KeyPairGenerator
 import java.security.ProviderException
 import java.security.spec.ECGenParameterSpec
@@ -89,13 +91,19 @@ class KeyProvidersTest {
         var loadError: Exception? = null
         var generationError: Exception? = null
         var deleteError: Exception? = null
+        /** What keeps a key that StrongBox doesn't. */
+        var level = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+        /** The level of the agreement key alone, when it is another. */
+        var agreementLevel: Int? = null
+        override var allowsSoftwareKeys = false
         override fun load(alias: String): StoredOwnerKey? { loadError?.let { throw it }; return keys[alias] }
         override fun generate(alias: String, usage: OwnerKeyUsage, strongBox: Boolean, presence: OwnerPresence): StoredOwnerKey {
             generations.add(Triple(alias, usage, strongBox))
             if (usage == OwnerKeyUsage.AGREE) generationError?.let { throw it }
             if (strongBox && !strongBoxAvailable && usage == OwnerKeyUsage.AGREE) throw StrongBoxUnavailableException()
             val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-            return StoredOwnerKey(pair, presence, strongBox).also { keys[alias] = it }
+            val kept = if (strongBox) KeyProperties.SECURITY_LEVEL_STRONGBOX else agreementLevel?.takeIf { usage == OwnerKeyUsage.AGREE } ?: level
+            return StoredOwnerKey(pair, presence, strongBox, kept).also { keys[alias] = it }
         }
         override fun delete(alias: String) { deleteError?.let { throw it }; deleted.add(alias); keys.remove(alias) }
     }
@@ -131,6 +139,37 @@ class KeyProvidersTest {
         store.loadError = ProviderException("unavailable")
         assertEquals(KeyOutcome.HARDWARE_UNAVAILABLE, keyOutcome(assertFailsWith<Exception> { KeystoreOwnerKey.openOrCreate("owner", store = store) }))
         assertEquals(4, store.generations.size)
+    }
+    /** A released app makes no owner key that software would keep, and one it already has goes on opening the library. */
+    @Test fun onlyANewOwnerKeyIsRefusedForWhatKeepsIt() {
+        for (level in listOf(KeyProperties.SECURITY_LEVEL_SOFTWARE, KeyProperties.SECURITY_LEVEL_UNKNOWN)) {
+            val store = Store().apply { strongBoxAvailable = false; agreementLevel = level }
+            val refused = assertFailsWith<KeyCustodyException.NoSecureHardware> { KeystoreOwnerKey.openOrCreate("owner", store = store) }
+            assertEquals(KeyOutcome.HARDWARE_UNAVAILABLE, keyOutcome(refused))
+            assertTrue("nothing is left behind", store.keys.isEmpty())
+            store.allowsSoftwareKeys = true
+            assertFalse(KeystoreOwnerKey.openOrCreate("owner", store = store).inSecureHardware)
+            store.allowsSoftwareKeys = false
+            assertFalse(KeystoreOwnerKey.openOrCreate("owner", store = store).inSecureHardware)
+        }
+        assertTrue(KeystoreOwnerKey.openOrCreate("owner", store = Store().apply { strongBoxAvailable = false }).inSecureHardware)
+    }
+
+    /** One prompt offers every passkey named to it, and takes no other's answer. */
+    @Test fun aGetAmongSeveralPasskeysOffersThemAll() = runBlocking {
+        val requests = mutableListOf<KeyJson.Obj>()
+        val passkeys = CredentialManagerPasskeys("id.luff.works", object : CredentialClient {
+            override suspend fun create(requestJson: String): String = error("Unused")
+            override suspend fun get(requestJson: String): String {
+                requests.add(keyObject(requestJson.toByteArray()))
+                return """{"rawId":"Ag","response":{"signature":"${b64(byteArrayOf(2))}","authenticatorData":"${b64(byteArrayOf(3))}","clientDataJSON":"${b64(byteArrayOf(4))}"}}"""
+            }
+        })
+        assertContentEquals(byteArrayOf(2), passkeys.getAmong("AQ", listOf(byteArrayOf(1), byteArrayOf(2))).credential)
+        assertEquals(listOf("AQ", "Ag"), requests.single().array("allowCredentials").map { (it as KeyJson.Obj).string("id") })
+        assertEquals(KeyOutcome.CREDENTIAL_MISSING, keyOutcome(assertFailsWith<Exception> { passkeys.getAmong("AQ", listOf(byteArrayOf(1), byteArrayOf(3))) }))
+        passkeys.get("AQ", null)
+        assertNull(requests.last().fields["allowCredentials"])
     }
     private class UserNotAuthenticatedException : Exception("Authenticate again")
     @Test fun nonCapabilityFailureAndCleanupFailureNeverRetryGeneration() {

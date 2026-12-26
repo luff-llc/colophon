@@ -10,6 +10,8 @@ sealed class LibraryFlowNotice {
     data object PasskeyCancelled : LibraryFlowNotice()
     /** No passkey of the relying party is on this device. */
     data object PasskeyNotHere : LibraryFlowNotice()
+    /** This device can't keep a new key in secure hardware, so this app makes or joins no library here. */
+    data object NoSecureHardware : LibraryFlowNotice()
     /** The library known on this device has no passkey yet: add one in the app that made it ([apps]), or ask another device. */
     data class NoPasskeyYet(val apps: List<String> = listOf()) : LibraryFlowNotice()
     /** The text is not a library address (`<library ID> <https home>`). */

@@ -787,6 +787,8 @@ class DeviceLibraryFlow(
             current !is LibraryFlowState.NeedsPasskey && current !is LibraryFlowState.ChooseLibrary) throw SessionError.DestinationChanged()
         // Never a second library behind an app that didn't answer, unless the person chose one knowing it.
         if (current is LibraryFlowState.AppsNotAnswering && !evenIfAppsSilent) throw AppsNotAnsweringException(current.apps)
+        // A device that can't keep its keys is told so here, with nothing started.
+        app.memberKeyId(); KeyCustody.keyId(deviceOwner)
         drive(DeviceMachine.Events.startSeparate)
     }
 
@@ -831,6 +833,8 @@ class DeviceLibraryFlow(
         if (found != null && (local == null || local != found.library) ||
             local != null && local != target.libraryId ||
             previous != null && previous.account != target.libraryId) throw SessionError.DestinationChanged()
+        // A device that can't keep its keys is told so with nothing written.
+        app.memberKeyId()
         val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, previous?.passkey)
         app.notes.write(attempt)
         try { letInWithPasskey(attempt, passkey) }
@@ -1036,6 +1040,7 @@ class DeviceLibraryFlow(
 
     private suspend fun letInWithPasskey(note: DeviceNote, passkey: PasskeyAuthenticator) {
         if (app.notes.read()?.account != note.account) throw SessionError.DestinationChanged()
+        app.memberKeyId()
         var descriptor: ByteArray? = null
         val session = ColophonDevice.letIn(app, passkey) { found ->
             found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore)
@@ -1138,12 +1143,12 @@ class DeviceLibraryFlow(
         else {
             ColophonDevice.leave(app)
             descriptorFile.delete()
+            unsurePasskeyFile.delete()
         }
         pendingApproval = null
         requests.clear()
         _testLibraryEndsMs.value = null
         _entryDates.value = mapOf()
-            unsurePasskeyFile.delete()
         candidate = null
         machine.reset()
         launch()
@@ -2056,6 +2061,7 @@ class DeviceLibraryFlow(
         return when {
             chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled
             chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
+            chain.any { it is KeyCustodyException.NoSecureHardware } -> LibraryFlowNotice.NoSecureHardware
             busy -> LibraryFlowNotice.HomeBusy
             chain.any { it is HomeTransportException } -> LibraryFlowNotice.HomeNotAnswering
             else -> LibraryFlowNotice.CouldNotFinish

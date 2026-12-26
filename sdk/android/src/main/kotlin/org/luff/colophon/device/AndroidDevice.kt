@@ -11,10 +11,10 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import com.luff.colophon.session.AsyncKeyProvider
 import com.luff.colophon.session.DeviceApp
 import com.luff.colophon.session.DeviceLibraryFlow
 import com.luff.colophon.session.LibraryFlowSettings
+import org.luff.colophon.KeystoreKeys
 import org.luff.colophon.keys.CredentialClient
 import com.luff.colophon.session.DeviceAuthority
 import com.luff.colophon.session.DeviceNote
@@ -58,13 +58,14 @@ object AndroidDevice {
     }
 
     /** This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. */
-    fun memberKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, KEY_ALIAS)
+    fun memberKeys(context: Context): KeystoreKeys = AndroidSession.memberKeys(context, KEY_ALIAS)
 
     /**
      * This app's owner key: the controller of a library this app makes, so the library is made without a prompt, as on
      * Apple. Android Keystore (StrongBox first, then the TEE), never exported, used without asking the person.
+     * Off the main thread, `inSecureHardware` of either pair tells whether to warn (`LibraryFlowWords.keysInSoftware`).
      */
-    fun ownerKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, OWNER_ALIAS)
+    fun ownerKeys(context: Context): KeystoreKeys = AndroidSession.memberKeys(context, OWNER_ALIAS)
 
     /** The shared library flow for this app: `start()` at launch, then show its state. */
     fun flow(context: Context, app: DeviceApp, settings: LibraryFlowSettings, credentials: CredentialClient): DeviceLibraryFlow =

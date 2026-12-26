@@ -280,6 +280,9 @@ class LibraryFlowWords(
 
     private fun service(s: ServiceTerms) = "${s.audience} (${if (s.purposes == listOf("*")) "all purposes" else s.purposes.joinToString(", ")})"
 
+    /** For an app that warns of keys made earlier that are kept in software (Android: `KeystoreKeys.inSecureHardware` is false). */
+    val keysInSoftware: String get() = "$capitalThisDevice keeps your library’s keys in software, where they are less protected than in secure hardware. Everything works. To be safer, use your library on another device and remove this one there."
+
     /** The waiting line while the library's home can't be reached. */
     val waitingOffline: String get() = "Not online. $capitalThisDevice keeps asking when it’s back."
 
@@ -323,6 +326,7 @@ class LibraryFlowWords(
     fun notice(kind: LibraryFlowNotice, nowMs: Long = System.currentTimeMillis()): String = when (kind) {
         LibraryFlowNotice.PasskeyCancelled -> "No passkey was used. Nothing changed."
         LibraryFlowNotice.PasskeyNotHere -> "No passkey for your library is on $thisDevice. Use the device where you made it, or ask another device instead."
+        LibraryFlowNotice.NoSecureHardware -> "$capitalThisDevice has no secure hardware to keep your library’s keys in, so $appName can’t have a library here. Nothing was made. Use your library on another device."
         is LibraryFlowNotice.NoPasskeyYet -> if (kind.apps.isEmpty()) "Your library has no passkey yet. Add one in the app that made it, then try again."
             else "Open ${names(kind.apps)} and add a passkey to your library in Library. Then come back here."
         LibraryFlowNotice.NotAnAddress -> "That isn’t a whole library address. Copy the full line from Library on a device that has your library."
