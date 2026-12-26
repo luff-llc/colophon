@@ -104,8 +104,8 @@ extension ColophonSession {
         let output = try deviceDecisions(inputJson: String(decoding: input, as: UTF8.self))
         let decisions = try JSONDecoder().decode(PairDecisions.self, from: Data(output.utf8))
         guard decisions.choice == nil else { return decisions }
-        // A choice a later version knows and this one doesn't.
-        if record["author"] as? String == member, (record["fields"] as? [String: Any])?["choice"] is String {
+        // A choice a later version knows and this one doesn't. Every version leaves the field out when there is no choice.
+        if record["author"] as? String == member, let choice = (record["fields"] as? [String: Any])?["choice"], !(choice is NSNull) {
             throw ColophonError.newerFormat(code: "newerFormat", detail: "")
         }
         return decisions.bringing || decisions.broughtIn ? decisions : nil

@@ -1170,9 +1170,12 @@ impl Account {
     /// When the law ends a member's membership (`member.limit` with an end), ms; none when
     /// only its terms end it.
     pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
-        colophon_law::modules::grants::member_grant(&self.d.auth.state().standing_law(), id)
-            .and_then(|g| g.expires)
-            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+        self.d.auth.state().member_law_end_ms(id)
+    }
+
+    /// Whether time alone keeps a member out now: its terms' end or the law's passed, and nobody removed it.
+    pub fn member_ran_out(&self, id: &str) -> bool {
+        self.d.auth.state().member_ran_out(id, self.now_ms)
     }
 
     /// The home that orders this library's changes: the law's main home while it is current,
@@ -1935,7 +1938,9 @@ impl Account {
                 let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
                 // Also what it takes from someone let in, or given more, since it was signed.
                 let ends_writing = !list("removed").is_empty()
-                    || list("retained").iter().any(|row| row["level"] != Writing::Owner.as_str())
+                    || next_law.as_ref().map_or_else(|| list("retained"), |next| self.closed_rows(next, &brings.accounts, list("retained")))
+                        .iter()
+                        .any(|row| row["level"] != Writing::Owner.as_str())
                     || st.newer_access_cut(&id, self.now_ms).is_ok_and(|cut| !cut.is_empty())
                     || next_law.as_ref().is_some_and(|next| !self.taken_away(&self.writing_scopes(next, &brings)).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.
@@ -2010,6 +2015,11 @@ impl Account {
             out.insert(id.clone(), shown(c.label()));
         }
         out
+    }
+
+    /// The descriptor of any key the law names, one that only holds a grant included.
+    pub fn law_key(&self, id: &str) -> Option<&crate::v05::descriptor::KeyDescriptor> {
+        self.d.auth.state().signer_directory().get(id).map(crate::v05::descriptor::Controller::key)
     }
 
     /// [`Self::key_labels`] with the id beside a label more than one key has: what a person signs names one key.

@@ -40,6 +40,7 @@ fn lookup_books_ranks_the_chinese_edition_first() {
         diag: Box::new(|_| {}),
         confirm: None,
         answer: None,
+        touch: Box::new(colophon_cli::touch::ThisComputer::default()),
     };
     let a = args::parse(
         &[

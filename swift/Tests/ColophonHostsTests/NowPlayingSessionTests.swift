@@ -206,7 +206,7 @@ import ColophonSession
         guard case .play = await request(b).value else { Issue.record("B did not take"); return }
         let again = try await player(w, w.first, "A2", label: "Kitchen iPad", store: store, restored: kept)
         await w.clock.advance(400)
-        await eventually("A yields") { !again.holds && again.session.state.holder?.id == b.id }
+        await eventually("A yields") { !again.holds && again.session.state.holder?.id == b.id && !again.pauses.isEmpty }
         guard case .displaced(let by)? = again.pauses.first, again.pauses.count == 1 else { Issue.record("\(again.pauses)"); return }
         #expect(by?.id == b.id)
         await w.clock.advance(2_000)

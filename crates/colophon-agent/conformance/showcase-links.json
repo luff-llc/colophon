@@ -1,0 +1,23 @@
+{
+  "format": "colophon/showcase/1",
+  "name": "Save links from a chat",
+  "about": "Five sample links. Nothing is saved.",
+  "sample": {"pick": {
+    "a": {"url": "https://example.com/tides", "title": "How tides work", "on": true},
+    "b": {"url": "https://example.com/bread", "title": "Bread without kneading", "on": true},
+    "c": {"url": "https://example.com/maps", "title": "Maps that lie", "on": true},
+    "d": {"url": "https://example.com/owls", "title": "Why owls turn their heads", "on": true},
+    "e": {"url": "https://example.com/bread?ref=chat", "title": "Bread without kneading", "on": true}
+  }, "link": {}},
+  "steps": [
+    {"by": "agent", "action": "add_link", "input": {"url": "https://example.com/rain", "title": "Smell of rain"}, "say": "The agent adds a link you mentioned.", "changes": [{"kind": "pick", "id": "f", "set": {"url": "https://example.com/rain", "title": "Smell of rain", "on": true}}]},
+    {"by": "agent", "action": "tick_link", "input": {"link": "e", "on": false}, "say": "It unticks one you have twice.", "changes": [{"kind": "pick", "id": "e", "was": {"on": true}, "set": {"on": false}}]},
+    {"by": "person", "action": "send", "say": "You press Send. The reading app gets a suggestion."},
+    {"by": "person", "action": "save", "say": "The agent can't press Save. The reading app shows the list, and saves when you do.", "changes": [
+      {"kind": "link", "id": "a", "set": {"url": "https://example.com/tides", "title": "How tides work"}},
+      {"kind": "link", "id": "b", "set": {"url": "https://example.com/bread", "title": "Bread without kneading"}},
+      {"kind": "link", "id": "c", "set": {"url": "https://example.com/maps", "title": "Maps that lie"}},
+      {"kind": "link", "id": "d", "set": {"url": "https://example.com/owls", "title": "Why owls turn their heads"}},
+      {"kind": "link", "id": "f", "set": {"url": "https://example.com/rain", "title": "Smell of rain"}}]}
+  ]
+}

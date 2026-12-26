@@ -64,8 +64,8 @@ private func activation() -> SeenActivation {
         #expect(notices.earlierAddition(["none"]) == nil)
     }
 
-    private func earlier(_ digest: String = "ab", due: Int64? = 500, vetoes: [String] = []) -> Pending {
-        Pending(digest: digest, by: "1", signers: [], issuedMs: 1, anchorSeq: 1, firstSeenSeq: 1, dueMs: due, vetoDeadlineMs: nil,
+    private func earlier(_ digest: String = "ab", due: Int64? = 500, vetoes: [String] = [], issued: Int64 = 1) -> Pending {
+        Pending(digest: digest, by: "1", signers: [], issuedMs: issued, anchorSeq: 1, firstSeenSeq: 1, dueMs: due, vetoDeadlineMs: nil,
                 fullSet: false, components: ["grant"], removes: ["old"], adds: ["new"], vetoes: vetoes, vetoable: false)
     }
 
@@ -74,14 +74,17 @@ private func activation() -> SeenActivation {
         let week: Int64 = 7 * 86_400_000
         #expect(earlier().stillWaits(at: 499))
         #expect(!earlier().stillWaits(at: 500))
-        #expect(!earlier(vetoes: ["v"]).stillWaits(at: 2))
         #expect(earlier(due: nil).stillWaits(at: week))
         #expect(!earlier(due: nil).stillWaits(at: week + 1))
+        #expect(earlier(due: nil, issued: .max).stillWaits(at: week))
         let vetoed = SessionNotices(notices: Notices(pending: [earlier(vetoes: ["v"])], activations: [], owed: [], controllersWithoutSlot: [],
                                                      vaultRetiring: false, noHome: false, cameSecond: nil))
-        #expect(vetoed.addsKeyDue(["new"]) == nil)
-        #expect(!vetoed.dropsKey("old"))
-        #expect(vetoed.dropsKeyDue("old") == nil)
+        // The veto may have come too late: until the library records it, or the change's time passes, nothing is signed again.
+        #expect(earlier(vetoes: ["v"]).stillWaits(at: 499) && !earlier(vetoes: ["v"]).stillWaits(at: 500))
+        #expect(vetoed.addsKeyDue(["new"]) == 500)
+        #expect(vetoed.dropsKey("old") && vetoed.dropsKeyDue("old") == 500)
+        #expect(!vetoed.canFinishAdding("new", at: 499) && vetoed.canFinishAdding("new", at: 500))
+        #expect(vetoed.canFinishAdding("another", at: 2))
     }
 
     /// A bring-in goes on with the permission an earlier version signed for exactly its request, and with no other.
@@ -99,7 +102,7 @@ private func activation() -> SeenActivation {
         #expect(found(earlier(), change(request, import: false)) == nil)
         #expect(found(earlier(), nil) == nil)
         #expect(found(earlier(), change(request), now: 500) == nil)
-        #expect(found(earlier(vetoes: ["v"]), change(request)) == nil)
+        #expect(found(earlier(vetoes: ["v"]), change(request)) == "ab")
     }
 
     /// Every notice control calls the session through `GateModel.perform`, the one function the buttons call: the veto

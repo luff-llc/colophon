@@ -2050,7 +2050,7 @@ actor SessionWorker {
     /// The permission for this exact request that a version from before libraries had a law signed, while it may still take
     /// effect. It is no change of law, so `waitingChanges` doesn't list it, and it still does when its wait ends (`recordDue`).
     private func earlierImport(_ raw: Data, on engine: ColophonEngine) async throws -> Pending? {
-        Self.earlierImport(raw, among: try await engine.run { try $0.pending() }, nowMs: nowMs) { pendingChange($0) }
+        Self.earlierImport(raw, among: try await earlierChanges(engine), nowMs: nowMs) { pendingChange($0) }
     }
     static func earlierImport(_ raw: Data, among pending: [Pending], nowMs: Int64, change: (String) -> [String: Any]?) -> Pending? {
         let request = raw.base64EncodedString()
@@ -3304,6 +3304,14 @@ actor SessionWorker {
 
     /// The steps of `appointHomes`, for the tests that stop a call between two of them (a crash).
     enum AppointStep: Sendable { case signed, slotted }
+    /// The changes signed before libraries had a law that the library still lists. No version writes one any more, so tests
+    /// put theirs beside them.
+    private func earlierChanges(_ engine: ColophonEngine) async throws -> [Pending] {
+        try await engine.run { try $0.pending() } + earlierChangesForTests
+    }
+    private var earlierChangesForTests: [Pending] = []
+    func setEarlierChangesForTests(_ changes: [Pending]) { earlierChangesForTests = changes }
+
     /// Tests only: `appointHomes` throws right after this step, as if the process died there.
     private var appointStopForTests: AppointStep?
     func setAppointStopForTests(_ step: AppointStep?) { appointStopForTests = step }
@@ -3393,7 +3401,7 @@ actor SessionWorker {
                         // Here already, as asked.
                     } else if let waiting = mine.first(where: { $0.addsKeys.contains { $0.id == addedID } }) {
                         inFlight.append(waiting.id)
-                    } else if let earlier = try await owner.run({ try $0.pending() }).first(where: { $0.adds.contains(addedID) && $0.stillWaits(at: at) }) {
+                    } else if let earlier = try await earlierChanges(owner).first(where: { $0.adds.contains(addedID) && $0.stillWaits(at: at) }) {
                         // An earlier version signed it: it takes effect by itself, and isn't signed twice.
                         inFlight.append(earlier.digest)
                     } else {
@@ -4376,7 +4384,10 @@ actor SessionWorker {
         guard let engine = owner?.engine ?? engine else { throw SessionError.notReady }
         let homes = try await engine.run { try $0.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
-        let awaitingApproval = (try? await engine.run { try $0.me() }.kind) == .unknown
+        let me = try? await engine.run { try $0.me() }
+        let awaitingApproval = me?.kind == .unknown
+        // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
+        let ranOut = me?.member.map { $0.revokedAt == nil && ($0.lastMs.map { nowMs > $0 } ?? false) } ?? false
         for home in homes {
             guard let configured = transport(for: home) else { continue }
             // The home asked for time (`Retry-After`): it is not contacted again before then.
@@ -4534,7 +4545,8 @@ actor SessionWorker {
                             $0.name.lowercased() == "authorization" && $0.value.hasPrefix("Colophon ")
                         }
                         let problem: HomeProblem?
-                        if let code = refusal.code, code.hasPrefix("refused:") {
+                        if let said = refusal.code, said.hasPrefix("refused:") {
+                            let code = said == "refused:revoked" && ranOut ? "refused:expired" : said
                             problem = awaitingApproval && code == "refused:revoked"
                                 ? .waitingForApproval : .remoteCallRefused(code: code, retryAfterSeconds: wait)
                         } else {

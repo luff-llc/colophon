@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent area showcase</title>
+<style>
+:root{color-scheme:light dark;--paper:light-dark(#fafaf8,#171715);--ink:light-dark(#1a1a1a,#ecebe6);--muted:light-dark(#6b6b68,#a3a29c);--red:light-dark(#c23b22,#f07a62);--rule:light-dark(#d0d0d0,#44433f)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.5 "IBM Plex Mono",ui-monospace,Menlo,"Courier New",monospace;overflow-wrap:anywhere}
+main{max-width:680px;margin:auto;padding:20px 16px 32px}
+h1{font-size:22px;font-weight:500;line-height:1.25;margin:0}
+h2{font-size:15px;font-weight:500;margin:28px 0 0;padding-bottom:6px;border-bottom:2px dashed}
+p{margin:0}ul{list-style:none;margin:0;padding:0}
+button{font:inherit;min-height:44px;padding:8px 14px;color:var(--red);background:none;border:1px dashed;border-radius:0;cursor:pointer}
+button:focus-visible{outline:2px solid;outline-offset:2px}
+button:disabled{color:var(--muted);cursor:default}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px}
+nav [aria-pressed=true]{border-style:solid;color:var(--ink)}
+.top{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:baseline;justify-content:space-between}
+.stamp{border:1px dashed;padding:1px 8px;font-size:13px}
+.say{min-height:3em;margin:12px 0}
+li{display:flex;gap:10px;align-items:center;min-height:46px;padding:6px 8px;border-bottom:1px dashed var(--rule)}
+li>span,label>span{flex:1}li small{display:block;white-space:pre-line;color:var(--muted);font-size:13px}
+li input{width:22px;height:22px;flex:none;margin:0;accent-color:var(--ink)}
+label{display:contents}
+.empty{color:var(--muted)}
+.lit{background:var(--ink);color:var(--paper)}.lit small,.lit.empty{color:inherit}.lit input{accent-color:var(--paper)}
+li>.by{font-size:13px;flex:none}
+.press{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;margin-top:14px}
+.press button{flex:1 1 220px}
+.turn{border:2px solid;background:color-mix(in srgb,var(--red) 10%,transparent)}
+.pressed{background:var(--red);color:var(--paper)}
+.steps{display:flex;gap:8px;align-items:center;margin-top:20px;padding-top:14px;border-top:1px dashed var(--rule)}
+.steps span{flex:1;text-align:center;font-size:14px}
+.answer{min-height:3em;margin-top:10px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <nav id="flows"></nav>
+  <div class="top"><h1 id="name"></h1><b class="stamp" id="sample">Sample, nothing is saved</b></div>
+  <p class="say" id="say" aria-live="polite"></p>
+  <div id="card"></div>
+  <div class="press" id="press"></div>
+  <div class="steps" id="steps"><button id="back">Back</button><span id="place"></span><button id="play"></button><button id="next">Next</button></div>
+  <div class="press" id="how"><button id="show"></button></div>
+  <section id="yes" hidden><div id="items"></div><div class="press"><button id="take"></button></div></section>
+  <section id="try"><h2>Try it as the agent</h2><ul id="tries"></ul><p class="answer" id="answer" aria-live="polite"></p></section>
+</main>
+<script>
+{
+  // server.mjs puts the frames here. They come from Colophon's rules (`colophon agent play`): this page only draws them.
+  const data = /*DATA*/ null /*END*/;
+  const $ = (id) => document.getElementById(id);
+  const el = (tag, set = {}, ...inside) => {
+    const e = Object.assign(document.createElement(tag), set);
+    e.append(...inside);
+    return e;
+  };
+  let flow = 0, at = 0, timer = 0;
+  let live = null; // the real card, when a chat app shows this page
+  let sample = true; // whether what is on the screen is a sample
+
+  const host = (url) => { try { return new URL(url).host; } catch { return url; } };
+  /** One line of a card. `mark` is said in words: a colour alone tells nobody who did it. */
+  const row = ({ title, small, on, mark, lit, tick }) => {
+    const words = el("span", {}, title, ...(small ? [el("small", {}, small)] : []));
+    const box = on === undefined ? [] : [el("input", { type: "checkbox", checked: on, ariaDisabled: String(!tick), onclick: (e) => tick || e.preventDefault(), onchange: (e) => tick?.(e.target.checked) })];
+    const line = el("li", { className: lit ? "lit" : "" }, box.length ? el("label", {}, ...box, words) : words);
+    if (mark) line.append(el("span", { className: "by" }, mark));
+    return line;
+  };
+  const part = (name, rows, none) => [el("h2", {}, name), el("ul", {}, ...(rows.length ? rows : [el("li", { className: "empty" }, none)]))];
+
+  /** What each app draws. The words of `control` are the identifiers its area gives. */
+  const DRAW = {
+    links(records, lit, tick) {
+      const saved = Object.values(records.link ?? {});
+      const picks = Object.entries(records.pick).map(([id, p]) =>
+        row({ title: p.title || p.url, small: host(p.url), on: p.on, lit: lit(["links.add", "links.tick"], "pick", id), mark: lit(["links.add", "links.tick"], "pick", id) && "the agent", tick: tick && ((on) => tick(id, on)) }));
+      return [...part("Links from this chat", picks, "No links yet"), ...(saved.length ? part("In the reading app", saved.map((l) => row({ title: l.title, mark: "saved" }))) : [])];
+    },
+    kitchen(records, lit) {
+      const count = (n) => (n === undefined ? "" : String(n));
+      const looked = lit(["list"]);
+      const items = Object.entries(records.item).map(([, i]) => row({ title: i.name, mark: count(i.count), lit: looked }));
+      const offers = Object.entries(records.offer).map(([id, o]) => {
+        const there = records.item[id];
+        if (there && there.count === o.count) return null; // taken
+        return row({ title: o.name, small: there ? `${count(there.count)} now, ${count(o.count)} after` : o.count ? `${o.count}, new` : "new", on: true, lit: lit(["list.offers"], "offer", id), mark: lit(["list.offers"], "offer", id) && "the agent" });
+      });
+      return [...part("Shopping list", items, "Empty"), ...part("Suggested, waiting for you", offers.filter(Boolean), "Nothing suggested")];
+    },
+  };
+
+  function drawSample() {
+    const { area, show, tries } = data.flows[flow];
+    const frame = show.frames[at], next = show.frames[at + 1];
+    const lit = (controls, kind, id) => frame.by === "agent" && controls.includes(frame.control) && (!kind || frame.changed.some((c) => c.kind === kind && c.id === id));
+    $("name").textContent = show.name;
+    $("say").textContent = frame.say ?? `The agent: ${frame.label}.`;
+    $("card").replaceChildren(...DRAW[area.section](frame.records, lit));
+    const pressed = new Set(show.frames.filter((f) => f.by === "person").map((f) => f.action));
+    const yours = Object.entries(area.controls).filter(([action, c]) => c.who === "person" || pressed.has(action));
+    $("press").replaceChildren(...yours.map(([action, c]) => {
+      const turn = next?.by === "person" && next.action === action;
+      const now = frame.by === "person" && frame.action === action;
+      return el("button", { className: turn ? "turn" : now ? "pressed" : "", disabled: !turn && !now, onclick: () => turn && go(at + 1) }, turn ? `Your turn: ${c.label}` : c.label);
+    }));
+    $("place").textContent = `${at} of ${show.frames.length - 1}`;
+    $("back").disabled = at === 0;
+    $("next").disabled = !next;
+    $("play").textContent = timer ? "Pause" : next ? "Play" : "Again";
+    $("tries").replaceChildren(...tries.map((t) => el("li", {}, el("span", {}, t.label), el("button", { onclick: () => {
+      $("answer").textContent = t.answer.ok ? `Allowed. ${t.label}: the app does it and lights up the control.` : t.answer.why === "personOnly" ? `Refused. “${t.label}” is yours to press, so nothing happens.` : `Refused: ${t.answer.why}.`;
+    } }, "Call it"))));
+  }
+  function go(to) {
+    const { frames } = data.flows[flow].show;
+    at = Math.max(0, Math.min(to, frames.length - 1));
+    // It waits where the person has to press.
+    if (!frames[at + 1] || frames[at + 1].by === "person") stop();
+    draw();
+  }
+  // ── A card of changes: one yes for several ──
+  let picked = null;
+  const value = (v) => (typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
+  /** Every field a part writes, with what was there. A label is the agent's words; this is what a yes does. */
+  const writes = (part) => Object.entries(part.set).map(([f, v]) => `${part.kind}, ${f}: ${part.was ? `${f in part.was ? value(part.was[f]) : "nothing"} now, ${value(v)} after` : `${value(v)}, new`}`).join("; ");
+  function drawYes(done) {
+    const { card, ways } = data.yes;
+    picked ??= new Set(card.items.filter((i) => i.ticked).map((i) => i.place));
+    $("name").textContent = "One yes for several changes";
+    $("say").textContent = done ? "Only what was ticked was made." : "The agent suggests three changes. Tick what you want.";
+    const after = done && ways[[...picked].sort().join()].after;
+    $("items").replaceChildren(el("ul", {}, ...card.items.map((item) => {
+      const more = [item.parts.map(writes).join("; "), item.condition && `Hangs on: “${item.condition}”`, item.lasting && "This can't be undone."].filter(Boolean);
+      const frame = after && after.find((f) => f.item === item.place);
+      const line = row({ title: item.label, small: more.join("\n"), ...(done ? {} : { on: picked.has(item.place), tick: (on) => { on ? picked.add(item.place) : picked.delete(item.place); drawYes(); } }) });
+      if (frame) line.append(el("span", { className: "by" }, frame.state === "taken" ? "made" : "waits"));
+      // The rule says where Undo may stand (`undo` of a replayed frame): never after what can't be undone.
+      if (frame?.undo) line.append(el("button", { onclick: (e) => e.target.replaceWith("undone") }, "Undo"));
+      return line;
+    })));
+    $("take").textContent = done ? "Again" : `Yes to ${picked.size}`;
+    $("take").disabled = !done && !picked.size;
+    $("take").onclick = () => { if (done) picked = null; drawYes(!done); };
+    size();
+  }
+
+  const stop = () => { clearInterval(timer); timer = 0; };
+  function play() {
+    if (timer) { stop(); return draw(); }
+    if (at === data.flows[flow].show.frames.length - 1) at = 0;
+    timer = setInterval(() => go(at + 1), 2600);
+    go(at === 0 ? 0 : at + 1);
+  }
+
+  // ── In a chat app (MCP Apps) ──
+  let sent = 0;
+  const waiting = new Map();
+  const post = (m) => parent.postMessage({ jsonrpc: "2.0", ...m }, "*");
+  const ask = (method, params) => new Promise((yes, no) => { const id = ++sent; waiting.set(id, { yes, no }); post({ id, method, params }); });
+  // What the card itself called was the person's press, whatever the answer says of it.
+  const call = (name, input = {}) => ask("tools/call", { name, arguments: input }).then((r) => take(r, name !== "links__look"), () => { $("say").textContent = "That didn't get through. Try again."; });
+  let seen = 0, glow = null;
+  function take(result, mine) {
+    const state = result?.structuredContent;
+    if (!state?.links) { if (result?.isError) $("say").textContent = result.content?.[0]?.text ?? "That didn't work."; return; }
+    if (state.last && state.last.n > seen) { seen = state.last.n; glow = mine ? null : state.last; }
+    live = state;
+    if (!sample) draw();
+  }
+  function drawLive() {
+    $("name").textContent = "Save links";
+    $("say").textContent = live.sent ? `Sent ${live.sent}. The reading app asks you before it saves.` : glow ? `The agent: ${glow.label}.` : "Untick what you don't want, then press Send.";
+    const pick = Object.fromEntries(live.links.map((l) => [l.id, l]));
+    const lit = (controls, kind, id) => !!glow && controls.includes(glow.control) && glow.id === id;
+    $("card").replaceChildren(...DRAW.links({ pick }, lit, live.sent ? null : (id, on) => call("links__tick_link", { link: id, on })));
+    const n = live.links.filter((l) => l.on).length;
+    $("press").replaceChildren(el("button", { disabled: !n || !!live.sent, onclick: () => call("links__send") }, `Send ${n} to the reading app`));
+  }
+
+  const size = () => { if (data.live) post({ method: "ui/notifications/size-changed", params: { width: document.documentElement.scrollWidth, height: Math.ceil(document.querySelector("main").getBoundingClientRect().height) } }); };
+  function draw() {
+    const yes = flow === data.flows.length;
+    for (const id of ["card", "press"]) $(id).hidden = yes;
+    $("yes").hidden = !yes;
+    // Real records never stand under a sample's name, nor the other way round.
+    for (const id of ["sample", "steps", "try"]) $(id).hidden = !sample || (yes && id !== "sample");
+    $("flows").hidden = !sample || !!data.live;
+    $("how").hidden = !data.live || !live;
+    $("show").textContent = sample ? "Back to your links" : "Show me how";
+    if (yes) return drawYes();
+    if (sample) drawSample(); else drawLive();
+    size();
+  }
+
+  $("flows").replaceChildren(...[...data.flows, ...(data.yes ? [{ short: "One yes" }] : [])].map((f, i) => el("button", { ariaPressed: String(i === 0), onclick: (e) => {
+    for (const b of $("flows").children) b.ariaPressed = String(b === e.currentTarget);
+    stop(); flow = i; at = 0; picked = null; $("answer").textContent = ""; draw();
+  } }, f.short)));
+  $("back").onclick = () => { stop(); go(at - 1); };
+  $("next").onclick = () => { stop(); go(at + 1); };
+  $("play").onclick = play;
+  $("show").onclick = () => { sample = !sample; stop(); at = 0; draw(); };
+
+  if (data.live) {
+    addEventListener("message", ({ source, data: m }) => {
+      if (source !== parent || m?.jsonrpc !== "2.0") return;
+      if (m.method === undefined) { const w = waiting.get(m.id); waiting.delete(m.id); return m.error ? w?.no(m.error) : w?.yes(m.result); }
+      if (m.method === "ui/notifications/tool-result") { sample = false; take(m.params); }
+      if (m.method === "ui/notifications/host-context-changed") theme(m.params);
+      if (m.id !== undefined) post({ id: m.id, result: {} });
+    });
+    const theme = (c) => { if (c?.theme) document.documentElement.dataset.theme = c.theme; };
+    ask("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "agent-area", version: "1" }, appCapabilities: { availableDisplayModes: ["inline"] } })
+      .then((r) => { theme(r.hostContext); post({ method: "ui/notifications/initialized", params: {} }); });
+    // The agent may add or untick a link after the card is open. The card looks again, less and less often.
+    let wait = 3000;
+    const look = () => setTimeout(async () => { if (live && !live.sent && !document.hidden) await call("links__look"); wait = Math.min(wait * 1.3, 60000); look(); }, wait);
+    look();
+  }
+  draw();
+}
+</script>
+</body>
+</html>

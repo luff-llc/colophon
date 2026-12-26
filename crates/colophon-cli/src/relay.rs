@@ -273,10 +273,11 @@ const RELAY_READS: &str = "The relay can read what it asks for and what it gets.
 fn app_answers(app: Option<&App>) -> String {
     app.map_or_else(String::new, |a| format!(
         " It will use the program {:?} on this computer. It can do whatever that program allows, such as changing files or \
-         sending things: what you allow here limits only your library. The relay could ask for it too. Tools: {}. A new tool \
-         needs another yes, but what a tool does can change without one.",
+         sending things: what you allow here limits only your library. The relay could ask for it too. Tools: {}.{} A new tool \
+         needs another yes, but what a tool does or shows can change without one.",
         a.command,
         a.tools.as_ref().map_or_else(|| "not known yet".into(), |t| t.join(", ")),
+        a.shows(a.tools.as_deref().unwrap_or_default()),
     ))
 }
 
@@ -290,6 +291,8 @@ struct App {
     command: String,
     /// None while it starts.
     tools: Option<Vec<String>>,
+    /// Those of them that bring a page.
+    pages: Vec<String>,
 }
 
 fn names(v: &Value) -> Vec<String> {
@@ -299,7 +302,13 @@ fn names(v: &Value) -> Vec<String> {
 impl App {
     fn of(server: Option<&Value>) -> Option<App> {
         let v = &server?["through"];
-        Some(App { command: v["command"].as_str()?.to_string(), tools: v["tools"].is_array().then(|| names(&v["tools"])) })
+        Some(App { command: v["command"].as_str()?.to_string(), tools: v["tools"].is_array().then(|| names(&v["tools"])), pages: names(&v["pages"]) })
+    }
+
+    /// Which of `tools` bring a page, as a sentence.
+    fn shows(&self, tools: &[String]) -> String {
+        let with: Vec<&str> = self.pages.iter().filter(|p| tools.contains(p)).map(String::as_str).collect();
+        if with.is_empty() { String::new() } else { format!(" These bring a page of the program's that the chat app can show: {}.", with.join(", ")) }
     }
 
     /// Its tools that the person hasn't let this pairing use.
@@ -499,7 +508,7 @@ pub fn command(
             if let Some(app) = &app {
                 for p in list.iter_mut().filter(|p| p["state"] == "approved") {
                     let id = p["id"].as_str().unwrap_or_default().to_string();
-                    p["app"] = json!({"command": app.command, "tools": pairings.app_tools(&id, &app.command), "newTools": app.new_tools(&pairings, &id)});
+                    p["app"] = json!({"command": app.command, "tools": pairings.app_tools(&id, &app.command), "newTools": app.new_tools(&pairings, &id), "pages": app.pages});
                 }
             }
             let text = if list.is_empty() {
@@ -564,7 +573,7 @@ pub fn command(
                 pairings.let_app(id, &app.command, &more)?;
                 return Ok(ok(
                     json!({"ok": true, "pairing": id, "tools": pairings.app_tools(id, &app.command)}),
-                    format!("\"{}\" may now also use {} of the program {:?}.", p["name"].as_str().unwrap_or("?"), more.join(", "), app.command),
+                    format!("\"{}\" may now also use {} of the program {:?}.{}", p["name"].as_str().unwrap_or("?"), more.join(", "), app.command, app.shows(&more)),
                 ));
             }
             if app.as_ref().is_some_and(|a| approve && a.tools.is_none()) {
@@ -621,7 +630,7 @@ pub fn command(
                     )))
                 }
             };
-            if let (true, Some(App { command, tools: Some(all) })) = (approve, &app) {
+            if let (true, Some(App { command, tools: Some(all), .. })) = (approve, &app) {
                 pairings.let_app(v["id"].as_str().unwrap_or_default(), command, all)?;
             }
             let unable = approve && allowed.propose && !suggests(&dir);
@@ -1122,19 +1131,22 @@ struct Served {
 
 impl Served {
     fn app(&self) -> Option<App> {
-        self.through.as_ref().map(|t| App { command: t.command().into(), tools: t.tools().map(<[String]>::to_vec) })
+        self.through.as_ref().map(|t| App { command: t.command().into(), tools: t.tools().map(<[String]>::to_vec), pages: t.with_page() })
     }
 
     /// Does what the app's program is ready for, and gives the answers. The tools it has go to the pairing commands,
     /// and whoever runs this server hears which chat apps can't use one yet.
     fn step_app(&mut self, library: &Library, namespaces: Option<&[String]>, wire: &mut Wire<'_>) -> CliResult<Vec<Answered>> {
         let Some(through) = &mut self.through else { return Ok(Vec::new()) };
-        let known = through.tools().map(<[String]>::to_vec);
+        let (known, pages) = (through.tools().map(<[String]>::to_vec), through.with_page());
         let command = through.command().to_string();
         let out = through.step(library, namespaces, &mut AppDoor { wire: &mut *wire, command })?;
         let (pairings, now) = (wire.pairings, wire.env.now());
-        if through.tools() != known.as_deref() {
+        let more = through.tools() != known.as_deref();
+        if more || through.with_page() != pages {
             self.status(pairings, true, now);
+        }
+        if more {
             if let Some(app) = self.app() {
                 for p in pairings.list(now).iter().filter(|p| p["state"] == "approved") {
                     let id = p["id"].as_str().unwrap_or_default();
@@ -1173,7 +1185,7 @@ impl Served {
         let _ = pairings.write_json(
             STATUS,
             &json!({"pid": std::process::id(), "connected": connected,
-                "since": colophon_core::v05::write::format_date(since), "access": access, "through": self.through.as_ref().map(|t| json!({"command": t.command(), "tools": t.tools()}))}),
+                "since": colophon_core::v05::write::format_date(since), "access": access, "through": self.through.as_ref().map(|t| json!({"command": t.command(), "tools": t.tools(), "pages": t.with_page()}))}),
         );
     }
 

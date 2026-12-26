@@ -196,6 +196,7 @@ fn rehearse_in(env: &Env, old: &mut Old, other: Option<&Old>, folder: &Folder) -
         diag: Box::new(|_| {}),
         confirm: None,
         answer: None,
+        touch: Box::new(crate::touch::ThisComputer::default()),
     };
     let mut plan = old.plan()?;
     let mut result = old.describe(&plan)?;
