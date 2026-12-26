@@ -15,7 +15,7 @@ import { closeAll, withEntropy } from './secrets.js';
 import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProblem, type HomeRequest, type HomeTransport } from './transport.js';
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type RemovalCard, type RouteState, type Suggestion,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type LibraryRenewal, type RemovalCard, type RouteState, type Suggestion,
   type LinkedPerson, type SessionConfiguration, type SessionNotices, type RelayedRequest, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
   type ServiceGrant, type ServiceTerms, waitingChange, type WaitingChange, type WaitingRow,
 } from './types.js';
@@ -1350,6 +1350,21 @@ export class SessionWorker {
       if (entry.path.startsWith('state/') && entry.version === undefined) throw new SessionError('notReady');
       return /^(state|ops|authority)\//.test(entry.path);
     }).map(e => [e.path, e.version]).sort());
+  }
+  /** What each device, app and agent may sign for, by member. One it can't be read for is left out. */
+  memberServices(): Promise<Record<string, ServiceTerms[]>> {
+    return this.gated(async () => {
+      const engine = this.requireEngine(), services: Record<string, ServiceTerms[]> = {};
+      for (const { id } of plain<AccountMember[]>(engine.run(e => e.members())).filter(m => m.revokedAt === undefined && !m.provisional)) {
+        const scope = engine.run(e => refusable(() => e.renewal_scope_json(id)));
+        if (scope) services[id] = (JSON.parse(scope) as LibraryRenewal).services.map(s => ({ audience: s.audience, purposes: [...s.purposes ?? ['*']] }));
+      }
+      return services;
+    });
+  }
+  /** How long the law in force makes a change wait before it takes effect. */
+  lawDelayMs(): Promise<number> {
+    return this.gated(async () => ((JSON.parse(this.requireEngine().run(e => e.law_show_json())) as { law?: { amendDelay?: number } }).law?.amendDelay ?? 0) * 1000);
   }
   /** Removes a member: a change of law (`device.remove`). The namespaces it read get a new key; what it wrote stays. */
   revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {

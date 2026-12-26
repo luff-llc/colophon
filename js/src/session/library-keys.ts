@@ -136,7 +136,7 @@ export class LibraryKeys {
         if (error instanceof HomeTransportError || error instanceof SessionError && error.code === 'notReady') return flow.set({ notice: { kind: 'couldNotFinish', cause: 'homeUnreachable' } });
         throw error;
       }
-      await this.send();
+      await this.flow.send();
     });
   }
 
@@ -156,7 +156,7 @@ export class LibraryKeys {
         throw error;
       }
       await flow.passkeys.settle();
-      await this.send();
+      await flow.send();
     });
   }
 
@@ -166,18 +166,26 @@ export class LibraryKeys {
    */
   async remove(id: string): Promise<void> {
     await this.flow.step(async () => {
-      const { flow, session } = this, row = this.rows.find(r => r.id === id);
+      const { flow } = this, row = this.rows.find(r => r.id === id);
       if (!row || row.kind === 'waiting') throw new SessionError('invalidCommand');
       if (row.isLastOwner) return flow.set({ notice: { kind: 'lastKey' } });
       if (!flow.canChangeKeys) return flow.set({ notice: { kind: 'cannotChangeKeys' } });
-      await session.removeLibraryKey(id, this.staying([id]));
-      await this.send();
-      const removal = session.notices.waiting.find(w => w.dropsKeys.includes(id));
-      if (!removal || !session.libraryKeys.some(k => k.id === id)) return;
-      const dueMs = Number(removal.dueMs);
-      flow.set({ notice: !removal.removesKeyOnly && removal.recorded && dueMs <= flow.now ? { kind: 'keyRemovedWithMore', key: row } : { kind: 'keyRemovalWaiting', key: row, dueMs } });
+      await this.takeOut(row);
     });
   }
+  /** Signs a key's removal and says until when it waits, if it does. @internal */
+  async takeOut(row: LibraryKey): Promise<void> {
+    const { flow, session } = this, { id } = row;
+    await session.removeLibraryKey(id, this.staying([id]));
+    await flow.send();
+    const removal = session.notices.waiting.find(w => w.dropsKeys.includes(id));
+    if (!removal || !session.libraryKeys.some(k => k.id === id)) return;
+    const dueMs = Number(removal.dueMs);
+    flow.set({ notice: !removal.removesKeyOnly && removal.recorded && dueMs <= flow.now ? { kind: 'keyRemovedWithMore', key: row } : { kind: 'keyRemovalWaiting', key: row, dueMs } });
+  }
+
+  /** When an entry of the history was signed. @internal */
+  dateOf(entry: bigint): number | undefined { return this.dates.get(entry); }
 
   /** Dates the history again after the library changed. @internal */
   async refreshDates(): Promise<void> {
@@ -194,10 +202,6 @@ export class LibraryKeys {
     this.flow.set({});
   }
 
-  /** What was just signed goes to the homes; a notice says when it didn't. */
-  private async send(): Promise<void> {
-    if (this.session.homesConfigured && !await this.session.syncNow()) this.flow.set({ notice: { kind: 'notSyncing' } });
-  }
   /** The library's passkeys and security keys that stay when `leaving` go: their locks are made again, so each is asked. */
   private staying(leaving: readonly string[]): AsyncKeyProvider[] {
     return this.session.libraryKeys.filter(k => k.form === glue.SignForm.Webauthn && k.hasSlot && !leaving.includes(k.id)).map(k => this.flow.passkey(k.key));

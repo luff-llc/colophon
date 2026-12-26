@@ -21,13 +21,13 @@ export class Device {
   static async make(options: {
     medium?: RecordMedium; member?: AsyncKeyProvider; owner?: AsyncKeyProvider; homes?: HomeConfiguration[]; createWithoutHome?: boolean;
     additional?: AdditionalController[]; namespaces?: string[]; services?: ServiceTerms[]; libraryNamespaces?: string[]; now?: () => number; history?: HistoryAccess; headQuorum?: number; secrets?: DeviceSecretStore;
-    privateStore?: PrivateStore; exchangeTimeMs?: number; memberKind?: glue.AccountMemberKind;
+    privateStore?: PrivateStore; exchangeTimeMs?: number; memberKind?: glue.AccountMemberKind; label?: string;
   } = {}): Promise<Device> {
     const medium = options.medium ?? new MemoryMedium();
     const member = options.member ?? await WebCryptoKeyProvider.generate();
     const owner = options.owner ?? await WebCryptoKeyProvider.generate();
     const session = new ColophonSession({
-      memberLabel: 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
+      memberLabel: options.label ?? 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
       keys: member, ownerController: owner, homes: options.homes ?? [], createWithoutHome: options.createWithoutHome ?? (options.homes === undefined),
       additionalControllers: options.additional ?? [], deviceSecrets: options.secrets ?? new MemoryDeviceSecrets(), history: options.history,
       headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs, memberKind: options.memberKind,

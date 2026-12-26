@@ -6,6 +6,7 @@ import type { JoinRequest } from './join-requests.js';
 import type { AskedOperations, DeviceAsking, LetInProblem } from './let-in.js';
 import { servicesLeftOut } from './let-in.js';
 import type { ChangeEffects, ChangeParty, LibraryKey, LibraryWaitingChange } from './library-keys.js';
+import type { LibraryDevice } from './library-devices.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
 import type { LibrarySuggestion, SuggestionAnswer } from './library-suggestions.js';
 import type { ServiceTerms } from './types.js';
@@ -141,6 +142,9 @@ export class LibraryFlowWords {
           : `“${notice.name}” becomes a key ${when(notice.dueMs, nowMs)}. Until then it waits, so a lost or stolen key can’t add keys unseen. Come back to ${KeysWords.title} then to finish.`;
       case 'keyChangeUnread': return `“${notice.name}” isn’t a key yet. Read the change that adds it in ${KeysWords.waitingChanges} and finish it there, then choose ${KeysWords.finishAdding}.`;
       case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
+      case 'deviceKeyStays': return `The device was removed, but its key ${this.quotedKey(notice.key)} is still a key of your library. Remove it in ${KeysWords.title}, so it can’t change your library’s keys.`;
+      case 'changeNeedsProposal':
+        return `Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name. It could take effect ${when(nowMs + notice.delayMs, nowMs)}.`;
       case 'keyRemovalWaiting':
         return notice.dueMs <= nowMs ? `Removing ${this.quotedKey(notice.key)} waits your library’s waiting period. It shows as being removed in Keys until then.`
           : `${this.quotedKey(notice.key)} stops being a key ${when(notice.dueMs, nowMs)}. The removal waits, so a stolen key can’t remove your others unseen.`;
@@ -219,6 +223,23 @@ export class LibraryFlowWords {
 
   /** Asked before `keys.remove`. */
   removeKey(key: LibraryKey): { title: string; message: string } { return { title: `Remove ${this.quotedKey(key)}?`, message: 'It will no longer open your library.' }; }
+
+  /** Under a device's name: when it was let in, whether it is a key, what it signs for and when its access ends. */
+  deviceLine(device: LibraryDevice, nowMs: number = Date.now()): string {
+    const { endsMs, services } = device;
+    return sentenceCase([
+      ...(device.isThisDevice ? [this.thisDevice] : []), ...(device.addedMs === undefined ? [] : [`added ${day(device.addedMs, nowMs)}`]),
+      ...(device.keyId === undefined ? [] : ['a key of your library']),
+      ...(services ? services.map(s => `signs for ${service(s)}`) : [`may sign for services ${this.thisDevice} can’t list`]),
+      ...(endsMs === undefined ? [] : [endsMs > nowMs ? `works until ${day(endsMs, nowMs)}` : `stopped ${day(endsMs, nowMs)}`]),
+    ].join(' · '));
+  }
+  /** Asked before `devices.remove`. */
+  removeDevice(device: LibraryDevice): { title: string; message: string } {
+    const key = device.keyId === undefined ? '' : ' It is also a key of your library: its key is removed too, so it can’t change your library’s keys.';
+    return { title: `Remove “${device.name ?? 'a device without a name'}”?`,
+      message: `Once removal syncs, it can’t receive updates or change your library.${key} Files it already downloaded stay on it.` };
+  }
 
   /** A waiting change, whole: everything it does, whose it is, and when it can take effect. */
   waitingChange(change: LibraryWaitingChange, nowMs: number = Date.now()): { title: string; lines: string[] } {

@@ -341,6 +341,19 @@ export interface SessionState {
   testLibraryEndsMs?: number;
 }
 
+/** One grant as the law in force gives it. While its access is over, these are the rights a new end gives back. */
+export interface LibraryRenewal {
+  readonly account: string; readonly member: string; readonly name: string; readonly since: number;
+  /** When it ends, and the latest end the library's own rules allow it. */
+  readonly expires: number | null; readonly limit: number | null;
+  readonly records: readonly RenewalRecord[];
+  readonly services: readonly { readonly audience: string; readonly purposes?: readonly string[] | null }[];
+  /** How many calls it may still sign, where that is limited. */
+  readonly remaining: number | null;
+  /** The operations each part can be opened for to an agent. */
+  readonly agentOptions: readonly RenewalRecord[];
+}
+export interface RenewalRecord { readonly namespace: string; readonly access: 'Read' | 'Propose' | 'Write'; readonly kinds?: readonly string[] | null }
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;

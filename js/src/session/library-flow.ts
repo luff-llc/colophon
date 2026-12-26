@@ -11,6 +11,7 @@ import { keyIdOf, type AsyncKeyProvider } from './keys.js';
 import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
 import { JoinRequestList, noJoinRequests, type JoinRequests } from './join-requests.js';
 import { LibraryKeys, webPasskey, type LibraryKey } from './library-keys.js';
+import { LibraryDevices } from './library-devices.js';
 import { LibraryPasskeys, registerWebPasskey } from './library-passkeys.js';
 import { SuggestionList } from './library-suggestions.js';
 import { LibraryFlowWords } from './library-words.js';
@@ -71,6 +72,10 @@ export type LibraryFlowNotice =
   | { kind: 'keyChangeUnread'; name: string }
   /** No other key could change the library. */
   | { kind: 'lastKey' }
+  /** The device is out, but its key couldn't be removed with it. */
+  | { kind: 'deviceKeyStays'; key: LibraryKey }
+  /** The library's rules make this change wait, `delayMs` from when it is proposed. */
+  | { kind: 'changeNeedsProposal'; delayMs: number }
   | { kind: 'keyRemovalWaiting'; key: LibraryKey; dueMs: number }
   /** Its removal is due, as part of a change that does more: read it whole and finish it (`keys.finish`). */
   | { kind: 'keyRemovedWithMore'; key: LibraryKey }
@@ -118,6 +123,8 @@ export class LibraryFlow {
   readonly letIn: LetIn;
   /** The devices and apps asking to join, at the library's home. */
   readonly requests: JoinRequestList;
+  /** The devices in the library, and removing one. */
+  readonly devices: LibraryDevices;
   /** The library's keys, and the changes that wait. */
   readonly keys: LibraryKeys;
   /** Adding a passkey from this browser, finishing one that had to wait, and changing the library with one it has. */
@@ -137,13 +144,14 @@ export class LibraryFlow {
     this.letIn = new LetIn(this);
     this.requests = new JoinRequestList(this);
     this.keys = new LibraryKeys(this);
+    this.devices = new LibraryDevices(this);
     this.passkeys = new LibraryPasskeys(this);
     this.suggestions = new SuggestionList(this);
     // One subscription is enough for a screen: this object also says when the library changed.
-    this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); void this.passkeys.settle().catch(() => { /* tried again at the next change */ }); });
+    this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); void this.devices.refresh(); void this.passkeys.settle().catch(() => { /* tried again at the next change */ }); });
     // The first step waits for this: until the own key is read, this device seems to hold none.
     this.tail = this.ownKey().then(() => this.passkeys.load()).catch(() => { /* tried again at the next change */ });
-    void this.tail.then(() => { this.set({}); return this.keys.refreshDates(); });
+    void this.tail.then(() => { this.set({}); return Promise.all([this.keys.refreshDates(), this.devices.refresh()]); });
   }
 
   get state(): LibraryFlowState { return this.current; }
@@ -193,6 +201,22 @@ export class LibraryFlow {
   set(change: Partial<LibraryFlowState>): void {
     this.current = Object.freeze({ ...this.current, ...change });
     for (const listener of [...this.listeners]) { try { listener(this.current); } catch { /* a listener's failure is its own */ } }
+  }
+  /** Puts a device, app or agent out and tells the homes. False when the library's rules make that wait: nothing is signed then. @internal */
+  async putOut(member: string): Promise<boolean> {
+    const { session } = this;
+    if (session.homesConfigured && !await session.syncNow()) { this.set({ notice: { kind: 'couldNotFinish', cause: 'homeUnreachable' } }); return false; }
+    if ((JSON.parse(session.worker.previewAct('device.remove', { key: member })) as { held?: unknown }).held !== false) {
+      this.set({ notice: { kind: 'changeNeedsProposal', delayMs: await session.worker.lawDelayMs() } });
+      return false;
+    }
+    await session.revoke(member);
+    await this.send();
+    return true;
+  }
+  /** What was just signed goes to the homes; a notice says when it didn't. @internal */
+  async send(): Promise<void> {
+    if (this.session.homesConfigured && !await this.session.syncNow()) this.set({ notice: { kind: 'notSyncing' } });
   }
   /** @internal */
   noticeFor(error: unknown): LibraryFlowNotice { return noticeFor(error); }

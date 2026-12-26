@@ -1,0 +1,52 @@
+// A library over the real relay, on a clock the test moves, whose home records what it takes at once (as one with its own
+// timer does a moment later), for tests of what a person does with it (`LibraryFlow`).
+import { glue, type HomeTransport, KeyCustodyError, keyIdOf, LibraryFlow, type MemoryMedium, plain, type RequestInfo, type ServiceTerms } from '../src/session/index.js';
+import { authorityOnly } from './journey.ts';
+import { approveByScan, Device, RelayHome, type RelayHost, SoftPasskey } from './support.ts';
+
+export const HOUR = 3_600_000, DAY = 24 * HOUR;
+
+export async function flowLibrary(host: RelayHost, namespaces: string[] = ['notes', 'tasks']) {
+  let now = Date.parse('2026-12-01T09:00:00Z');
+  const clock = (): number => now, state = { refusing: false, offline: false };
+  const relay = await RelayHome.make(host, `https://home.test/v1/accounts/flow-${crypto.randomUUID().slice(0, 8)}`, clock);
+  const transport: HomeTransport = { send: async (request, signal) => {
+    if (state.offline) throw new Error('offline');
+    const answer = await relay.transport().send(request, signal);
+    if (request.method !== 'GET') { now += 1000; await relay.tick(); }
+    return answer;
+  } };
+  const homes = [{ endpoint: `${relay.base}/`, transport, request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }];
+  const owner = await Device.make({ now: clock, homes, namespaces, label: 'Laptop', memberKind: glue.AccountMemberKind.Device });
+  const settle = async (device: Device): Promise<void> => {
+    for (let n = 0; n < 8; n++) { now += 1000; const ok = await device.session.syncNow(); await relay.tick(); if (ok && device.session.homeIssues.length === 0 && device.session.homeFaults.length === 0) return; }
+    throw new Error(device.describe());
+  };
+  await owner.session.create();
+  owner.session.stopSync();
+  await settle(owner);
+  const flowOf = async (device: Device, passkeys: SoftPasskey[] = []): Promise<LibraryFlow> => {
+    const ids = new Map<string, SoftPasskey>();
+    for (const key of passkeys) ids.set(await keyIdOf(key), key);
+    const flow = new LibraryFlow(device.session, { appName: 'Notes', relyingParty: 'id.example.com', passkey: descriptor => {
+      const key = ids.get(glue.account_key_id(descriptor.signing))!, refused = () => Promise.reject(new KeyCustodyError('cancelled', 'closed'));
+      return { form: key.form, publicKeys: () => key.publicKeys(), keyDescriptor: () => key.keyDescriptor(), sign: () => key.sign(), sharedSecret: () => key.sharedSecret(),
+        assert: (challenge, salt) => state.refusing ? refused() : key.assert(challenge, salt), prf: salt => state.refusing ? refused() : key.prf(salt) };
+    } });
+    await flow.ownKey(); await flow.keys.refreshDates(); await flow.devices.refresh();
+    return flow;
+  };
+  /** Another device or app on a store of its own, let in with what it asks for. */
+  const join = async (label: string, options: { memberKind?: glue.AccountMemberKind; asks?: string[]; services?: ServiceTerms[]; owner?: Device['owner']; /** What it gets, when that isn't all it asks for. */ terms?: string } = {}): Promise<Device> => {
+    const device = await Device.make({ now: clock, homes, label, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: options.asks ?? ['notes'], libraryNamespaces: namespaces, memberKind: options.memberKind ?? glue.AccountMemberKind.Device,
+      services: options.services, owner: options.owner });
+    await device.session.restore(); device.session.stopSync();
+    await approveByScan(device.session, owner.session, options.terms ?? plain<RequestInfo>(glue.account_request_info(await device.session.exportRequest())).termsJson);
+    await settle(owner);
+    for (let n = 0; n < 4 && device.session.phase.kind !== 'ready'; n++) { await device.session.syncNow(); await device.session.refresh(); }
+    return device;
+  };
+  /** From now on a change waits an hour. */
+  const slow = async () => { await owner.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(owner.owner) } }); await settle(owner); };
+  return { owner, relay, state, clock, settle, slow, join, flowOf, homes, later: (ms: number) => { now += ms; } };
+}

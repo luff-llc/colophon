@@ -33,7 +33,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
-| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-passkeys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, `flow.passkeys` adds a passkey, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
+| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-devices.ts`, `library-passkeys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, `flow.devices` the devices in it, `flow.passkeys` adds a passkey, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -411,6 +411,16 @@ dependency, could change the library's keys and put the person's other devices o
 passkey asks the person each time. The browser may also clear IndexedDB by itself, and the key would be gone. So a browser's
 own key reads and writes what it was let in for, and no more. An app that makes a library with a `WebCryptoKeyProvider` as
 `ownerController` takes that risk itself: add a passkey, then remove the browser's key.
+
+### Devices, on your own screens
+
+`flow.devices.rows` has the devices in the library with what each may read, change, suggest and sign for, when its access
+ends, and `keyId` when it holds a key of the library; `flow.words.deviceLine(row)` is the line under its name. Without
+`services`, what it may sign for can't be listed here, and the line says so. A page let in as an app is not a device, so it
+isn't in the list. Ask with `flow.words.removeDevice(row)`, then `flow.devices.remove(row)` with the row that was shown: the
+device's key goes with it. If the device became a key since, nothing is done, because the person wasn't told. Where the
+library's rules make the removal wait, nothing is signed and the notice says what to do. If the device is out but its key
+couldn't be removed, the notice says that the key stays.
 
 ### Suggestions, on your own screens
 
