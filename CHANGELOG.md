@@ -140,6 +140,7 @@
 - **CLI:** `changes`, `conflicts`, `purchases`, `address`, `homes main`, `homes remove`, key removal, and `access` that narrows as well as widens. `COLOPHON_LOOPBACK_ROOT_PEM` trusts a test home's own certificate authority, for this machine's homes only.
 - **Web and Android** have the same library, waiting and approval screens in the same words.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.
+- **The browser module is 23% smaller to download** (4.5 to 3.5 MB with gzip). It no longer carries its function names, and its size has a budget that CI checks (`js/scripts/check-size.mjs`, docs/performance.md).
 
 ## 0.7.0 (10 December 2026)
 

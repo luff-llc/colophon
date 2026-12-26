@@ -47,3 +47,5 @@ opt-level = 3
 [profile.release-wasm]
 inherits = "release"
 opt-level = "s"
+# Smaller and no slower: docs/performance.md, "Size of the browser module".
+codegen-units = 1

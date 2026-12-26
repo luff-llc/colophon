@@ -42,6 +42,34 @@ CARGO_PROFILE_RELEASE_OPT_LEVEL=s cargo test --release --locked -p colophon-core
 cargo test --release --locked -p colophon-core --test keys_performance -- --ignored --nocapture --test-threads=1
 ```
 
+## Size of the browser module (26 December 2026)
+
+Every first visit to a web page downloads the module, so `js/scripts/check-size.mjs` holds it to
+a budget, about 5% over its size when the budget was last set. CI runs it after the build; run it
+yourself with `npm --prefix js run check:size`. If it fails, look for what grew before raising the
+budget: a new dependency, or generic code built once more for each type. Raise it in the change
+that needs the room, and say there what the room is for.
+
+Rust 1.100.1, wasm-bindgen 0.2.130, Linux x86-64, main at `f50af905`; bytes, gzip at level 9 and
+Brotli at level 11. Each row adds to the one above:
+
+| Step | Raw | gzip | Brotli |
+| --- | ---: | ---: | ---: |
+| Before | 22,153,632 | 4,520,468 | 2,738,637 |
+| Without function names | 12,242,076 | 3,618,037 | 2,322,077 |
+| `codegen-units = 1` | 11,373,291 | 3,470,518 | 2,254,002 |
+
+Neither step made creating a library, writing 200 notes or opening it again measurably slower
+(Node 22, nine alternating runs on a shared machine). Two that were tried and left out:
+
+- `opt-level = "z"` takes gzip to 2,807,945 bytes, but opening took about a third longer and
+  writing more than a quarter.
+- `wasm-opt -Os` (Binaryen 134), on the module before both steps, makes it smaller raw (10,542,548 bytes)
+  but larger over the network than removing the names alone (gzip 3,811,224).
+
+Without its names a stack trace shows `wasm-function[123]`. The module cargo leaves in the target
+directory keeps them.
+
 # Colophon 0.5 (16 November 2026)
 
 Native Rust `v05::engine::Engine`, the engine behind the 0.5 `AccountEngine` exports, with software keys.
