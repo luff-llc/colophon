@@ -34,10 +34,16 @@ staging="$root/headers"
 mkdir -p "$out" "$staging"
 cp swift/Sources/ColophonKit/Generated/ColophonFFI.h "$staging/"
 cp swift/Sources/ColophonKit/Generated/ColophonFFI.modulemap "$staging/module.modulemap"
-# The oldest system each slice may ask for: the package's own floors (Package.swift).
-macos_floor=14.0
-ios_floor=17.0
-visionos_floor=26.0
+# The oldest system each slice may ask for: the package's own floors, read from Package.swift (`.v14` or "26.0").
+package_floor() {
+  local found
+  found="$(sed -n -E "s/.*platforms:.*\.$1\((\.v|\")([0-9]+([._][0-9]+)?)\"?\).*/\2/p" Package.swift | tr _ .)"
+  [[ "$found" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "build-apple: Package.swift names no $1 version this script can read" >&2; return 1; }
+  if [[ "$found" == *.* ]]; then echo "$found"; else echo "$found.0"; fi
+}
+macos_floor="$(package_floor macOS)"
+ios_floor="$(package_floor iOS)"
+visionos_floor="$(package_floor visionOS)"
 # No object of a slice may ask for a newer system than the slice does: an app that supports the older one links code that says it
 # can't run there.
 check_floor() {
