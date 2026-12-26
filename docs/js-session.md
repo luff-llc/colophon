@@ -33,7 +33,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
-| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, and `flow.requests` lists who waits at the home; `LibraryFlowWords` has the sentences. |
+| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, and `flow.keys` has the library's keys and the changes that wait; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -305,7 +305,7 @@ where a key is removed `enactChange(id, keeping)` and `performAct(act, args, kee
 A change that needs one of those, or gives what this device's key can't open, stays waiting until then.
 Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
 someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
-to leave it out, or when a home is gone for good. `endsWriting` says when that is likely, as far as this device can tell.
+to leave it out, or when a home is gone for good. That refusal is a `WouldTakeBack`, a `SessionError` with the code `invalidCommand`. `endsWriting` says when that is likely, as far as this device can tell.
 An act or a waiting change the core refuses was never signed: the call throws `SessionError` `invalidCommand` with the
 core's own words, and the session stays as it was.
 `cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
@@ -346,7 +346,7 @@ A code that a home, a link, a picture or a pasted line carried is `relayed`: who
 its place, so `allow` refuses it until `confirm`. What was read decides, never your copy of it; from the copy it takes only
 `allowedServices` (none until you set them) and an `endsMs` no later than was asked for. A review lasts ten minutes, and
 five read and not confirmed within an hour are the limit. `flow.state` has `working`, the `notice` of the last step
-(`flow.words.notice`) and `letInProblem`; `session.libraryKeys` changes `flow.letIn.allowed`, so follow both `subscribe`s.
+(`flow.words.notice`) and `letInProblem`; `flow.subscribe` also calls when the library changed, so a screen needs only that one.
 
 `flow.requests` lists the devices and apps that wait at the library's home: `watch()` while the screen shows, `refresh()`
 once, `state.joinRequests` for the rows and how the last read went (a failed one keeps the rows and says `failed`). Each
@@ -367,6 +367,20 @@ and stores and opens nothing; then `session.join`. The answer is kept in this br
 counts after a reload and in every tab of the site, and a new request is compared again. They Don't Match closes the
 meeting, forgets the request with its key and goes back to the first screen. An address the person typed or pasted, or one
 from a purchase, is not asked about. An app that uses `ShortCode` without these screens does the same.
+
+### Keys and waiting changes, on your own screens
+
+`flow.keys.rows` lists the library's keys, the oldest first, each with the day it was made, and the keys that wait to become
+one (`flow.words.keyName`, `keyLine`). `keys.remove(id)` removes one, never the last that can change the library; where the
+library's rules make it wait, the notice says until when, and removing it again after that finishes it.
+
+`flow.keys.waiting` has every change that waits: whose it is, when it can take effect and everything it does. Show all the
+lines of `flow.words.waitingChange(change)`; what can't be told from here is said there (`mayDoMore`), never left out.
+`keys.finish(change)` takes the change the person read: it asks every home first, and if the change does something else by
+then, no longer waits, or would take back what someone wrote, it signs nothing and the notice says so. Offer it while
+`change.finish` is `now`. `keys.stop()` stops everything that waits, so ask with `flow.words.stopChange`. The library's
+other passkeys are asked for where a key is removed: give `LibraryFlowOptions.relyingParty`, and `passkey` where the page's
+own prompt is not the way to ask.
 
 ## Services and calls: provisioning a test rig by grant
 

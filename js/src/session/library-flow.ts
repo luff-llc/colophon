@@ -7,10 +7,12 @@
  */
 import { ChangeRefused, HomeTransportError, KeyCustodyError, SessionError } from './errors.js';
 import { HomeInboxError } from './home-inbox.js';
-import { keyIdOf } from './keys.js';
+import { keyIdOf, type AsyncKeyProvider } from './keys.js';
 import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
 import { JoinRequestList, noJoinRequests, type JoinRequests } from './join-requests.js';
+import { LibraryKeys, webPasskey, type LibraryKey } from './library-keys.js';
 import { LibraryFlowWords } from './library-words.js';
+import type { KeyDescriptor } from './records.js';
 import type { ColophonSession } from './session.js';
 import { MeetingPlace } from './short-code.js';
 import { FetchHomeTransport, type HomeTransport } from './transport.js';
@@ -29,6 +31,10 @@ export interface LibraryFlowOptions {
   meetingHome?: string;
   /** Reaches `meetingHome`. Default: the first home's transport, or `FetchHomeTransport` for another home. */
   transport?: HomeTransport;
+  /** The site this app's passkeys are for (`rpId`): a WebAuthn key of another site is listed as a security key. */
+  relyingParty?: string;
+  /** Asks the person for one of the library's passkeys or security keys. Default: `PasskeyProvider`, this page's own prompt. */
+  passkey?: (key: KeyDescriptor) => AsyncKeyProvider;
 }
 
 /** Why a step did not finish, when the person can do something about it. */
@@ -42,6 +48,20 @@ export type LibraryFlowNotice =
   | { kind: 'cannotLetIn' }
   /** This device's own key is still being added: it can't let a device in before `dueMs`. */
   | { kind: 'waitsForKeyChange'; dueMs: number }
+  /** Its own change isn't at the homes yet. */
+  | { kind: 'notSyncing' }
+  /** This device can't change the library's keys. */
+  | { kind: 'cannotChangeKeys' }
+  /** No other key could change the library. */
+  | { kind: 'lastKey' }
+  | { kind: 'keyRemovalWaiting'; key: LibraryKey; dueMs: number }
+  /** Its removal is due, as part of a change that does more: read it whole and finish it (`keys.finish`). */
+  | { kind: 'keyRemovedWithMore'; key: LibraryKey }
+  /** `dueMs`: absent while no home has recorded the change. */
+  | { kind: 'changeWaiting'; dueMs?: number }
+  | { kind: 'changeNoLongerWaits' | 'changeReadsDifferently' | 'changeNotFinishedHere' }
+  /** Finished now, it would take back what someone wrote, or put out someone let in since. */
+  | { kind: 'changeStaysWaiting' }
   | { kind: 'checkNotCompared'; name: string }
   | { kind: 'checkTooLate'; name: string }
   | { kind: 'checkDiffered'; name: string; asking: DeviceAsking['kind'] }
@@ -69,6 +89,9 @@ export class LibraryFlow {
   readonly letIn: LetIn;
   /** The devices and apps asking to join, at the library's home. */
   readonly requests: JoinRequestList;
+  /** The library's keys, and the changes that wait. */
+  readonly keys: LibraryKeys;
+  private readonly unfollow: () => void;
   private current: LibraryFlowState = Object.freeze({ working: false, joinRequests: noJoinRequests });
   private readonly listeners = new Set<(state: LibraryFlowState) => void>();
   private tail: Promise<unknown> = Promise.resolve();
@@ -80,15 +103,18 @@ export class LibraryFlow {
     this.words = new LibraryFlowWords(options.appName, options.device ?? 'browser');
     this.letIn = new LetIn(this);
     this.requests = new JoinRequestList(this);
-    void this.ownKey().then(id => { if (id !== undefined) this.set({}); });
+    this.keys = new LibraryKeys(this);
+    // One subscription is enough for a screen: this object also says when the library changed.
+    this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); });
+    void this.ownKey().then(() => { this.set({}); return this.keys.refreshDates(); });
   }
 
   get state(): LibraryFlowState { return this.current; }
-  /** Calls `listener` after every change of `state`. Returns the function that stops it. */
+  /** Calls `listener` after every change of `state` or of the library (`session.state`). Returns the function that stops it. */
   subscribe(listener: (state: LibraryFlowState) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   dismissNotice(): void { this.set({ notice: undefined }); }
   /** Stops following the home's list and ends a review under way. */
-  async close(): Promise<void> { this.requests.stop(); await this.letIn.end(); this.listeners.clear(); }
+  async close(): Promise<void> { this.unfollow(); this.requests.stop(); await this.letIn.end(); this.listeners.clear(); }
 
   /** This device holds a key that changes the library's keys, and it is in force. Only such a device lets others in. */
   get canChangeKeys(): boolean {
@@ -105,6 +131,12 @@ export class LibraryFlow {
   }
   /** @internal */
   get now(): number { return (this.session.worker.configuration.now ?? Date.now)(); }
+  /** `ownKey`, once it was read. @internal */
+  get ownKeyNow(): string | undefined { return this.ownKeyId; }
+  /** @internal */
+  get relyingParty(): string | undefined { return this.options.relyingParty; }
+  /** @internal */
+  passkey(key: KeyDescriptor): AsyncKeyProvider { return (this.options.passkey ?? webPasskey)(key); }
   /** The ID of the key this session signs the library's changes with. @internal */
   async ownKey(): Promise<string | undefined> {
     const controller = this.session.worker.configuration.ownerController;

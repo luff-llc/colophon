@@ -5,6 +5,7 @@
 import type { JoinRequest } from './join-requests.js';
 import type { AskedOperations, DeviceAsking, LetInProblem } from './let-in.js';
 import { servicesLeftOut } from './let-in.js';
+import type { ChangeEffects, ChangeParty, LibraryKey, LibraryWaitingChange } from './library-keys.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
 import type { ServiceTerms } from './types.js';
 
@@ -82,6 +83,10 @@ export const LetInWords = {
   onlyKeys: 'Only a device that can change your library’s keys, or one with its passkey, can let another device in.',
 } as const;
 
+/** The fixed words of Keys. */
+export const KeysWords = { title: 'Keys', waitingChanges: 'Waiting Changes', remove: 'Remove', finishAdding: 'Finish Adding' } as const;
+const UNNAMED = 'a device, app or agent without a name', UNNAMED_KEY = 'a key without a name';
+
 export class LibraryFlowWords {
   /** "this browser". */
   readonly thisDevice: string;
@@ -102,6 +107,22 @@ export class LibraryFlowWords {
       case 'cannotLetIn': return LetInWords.onlyKeys;
       case 'waitsForKeyChange':
         return `A change to your library’s keys is waiting until ${time(notice.dueMs, nowMs)}, and devices can be let in once it has taken effect. Nothing changed. Try again after that.`;
+      case 'notSyncing': return `Not syncing. Changes stay on ${this.thisDevice} until your home answers.`;
+      case 'cannotChangeKeys': return 'Keys are changed on a device that can change your library’s keys, such as the one that made it.';
+      case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
+      case 'keyRemovalWaiting':
+        return notice.dueMs <= nowMs ? `Removing ${this.quotedKey(notice.key)} waits your library’s waiting period. It shows as being removed in Keys until then.`
+          : `${this.quotedKey(notice.key)} stops being a key ${when(notice.dueMs, nowMs)}. The removal waits, so a stolen key can’t remove your others unseen.`;
+      case 'keyRemovedWithMore': return `${this.quotedKey(notice.key)} is being removed with other changes. Read them all in ${KeysWords.waitingChanges}, then finish them there.`;
+      case 'changeWaiting':
+        return notice.dueMs === undefined || notice.dueMs <= nowMs ? 'This change takes effect after your library’s waiting period.'
+          : `This change can take effect ${when(notice.dueMs, nowMs)}, after your library’s waiting period.`;
+      case 'changeStaysWaiting':
+        return 'The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again.';
+      case 'changeReadsDifferently': return 'Your library changed since you read this, so nothing was done. Read the change again, then finish it.';
+      case 'changeNoLongerWaits': return 'That change isn’t waiting any more: it took effect, or someone stopped it.';
+      case 'changeNotFinishedHere':
+        return `${sentenceCase(this.thisDevice)} can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys.`;
       case 'checkNotCompared': return `Not let in yet. First check that “${notice.name}” shows the same as ${this.thisDevice}.`;
       case 'checkTooLate': return `“${notice.name}” wasn’t let in: more than 10 minutes passed. Choose ${LetInWords.title} and start again.`;
       case 'checkDiffered':
@@ -131,6 +152,80 @@ export class LibraryFlowWords {
   }
   /** While Enter a Code waits for the device that showed it (`state.awaitingCodeFrom`). */
   awaitingCode(name: string): string { return `Waiting for “${name}” to send its request…`; }
+
+  /** A key's name in its row. */
+  keyName(key: LibraryKey): string {
+    switch (key.kind) {
+      case 'thisDevice': return sentenceCase(this.thisDevice);
+      case 'passkey': return 'Passkey';
+      case 'securityKey': return 'Security key';
+      case 'otherDevice': return key.name ?? 'your other device';
+      case 'waiting': return key.name ?? 'a key without a name';
+    }
+  }
+  private quotedKey(key: LibraryKey): string { return `“${this.keyName(key)}”`; }
+  /** Under a key's name: what waits for it, and when it was made. */
+  keyLine(key: LibraryKey, nowMs: number = Date.now()): string {
+    const until = key.waitingUntilMs;
+    if (key.kind === 'waiting') return until === undefined ? 'Waiting to become a key' : until <= nowMs ? 'Ready to finish adding' : `Waiting: becomes a key ${when(until, nowMs)}`;
+    const finish = key.isRemovedWithMore ? `being removed with other changes: finish them in ${KeysWords.waitingChanges}` : 'being removed: remove it again to finish';
+    return sentenceCase([
+      ...(!key.isBeingRemoved ? [] : [until === undefined ? 'being removed' : until <= nowMs ? finish : `being removed: gone ${when(until, nowMs)}`]),
+      ...(key.madeMs === undefined ? [] : [`made ${day(key.madeMs, nowMs)}`]),
+    ].join(' · '));
+  }
+
+  /** Asked before `keys.remove`. */
+  removeKey(key: LibraryKey): { title: string; message: string } { return { title: `Remove ${this.quotedKey(key)}?`, message: 'It will no longer open your library.' }; }
+
+  /** A waiting change, whole: everything it does, whose it is, and when it can take effect. */
+  waitingChange(change: LibraryWaitingChange, nowMs: number = Date.now()): { title: string; lines: string[] } {
+    const { does, madeBy, dueMs } = change;
+    return {
+      title: does.addsKeys.length > 0 ? 'A key is being added to your library' : does.removesKeys.length > 0 ? 'A key is being removed from your library' : 'A change to your library is waiting',
+      lines: [
+        ...this.effects(does), madeBy.isThisDevice ? `You made this change on ${this.thisDevice}.` : `Made by ${this.party(madeBy, UNNAMED_KEY)}.`,
+        !change.isRecorded ? `Your library’s home hasn’t recorded it yet, and its wait counts from then. It can take effect ${when(dueMs, nowMs)} at the earliest.`
+          : dueMs <= nowMs ? 'Its wait is over.' : `It can take effect ${when(dueMs, nowMs)}.`,
+        ...(change.finish === 'elsewhere' ? ['Finish it on another device that can change your library’s keys.'] : []),
+      ],
+    };
+  }
+  /** All the change does again, asked before `keys.finish`. */
+  finishChange(change: LibraryWaitingChange): { title: string; lines: string[]; button: string } {
+    return { title: 'Finish this change?', button: 'Finish This Change',
+      lines: [...this.effects(change.does), 'If finishing it would take back what someone wrote while it waited, it stays waiting instead.'] };
+  }
+  /** Asked before `keys.stop`. */
+  readonly stopChange = {
+    title: 'Stop this change?', button: 'Stop This Change',
+    message: 'It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards.',
+  } as const;
+  /** Everything a waiting change does, a sentence each. What can't be told from here is said, never left out. */
+  private effects(does: ChangeEffects): string[] {
+    const names = (parties: readonly ChangeParty[], unnamed: string): string => andList(parties.map(p => this.party(p, unnamed)));
+    return [
+      ...(does.isRecovery ? ['Is a recovery, which can replace the keys that change your library.'] : []),
+      ...does.addsKeys.flatMap(added => {
+        const key = this.party(added.key, UNNAMED_KEY);
+        return added.changesRules ? [`Adds ${key} as a key that can change your library’s keys and rules.`]
+          : [`Adds ${key} as a key.`, `${sentenceCase(key)} can only let others in${added.hasLimits ? ', within limits' : ''}.`];
+      }),
+      ...(does.removesKeys.length > 0 ? [`Removes ${names(does.removesKeys, UNNAMED_KEY)} as a key.`] : []),
+      ...(does.letsIn.length > 0 ? [`Lets in ${names(does.letsIn, UNNAMED)}.`] : []),
+      ...(does.putsOut.length > 0 ? [`Ends access for ${names(does.putsOut, UNNAMED)}.`]
+        : does.takesWriting ? ['Someone can change less of your library than now. Who can’t be shown here.'] : []),
+      ...(does.givesMore.length > 0 ? [`Gives more access to ${names(does.givesMore, UNNAMED)}.`] : []),
+      ...(does.changesHomes ? ['Changes the homes that keep your library.'] : []),
+      ...(does.newHomes.length > 0 ? [`Adds a home at ${andList(does.newHomes)}.`] : []),
+      ...(does.mayDoMore ? ['It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.'] : []),
+    ];
+  }
+  private party(party: ChangeParty, unnamed: string): string {
+    if (party.isThisDevice) return this.thisDevice;
+    if (party.name === undefined) return unnamed;
+    return `“${party.name}”${party.madeMs === undefined ? '' : ` (made ${format(party.madeMs, { ...DAY, year: 'numeric' })})`}`;
+  }
 
   /** A row of the home's list: who asks, what for, when it asked and when the request ends. */
   joinRequest(request: JoinRequest, nowMs: number = Date.now()): { title: string; lines: string[] } {

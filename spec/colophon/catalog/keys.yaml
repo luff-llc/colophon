@@ -57,9 +57,15 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "partial",
+        "source": [
+          "js/src/session/library-keys.ts#LibraryKeys",
+          "js/src/session/library-words.ts#keyLine"
+        ],
+        "tests": [
+          "js/test05/library-keys.test.ts#a key or an access that waits says until when, is finished once it is due, and stopping stops it"
+        ],
+        "gap": "A key that waits is listed with its date and finished once it is due. A passkey finished this way changes the library's keys but can't open the library by itself: there is no kept Finish Adding step that asks for the passkey."
       },
       "cli": {
         "status": "missing",
@@ -134,9 +140,16 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-keys.ts#LibraryKeys",
+          "js/src/session/session.ts#removeLibraryKey",
+          "js/src/session/library-words.ts#removeKey"
+        ],
+        "tests": [
+          "js/test05/library-keys.test.ts#keys are listed with their dates, and one is removed at once, but never the last",
+          "js/test05/library-keys.test.ts#a removal that waits is finished by another device, only as it was read and while the homes answer"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -214,9 +227,16 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-keys.ts#LibraryKeys",
+          "js/src/session/library-words.ts#waitingChange"
+        ],
+        "tests": [
+          "js/test05/library-keys.test.ts#a key or an access that waits says until when, is finished once it is due, and stopping stops it",
+          "js/test05/library-keys.test.ts#a removal that waits is finished by another device, only as it was read and while the homes answer",
+          "js/test05/library-keys.test.ts#a change that would take back what someone wrote stays waiting, and one that removes this browser’s key is finished elsewhere"
+        ]
       },
       "cli": {
         "status": "implemented",

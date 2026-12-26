@@ -46,6 +46,16 @@ export class ChangeRefused extends SessionError {
   }
 }
 
+/**
+ * A waiting change stays waiting (`enactChange`): put in force now, it would take back what someone wrote while it waited, or
+ * put out someone let in since.
+ */
+export class WouldTakeBack extends SessionError {
+  constructor(cause?: Error) {
+    super('invalidCommand', { cause, message: 'This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.' });
+  }
+}
+
 /** A batch that stopped partway: `receipts` are the commands saved before `index`, the one that failed with `cause`. */
 export class BatchInterruption extends Error {
   constructor(readonly receipts: WriteReceipt[], readonly index: number, cause: unknown) {

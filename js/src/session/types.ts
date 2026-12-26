@@ -315,6 +315,8 @@ export interface SessionState {
   members: AccountMember[];
   /** The keys that may change this library, as this device knows them. Empty while it is not open. */
   libraryKeys: Controller[];
+  /** Each lock that opens the library for a key that may change it, as the keys it takes together: usually one each. */
+  libraryOwnerSlots: string[][];
   requests: AccessRequest[];
   lastError?: string;
   context: string;
@@ -338,7 +340,7 @@ export interface SessionState {
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
-  members: AccountMember[]; libraryKeys: Controller[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
+  members: AccountMember[]; libraryKeys: Controller[]; libraryOwnerSlots: string[][]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
   testLibraryEndsMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */

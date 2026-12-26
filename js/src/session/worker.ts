@@ -1,4 +1,4 @@
-import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
+import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE, WouldTakeBack } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import type { ExchangeFault } from './records.js';
 import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
@@ -62,6 +62,18 @@ function refusable<T>(ask: () => T): T {
   }
 }
 
+/** Starts putting a waiting change in force. A refusal that taking it as signed would not meet is about what it would take back. */
+function beginEnact(e: glue.AccountEngine, id: string, asSigned: boolean): glue.AccountAction {
+  if (!asSigned) {
+    try { return e.begin_law_enact(id, NOTHING); } catch (error) {
+      if (!(isAccountFault(error) && error.kind === 'Malformed')) throw error;
+      refusable(() => e.begin_law_enact_as_signed(id, NOTHING)).free();
+      throw new WouldTakeBack(error);
+    }
+  }
+  return refusable(() => e.begin_law_enact_as_signed(id, NOTHING));
+}
+
 /** One operation at a time, in arrival order, across awaits. */
 class Gate {
   private tail: Promise<void> = Promise.resolve();
@@ -96,6 +108,13 @@ export interface ExchangeResult {
   homeUnavailable?: boolean;
 }
 
+/** Each lock a key that changes the library opens, as the keys it takes together. */
+const ownerSlots = (engine: ColophonEngine): string[][] => {
+  const active = plain<Controller[]>(engine.run(e => e.controllers())).filter(c => !c.suspended && !c.provisional);
+  const owners = active.filter(c => c.roles.includes(glue.ControllerRole.Control));
+  return plain<SlotInfo[]>(engine.run(e => e.slots())).map(s => s.controllers.map(c => c.id))
+    .filter(ids => ids.every(id => active.some(c => c.id === id)) && ids.some(id => owners.some(c => c.id === id)));
+};
 const waitingChanges = (engine: ColophonEngine): WaitingChange[] =>
   (JSON.parse(engine.run(e => e.law_waiting_json())) as WaitingRow[]).map(waitingChange);
 
@@ -408,7 +427,7 @@ export class SessionWorker {
     if (!samePhase(phase, this.lastPhase) || !sameRevisions) this.revision++;
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
-      members: more.members ?? [], libraryKeys: more.libraryKeys ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
+      members: more.members ?? [], libraryKeys: more.libraryKeys ?? [], libraryOwnerSlots: more.libraryOwnerSlots ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
       setupPending: this.journal.setupPending, testLibraryEndsMs: more.testLibraryEndsMs };
   }
 
@@ -474,7 +493,7 @@ export class SessionWorker {
     }
     const notices = await this.currentNotices();
     const duties = await this.hostDuties(notices, homes);
-    return this.snapshot(phase, { members, libraryKeys: plain<Controller[]>(engine.run(e => e.controllers())), requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
+    return this.snapshot(phase, { members, libraryKeys: plain<Controller[]>(engine.run(e => e.controllers())), libraryOwnerSlots: ownerSlots(engine), requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async ownerId(): Promise<string | undefined> {
@@ -1172,7 +1191,23 @@ export class SessionWorker {
       return asSigned ? undefined : this.finalReview();
     });
     return this.withFinalSync(signal, review, keeping, (owner, custody, ownerId, waiting, check) => this.settled(owner, custody, ownerId, waiting,
-      e => refusable(() => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING)), check, automatic));
+      e => beginEnact(e, id, asSigned), check, automatic));
+  }
+  /**
+   * Removes one key of the library (`key.remove`), which makes the lock it opened again. `keeping`: the library's other
+   * passkeys, asked for theirs. Refused when no other key could open and change the library. A removal that waits already
+   * is not made twice: once its wait is over this finishes it, unless it does more, which `enactChange` finishes by name.
+   */
+  async removeLibraryKey(id: string, keeping: readonly AsyncKeyProvider[] = [], signal?: AbortSignal): Promise<SessionSnapshot> {
+    const waiting = await this.gated(async () => {
+      if (!this.engine) await this.reconcile(signal);
+      const engine = this.requireEngine();
+      if (ownerSlots(engine).every(slot => slot.includes(id))) throw new SessionError('invalidCommand', { message: 'Removing this key would leave no key that changes keys.' });
+      return waitingChanges(engine).find(c => c.dropsKeys.includes(id));
+    });
+    if (!waiting) return this.performAct('key.remove', { key: id }, signal, false, keeping);
+    if (waiting.removesKeyOnly && waiting.recorded && Number(waiting.dueMs) <= this.nowMs) return this.enactChange(waiting.id, keeping, signal);
+    return this.gated(() => this.reconcile(signal));
   }
   /** Calls off every waiting change of law, signed by the owner key. */
   cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {

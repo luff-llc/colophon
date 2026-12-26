@@ -115,7 +115,7 @@ export class ColophonSession {
     this.resealJob = this.scheduler.register('reseal', [], async () => { try { await this.worker.saveCheckpoint(true); } catch { /* the checkpoint job reports it */ } return undefined; });
     this.loadJob = this.scheduler.register('load', ['foreground'], async () => { await this.finishLoad(); return undefined; });
     this.current = Object.freeze<SessionState>({
-      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], libraryKeys: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
+      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
       homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, homeFaults: [], homeIssues: [], setupPending: false,
     });
   }
@@ -601,6 +601,13 @@ export class ColophonSession {
     return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
   }
   /**
+   * Removes one of the library's own keys (`libraryKeys`), never the last that can open and change it. `keeping`: as for
+   * `enactChange`. A removal the library's rules hold shows in `notices.waiting`; once it is due, removing it again finishes it.
+   */
+  removeLibraryKey(id: string, keeping: readonly AsyncKeyProvider[] = []): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.removeLibraryKey(id, keeping, signal)));
+  }
+  /**
    * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
    * opened is replaced, so every passkey that stays has to be asked: `keeping` names those the configuration doesn't.
    * It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
@@ -872,7 +879,7 @@ export class ColophonSession {
     this.usable = !lost;
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
-      memberId: s.memberId ?? this.current.memberId, members: s.members, libraryKeys: s.libraryKeys, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
+      memberId: s.memberId ?? this.current.memberId, members: s.members, libraryKeys: s.libraryKeys, libraryOwnerSlots: s.libraryOwnerSlots, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
       testLibraryEndsMs: s.testLibraryEndsMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     if (!lost) this.scheduleCheckpoint();
@@ -882,7 +889,7 @@ export class ColophonSession {
   private showRefusal(refusal: SessionRefusal): void { this.apply(refusal.snapshot); this.set({ lastError: refusal.error.message }); }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], libraryKeys: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
+    this.set({ context: crypto.randomUUID(), members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {
