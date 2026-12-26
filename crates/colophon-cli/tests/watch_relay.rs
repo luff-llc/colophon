@@ -231,6 +231,9 @@ fn an_end_counts_only_once_the_home_has_said_it() {
     // Something else answers in the home's place, also when the end passes.
     down.store(true, SeqCst);
     watch.says("Trying again");
+    // The home gets to know more than the agent does, and none of it is a later end.
+    let kinds = format!("{}/tests/agent/app.kinds.json", env!("CARGO_MANIFEST_DIR"));
+    g.run(&g.owner, &["namespace", "add", "shed", "--kinds", &kinds]);
     std::thread::sleep(Duration::from_secs(32).saturating_sub(began.elapsed()));
     assert!(watch.child.try_wait().unwrap().is_none(), "it may have been given more time");
     down.store(false, SeqCst);
