@@ -319,6 +319,19 @@ fn recovers(out: &mut Out) {
     c.waiting.push(sha(&body_of(&env)));
     c.accept(env);
     c.write(out, "founded-with-recovery");
+
+    let mut c = Case::founded(
+        "A recovery before any other change",
+        "The recovery keys of the first entry are heard from the second one on, while the library has no home yet.",
+        &A,
+        &["approve", "control", "recover"],
+        Kr { rt: 1, policy: Some(policy_with(&[("recoveryDelay", json!(200))])), ..Kr::default() },
+    );
+    let waits = c.change("proposeRecovery", &c.law.clone(), sg![A], 60);
+    let env = c.sign(&waits);
+    c.waiting.push(sha(&body_of(&env)));
+    c.accept(env);
+    c.write(out, "founded-then-recovered");
 }
 
 fn given_twice(out: &mut Out) {
