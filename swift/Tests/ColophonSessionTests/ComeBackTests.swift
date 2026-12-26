@@ -149,8 +149,8 @@ import Testing
     }
 
     /// A device that was let in, and then removed on another one: its home says so.
-    private func removedDevice() async throws -> (world: JoinCheckTests.World, app: DeviceApp, flow: DeviceLibraryFlow, removed: String) {
-        let (world, app, flow, door) = try await letInDevice()
+    private func removedDevice(items: MemoryKeychainItems = MemoryKeychainItems()) async throws -> (world: JoinCheckTests.World, app: DeviceApp, flow: DeviceLibraryFlow, removed: String) {
+        let (world, app, flow, door) = try await letInDevice(items: items)
         let owner = try #require(world.owner.session), session = try #require(flow.session)
         let removed = try #require(session.memberID)
         try await owner.revoke(memberID: removed, publish: true)
@@ -162,9 +162,9 @@ import Testing
     }
 
     /// A device that was let in, and its way to the home.
-    private func letInDevice() async throws -> (world: JoinCheckTests.World, app: DeviceApp, flow: DeviceLibraryFlow, door: MembersOnly) {
+    private func letInDevice(items: MemoryKeychainItems = MemoryKeychainItems()) async throws -> (world: JoinCheckTests.World, app: DeviceApp, flow: DeviceLibraryFlow, door: MembersOnly) {
         let world = try await JoinCheckTests.World()
-        var app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        var app = world.fixture.app("Fresh", folder: true, items: items, transport: world.place)
         let door = MembersOnly(world.place, keys: app.keychain.keys)
         app.homeTransport = door
         let home = try #require(URL(string: world.home.base))
@@ -613,7 +613,7 @@ import Testing
         files["authority/00000002.json"] = files["authority/00000001.json"]
         let nothing = world.fixture.app("New", items: MemoryKeychainItems(), transport: world.place).keychain
         let broken = StorageLocation.memory(MemoryMedium(files: files))
-        await #expect(throws: (any Error).self) {
+        await #expect(throws: HistoryUnclear.self) {
             _ = try await LibraryRecords.knownHead(broken, account: world.library, keychain: nothing, now: Date())
         }
         // Nor do records that verify, but aren't what the home had.
@@ -622,9 +622,62 @@ import Testing
         #expect(try await LibraryRecords.knownHead(whole, account: world.library, keychain: nothing, now: Date()) != nil)
         let other = world.fixture.app("Other", items: MemoryKeychainItems(), transport: world.place).keychain
         try other.raiseHistoryMark(of: world.library, to: KnownHead(seq: 1, digest: String(repeating: "ab", count: 32)))
-        await #expect(throws: (any Error).self) {
+        await #expect(throws: HistoryUnclear.self) {
             _ = try await LibraryRecords.knownHead(whole, account: world.library, keychain: other, now: Date())
         }
+        await world.lock()
+    }
+
+    /// What an interrupted write left beside the entries, and an entry kept beside the one that took its place, say
+    /// nothing against the history.
+    @Test func otherFilesBesideTheHistoryKeepNobodyOut() async throws {
+        let world = try await JoinCheckTests.World()
+        let medium = try world.ownerApp.records.resolve()
+        var files = Dictionary(uniqueKeysWithValues: try medium.listing().map { ($0.path, try medium.read($0.path)) })
+        let last = files.keys.compactMap(DeviceAuthorityCopy.entrySeq).max()
+        files["authority/00000002.json.tmp"] = Data("{".utf8)
+        files["authority/00000002-\(String(repeating: "ab", count: 32)).json"] = files["authority/00000002.json"]
+        let nothing = world.fixture.app("New", items: MemoryKeychainItems(), transport: world.place).keychain
+        let head = try await LibraryRecords.knownHead(.memory(MemoryMedium(files: files)), account: world.library, keychain: nothing, now: Date())
+        #expect(last != nil && head?.seq == last)
+        await world.lock()
+    }
+
+    /// The records don't tell what the home had: the device says so, keeps its key, and asks as a new one after it left.
+    @Test func aDeviceWithUnclearRecordsAsksAfterItLeft() async throws {
+        let items = MemoryKeychainItems()
+        let (world, app, flow, removed) = try await removedDevice(items: items)
+        let medium = try app.records.resolve()
+        let last = try #require(try medium.listing().map(\.path).compactMap(DeviceAuthorityCopy.entrySeq).max())
+        // An entry from another time, which the history leaves out, and no note of what the home had.
+        try medium.write([MediumWrite(path: String(format: "authority/%08llu.json", last + 1), bytes: try medium.read("authority/00000001.json"))])
+        try items.remove(KeychainItem(service: "works.luff.colophon.device.history", account: nil, accessGroup: "test.library-flow"))
+        await #expect(throws: HistoryUnclear.self) { _ = try await known(world.library, by: app) }
+        let notice = DeviceLibraryFlow.cause(of: HistoryUnclear())
+        #expect(notice == .historyUnclear)
+
+        await flow.leave()
+        #expect(flow.session?.libraryID != world.library, "\(flow.state)")
+        await flow.useLibrary(address: try #require(world.owner.libraryAddress))
+        let new = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(new != removed)
+        try await letIn(flow, world)
+        #expect(flow.session?.libraryID == world.library && flow.session?.memberID == new, "\(flow.state)")
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// Giving up needs no home.
+    @Test func aWaitingDeviceStopsAskingWithoutItsHome() async throws {
+        let (world, _, flow, _) = try await removedDevice()
+        await flow.askToBeLetInAgain(withPasskey: false)
+        world.place.offline = true
+        await flow.checkAgain()
+        #expect(try JoinCheckTests.waiting(flow).cannotReachHome)
+        await flow.stopWaiting()
+        if case .waiting = flow.state { Issue.record("still waiting") }
+        #expect(flow.session?.libraryID != world.library, "\(flow.state)")
+        await flow.session?.lock()
         await world.lock()
     }
 
@@ -757,12 +810,20 @@ final class MembersOnly: HomeTransport, @unchecked Sendable {
         set { lock.withLock { broken = newValue } }
     }
 
+    private var takes = false
+    /// It still takes changes of the library, and answers nothing else to a key it calls removed.
+    var takesChanges: Bool {
+        get { lock.withLock { takes } }
+        set { lock.withLock { takes = newValue } }
+    }
+
     init(_ home: any HomeTransport, keys: any AsyncKeyProvider) { self.home = home; self.keys = keys }
 
     func remove(_ member: String) { lock.withLock { _ = gone.insert(member) } }
 
     func send(_ request: HttpRequest) async throws -> HttpAnswer {
         if breaksOff { throw URLError(.cannotParseResponse) }
+        if takesChanges, request.method == .post, request.url.hasSuffix("/authority") { return try await home.send(request) }
         if ["/authority", "/records", "/changes"].contains(where: request.url.contains) {
             let call = request.headers.first { $0.name.lowercased() == "authorization" }?.value
             if let call {

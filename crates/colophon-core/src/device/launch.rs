@@ -885,7 +885,8 @@ impl Device {
     }
 
     fn failed(&mut self, fault: Fault, now_ms: u64, effects: &mut Vec<Effect>) {
-        let before = self.before.take();
+        // Without a launch under way, what the screen shows now is what came before.
+        let before = self.before.take().or_else(|| Some(self.state.clone()));
         if fault == Fault::PasskeyCancelled {
             // A cancel on a resting screen leaves it as it was; during a launch the machine makes a
             // library (handled in `passkey_done`), so a cancel here returns to where it started.

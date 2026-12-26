@@ -3783,6 +3783,7 @@ import os
         guard try app.keychain.selected() == nil, !latest.hasRecords || latest.account == account else {
             throw SessionError.destinationChanged
         }
+        try app.keychain.keepShownHistory(of: account, accepted.files)
         try await ColophonJoin.store(accepted.files, request: accepted.request, member: member, medium: app.records.resolve())
         var note = DeviceAccount(account: account, home: address, homeLabel: homeLabel)
         note.apps = [settings.appName]
@@ -4235,6 +4236,7 @@ import os
         case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused: .changedMeanwhile
         case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable
+        case is HistoryUnclear: .historyUnclear
         case CombineFailure.homeRequired, is HomeTransportError, is JoinError: .homeUnreachable
         default: nil
         }

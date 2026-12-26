@@ -94,6 +94,7 @@ public struct DeviceRequest: Sendable {
                 // Another app here may have opened it first, which ends its request.
                 guard let current = try app.keychain.selected(), current.account == note.account, current.home == note.home,
                       current.comparesCheck != true else { throw SessionError.destinationChanged }
+                try app.keychain.keepShownHistory(of: note.account, history.files)
                 try await ColophonJoin.store(history.files, request: history.request, member: member, medium: medium)
             }
             return try await restore(app, note: note, configuration: configuration)

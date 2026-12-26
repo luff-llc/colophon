@@ -480,6 +480,10 @@ actor SessionWorker {
                     }
                     waits.append((HomeIssue(home: request.home, problem: problem), seconds))
                 }
+                if answer?.status == 200, let taken = KnownHead(sent: request.body) {
+                    // The home has it from here on, whatever it says before the next sync.
+                    do { try deviceKeychain?.raiseHistoryMark(of: owner.account, to: taken) } catch { await DeviceLibraryFlow.trace(error) }
+                }
                 try offer.answered(answer: answer)
             }
             let result = try offer.end()
@@ -4273,9 +4277,8 @@ actor SessionWorker {
                 guard let known, known > 0 else { return }
                 var head = KnownHead(seq: seq, digest: digest)
                 if known < seq {
-                    guard let entry = try JSONSerialization.jsonObject(with: storage().read(String(format: "authority/%08llu.json", known))) as? [String: Any],
-                          let text = entry["body"] as? String, let body = Data(base64Encoded: text) else { throw SessionError.notReady }
-                    head = KnownHead(seq: known, digest: SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined())
+                    guard let entry = try KnownHead(entry: storage().read(String(format: "authority/%08llu.json", known))) else { throw SessionError.notReady }
+                    head = entry
                 }
                 guard head != keptHistory else { return }
                 try deviceKeychain.raiseHistoryMark(of: account, to: head)

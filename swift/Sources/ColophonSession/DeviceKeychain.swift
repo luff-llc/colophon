@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -47,6 +48,31 @@ struct KnownHead: Codable, Sendable, Equatable {
     static func further(_ one: Self?, _ other: Self?) -> Self? {
         guard let one, let other else { return one ?? other }
         return other.seq > one.seq ? other : one
+    }
+}
+
+extension KnownHead {
+    /// Where the history goes with `entry`, as its file or a home's answer holds it.
+    init?(entry: Data) {
+        guard let fields = try? JSONSerialization.jsonObject(with: entry) as? [String: Any] else { return nil }
+        self.init(fields: fields)
+    }
+    private init?(fields: [String: Any]) {
+        guard let text = fields["body"] as? String, let body = Data(base64Encoded: text),
+              let seq = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["seq"] as? NSNumber else { return nil }
+        self.init(seq: seq.uint64Value, digest: SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined())
+    }
+    /// The last entry of what was sent to a home's `/authority`.
+    init?(sent body: Data) {
+        guard let entries = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["entries"] as? [[String: Any]] else { return nil }
+        let heads = entries.compactMap(Self.init(fields:))
+        guard let last = heads.max(by: { $0.seq < $1.seq }) else { return nil }
+        self = last
+    }
+    /// The end of a verified history, by its files.
+    init?(verified files: [String: Data]) {
+        guard let last = files.keys.filter({ DeviceAuthorityCopy.entrySeq($0) != nil }).max(), let entry = files[last] else { return nil }
+        self.init(entry: entry)
     }
 }
 
@@ -499,6 +525,11 @@ extension DeviceKeychain {
 
     func historyMark(of library: String) throws -> KnownHead? {
         try items.read(historyMarkItem(library)).map { try JSONDecoder().decode(KnownHead.self, from: $0.withUnsafeBytes { Data($0) }) }
+    }
+
+    /// Notes a history that its home signed and served, as it was verified here.
+    func keepShownHistory(of library: String, _ files: [String: Data]) throws {
+        if let head = KnownHead(verified: files) { try raiseHistoryMark(of: library, to: head) }
     }
 
     func raiseHistoryMark(of library: String, to head: KnownHead) throws {
