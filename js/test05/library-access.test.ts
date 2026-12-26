@@ -37,6 +37,9 @@ test('access that ended is given again as it was shown, services too, and not on
   const shown = (await flow.access.review(ended))!;
   expect(shown.services).toMatchObject(JOBS);
   expect(flow.words.grant(shown, null).lines.slice(-2)).toEqual(['Signs for https://jobs.example.com — jobs.read', 'Until you remove it']);
+  // A name in a grant is someone else's text: it can't add a line, turn the words around or close its quotes.
+  const odd = { ...shown, services: [], records: [{ namespace: 'x”\nReads “notes', access: 'Write' as const, kinds: ['note.put\u202e\nUntil tomorrow'] }] };
+  expect(flow.words.grant(odd, null).lines[0]).toBe('Changes “x" Reads "notes”, only note.put Until tomorrow');
   // Offline nothing is signed: the homes may know more.
   state.offline = true;
   expect(await flow.access.giveAgain(shown, clock() + DAY)).toBe('reviewAgain');

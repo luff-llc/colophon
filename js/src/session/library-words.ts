@@ -23,9 +23,9 @@ const PARTS: Record<string, string> = {
   'listening.podcasts': 'podcasts', 'reading.saved': 'saved articles', 'reading.books': 'books', notes: 'notes', connections: 'connections',
   library: 'app settings', 'library.purchases': 'purchases', 'library.names': 'names', 'library.tiers': 'access tiers', 'reading.projects': 'reading projects',
 };
-/** A part of the library as a person names it, mid-sentence. One this list doesn't know shows its whole name, in quotes, so it never reads as another part. */
+/** A part of the library as a person names it, mid-sentence. One this list doesn't know shows its own name by the core's rule for names, in quotes, so it never reads as another part. */
 export const partWords = (namespace: string): string =>
-  Object.hasOwn(PARTS, namespace) ? PARTS[namespace]! : `“${namespace}”`;
+  Object.hasOwn(PARTS, namespace) ? PARTS[namespace]! : `“${glue.account_shown_name(namespace)}”`;
 /** @internal */
 export const parts = (namespaces: readonly string[]): string => andList(namespaces.map(partWords));
 
@@ -269,7 +269,7 @@ export class LibraryFlowWords {
   grant(review: LibraryRenewal, ends: AccessEnd, nowMs: number = Date.now()): { title: string; lines: string[] } {
     const part = ({ namespace, access, kinds }: RenewalRecord): string => {
       const what = access === 'Read' ? `Reads ${partWords(namespace)}` : access === 'Write' ? `Changes ${partWords(namespace)}` : `Suggests changes to ${partWords(namespace)}`;
-      return kinds ? `${what}, only ${andList(kinds)}` : what;
+      return kinds ? `${what}, only ${andList(kinds.map(kind => glue.account_shown_name(kind)))}` : what;
     };
     return { title: `What “${glue.account_shown_name(review.name) ?? 'a device, app or agent without a name'}” can use`, lines: [
       ...review.records.map(part), ...review.services.map(s => `Signs for ${service({ audience: s.audience, purposes: [...s.purposes ?? ['*']] })}`),
