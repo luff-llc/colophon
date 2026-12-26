@@ -387,10 +387,13 @@ shares or removes is the person's to press. What an agent shows is a **card**, a
 The rules, the limits and the refusals are in the crate `colophon-agent`, and `conformance/area.json` there holds them as cases, with
 two areas and two showcases beside it. `cards.json` is the table of cards. Colophon owns all of these. An app brings its area and its showcase, and calls
 the rules through `agentRule` (Swift, Kotlin, JavaScript); it keeps no second copy. `colophon agent area`, `play` and `replay` check and
-show the documents. This section says only what no check can.
+show the documents, and `examples/agent-area` is a small app that uses them. This section says only what no check can.
 
 - **Wire every control through `press`**, the agent's calls and the person's own presses alike. On `ok` do what the control does, with
   the `input` of the answer. Do nothing on any other answer. `by` is `person` only for a press the app itself saw. What a tool call says of itself never counts.
+- **The page of an area** goes only to the actions that look, since a chat app may open a page anew at each call of a tool that names one. An app
+  whose own tool opens the card with a whole list names the page there, and asks for the area's tools without it. The open card
+  calls a look action itself to see what the agent changed.
 - **Light up the control** whose identifier is `control` while the action runs, and say in words that the agent did it. The identifier is
   the one the app gives its accessibility tools. Use it for that control only, and keep it when the label changes.
 - **`visibility: ["app"]` is the chat app's word.** It asks the chat app to keep a tool from its model. Colophon can't see whether it

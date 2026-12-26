@@ -998,10 +998,11 @@ examples: `crates/colophon-agent/conformance/area-list.json` and `showcase-list.
 ```sh
 colophon agent area area.json --page ui://kitchen/list.html   # checks it and prints its tools
 colophon agent play showcase.json --area area.json            # the steps of a sample; --json gives the frames
+colophon agent rule press pressed.json                        # {"area", "by", "action", "input"}; - reads standard input
 colophon --dir .owner agent replay <request id> --brief brief.json --area area.json
 ```
 
-`area` and `play` need no library. `replay` tells what an agent did for a request and what became of it, as this computer has the
+`area`, `play` and `rule` need no library. `rule` asks one rule, for a program in a language without an SDK. `replay` tells what an agent did for a request and what became of it, as this computer has the
 library; it writes nothing.
 
 ### Ligature relay

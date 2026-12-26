@@ -119,11 +119,15 @@ impl Area {
     }
 
     /// The area as MCP tools, one for each control, in the order of their names. `page` is the address of the page
-    /// that shows them. A control that is the person's says so in `_meta.ui.visibility`: that a chat app then keeps it
+    /// that shows them. It goes to the actions that look and to no other: a chat app opens a page anew at each call of
+    /// a tool that names one. A control that is the person's says so in `_meta.ui.visibility`: that a chat app then keeps it
     /// from its model is the chat app's word, so a press reported that way still needs the pairing's permission.
     pub fn tools(&self, page: Option<&str>) -> Result<Value, String> {
         if page.is_some_and(|p| !is_page(p, &self.section)) {
             return Err(format!("\"page\" is an address like ui://{}/page.html", self.section));
+        }
+        if page.is_some() && !self.controls.values().any(|c| c.does == "look") {
+            return Err("\"page\" needs an action that looks, to open it".into());
         }
         let tool = |(action, c): (&String, &Control)| {
             let end = if c.label.ends_with(['.', '!', '?', '…']) { "" } else { "." };
@@ -137,9 +141,9 @@ impl Area {
             });
             if c.does == "look" {
                 tool["annotations"] = json!({"readOnlyHint": true});
-            }
-            if let Some(page) = page {
-                tool["_meta"]["ui"]["resourceUri"] = json!(page);
+                if let Some(page) = page {
+                    tool["_meta"]["ui"]["resourceUri"] = json!(page);
+                }
             }
             tool
         };

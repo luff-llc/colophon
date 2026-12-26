@@ -74,6 +74,17 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if matches!(verb.as_str(), "area" | "play") {
         return shown(verb, rest);
     }
+    if verb == "rule" {
+        let [name, from] = rest else { return Err(usage("agent rule <name> <input.json, or - for standard input>")) };
+        let input = if from == "-" {
+            let text = crate::args::read_limited(std::io::stdin().lock(), crate::args::MAX_INPUT)?;
+            crate::args::parse_json(&text).map_err(|e| usage(format!("standard input is not JSON: {e}")))?
+        } else {
+            read_file(from)?
+        };
+        let answer = rule(name, &input).map_err(usage)?;
+        return Ok(ok(answer.clone(), format!("{answer:#}")));
+    }
     if verb == "replay" {
         let o = Opts::parse(rest, &["--brief", "--area"], &[])?;
         let [id] = o.positionals.as_slice() else { return Err(usage("agent replay <request id> --brief <file> [--area <file>]")) };
@@ -1392,14 +1403,21 @@ mod tests {
         };
         let r = run(&["area", &area, "--page", "ui://kitchen/list.html"]).unwrap();
         assert_eq!(r.value["tools"][2]["name"], "kitchen__suggest_item");
-        assert_eq!(r.value["tools"][0]["_meta"]["ui"], json!({"visibility": ["app"], "resourceUri": "ui://kitchen/list.html"}));
+        assert_eq!(r.value["tools"][0]["_meta"]["ui"], json!({"visibility": ["app"]}));
+        assert_eq!(r.value["tools"][1]["_meta"]["ui"]["resourceUri"], "ui://kitchen/list.html");
         assert!(r.text.unwrap().contains("kitchen__accept_ticked  (the person)"));
         let r = run(&["play", &show, "--area", &area]).unwrap();
         assert_eq!((&r.value["sample"], &r.value["frames"][5]["records"]["item"]["milk"]["count"]), (&json!(true), &json!(2)));
         let said = r.text.unwrap();
         assert!(said.starts_with("Sample: One yes for several changes\n  A sample shopping list."), "{said}");
         assert!(said.contains("5/5 the person: Add the ticked ones [list.accept]\n"), "{said}");
-        for wrong in [&["area", &show][..], &["area", &area, "--page", "https://a.example"], &["area", &area, "--area", &area], &["area"],
+        let input = format!("{}/pressed-{}.json", std::env::temp_dir().display(), std::process::id());
+        let read: Value = serde_json::from_str(&std::fs::read_to_string(&area).unwrap()).unwrap();
+        std::fs::write(&input, json!({"area": read, "by": "agent", "action": "accept_ticked"}).to_string()).unwrap();
+        assert_eq!(run(&["rule", "press", &input]).unwrap().value, json!({"ok": false, "why": "personOnly"}));
+        assert!(matches!(run(&["rule", "no such rule", &input]), Err(CliError::Usage(_))));
+        std::fs::remove_file(&input).unwrap();
+        for wrong in [&["rule", "press"][..], &["area", &show], &["area", &area, "--page", "https://a.example"], &["area", &area, "--area", &area], &["area"],
             &["play", &show], &["play", &area, "--area", &area], &["play", &show, "--area", &format!("{cases}/area-links.json")],
             &["replay", "r1"], &["replay", "--brief", &area]] {
             assert!(matches!(run(wrong), Err(CliError::Usage(_))), "{wrong:?}");

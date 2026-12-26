@@ -1,7 +1,7 @@
 {
   "format": "colophon/showcase/1",
   "name": "Save links from a chat",
-  "about": "Six sample links. Nothing is saved.",
+  "about": "Five sample links. Nothing is saved.",
   "sample": {"pick": {
     "a": {"url": "https://example.com/tides", "title": "How tides work", "on": true},
     "b": {"url": "https://example.com/bread", "title": "Bread without kneading", "on": true},
