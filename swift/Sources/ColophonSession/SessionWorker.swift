@@ -370,6 +370,10 @@ actor SessionWorker {
     /// left (`FolderMedium.pack`; cheap when there is nothing to do). Between
     /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     static let packBatch = 1_000
+    /// Whether loose records are packed. Off until every app version that can open the same folder reads packs: some
+    /// released ones don't, and with the library's own history packed they take the folder for records no passkey opens.
+    /// Packs are always read, and the small ones a folder already has are merged.
+    static let makesPacks = false
     func packRecords() async {
         looseWrites = 0
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
@@ -379,9 +383,11 @@ actor SessionWorker {
         guard let folder = try? storage() as? FolderMedium,
               let (all, merges) = try? await Task.detached(priority: .background, operation: {
                   (try folder.packablePaths(), folder.hasPacksToMerge())
-              }).value, all.count >= 256 || merges else { return }
+              }).value else { return }
+        let packs = Self.makesPacks && all.count >= 256
+        guard packs || merges else { return await compactIfWanted() }
         // One walk for the whole job: each run walked 40,000 loose files again, most of its time.
-        var next = all.count >= 256 ? all.startIndex : all.endIndex
+        var next = packs ? all.startIndex : all.endIndex
         var busy = 0
         while true {
             // A locked library packs on its next open: the job ends with the session's engine.
