@@ -12,6 +12,9 @@ pub use api::*;
 /// The zero-on-free allocator, the very source `colophon-ffi` compiles.
 #[path = "../../../colophon-ffi/src/v05/zero_alloc.rs"]
 pub mod zero_alloc;
+// JavaScript ends an engine by freeing it alone, so this wipe is what erases its opened plaintext.
+#[cfg(all(target_arch = "wasm32", not(feature = "zero-on-free")))]
+compile_error!("the web build needs `zero-on-free`: freeing an engine is its only wipe");
 #[cfg(feature = "zero-on-free")]
 #[global_allocator]
 static ALLOCATOR: zero_alloc::ZeroOnFree = zero_alloc::ZeroOnFree::new(std::alloc::System);

@@ -111,6 +111,9 @@ fn a_module_is_installed_used_upgraded_and_taken_out() {
     run(&owner, p, &["module", "upgrade", SCRIBE, "--set", "hours.to=0h", "--yes"]);
     refused(&agent, p, &["write", "notes.tidy", "tidied", &tidied("t2")]);
     run(&agent, p, &["read", "notes"]);
+    // What was written while it said yes stays, on every device.
+    assert!(seen("notes.tidy").contains("t1") && seen("notes").contains("Tidy"));
+    assert!(run(&agent, p, &["read", "notes"]).to_string().contains("Tidy"));
 
     // The next version keeps the settings it finds and widens its kind.
     let mut next: Value = serde_json::from_str(&std::fs::read_to_string(SCRIBE).unwrap()).unwrap();
@@ -225,7 +228,8 @@ fn a_modules_translations_go_in_with_it_and_only_its_own_come_out() {
         std::fs::write(&path, text).unwrap();
         path.to_str().unwrap().to_owned()
     };
-    let work = json!([{"id": "work", "acts": ["@.tidy.read", "@.tidy.write"]}]);
+    // It may use the translations too, which the library starts to keep with this module.
+    let work = json!([{"id": "work", "acts": ["@.tidy.read", "@.tidy.write", "library.translations.read", "library.translations.write"]}]);
     let first = file("first.json", tidy(&[("a", "First."), ("b", "Second.")], work.clone()));
     let next = file("next.json", tidy(&[("b", "Second, better."), ("c", "Third."), ("d", "Fourth.")], work));
     let named = |name: &str| run(&owner, p, &["read", "library.translations", "get", &json!({"kind": "translation", "id": format!("{name}@notes")}).to_string()])["value"].clone();
@@ -240,6 +244,11 @@ fn a_modules_translations_go_in_with_it_and_only_its_own_come_out() {
     let done = install("install", &first, "notes", "--yes");
     assert_eq!((&done["translations"], &done["held"]), (&json!(["a@notes", "b@notes"]), &json!(false)), "{done}");
     let a = named("a")["value"].clone();
+    assert!(run(&tmp.join("agent"), p, &["read", "library.translations"]).to_string().contains("a@notes"));
+    // Whatever it was given there, only a device of the owner's says what a translation is.
+    let own = json!({"id": "z", "document": a["document"]}).to_string();
+    let not = refused(&tmp.join("agent"), p, &["write", "library.translations", "translation", &own]);
+    assert!(not.contains("document"), "{not}");
     assert_eq!((&a["module"], &a["document"]["from"]["namespace"]), (&json!("tidy@notes"), &json!("notes.tidy")), "{a}");
     assert_eq!(a["brought"].as_str().unwrap().len(), 64);
     assert_eq!(install("upgrade", &first, "notes", "--yes")["changed"], false, "all of it is in");
@@ -340,6 +349,24 @@ fn a_module_waits_and_takes_effect_after_the_delay() {
     }
     assert_eq!(put("upgrade")["translations"], json!(["a@notes"]));
     assert_eq!(put("upgrade")["changed"], false);
+
+    // Hours that never come wait too. They keep what was written before they were proposed, and don't
+    // come into force over what was written since, unless someone says so.
+    let never = || run(&owner, p, &["module", "upgrade", SCRIBE, "--set", "hours.to=0h", "--yes"]);
+    let book = |id: &str| format!(r#"{{"id":"{id}","title":"Book {id}"}}"#);
+    run(&agent, p, &["write", "notes", "createNotebook", &book("early")]);
+    assert_eq!(never()["held"], true);
+    run(&agent, p, &["write", "notes", "createNotebook", &book("late")]);
+    let id = run(&owner, p, &["changes"])["rules"][0]["proposal"].as_str().unwrap().to_string();
+    std::thread::sleep(std::time::Duration::from_secs(8));
+    let why = refused(&owner, p, &["law", "enact", &id, "--yes"]);
+    assert!(why.contains("propose again to keep that"), "{why}");
+    run(&owner, p, &["law", "cancel"]);
+    assert_eq!(never()["held"], true);
+    stands();
+    refused(&agent, p, &["write", "notes", "createNotebook", &book("no")]);
+    let seen = run(&owner, p, &["read", "notes"]).to_string();
+    assert!(seen.contains("Book early") && seen.contains("Book late"), "{seen}");
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
 }

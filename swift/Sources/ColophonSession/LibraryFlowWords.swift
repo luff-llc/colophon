@@ -509,6 +509,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .offline: return Self.notSyncing
         case .refused(.homeFull, _): return "Home full"
         case .refused(.accessEnded, _): return "Read-only at your home"
+        case .removed: return "Removed"
         case .refused, .notAccepted, .updateNeeded: return Self.notSyncing
         case .deviceOnly, .synced: break
         }
@@ -534,6 +535,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return since(last) + "Your home stopped accepting changes from \(thisDevice). They stay here. Open Settings > Library to check your keys and homes."
         case .updateNeeded(let last):
             return since(last) + "This version of \(appName) can’t read your library’s latest changes. Yours stay on \(thisDevice) until you update \(appName)."
+        case .removed(let last):
+            return since(last) + "Your home says \(thisDevice) was removed from your library. What’s here can still be read, but new changes stay on \(thisDevice)."
         }
     }
 

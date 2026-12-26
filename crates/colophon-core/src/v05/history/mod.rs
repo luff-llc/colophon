@@ -175,7 +175,7 @@ pub struct Persisted {
 /// 28: what an owner's device wrote is closed when it stops being one, and writing that ran out by the
 /// next change of law.
 /// 29: an entry names the recording of the entry before it, and a device's own ends of sessions count.
-const CHECKPOINT_VERSION: u32 = 29;
+const CHECKPOINT_VERSION: u32 = 30;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
