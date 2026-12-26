@@ -6,8 +6,13 @@ import Observation
 @Observable @MainActor public final class LibraryActionModel {
     public private(set) var isWorking = false
     public private(set) var error: String?
+    /// The last stop found other changes waiting than its card showed, and stopped nothing: `GateModel.notices` then
+    /// offers to stop everything too (`offersStopAll`).
+    public internal(set) var offersStopAll = false
     public init() {}
     func clearError() { error = nil }
+    /// Something the person should know of an action that did finish.
+    func tell(_ words: String) { error = words }
     func report(_ failure: any Error) {
         let cocoa = failure as NSError
         if failure is CancellationError || (cocoa.domain == NSCocoaErrorDomain && cocoa.code == NSUserCancelledError) { return }
@@ -20,6 +25,7 @@ import Observation
         case HomeTransportError.offline, SessionError.syncRequired, SessionError.publicationUncertain, SessionError.noHome:
             NoticeWords.offline
         case SessionError.ownerRequired: NoticeWords.needsKey
+        case SessionError.waitingChanged: NoticeWords.waitingChanged
         case SessionError.staleRevision, SessionError.destinationChanged, SessionError.changeRefused: NoticeWords.changed
         default: NoticeWords.didNotFinish
         }

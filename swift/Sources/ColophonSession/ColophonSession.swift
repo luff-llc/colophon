@@ -918,11 +918,30 @@ import Observation
         do { apply(try await worker.enactChange(id, keeping: keys, asSigned: asSigned)) } catch { handleCommandError(error); throw error }
         await syncNow()
     }
-    /// Calls off every waiting change of law.
-    public func cancelChanges() async throws {
+    /// Calls off the waiting changes of law, all of them at once: `only` are the IDs of those the person read
+    /// (`notices.waiting`). When another one waits by then, or none does, it throws `SessionError.waitingChanged`: nothing
+    /// is called off and `notices.waiting` has what waits now. Returns those of `only` that no longer waited: each took
+    /// effect, or someone called it off. This device's own permission to bring items in, which `notices` leaves out, is
+    /// called off with the rest.
+    @discardableResult public func cancelChanges(only: [String]) async throws -> [String] { try await cancel(only) }
+    /// Calls off whatever waits, read or not, also what this device learns of only now; nothing when nothing waits. For a
+    /// tool, or for a person who was told that something else waits and wants none of it. A screen that lists the changes
+    /// uses `cancelChanges(only:)` first.
+    public func cancelAllChanges() async throws { _ = try await cancel(nil) }
+    private func cancel(_ only: [String]?) async throws -> [String] {
         await restore()
-        do { apply(try await worker.cancelChanges()) } catch { handleCommandError(error); throw error }
+        let gone: [String]
+        do {
+            let (snapshot, missing) = try await worker.cancelChanges(only: only)
+            apply(snapshot)
+            gone = missing
+        } catch SessionError.waitingChanged {
+            // So the person reads what waits now, and can stop that.
+            await refresh()
+            throw SessionError.waitingChanged
+        } catch { handleCommandError(error); throw error }
         await syncNow()
+        return gone
     }
     /// Records that the person has seen one activation (`notices.unseenActivations`). It marks that activation only:
     /// a waiting change stays in `notices.waiting` until it is cancelled or takes effect.

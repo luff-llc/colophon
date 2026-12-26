@@ -225,8 +225,17 @@ import Observation
             }
         }
     }
-    public func stopChanges() async {
+    public func stopChanges(_ shown: [LibraryWaitingChange]) async {
         calls.append("stopChanges")
+        await work {
+            guard !waitingChanges.isEmpty else { show(.changeNoLongerWaits); return }
+            guard LibraryWaitingChange.same(shown, waitingChanges) else { show(.waitingChanged); return }
+            if shown.contains(where: { read in !waitingChanges.contains { $0.id == read.id } }) { show(.restStopped) }
+            waitingChanges = []
+        }
+    }
+    public func stopAllChanges() async {
+        calls.append("stopAllChanges")
         await work { waitingChanges = [] }
     }
     /// A sample of a change whose wait is over: it removes one key and lets a tablet in.

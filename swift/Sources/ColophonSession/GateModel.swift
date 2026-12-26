@@ -7,7 +7,10 @@ public enum GateAction: Hashable, Sendable {
     case answerCameSecond([String])
     case retryHeldOff
     case writeAgain
-    case cancelChanges
+    /// Calls off all that waits, which are these when the card was made.
+    case cancelChanges([String])
+    /// Calls off all that waits, read or not. Ask first, with `LibraryFlowWords.StopAllChanges`.
+    case cancelAllChanges
     case removeFollowUp(UInt64)
     case keepFollowUp(UInt64)
 }
@@ -57,8 +60,10 @@ public enum GateModel {
     /// is waiting (with its way to stop it, which the screen confirms first), changes took effect.
     /// Keys and devices are named by `names` (`LibrarySessionSource.keyNames`), never by ID; `mine` are the keys this
     /// device holds or is adding (`LibraryFlow.ownKeyIDs`), so the person's own change doesn't read like someone else's.
+    /// Pass `LibraryActionModel.offersStopAll`: a card then offers to stop everything too, so that whoever keeps making
+    /// changes can't hold off a stop.
     public static func notices(_ notices: SessionNotices, duties: HostDuties = .none, names: [String: String] = [:],
-                               mine: Set<String> = [], now: Date = Date()) -> [NoticeCard] {
+                               mine: Set<String> = [], offersStopAll: Bool = false, now: Date = Date()) -> [NoticeCard] {
         var cards: [NoticeCard] = []
         func name(_ id: String, _ label: String? = nil) -> String {
             let known = (label?.isEmpty == false ? label : nil) ?? names[id]
@@ -94,7 +99,13 @@ public enum GateModel {
             if notices.mayCancelWaiting, notices.waiting.count > 1 { lines.append(NoticeWords.stopsAll) }
             if notices.mayCancelWaiting { lines.append(NoticeWords.stopCounts) }
             lines.append(NoticeWords.waiting)
-            let controls = notices.mayCancelWaiting ? [GateControl(.cancelChanges, LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive)] : []
+            var controls: [GateControl] = []
+            if notices.mayCancelWaiting {
+                controls.append(GateControl(.cancelChanges(notices.waiting.map(\.id)), LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive))
+                if offersStopAll {
+                    controls.append(GateControl(.cancelAllChanges, LibraryFlowWords.StopAllChanges.button, "library.notice.cancelAll.\(change.id.prefix(8))", .destructive))
+                }
+            }
             cards.append(NoticeCard(id: "library.notice.waiting.\(change.id.prefix(8))", title: title(change, mine: mine), lines: lines, controls: controls))
         }
         if let second = notices.cameSecond {
@@ -172,7 +183,23 @@ public enum GateModel {
         case .answerCameSecond(let changes): await model.run { await session.answerCameSecond(changes) }
         case .retryHeldOff: await model.run { await session.retryHeldOff() }
         case .writeAgain: await model.run { try await session.writeAgain() }
-        case .cancelChanges: await model.run { try await session.cancelChanges() }
+        case .cancelChanges(let shown):
+            await model.run {
+                do {
+                    let gone = try await session.cancelChanges(only: shown)
+                    model.offersStopAll = false
+                    if !gone.isEmpty { model.tell(NoticeWords.restStopped) }
+                } catch SessionError.waitingChanged {
+                    model.offersStopAll = !session.notices.waiting.isEmpty
+                    guard model.offersStopAll else { return model.tell(NoticeWords.noLongerWaits) }
+                    throw SessionError.waitingChanged
+                }
+            }
+        case .cancelAllChanges:
+            await model.run {
+                try await session.cancelAllChanges()
+                model.offersStopAll = false
+            }
         case .removeFollowUp(let seq): await model.run { try await session.removeFollowUp(seq: seq) }
         case .keepFollowUp(let seq): await model.run { try await session.keepFollowUp(seq: seq) }
         }

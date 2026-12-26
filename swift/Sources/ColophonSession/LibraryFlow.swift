@@ -423,8 +423,14 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case changeStaysWaiting
         /// The library moved on since the person read the change, which may do something else now. Nothing was done.
         case changeReadsDifferently
+        /// What waits is not what the person read before they stopped it all. Nothing was stopped. The screen shows what
+        /// waits now, and offers `stopAllChanges()`: someone who keeps making changes can't hold off a stop.
+        case waitingChanged
         /// The change took effect meanwhile, or was called off.
         case changeNoLongerWaits
+        /// All that still waited was stopped, but not all the person read: some of it took effect meanwhile, or was
+        /// called off.
+        case restStopped
         /// This device could not finish the change; another one that can change the library's keys may.
         case changeNotFinishedHere
     }
@@ -574,6 +580,11 @@ public struct LibraryHome: Sendable, Equatable, Identifiable {
 /// A change to the library that waits out its delay, with everything it is known to do. `LibraryFlowWords.waitingChange`
 /// says it; `LibraryFlow.finishChange` takes the one the person read.
 public struct LibraryWaitingChange: Sendable, Equatable, Identifiable {
+    /// Whether the person read all that waits `now`, with what each does: one they read that waits no more makes no
+    /// difference, nor does a wait that ended meanwhile. An `id` is made from all its change says and who signed it.
+    public static func same(_ shown: [Self], _ now: [Self]) -> Bool {
+        now.allSatisfy { change in shown.contains { $0.id == change.id && $0.does == change.does } }
+    }
     /// A key, device, app or agent. `name` is nil when the library has none for it.
     public struct Party: Sendable, Equatable {
         public var name: String?
@@ -906,8 +917,13 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// keys that stay, where it removes a key. One the library moved on from, or that would take back what someone wrote
     /// while it waited, stays waiting, with a notice.
     func finishChange(_ shown: LibraryWaitingChange) async
-    /// Calls off every change that waits, not one alone.
-    func stopChanges() async
+    /// Calls off every change that waits, not one alone. `shown` is all of `waitingChanges` as it was when the person was
+    /// asked, not as it is when they answer: when something else waits by then, nothing is stopped, with a notice, and
+    /// `waitingChanges` has it to read. It has no default: an app's own flow that still has `stopChanges()` must change.
+    func stopChanges(_ shown: [LibraryWaitingChange]) async
+    /// Calls off whatever waits, read or not. Offer it after the notice `.waitingChanged`, with its own words
+    /// (`LibraryFlowWords.StopAllChanges`). No default either.
+    func stopAllChanges() async
 
     /// From Another Device, for a device with no library address: shows a short code (`anotherDevice`) that a device
     /// of the library types in Let a Device In. Once that device answers, this one asks to join its library and ends in
@@ -1100,7 +1116,6 @@ public extension LibraryFlow {
     func finishPendingKey() async {}
     var waitingChanges: [LibraryWaitingChange] { [] }
     func finishChange(_ shown: LibraryWaitingChange) async {}
-    func stopChanges() async {}
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? { nil }
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result { .reviewAgain }
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async {}

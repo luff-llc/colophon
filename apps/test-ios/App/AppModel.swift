@@ -503,10 +503,10 @@ struct SyncOutcome: Sendable {
         }
     }
 
-    func cancelChanges() async {
+    func cancelChanges(only shown: [String]) async {
         await perform("Cancel changes") {
             guard let session else { throw SessionError.notReady }
-            try await session.cancelChanges()
+            try await session.cancelChanges(only: shown)
             record("cancelled the waiting changes")
         }
     }

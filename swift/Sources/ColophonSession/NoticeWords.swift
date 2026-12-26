@@ -59,5 +59,8 @@ enum NoticeWords {
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
     static let needsKey = "Only a device that can change your library’s keys can do this, such as the one that made it."
     static let changed = "Your library changed while this was open. Look at it again and try once more."
+    static let waitingChanged = "What waits changed since you read it, so nothing was stopped. Read all of it again, then stop it."
+    static let noLongerWaits = "That change isn’t waiting any more: it took effect, or someone stopped it."
+    static let restStopped = "Everything still waiting was stopped. Something you read wasn’t waiting any more: it took effect, or someone stopped it. Check your keys and devices."
     static let didNotFinish = "That didn’t finish. Nothing changed. Try again."
 }

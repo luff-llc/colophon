@@ -375,7 +375,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changeStaysWaiting:
             return "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
         case .changeReadsDifferently: return "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
-        case .changeNoLongerWaits: return "That change isn’t waiting any more: it took effect, or someone stopped it."
+        case .waitingChanged: return NoticeWords.waitingChanged
+        case .changeNoLongerWaits: return NoticeWords.noLongerWaits
+        case .restStopped: return NoticeWords.restStopped
         case .changeNotFinishedHere:
             return "\(capitalThisDevice) can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
@@ -754,6 +756,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let title = "Stop this change?"
         public static let message = "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."
         public static let button = "Stop This Change"
+    }
+    /// Offered once something else waited than the person read (`LibraryNotice.Kind.waitingChanged`), and asked before it.
+    public enum StopAllChanges {
+        public static let title = "Stop everything that is waiting?"
+        public static let message = "Nothing that is waiting will take effect, whether you read it or not. What you or your other devices are waiting for stops too, and has to be made again."
+        public static let button = "Stop Everything Waiting"
     }
 
     /// Asked before a device that was removed starts a new, empty library.

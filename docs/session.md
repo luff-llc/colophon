@@ -231,14 +231,16 @@ that holds its own verified revocation is `denied`, as before.
     the person there, by `appointHomes`.
   * **Every change that waited** takes in what every home holds before it takes effect, whatever it does: someone let in
     meanwhile, or whose access changed by itself, may have written what it would take back. While a home can't be heard it
-    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: `cancelChanges()` and make it again to keep that, or
+    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: call it off (`cancelChanges(only:)`) and make it again to keep that, or
     `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
     way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
   * **What the core refuses** while it plans an act or puts a change in force was never signed. The call throws
     `invalidCommand` with the core's own words and the session stays as it was. `enactChange` throws
     `SessionError.wouldTakeBack` (Kotlin: `SessionError.WouldTakeBack`) when only `asSigned` would do it.
   * **For a screen**, the library flow lists the same changes with all each does (`waitingChanges`, in words by
-    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges()` for all.
+    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges(_:)` for all of them, as they were shown.
+    After the notice `waitingChanged` a screen offers `stopAllChanges()` too, asked with `LibraryFlowWords.StopAllChanges`; `restStopped` says that
+    something the person read had taken effect, or was called off, before the rest was stopped.
   * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
     the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
     epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave
@@ -375,10 +377,15 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 `session.notices` (`SessionNotices`):
 
 * `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
-  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
-  off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
+  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges(only:)`
+  calls off every waiting change once the person read them all (`only`, their IDs), and `mayCancelWaiting` says whether this device holds a key
+  that may. When another one waits by then, or none does, it throws `SessionError.waitingChanged`, calls nothing off, and `waiting` has what
+  waits now. It returns those of `only` that no longer waited: each took effect, or someone called it off. After such an error offer
+  `cancelAllChanges()` (Kotlin and JavaScript have only this one, as `cancelChanges()`) too, which calls off whatever waits, read or not, so that nobody who keeps making changes can hold off a stop. The entry
+  that calls changes off names none of them, so one that another device records at the same moment may be called off unread. `enactChange(_:)` puts one in
   force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here on the device whose own
-  bring-in it allows.
+  bring-in it allows; that one is called off with the rest. The control of a notice card carries the IDs its card was made with
+  (`GateAction.cancelChanges([String])`), and `LibrarySessionSource` has both calls.
 * `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
   `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s
   have passed.

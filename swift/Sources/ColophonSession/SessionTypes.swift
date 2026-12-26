@@ -76,6 +76,9 @@ public enum SessionError: Error, Equatable, Sendable {
     /// The library's homes refused the change just made (their code, or `fork` where another device's change came first),
     /// so this device didn't keep it.
     case changeRefused(String)
+    /// Other changes wait than the person read, or none does (`ColophonSession.cancelChanges(only:)`). Nothing was called
+    /// off, and `notices.waiting` has what waits now.
+    case waitingChanged
 }
 
 /// A command is bound to the context and revision observed before the user's action began.
@@ -460,7 +463,7 @@ public struct RelayedRequest: @unchecked Sendable {
 }
 
 /// A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect
-/// (`ColophonSession.cancelChanges()`).
+/// (`ColophonSession.cancelChanges(only:)`).
 public struct WaitingChange: Equatable, Sendable, Decodable {
     public struct Key: Equatable, Sendable, Decodable {
         public let id: String
@@ -567,6 +570,7 @@ extension SessionError: LocalizedError {
         case .ownerRequired: "This step needs the account owner's key."
         case .changeRefused("fork"): "Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it."
         case .changeRefused(let code): "The library’s home didn’t take this change (\(code.hasPrefix("refused:") ? String(code.dropFirst(8)) : code)), so this device didn’t keep it either."
+        case .waitingChanged: "The changes that wait are not the ones that were read, so none was called off. Read what waits now and try again."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."
         }
     }

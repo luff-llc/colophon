@@ -188,7 +188,18 @@ import Testing
         await flow.finishChange(change)
         #expect(flow.notice?.kind == .changeNoLongerWaits)
         flow.waitingChanges = [later]
-        await flow.stopChanges()
+        await flow.stopChanges([other])
+        #expect(flow.notice?.kind == .waitingChanged && flow.waitingChanges == [later])
+        flow.dismissNotice()
+        await flow.stopChanges([later])
+        #expect(flow.waitingChanges.isEmpty && flow.notice == nil)
+        var gone = later
+        gone.id = "gone"
+        flow.waitingChanges = [later]
+        await flow.stopChanges([later, gone])
+        #expect(flow.waitingChanges.isEmpty && flow.notice?.kind == .restStopped)
+        flow.waitingChanges = [later]
+        await flow.stopAllChanges()
         #expect(flow.waitingChanges.isEmpty)
     }
 
@@ -199,6 +210,20 @@ import Testing
         var named = LibrarySuggestion(id: "s", namespace: "library", from: "Helper", kind: kind, line: "A title")
         named.destination = LibraryApp(id: "helper", name: "Helper", publisher: "Someone", link: "helper://open")
         #expect(named.canAccept == ["app", "default"].contains(kind))
+    }
+
+    /// A yes to stop what waits covers what the person read.
+    @Test func whatWaitsWasReadOrNot() {
+        let one = PreviewLibraryFlow.sampleWaitingChange()
+        var two = one, reads = one, ripe = one
+        two = LibraryWaitingChange(id: "another", madeBy: one.madeBy, does: one.does, isRecorded: one.isRecorded, due: one.due, finish: one.finish)
+        reads.does.putsOut = [.init(name: "Sam’s iPod")]
+        ripe.finish = .later
+        #expect(LibraryWaitingChange.same([one, two], [two, one]))
+        #expect(LibraryWaitingChange.same([one], [ripe]), "only its wait is different")
+        #expect(LibraryWaitingChange.same([one, two], [one]), "one of them waits no more")
+        #expect(!LibraryWaitingChange.same([one], [one, two]))
+        #expect(!LibraryWaitingChange.same([one], [reads]))
     }
 
     // MARK: Words
@@ -314,7 +339,7 @@ import Testing
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
                                          .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
                                          .keyRemovedWithMore(name: "Yubi"), .changeWaiting(until: nil), .changeStaysWaiting,
-                                         .changeReadsDifferently, .changeNoLongerWaits, .changeNotFinishedHere] {
+                                         .changeReadsDifferently, .waitingChanged, .restStopped, .changeNoLongerWaits, .changeNotFinishedHere] {
             sentences.append(words.notice(kind))
         }
         for finish: LibraryWaitingChange.Finish in [.now, .later, .elsewhere] {

@@ -23,7 +23,14 @@ import Testing
     func answerCameSecond(_ changes: [String]) async { acknowledged += changes.count; notices = .empty }
     func writeAgain() async throws { acknowledged += 1 }
     func retryHeldOff() async { retried += 1; notices = .empty }
-    func cancelChanges() async throws { cancelled += 1 }
+    /// Other changes wait than were read; what no longer waited.
+    var othersWait = false, gone: [String] = [], cancelledAll = 0
+    func cancelChanges(only: [String]) async throws -> [String] {
+        if othersWait { throw SessionError.waitingChanged }
+        cancelled += 1
+        return gone
+    }
+    func cancelAllChanges() async throws { cancelledAll += 1 }
     func removeFollowUp(seq: UInt64) async throws { removedFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
     func keepFollowUp(seq: UInt64) async throws { keptFollowUps.append(seq); duties.removals.removeAll { $0.seq == seq } }
     func unlock() async { unlocked += 1; phase = .ready }
@@ -72,6 +79,32 @@ private func activation() -> SeenActivation {
         let two = GateModel.notices(SessionNotices(notices: SessionNotices.empty.notices, waiting: [change(), change(by: "33333333333333333333333333333333")],
                                                    mayCancelWaiting: true))
         #expect(two.count == 2 && two.allSatisfy { $0.lines.contains(NoticeWords.stopsAll) })
+    }
+
+    /// A stop that finds something else waiting says so and stops nothing. The cards then offer to stop everything, which
+    /// no new change can hold off.
+    @Test func aCardOffersToStopEverythingOnceSomethingElseWaits() async throws {
+        let session = FakeSession(.ready), model = LibraryActionModel()
+        session.notices = SessionNotices(notices: SessionNotices.empty.notices, waiting: [change()], mayCancelWaiting: true)
+        func controls() -> [GateControl] { GateModel.notices(session.notices, offersStopAll: model.offersStopAll).flatMap(\.controls) }
+        #expect(controls().map(\.title) == ["Stop This Change"])
+        session.othersWait = true
+        await GateModel.perform(try #require(controls().first).action, session: session, model: model)
+        #expect(model.error == NoticeWords.waitingChanged && session.cancelled == 0)
+        #expect(controls().map(\.title) == ["Stop This Change", "Stop Everything Waiting"])
+        await GateModel.perform(try #require(controls().last).action, session: session, model: model)
+        #expect(session.cancelledAll == 1 && model.error == nil && controls().count == 1)
+
+        // One that was read took effect meanwhile: the rest is stopped, and the person is told.
+        session.othersWait = false
+        session.gone = ["read"]
+        await GateModel.perform(.cancelChanges(["read", "waits"]), session: session, model: model)
+        #expect(session.cancelled == 1 && model.error == NoticeWords.restStopped)
+        // Nothing waits any more: there is nothing to read again.
+        session.othersWait = true
+        session.notices = .empty
+        await GateModel.perform(.cancelChanges(["read"]), session: session, model: model)
+        #expect(model.error == NoticeWords.noLongerWaits && !model.offersStopAll)
     }
 
     /// A change made here that lost to another device's: who is in still, how much waits, and that it was seen.
@@ -149,7 +182,7 @@ private func activation() -> SeenActivation {
         #expect(card?.id == "library.notice.waiting.efefefef" && card?.title == NoticeWords.keyBeingAdded)
         #expect(card?.lines.contains("Adds “Tablet” as a key.") == true && card?.lines.contains("Made by “Laptop”.") == true, "\(card?.lines ?? [])")
         #expect(card?.lines.contains { $0.hasPrefix("If this wasn’t you, tap Stop This Change before") } == true)
-        #expect(card?.controls.map(\.action) == [.cancelChanges])
+        #expect(card?.controls.map(\.action) == [.cancelChanges(theirs.waiting.map(\.id))])
         let ours = GateModel.notices(theirs, names: names, mine: ["22222222222222222222222222222222"]).first
         #expect(ours?.lines.contains(NoticeWords.madeWithKeyHeldHere) == true && ours?.lines.contains { $0.hasPrefix("If this wasn’t you") } == true,
                 "a key held here can sign elsewhere too")

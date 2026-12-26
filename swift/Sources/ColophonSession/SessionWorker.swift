@@ -1149,13 +1149,7 @@ actor SessionWorker {
                     dueMs: p.dueMs, vetoDeadlineMs: p.vetoDeadlineMs, fullSet: p.fullSet, components: p.components, removes: p.removes,
                     adds: p.adds, vetoes: p.vetoes, vetoable: ownerMayVeto && p.fullSet != true && !p.signers.contains { $0.id == ownerID } && (p.vetoDeadlineMs.map { now <= $0 } ?? false))
         }
-        // This device's own bring-in permission is the journey's news, told in its own words (waiting, then "brought
-        // in"): it raises no notice of its own.
-        let own = ownImportMembers()
-        let waiting = try await engine.run { try Self.waitingChanges($0) }.filter { change in
-            change.admits.isEmpty || !change.admits.allSatisfy { own.contains($0.id) } || !change.addsKeys.isEmpty || !change.dropsKeys.isEmpty || change.homes
-                || !change.widens.isEmpty || !change.removes.isEmpty
-        }
+        let waiting = try await shownWaiting(engine)
         let refused = journal.refused ?? []
         let made = try await engine.run { account in
             try refused.compactMap { try account.refusedStands(change: RefusedChange(seq: $0.seq, digest: $0.digest)) }
@@ -1164,6 +1158,15 @@ actor SessionWorker {
                                                controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond),
                               waiting: waiting, mayCancelWaiting: ownerMayVeto, madeAfterAll: made,
                               heldOff: try await toldHeldOff(engine), madeHere: waiting.isEmpty ? [] : changesMadeHere())
+    }
+    /// The changes that wait, as a person is shown them. This device's own bring-in permission is the journey's news, told
+    /// in its own words (waiting, then "brought in"), and raises no notice of its own.
+    private func shownWaiting(_ engine: ColophonEngine) async throws -> [WaitingChange] {
+        let own = ownImportMembers()
+        return try await engine.run { try Self.waitingChanges($0) }.filter { change in
+            change.admits.isEmpty || !change.admits.allSatisfy { own.contains($0.id) } || !change.addsKeys.isEmpty || !change.dropsKeys.isEmpty || change.homes
+                || !change.widens.isEmpty || !change.removes.isEmpty
+        }
     }
     /// Marks one activation seen, and nothing else: a pending transition is never dismissed by it (it stays until it is
     /// vetoed, activates or is dead). `shownSeq` moves up only over activations that are all seen, so an activation the
@@ -2515,14 +2518,23 @@ actor SessionWorker {
     }
     /// The owner key this session signs with, for a screen that says what a change does to it.
     func signingKeyID() async -> String? { try? await KeyCustody.keyID(of: ownerController) }
-    /// Calls off every waiting change of law, signed by the owner key.
-    func cancelChanges() async throws -> SessionSnapshot {
+    /// Calls off all that waits, in one entry that names no change: the core can't call off one alone. With `only`, the
+    /// changes the person read, it refuses when they are shown another by now, and returns those of `only` that no longer
+    /// waited. This device's own bring-in permission is stopped with the rest, unnamed: they aren't shown it as a change.
+    func cancelChanges(only: [String]?) async throws -> (SessionSnapshot, gone: [String]) {
         try await gated {
             if engine == nil { _ = try await reconcile() }
-            try await withOwner { owner, custody, ownerID in
+            let gone = try await withOwner { owner, custody, ownerID -> [String] in
+                var gone: [String] = []
+                if let only {
+                    let waiting = Set(try await shownWaiting(owner).map(\.id))
+                    guard !waiting.isEmpty, waiting.isSubset(of: only) else { throw SessionError.waitingChanged }
+                    gone = only.filter { !waiting.contains($0) }
+                } else if try await owner.run({ try Self.waitingChanges($0) }).isEmpty { return gone }
                 try await keep(try await byLaw(#"{"operation":"cancel"}"#, owner: owner, custody: custody, ownerID: ownerID), on: owner)
+                return gone
             }
-            return try await reconcile()
+            return (try await reconcile(), gone)
         }
     }
     /// The next change this device's owner key signed whose delay has passed. One device does it, so two never race to

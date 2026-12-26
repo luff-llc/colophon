@@ -162,7 +162,8 @@ struct StatusView: View {
                 }
             }
             if session.notices.mayCancelWaiting, !session.notices.waiting.isEmpty {
-                Button("Cancel waiting changes", role: .destructive) { Task { await model.cancelChanges() } }
+                let shown = session.notices.waiting.map(\.id)
+                Button("Cancel waiting changes", role: .destructive) { Task { await model.cancelChanges(only: shown) } }
             }
         }
         Section("Homes the account names") {

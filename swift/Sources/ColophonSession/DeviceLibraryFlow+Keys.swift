@@ -507,17 +507,44 @@ extension DeviceLibraryFlow {
         }
     }
 
-    public func stopChanges() async {
+    public func stopChanges(_ shown: [LibraryWaitingChange]) async {
         await manage { session in
-            try await session.cancelChanges()
-            // A key this device was adding with one is not waiting any more.
-            if let held = pendingKeyHeld, let account = session.libraryID, !session.libraryKeys.contains(where: { $0.id == held.id }),
-               !session.notices.waiting.contains(where: { $0.addsKeys.contains { $0.id == held.id } }) {
-                try clearPendingKey(held.note, account: account)
+            // Read from what this device holds: a sync first could put one in force that is due.
+            let now = waitingChanges
+            guard !now.isEmpty else {
+                notice = LibraryNotice(kind: .changeNoLongerWaits)
+                return
             }
-            if session.hasConfiguredHomes, session.settledSyncState != .idle { notice = LibraryNotice(kind: .notSyncing) }
+            guard LibraryWaitingChange.same(shown, now) else {
+                notice = LibraryNotice(kind: .waitingChanged)
+                return
+            }
+            let gone: [String]
+            do { gone = try await session.cancelChanges(only: shown.map(\.id)) } catch SessionError.waitingChanged {
+                // `waitingChanges` has what waits now, for the person to read and stop.
+                notice = LibraryNotice(kind: waitingChanges.isEmpty ? .changeNoLongerWaits : .waitingChanged)
+                return
+            }
+            if !gone.isEmpty { notice = LibraryNotice(kind: .restStopped) }
+            try stopped(in: session)
         }
         reloadPendingKey()
+    }
+    public func stopAllChanges() async {
+        await manage { session in
+            try await session.cancelAllChanges()
+            try stopped(in: session)
+        }
+        reloadPendingKey()
+    }
+    private func stopped(in session: ColophonSession) throws {
+        // A key this device was adding with one is not waiting any more.
+        if let held = pendingKeyHeld, let account = session.libraryID, !session.libraryKeys.contains(where: { $0.id == held.id }),
+           !session.notices.waiting.contains(where: { $0.addsKeys.contains { $0.id == held.id } }) {
+            try clearPendingKey(held.note, account: account)
+        }
+        // A stop counts once the home has it, so this comes before what else there is to tell.
+        if session.hasConfiguredHomes, session.settledSyncState != .idle { notice = LibraryNotice(kind: .notSyncing) }
     }
 
     public func removeDevice(_ id: String) async {
