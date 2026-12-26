@@ -2,7 +2,7 @@
  * Why something the person asked for did not happen. The closed list, what still works, the way on and the words are the
  * core's (`colophon_core::device`): this file classifies the errors JavaScript can meet and carries the core's JSON.
  */
-import { HomeTransportError, KeyCustodyError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
+import { homeStatusOf, HomeTransportError, KeyCustodyError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { SessionRefusal, type SessionState } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
 
@@ -82,6 +82,9 @@ export function faultFor(error: unknown): LibraryFault {
     if (error.status === 404 || error.status === 410) return { kind: 'homeGone' };
     return { kind: 'homeRefused', refusal: homeRefusalOf(error.code ?? '') ?? 'unnamed' };
   }
+  const home = homeStatusOf(error);
+  if (home?.status === 404 || home?.status === 410) return { kind: 'homeGone' };
+  if (home && (home.status >= 500 || home.status === 408 || home.status === 429)) return { kind: 'homeBusy', retryAtMs: home.retryAfterSeconds === undefined ? null : Date.now() + home.retryAfterSeconds * 1000 };
   if (isAccountFault(error)) switch (error.kind) {
     case 'NewerFormat': return { kind: 'newerFormat' };
     case 'Locked': return { kind: 'keysUnavailable' };

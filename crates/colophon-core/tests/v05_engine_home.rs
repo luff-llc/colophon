@@ -10,8 +10,9 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::encoding::{canonical, decode_base64};
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
+use colophon_core::v05::engine::offer::{HomeHolds, OfferEnd};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::account::CameSecond;
 use colophon_core::v05::records::Level;
@@ -634,6 +635,55 @@ fn came_second(ours: &str, theirs: &str, more: usize) {
         change(&mut two, &two_src, &mut w.host, "end");
         assert!(told(&two).unwrap().still_in.is_empty(), "{case}");
     }
+}
+
+/// The law names the home that orders a library's changes, and the list of homes shows which it is. Until that one
+/// was asked, a change that another home refused is kept.
+#[test]
+fn the_home_that_orders_is_known_and_its_answer_is_the_last_word() {
+    let mut w = world();
+    let (first, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    let base = "https://second.example/v1";
+    let (second, request) = home_request(&mut w.host, owner.account(), 77, base);
+    let raw = decode_base64(&request, 1 << 16).unwrap();
+    let (acts, admissions) = home_acts(owner.account(), &[(base, &raw)]);
+    let seed = w.host.fresh();
+    let adding = owner.account().begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&d), Some(seed)).unwrap();
+    engine_finish(&mut owner, &w.host, &src, adding);
+    let orders = |e: &Engine<MemSource>| e.account().homes().into_iter().filter(|h| h.primary).map(|h| h.id).collect::<Vec<_>>();
+    assert_eq!((orders(&owner), owner.account().main_home()), (vec![first.clone()], Some(first.clone())));
+
+    let seq = owner.account().head().0;
+    let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    let sigs = w.host.sign(action.steps());
+    let stores = owner.finish_write(action, sigs).unwrap().stores;
+    let holds = |home: &str| HomeHolds { home: home.into(), seq };
+    let refused_by_all = |known: &[HomeHolds]| {
+        let mut offer = owner.offer_from(stores.clone(), known).unwrap();
+        let mut asked = 0;
+        while offer.next().is_some() {
+            asked += 1;
+            offer.answered(Some(&Response { status: 403, headers: vec![], body: br#"{"result":"refused:notGranted"}"#.to_vec() }));
+        }
+        assert_eq!(asked, known.len());
+        matches!(offer.end(), OfferEnd::Refused { .. })
+    };
+    assert!(!refused_by_all(&[holds(&second)]), "the first home was not asked");
+    assert!(refused_by_all(&[holds(&first)]));
+    assert!(refused_by_all(&[holds(&first), holds(&second)]));
+}
+
+/// A library from before 1.0 whose policy names no main home lists none, though its only home orders its changes.
+#[test]
+fn an_older_library_lists_the_main_home_its_policy_names() {
+    support::before_v1();
+    let w = world();
+    let (account, home) = (&w.s.f.account, w.s.home.clone());
+    let listed: Vec<_> = account.homes().into_iter().map(|h| (h.id, h.primary)).collect();
+    assert_eq!(listed, [(home.clone(), account.policy().primary_home.as_ref() == Some(&home))]);
+    assert_eq!((account.policy().primary_home, account.main_home()), (None, Some(home)));
 }
 
 /// What the library would refuse is passed over, with what names it, and nothing is offered twice. What names a record

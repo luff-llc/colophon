@@ -140,6 +140,11 @@ reserved). A device that asked to join and holds no grant for itself (its standi
 check's `refused:revoked` as the issue `waitingForApproval`, not as revoked; its phase is `waitingForApproval`. A device
 that holds its own verified revocation is `denied`, as before.
 
+**Ended or removed.** A device whose access ended or was taken away learns which from its home's word: `refused:expired` is
+an end, its own or one that the library's rules set, and `refused:revoked` a removal (`removedAtHome`). Update the home
+before any app built from this version: an older home says `refused:revoked` of an end by the rules too, so the app shows
+it as removed, and Ask Again then replaces the key.
+
 ## Creating, opening, joining
 
 * `create()` runs the creation (the owner's PRF for its slot, the genesis, the first rekey), appoints every configured home in
@@ -456,7 +461,8 @@ In Swift and JavaScript, `perform` and `resolve` can throw this too, before anyt
 * The first yes to a suggestion of several records (`colophon.suggest`) in a section. Older versions go on following the library,
   but they show it as if nobody had said yes. Only those that can open that section are named.
 
-Show who, and call again with them as `leaveBehind`. `DeviceLibraryFlow` asks this by itself for the suggestions it lists.
+Show who, and call again with them as `leaveBehind`. `DeviceLibraryFlow` asks this by itself for the suggestions it lists,
+and so does JavaScript's `LibraryFlow` ([js-session.md](js-session.md)).
 
 These are a home's word, used to tell people and to ask them. They never decide who has access, and
 "needs an update" is a hint: no app stops, locks, forgets or replaces a library because of one. How to add something older

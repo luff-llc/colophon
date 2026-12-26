@@ -96,7 +96,9 @@ class OwnerPasskey private constructor(private val key: KeyDescriptorView) {
  * One WebAuthn get, as a platform passkey API returns it: the credential's raw ID and the exact signed bytes (DER
  * signature, authenticator data, client data JSON).
  */
-class PasskeyGet(val credential: ByteArray, val signature: ByteArray, val authenticatorData: ByteArray, val clientData: ByteArray) {
+class PasskeyGet(val credential: ByteArray, val signature: ByteArray, val authenticatorData: ByteArray, val clientData: ByteArray,
+                 /** The passkey's user handle, when the platform gave one: a library's passkey carries the library's ID. */
+                 val userHandle: ByteArray? = null) {
     override fun toString(): String = "PasskeyGet(redacted)"
 }
 
@@ -112,6 +114,19 @@ interface PasskeyAuthenticator {
      * discoverable get) when [credential] is null, else only that credential.
      */
     suspend fun get(challenge: String, credential: ByteArray?): PasskeyGet
+}
+
+/** [passkeys], with the one the person already picked: its first answer is used once, so finding its library asks no second time. */
+internal class DiscoveredPasskey(passkeys: PasskeyAuthenticator, private var found: Pair<ByteArray, PasskeyGet>?) : PasskeyAuthenticator by passkeys {
+    fun take(): Pair<ByteArray, PasskeyGet>? = found.also { found = null }
+
+    companion object {
+        /** One get, for any passkey, over a body this device chose and never sends anywhere. */
+        suspend fun ask(passkeys: PasskeyAuthenticator): Pair<ByteArray, PasskeyGet> {
+            val body = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
+            return body to passkeys.get(P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(body)), null)
+        }
+    }
 }
 
 /**
@@ -373,9 +388,8 @@ class ColophonJoin(
     }
 
     private suspend fun passkeyFetch(passkey: PasskeyAuthenticator, ownerKeyId: String?): PasskeyHistory {
-        // Identify: one get over a body this device chose, never sent anywhere.
-        val body = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
-        val first = passkey.get(P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(body)), null)
+        // Identify the passkey first, unless the person just picked it.
+        val (body, first) = (passkey as? DiscoveredPasskey)?.take() ?: DiscoveredPasskey.ask(passkey)
         val credential = first.credential.copyOf()
         var candidates = points(body, passkey.rp, first, ownerKeyId)
         var attempt = 0

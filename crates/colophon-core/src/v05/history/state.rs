@@ -580,15 +580,16 @@ impl State {
         self.law_in_force() == &frozen
     }
 
-    pub(crate) fn combined_history_reader(&self, id: &str, now_ms: i64) -> Option<&MemberRecord> {
+    /// The member that may still read the history of a library that was combined into another, until its terms end.
+    pub(crate) fn combined_history_reader(&self, id: &str, now_ms: i64) -> std::result::Result<&MemberRecord, NotCurrent> {
         if !self.combined_frozen() || !self.combined_history_readers.contains(id) {
-            return None;
+            return Err(NotCurrent::Revoked);
         }
-        self.members
-            .iter()
-            .rev()
-            .find(|m| m.request.member_id() == id)
-            .filter(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
+        let member = self.members.iter().rev().find(|m| m.request.member_id() == id).ok_or(NotCurrent::Absent)?;
+        if member.expires_ms.is_some_and(|end| now_ms > end) {
+            return Err(NotCurrent::Expired);
+        }
+        Ok(member)
     }
 
     pub(crate) fn check_combined_signers(&self, signers: &[String], asked: impl Into<Asked>) -> Result<()> {
@@ -1183,7 +1184,10 @@ impl State {
                     .find(|m| m.request.member_id() == id)
                     .ok_or(NotCurrent::Absent)?;
                 if m.revoked_seq.is_some() || !self.member_granted_at(id, false, at_ms) {
-                    return Err(NotCurrent::Revoked);
+                    // An end that the law sets is an end as the terms' own is. `Revoked` is left for a removal: a
+                    // member that can't fetch the history has only its home's word for which of the two it is.
+                    let ended = self.member_ran_out(id, at_ms);
+                    return Err(if ended { NotCurrent::Expired } else { NotCurrent::Revoked });
                 }
                 if m.provisional.is_some() {
                     return Err(NotCurrent::Provisional);
@@ -1241,11 +1245,11 @@ pub enum Principal<'a> {
 pub enum NotCurrent {
     /// Not in the keyring or member table.
     Absent,
-    /// Revoked.
+    /// Revoked, or without the grant that let it in.
     Revoked,
     /// Added by an activation that is not final.
     Provisional,
-    /// Expired at the instant judged.
+    /// Past its end at the instant judged: its terms' or one that the law sets.
     Expired,
     /// Suspended (§8.7).
     Suspended,

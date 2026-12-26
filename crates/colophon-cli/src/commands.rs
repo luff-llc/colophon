@@ -428,8 +428,8 @@ pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: Cli
 
 /// Resolve a short name and its effect from the same member tool list.
 fn resolve_short_tool(s: &Session, tool: &str) -> CliResult<(String, Option<Effect>)> {
-    let suffix = format!("__{tool}");
-    let mut matches = s.tools().into_iter().filter(|t| t.name.ends_with(&suffix));
+    // The first `__` ends the namespace; a kind may have more of them, or start with `_`.
+    let mut matches = s.tools().into_iter().filter(|t| t.name.split_once("__").is_some_and(|(_, name)| name == tool));
     let Some(first) = matches.next() else {
         return Ok((tool.to_string(), None));
     };
@@ -480,8 +480,8 @@ fn standing_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static 
         return (
             "revoked",
             format!(
-                "\"{}\" was removed from the library. Ask the person who keeps the library to let \
-                 it in again (`colophon request`), or delete this key with `colophon leave`.",
+                "\"{}\" was removed from the library. To come back, delete this key with \
+                 `colophon leave` and ask with a new one (`colophon request`).",
                 m.label
             ),
         );

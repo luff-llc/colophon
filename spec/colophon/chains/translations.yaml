@@ -95,10 +95,10 @@
       expect: {json: {$.value.value.removed: true}}
     - do: records.write
       with: {actor: helper, namespace: tracker, kind: issue, payload: '{"id":"i1","state":"open"}'}
-      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+      expect: {exit: 3, refused: true, json: {$.reason: revoked}}
     - do: records.read
       with: {actor: helper, namespace: tracker, query: get, payload: '{"kind":"issue","id":"i1"}'}
-      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+      expect: {exit: 3, refused: true, json: {$.reason: revoked}}
     - do: records.read
       with: {actor: owner, namespace: tracker, query: list, payload: '{"kind":"issue"}'}
       expect: {json: {$.value.items: ["{record}"]}}

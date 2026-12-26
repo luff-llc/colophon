@@ -813,15 +813,19 @@ impl<'s> Pairings<'s> {
             if !same(&hash, key["hash"].as_str().unwrap_or_default()) {
                 return None;
             }
-            let ends = key["ends"].as_i64();
-            if self.read(&format!("revoked-{id}")).is_some() {
-                Some(("revoked", None))
-            } else if ends.is_none_or(|e| e <= now) {
-                Some(("ended", ends))
-            } else {
-                None
-            }
+            self.over(id, now)
         })
+    }
+
+    /// Why a pairing no longer stands, in the words of [`Self::refusal`]. None while it is live.
+    fn over(&self, id: &str, now: i64) -> Option<(&'static str, Option<i64>)> {
+        if self.live(id, now) {
+            return None;
+        }
+        match self.read(&format!("key-{id}")) {
+            Some(key) if self.read(&format!("revoked-{id}")).is_none() => Some(("ended", key["ends"].as_i64())),
+            _ => Some(("revoked", None)),
+        }
     }
 
     fn mark_used(&self, id: &str, now: i64) {
@@ -1065,6 +1069,8 @@ enum Routed {
 
 struct Waiting {
     frame: i64,
+    /// The pairing that asked.
+    pairing: String,
     key: Option<zeroize::Zeroizing<[u8; 32]>>,
 }
 
@@ -1074,6 +1080,15 @@ fn reply(status: u16, body: &Value) -> Value {
 
 fn empty(status: u16) -> Value {
     json!({"status": status, "contentType": "application/json", "body": ""})
+}
+
+/// Tells a chat app whether its time ran out or the person removed it (and when it ended).
+fn over_reply((code, ends): (&str, Option<i64>)) -> Value {
+    reply(
+        401,
+        &json!({"error": {"code": code, "message": "This connection no longer reads the library.",
+                          "ends": ends}}),
+    )
 }
 
 fn error_reply(status: u16, code: &str, message: &str) -> Value {
@@ -1277,7 +1292,7 @@ impl GatewayDevice {
                 } else {
                     self.next_call += 1;
                     let call = self.next_call;
-                    self.waiting.insert(call, Waiting { frame: id, key });
+                    self.waiting.insert(call, Waiting { frame: id, pairing: from.id.clone(), key });
                     out.calls.push(GatewayCall { call, from, body });
                 }
             }
@@ -1287,19 +1302,24 @@ impl GatewayDevice {
 
     /// The host's answer to a call it took later (None for a notification): the frame to send.
     /// Refused for a call this device does not hold (answered already, or from before a restart).
+    /// The pairing is looked at again: one that was removed or ended while the call waited is told so,
+    /// and never gets the answer.
     pub fn answer(
         &mut self,
         call: u64,
         answer: Option<Value>,
+        now: i64,
+        store: &dyn GatewayStore,
         seed: [u8; 32],
     ) -> GatewayResult<String> {
         let w = self
             .waiting
             .remove(&call)
             .ok_or_else(|| GatewayError::new("callNotFound", "no call waits with that number"))?;
-        let inner = match answer {
-            Some(v) => reply(200, &v),
-            None => empty(202),
+        let inner = match (Pairings::new(store).over(&w.pairing, now), answer) {
+            (Some(over), _) => over_reply(over),
+            (None, Some(v)) => reply(200, &v),
+            (None, None) => empty(202),
         };
         Ok(Self::frame(
             w.frame,
@@ -1421,11 +1441,7 @@ impl GatewayDevice {
                 // Say why, so the relay can tell the chat app whether its time ran out or the
                 // person removed it (and when).
                 return Routed::Reply(match token.and_then(|t| pairings.refusal(t, now)) {
-                    Some((code, ends)) => reply(
-                        401,
-                        &json!({"error": {"code": code, "message": "This connection no longer reads the library.",
-                                          "ends": ends}}),
-                    ),
+                    Some(over) => over_reply(over),
                     None => error_reply(401, "unauthorized", "A valid agent key is required."),
                 });
             };
@@ -1986,6 +2002,8 @@ mod tests {
             .answer(
                 call.call,
                 Some(json!({"jsonrpc": "2.0", "id": 7, "result": {}})),
+                3,
+                &store,
                 [2; 32],
             )
             .unwrap();
@@ -1993,8 +2011,40 @@ mod tests {
         assert_eq!(v["id"], 42);
         assert_eq!(v["status"], 200);
         assert!(
-            device.answer(call.call, None, [3; 32]).is_err(),
+            device.answer(call.call, None, 3, &store, [3; 32]).is_err(),
             "answered once"
         );
+    }
+
+    #[test]
+    fn a_pairing_that_is_over_when_the_answer_is_ready_does_not_get_it() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([12; 32]);
+        let identity = Identity::load_or_create(&store, "https://relay.example", &mut rng).unwrap();
+        let pairings = Pairings::new(&store);
+        let p = pairings.request(&sign_in("Chat", &[READ]), 0, &mut rng).unwrap();
+        pairings.decide(&code_of(&sign_in("Chat", &[READ]), &p), true, &Allowed::default(), 9_000, 0).unwrap();
+        let (id, secret) = (p["id"].as_str().unwrap(), p["secret"].as_str().unwrap());
+        let got = pairings.collect(id, secret, 1, &mut rng).unwrap().unwrap();
+        let headers = json!({"authorization": format!("Bearer {}", got["token"].as_str().unwrap())});
+        let mut device = GatewayDevice::new(&identity, None);
+        let mut ask = |n: i64| {
+            let f = frame(n, "POST", "/mcp", headers.clone(), br#"{"jsonrpc":"2.0","id":7,"method":"tools/call"}"#);
+            device.receive(&f, 2, &store, &mut Deferred, [n as u8; 32]).calls.remove(0).call
+        };
+        let calls = [ask(1), ask(2), ask(3), ask(4)];
+        let records = || Some(json!({"jsonrpc": "2.0", "id": 7, "result": {"note": "fern"}}));
+        let mut answer = |call: u64, answer: Option<Value>, now: i64| {
+            body_of(&device.answer(call, answer, now, &store, [9; 32]).unwrap())
+        };
+
+        assert_eq!(answer(calls[0], records(), 8_999), (200, records().unwrap()), "still standing");
+        let (status, body) = answer(calls[1], records(), 9_000);
+        assert_eq!((status, &body["error"]["code"], &body["error"]["ends"]), (401, &json!("ended"), &json!(9_000)), "its time ran out");
+        pairings.revoke(id, 3).unwrap();
+        for (call, reply) in [(calls[2], records()), (calls[3], None)] {
+            let (status, body) = answer(call, reply, 4);
+            assert_eq!((status, &body["error"]["code"]), (401, &json!("revoked")), "the person removed it");
+        }
     }
 }

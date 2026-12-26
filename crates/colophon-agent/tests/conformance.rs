@@ -148,6 +148,7 @@ fn file(name: &str) -> Option<Value> {
     let text = match name {
         "area-links" => include_str!("../conformance/area-links.json"),
         "area-list" => include_str!("../conformance/area-list.json"),
+        "area-reading" => include_str!("../conformance/area-reading.json"),
         "showcase-links" => include_str!("../conformance/showcase-links.json"),
         "showcase-list" => include_str!("../conformance/showcase-list.json"),
         _ => return None,

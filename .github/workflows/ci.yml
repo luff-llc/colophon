@@ -71,6 +71,8 @@ jobs:
         run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
       - name: Build @colophon/core
         run: npm ci --prefix js && npm --prefix js run build
+      - name: Check the size of the browser module
+        run: npm --prefix js run check:size
       # Exercise the 0.5 session against real relays without the browser/helper
       # cleanup race documented for scripts/test-js.sh in docs/known-issues.md.
       - name: Build the home module for JS session journeys

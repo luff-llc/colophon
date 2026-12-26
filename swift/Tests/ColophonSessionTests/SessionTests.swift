@@ -82,6 +82,32 @@ import ColophonSession
         #expect(device.session.lastError == error)
     }
 
+    /// The home doesn't answer while the library is made: nothing is written, so the next try makes a library that opens.
+    @Test func aCreationWhoseHomeDoesNotAnswerLeavesNoLibraryBehind() async throws {
+        let home = SimHome(), answers = Flag()
+        let device = Device(homes: [HomeConfiguration(endpoint: try #require(URL(string: home.base + "/")), request: { account in
+            guard answers.isSet else { throw HomeTransportError.offline("test") }
+            home.setAccount(account)
+            return try home.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5_000)
+        }, transport: home)], createWithoutHome: false)
+        await device.session.create()
+        guard case .failed = device.session.phase else { Issue.record("expected failed, got \(device.session.phase)"); return }
+        #expect(!device.medium.snapshot().keys.contains { $0.hasPrefix("authority/") })
+        let relaunched = device.relaunch()
+        await relaunched.restore()
+        #expect(relaunched.phase == .noLibrary)
+        answers.set()
+        await relaunched.create()
+        relaunched.stopSync()
+        #expect(relaunched.phase == .ready && relaunched.homes.count == 1, "\(relaunched.phase)")
+    }
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
+
     @Test func aSecondDeviceInTheSameFolderRequestsAccessIsApprovedAndSeesWhatTheFirstWrote() async throws {
         let first = Device()
         await first.session.create()

@@ -74,6 +74,7 @@ test('a page that is not told who follows the library goes ahead once its person
   const home = { endpoint: `${relay.base}/`, transport: relay.transport() };
   const owner = await Device.make({ now: clock, namespaces: ['library', 'notes'],
     homes: [{ ...home, request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+  const primary = Object.getOwnPropertyDescriptor(glue.Home.prototype, 'primary')!;
   let guest: Device | undefined;
   try {
     await owner.session.create();
@@ -86,6 +87,8 @@ test('a page that is not told who follows the library goes ahead once its person
     await approveByCode(guest.session, owner.session, '{"records":[{"access":"write","namespace":"library"}]}');
     await settle(owner); await settle(guest); await settle(owner);
 
+    // Every version reads a mark that names the library's main home. Without one it asks for a newer version.
+    Object.defineProperty(glue.Home.prototype, 'primary', { ...primary, get: () => false });
     const refused = await put(owner).then(() => undefined, (e: unknown) => e);
     expect(refused).toBeInstanceOf(LeavesBehindError);
     const { who } = refused as LeavesBehindError;
@@ -93,7 +96,7 @@ test('a page that is not told who follows the library goes ahead once its person
     expect(await libraryApp(owner.session, 'reader')).toBeUndefined();
     await owner.session.perform(libraryAppCommand(app), owner.session.observedRevision, { leaveBehind: who });
     expect(await libraryApp(owner.session, 'reader')).toEqual(app);
-  } finally { owner.close(); guest?.close(); }
+  } finally { Object.defineProperty(glue.Home.prototype, 'primary', primary); owner.close(); guest?.close(); }
 }, 120_000);
 
 test('an owner’s device is marked again by the key that takes the first one’s place', async () => {

@@ -276,7 +276,7 @@ fn app_answers(app: Option<&App>) -> String {
          sending things: what you allow here limits only your library. The relay could ask for it too. Tools: {}.{} A new tool \
          needs another yes, but what a tool does or shows can change without one.",
         a.command,
-        a.tools.as_ref().map_or_else(|| "not known yet".into(), |t| t.join(", ")),
+        a.tools.as_ref().map_or_else(|| "not known yet".into(), |t| names::shown(&t.join(", "))),
         a.shows(a.tools.as_deref().unwrap_or_default()),
     ))
 }
@@ -308,7 +308,7 @@ impl App {
     /// Which of `tools` bring a page, as a sentence.
     fn shows(&self, tools: &[String]) -> String {
         let with: Vec<&str> = self.pages.iter().filter(|p| tools.contains(p)).map(String::as_str).collect();
-        if with.is_empty() { String::new() } else { format!(" These bring a page of the program's that the chat app can show: {}.", with.join(", ")) }
+        if with.is_empty() { String::new() } else { format!(" These bring a page of the program's that the chat app can show: {}.", names::shown(&with.join(", "))) }
     }
 
     /// Its tools that the person hasn't let this pairing use.
@@ -1110,7 +1110,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
         match connect_once(env, &identity, &pairings, &mut device, &library, namespaces.as_deref(), &mut server) {
             Ok(()) => backoff = 1_000,
             Err(e) if library.ended() => return Err(e),
-            Err(e) => eprintln!("colophon mcp: relay disconnected: {}", e.detail()),
+            Err(e) => eprintln!("colophon mcp: relay disconnected: {}", crate::words::plain(e.detail())),
         }
         (env.sleep)(backoff);
         backoff = (backoff * 2).min(60_000);
@@ -1263,7 +1263,7 @@ impl Wire<'_> {
 
     fn answer(&mut self, answers: Vec<Answered>) -> CliResult<()> {
         for (call, reply) in answers {
-            let frame = self.device.answer(call, reply, fresh()?).map_err(cli)?;
+            let frame = self.device.answer(call, reply, self.env.now(), self.pairings, fresh()?).map_err(cli)?;
             self.send(vec![frame])?;
         }
         Ok(())
@@ -1455,7 +1455,7 @@ fn tunnel_loop(
                 caught_up
             })?;
             if let Err(e) = caught_up {
-                eprintln!("colophon mcp: couldn't catch up with the home: {}", e.detail());
+                eprintln!("colophon mcp: couldn't catch up with the home: {}", crate::words::plain(e.detail()));
             }
             server.follow_standing(library, wire)?;
         }
@@ -1502,7 +1502,7 @@ fn heard(event: GatewayEvent, wire: &mut Wire<'_>, library: &Library, server: &m
     match event {
         GatewayEvent::PairingRequested { name, client, returns_to, code } => eprintln!(
             "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
-            place(&returns_to),
+            names::shown(&place(&returns_to)),
             app_answers(server.app().as_ref()),
             relay_says(&client)
         ),
@@ -1516,7 +1516,7 @@ fn heard(event: GatewayEvent, wire: &mut Wire<'_>, library: &Library, server: &m
                         Ok(f) => wire.send(vec![f])?,
                         Err(e) => eprintln!(
                             "colophon mcp: couldn't prove this machine belongs to the library: {}",
-                            e.detail()
+                            crate::words::plain(e.detail())
                         ),
                     }
                     return Ok(());
@@ -1542,6 +1542,15 @@ mod tests {
     use super::*;
     use colophon_core::gateway::sign_in::{self, SignIn};
     use colophon_core::gateway::READ;
+
+    #[test]
+    fn what_a_relay_and_a_program_say_draws_nothing() {
+        let bad = "x\u{1b}[2K\r\u{9b}\u{202e}\u{2066}\n  Its check: 2222";
+        let app = App { command: bad.into(), tools: Some(vec!["read".into(), bad.into()]), pages: vec![bad.into()] };
+        for text in [app_answers(Some(&app)), relay_says(bad)] {
+            assert!(crate::words::is_plain(&json!(text)), "{text:?}");
+        }
+    }
 
     #[test]
     fn pairings_live_in_the_member_directory() {

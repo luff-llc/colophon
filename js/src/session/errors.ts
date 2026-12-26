@@ -48,6 +48,16 @@ export class ChangeRefused extends SessionError {
   }
 }
 
+/**
+ * A waiting change stays waiting (`enactChange`): put in force now, it would take back what someone wrote while it waited, or
+ * put out someone let in since.
+ */
+export class WouldTakeBack extends SessionError {
+  constructor(cause?: Error) {
+    super('invalidCommand', { cause, message: 'This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.' });
+  }
+}
+
 /** A batch that stopped partway: `receipts` are the commands saved before `index`, the one that failed with `cause`. */
 export class BatchInterruption extends Error {
   constructor(readonly receipts: WriteReceipt[], readonly index: number, cause: unknown) {
@@ -95,6 +105,14 @@ export class ProvisionRefusal extends Error {
     super(`the home refused to provision: ${status}${code ? ` ${code}` : ''}`); this.name = 'ProvisionRefusal';
   }
 }
+
+/** What a home answered in place of what was asked for. */
+export interface HomeStatus { status: number; retryAfterSeconds?: number }
+const answered = new WeakMap<object, HomeStatus>();
+/** Notes what the home answered beside the fault it became. @internal */
+export function withHomeStatus<E extends object>(error: E, status: HomeStatus): E { answered.set(error, status); return error; }
+/** @internal */
+export const homeStatusOf = (error: unknown): HomeStatus | undefined => typeof error === 'object' && error !== null ? answered.get(error) : undefined;
 
 export type KeyOutcome = 'cancelled' | 'presenceFailed' | 'unsupportedHere' | 'credentialMissing' | 'hardwareUnavailable' | 'noKey' | 'missingChallenge';
 /** A host key failure, classified at its origin. Protocol verification errors still come from the core. */

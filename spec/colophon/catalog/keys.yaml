@@ -52,14 +52,31 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#finishWaitingKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#stopChanges",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#addSecurityKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#aKeyThatWaitsShowsItsDateIsStoppedAndIsFinishedAfterARelaunch",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#aPasskeyThatWaitedIsNotCalledAWayInUntilItIsFinished"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-passkeys.ts#finishAdding",
+          "js/src/session/library-passkeys.ts#add",
+          "js/src/session/worker.ts#appointKey",
+          "js/src/session/library-keys.ts#LibraryKeys",
+          "js/src/session/library-words.ts#keyLine"
+        ],
+        "tests": [
+          "js/test05/library-passkeys.test.ts#a passkey that had to wait is finished after a reload, asked for once, and stopping or removing it ends the step",
+          "js/test05/library-passkeys.test.ts#a passkey is made for this library, asked for once, and opens it by itself",
+          "js/test05/library-keys.test.ts#a key or an access that waits says until when, is finished once it is due, and stopping stops it"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -77,6 +94,111 @@
         "given": "The app was relaunched during the wait",
         "when": "The date has passed",
         "then": "Keys offers Finish Adding, which asks for the passkey once and makes it a key"
+      }
+    ]
+  },
+  {
+    "id": "keys.waiting-told",
+    "title": "A change that waits is told of on every device",
+    "summary": "When a sync finds a change of the library's keys, homes or access that waits and was not made in this app, the person gets one notification, once per app and also after a relaunch. On screen the app shows it itself: what still waits when it leaves the screen is told then. A sync that read no home's history tells of nothing. The app asks for the permission; without it nothing is shown and nothing counts as told. No push is needed: the app syncs in the background now and then.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Another device adds a key to a library whose changes wait, and this device's app syncs in the background",
+        "result": "One notification says what kind of change waits and from when it can take effect; tapping it opens the app"
+      }
+    ],
+    "states": [
+      "not told",
+      "told",
+      "held back while the app is on screen"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "waiting changes"
+      ],
+      "writes": [
+        "which changes were told, on this device only"
+      ]
+    },
+    "copy": [
+      "A key is being added to your library",
+      "A key is being removed from your library",
+      "Your new key is waiting",
+      "A change to your library’s homes is waiting",
+      "A change to who can use your library is waiting",
+      "It can take effect from about 16 Dec 2026, 14:05. If you don’t know of it, open the app now."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": [
+        "The words name no device or key: a notification can show on a locked screen."
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "keys.waiting"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonHosts/WaitingChangesTold.swift#WaitingChangesTold",
+          "swift/Sources/ColophonSession/GateModel.swift#waitingNotifications"
+        ],
+        "tests": [
+          "swift/Tests/ColophonHostsTests/WaitingChangesToldTests.swift#eachChangeIsToldOnceAlsoByTwoSyncsAtOnceAndAfterARelaunch",
+          "swift/Tests/ColophonSessionTests/WaitingNotificationTests.swift#aBackgroundSyncTellsOfAChangeMadeElsewhereAndNotOfThisAppsOwn"
+        ]
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/WaitingChangesTold.kt#WaitingChangesTold",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/WaitingChangesTold.kt#waitingNotices",
+          "sdk/android/src/main/kotlin/org/luff/colophon/device/WaitingChangeNotifications.kt#WaitingChangeNotifications"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingChangesToldTest.kt#aSyncInTheBackgroundTellsOnceOfAChangeMadeOnAnotherPhone",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingChangesToldTest.kt#onlyWhatWasSurelyShownCountsAsTold"
+        ]
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "Two phones with one library whose key changes wait, and a security key added on the first",
+        "when": "The second phone's app syncs twice in the background",
+        "then": "It shows one notification for the change, and the first phone shows none"
+      },
+      {
+        "given": "The second phone's app is on screen",
+        "when": "The sync finds the change",
+        "then": "Nothing is shown until the app leaves the screen"
+      },
+      {
+        "given": "The home can't be reached, or doesn't show its newest history",
+        "when": "The app syncs in the background",
+        "then": "Nothing is shown"
       }
     ]
   },
@@ -129,14 +251,27 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#facts",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#keysAreListedWithTheirDatesAndRemovedButNotTheLast"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-keys.ts#LibraryKeys",
+          "js/src/session/session.ts#removeLibraryKey",
+          "js/src/session/library-words.ts#removeKey"
+        ],
+        "tests": [
+          "js/test05/library-keys.test.ts#keys are listed with their dates, and one is removed at once, but never the last",
+          "js/test05/library-keys.test.ts#of two removals that wait, only one can take effect: a key that changes the library stays",
+          "js/test05/library-keys.test.ts#a removal that waits is finished by another device, only as it was read and while the homes answer"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -209,14 +344,27 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#aRemovalAndMoreAccessSayWhen",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#removingTheLastKeyWhileAnotherRemovalWaitsIsToldWhenItEnds"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-keys.ts#LibraryKeys",
+          "js/src/session/library-words.ts#waitingChange"
+        ],
+        "tests": [
+          "js/test05/library-keys.test.ts#a key or an access that waits says until when, is finished once it is due, and stopping stops it",
+          "js/test05/library-keys.test.ts#a removal that waits is finished by another device, only as it was read and while the homes answer",
+          "js/test05/library-keys.test.ts#a change that would take back what someone wrote stays waiting, and one that removes this browser’s key is finished elsewhere"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -288,14 +436,31 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#makeThisDeviceAKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#checkKeys",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#replaceKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#becameKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#whyCannotLetIn"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aComputerMakesAnAppAKey",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#thePasskeyMakesAnAppAKeyAndIsReplaced",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aKeyThatWaitsLetsNobodyInBeforeItsDate",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#wherePasskeyChangesWaitNothingIsStarted"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-passkeys.ts#use",
+          "js/src/session/library-passkeys.ts#usable",
+          "js/src/session/worker.ts#useLibraryOwner"
+        ],
+        "tests": [
+          "js/test05/library-passkeys.test.ts#a browser that was only let in changes the library with one of its passkeys, at once and after a reload"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -311,6 +476,9 @@
         "when": "The computer adds its key and the phone syncs",
         "then": "canChangeKeys becomes true without a relaunch"
       }
+    ],
+    "notes": [
+      "JavaScript: a passkey that is a key of the library, never the browser's own stored key. Any script of the page could use that one with nobody there (docs/js-session.md)."
     ]
   },
   {
@@ -364,14 +532,27 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#confirmRemoveDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#removedDeviceKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aRemovedDeviceTakesItsKeyWithIt"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-devices.ts#remove",
+          "js/src/session/library-devices.ts#keyOf"
+        ],
+        "tests": [
+          "js/test05/library-devices.test.ts#a device is removed with its key of the library, and only as it was shown",
+          "js/test05/library-devices.test.ts#a removal that must wait signs nothing, and a key that stays after its device is said",
+          "js/test05/library-devices.test.ts#a key that only shares a device's name is never removed with it, and the person is told to look"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -517,14 +698,29 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowAccess.kt#LibraryRenewal",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#giveAccessAgain"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/AccessTest.kt#anAgentGetsWhatThePersonReadAndNothingElse"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "partial",
+        "gap": "A device, app or agent whose access ran out signs no call to a home until it knows its new end (the core answers refused:expired), so it doesn't learn of access given again by itself.",
+        "source": [
+          "js/src/session/library-access.ts#change",
+          "js/src/session/library-access.ts#giveAgain",
+          "js/src/session/library-access.ts#rows"
+        ],
+        "tests": [
+          "js/test05/library-access.test.ts#access that ended is given again as it was shown, services too, and not once it changed since",
+          "js/test05/library-access.test.ts#access that must wait says until when, and is there once the change is finished",
+          "js/test05/library-access.test.ts#an agent gets only the operations agents may have, one kind of change at a time, and a limit is never dropped"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -598,14 +794,24 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#read",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#letInProblem"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LetInReasonsTest.kt#eachCodeThatCannotLetADeviceInSaysWhy"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/let-in.ts#LetIn",
+          "js/src/session/library-words.ts#letInProblem"
+        ],
+        "tests": [
+          "js/test05/let-in.test.ts#a code that is no request this browser can allow says why, and none of them uses up a try"
+        ]
       },
       "cli": {
         "status": "missing",

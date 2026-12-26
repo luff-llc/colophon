@@ -1115,16 +1115,22 @@ impl State {
             .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
     }
 
-    /// Whether time alone keeps a member from being current at `at_ms`: its terms' end or the law's passed, and
-    /// nobody removed it.
+    /// Whether time alone keeps a member from being current at `at_ms`: its terms' end or one that the law sets
+    /// passed, and nobody removed it. The law ends it with its own grant or with the one it came in through.
     pub fn member_ran_out(&self, id: &str, at_ms: i64) -> bool {
         let record = self.members.iter().rev().find(|m| m.request.member_id() == id);
         let Some(m) = record.filter(|m| m.revoked_seq.is_none() && m.provisional.is_none()) else {
             return false;
         };
-        let law_end = self.member_law_end_ms(id).filter(|end| *end < at_ms);
-        (law_end.is_some() || m.expires_ms.is_some_and(|end| at_ms > end))
-            && self.member_granted_at(id, false, law_end.unwrap_or(at_ms))
+        if m.expires_ms.is_none_or(|end| at_ms <= end) && self.member_granted_at(id, false, at_ms) {
+            return false;
+        }
+        // Grants only ever run out: one that let it in at any time did so when the first of them ended.
+        let law = self.standing_law();
+        let via = m.via.as_ref().map(|via| via.grant.as_str());
+        let ends = law.grants.iter().filter(|g| g.id == id || Some(g.id.as_str()) == via).filter_map(|g| g.expires);
+        let first = ends.filter_map(|s| i64::try_from(s.saturating_mul(1000)).ok()).min();
+        self.member_granted_at(id, false, first.map_or(at_ms, |end| end.min(at_ms)))
     }
 
     /// The namespaces key `id` writes as an everyday act of an app or machine the library

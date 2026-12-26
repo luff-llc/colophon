@@ -2123,7 +2123,7 @@ fn verify_parsed(
             let state = combined.ok_or_else(revoked)?;
             state
                 .combined_history_reader(id, cfg.now_ms)
-                .ok_or_else(revoked)?;
+                .map_err(not_current)?;
             member = Some(v.members.iter().find(|m| &m.id == id).ok_or_else(revoked)?);
         }
         CallSigner::Member(id) => match member_at_s(view, id, s, cfg.now_ms) {
@@ -2141,11 +2141,7 @@ fn verify_parsed(
             Err(e) if mode.signer => {
                 // Its time ran out in the history it holds, by its terms or by the law. Behind the home it may have
                 // been given a later end, so it may ask for the history, and only that.
-                let ran_out = matches!(e, Failure::Refused(Reason::Expired))
-                    || view
-                        .state
-                        .as_ref()
-                        .is_some_and(|st| st.member_ran_out(id, cfg.now_ms));
+                let ran_out = matches!(e, Failure::Refused(Reason::Expired));
                 let own_key = v.members.iter().any(|m| &m.id == id && m.signing == call.key);
                 if !ran_out {
                     return Err(e);

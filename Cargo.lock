@@ -402,6 +402,7 @@ name = "colophon-agent"
 version = "0.8.0-dev"
 dependencies = [
  "colophon-core",
+ "colophon-law",
  "serde_json",
  "unicode-normalization",
 ]

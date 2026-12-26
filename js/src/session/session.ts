@@ -1,17 +1,19 @@
 import { BatchInterruption, ChangeRefused, KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { LibraryCatalog, type CatalogNamespace } from './library-catalog.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
-import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
+import type { AccountDenial, AccountMember, Controller, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type AccessRequest, type AddedRecord, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LibraryRenewal, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant, type ChangeOptions, type LeavingBehind, type LibraryReader,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
+import type { InboxCall } from './home-inbox.js';
 import { Modules } from './modules.js';
 import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
+import { fellShort } from './sync-status.js';
 import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -114,8 +116,8 @@ export class ColophonSession {
     this.resealJob = this.scheduler.register('reseal', [], async () => { try { await this.worker.saveCheckpoint(true); } catch { /* the checkpoint job reports it */ } return undefined; });
     this.loadJob = this.scheduler.register('load', ['foreground'], async () => { await this.finishLoad(); return undefined; });
     this.current = Object.freeze<SessionState>({
-      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
-      homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, homeFaults: [], homeIssues: [], setupPending: false,
+      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
+      homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, settledSyncState: { kind: 'idle' }, homeFaults: [], homeIssues: [], setupPending: false,
     });
   }
 
@@ -131,6 +133,8 @@ export class ColophonSession {
   get libraryId(): string | undefined { return this.current.libraryId; }
   get memberId(): string | undefined { return this.current.memberId; }
   get members(): AccountMember[] { return this.current.members; }
+  /** The keys that may change this library (`addController`, `removeFollowUp`), as this device knows them. Empty while it is not open. */
+  get libraryKeys(): Controller[] { return this.current.libraryKeys; }
   get requests(): AccessRequest[] { return this.current.requests; }
   get notices(): SessionNotices { return this.current.notices; }
   get homes(): Home[] { return this.current.homes; }
@@ -148,7 +152,8 @@ export class ColophonSession {
   get context(): string { return this.current.context; }
 
   private set(change: Partial<SessionState>): void {
-    this.current = Object.freeze({ ...this.current, ...change });
+    const settled = change.syncState && change.syncState.kind !== 'syncing' ? { settledSyncState: change.syncState } : {};
+    this.current = Object.freeze({ ...this.current, ...settled, ...change });
     for (const listener of [...this.listeners]) { try { listener(this.current); } catch { /* a listener's failure is its own */ } }
   }
 
@@ -376,6 +381,13 @@ export class ColophonSession {
     return base64url(await this.worker.signCall(audience, purpose, argsJson, this.life.signal));
   }
 
+  /** A signed call for this library's inbox at its first home (`listRequests`, `declineRequest`). @internal */
+  async inboxCall(method: 'GET' | 'POST', path: string): Promise<InboxCall> {
+    await this.restore();
+    const { call, home } = await this.worker.inboxCall(method, path, this.life.signal);
+    return { home: home.endpoint, transport: home.transport, authorization: `Colophon ${base64url(call)}` };
+  }
+
   /**
    * Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):
    * signs a fresh call for `audience` with purpose `home.provision` and args exactly the body `{"account","base","slot"}`,
@@ -525,6 +537,15 @@ export class ColophonSession {
     return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
   }
 
+  /**
+   * Whether that library let this member in. Only asks its first home: nothing of the library is kept or opened here, for a
+   * library whose address the person hasn't confirmed yet. `requestJoin` comes first, as for `join`.
+   */
+  async wasLetIn(account: string, signal?: AbortSignal): Promise<boolean> {
+    await this.restore();
+    return this.worker.wasLetIn(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
+  }
+
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
   async query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
     await this.restore();
@@ -589,6 +610,34 @@ export class ColophonSession {
     return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal, options)));
   }
   /**
+   * Adds a passkey that opens and changes this library by itself, asked for once. Not `done` while the library's rules hold
+   * the change (`notices.waiting`): keep `change`, and call this again with the same key and `made: change` once that is due;
+   * it asks for the passkey once more. A change that isn't `made` is never finished here: `enactChange` does, once a person
+   * read it.
+   */
+  async appointKey(key: AsyncKeyProvider, label: string, made?: string, options: LeavingBehind = {}): Promise<{ done: boolean; change?: string }> {
+    this.worker.requireOwnerController();
+    const descriptor = await keyDescriptorOf(key);
+    let done = false, change: string | undefined;
+    await this.owner(signal => this.queueSync(async () => {
+      const appointed = await this.worker.appointKey(descriptor, label, key, made, signal, options);
+      ({ done, change } = appointed);
+      return appointed.snapshot;
+    }));
+    return { done, ...(change === undefined ? {} : { change }) };
+  }
+  /** Gives a member already in more parts, a later end, or both, while its grant is exactly the `reviewed` one (`worker.renewalReview`). @internal */
+  changeAccess(reviewed: LibraryRenewal, change: { records?: readonly AddedRecord[]; expiresMs?: number }, options: LeavingBehind = {}): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.changeAccess(reviewed, change, signal, options)));
+  }
+  /**
+   * Removes one of the library's own keys (`libraryKeys`), never the last that can open and change it. `options.keeping`: as for
+   * `enactChange`. A removal the library's rules hold shows in `notices.waiting`; once it is due, removing it again finishes it.
+   */
+  removeLibraryKey(id: string, options: ChangeOptions = {}): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.removeLibraryKey(id, signal, options)));
+  }
+  /**
    * Puts a waiting change of law in force once it is due (`notices.waiting`). Where it removes a key, the lock that key
    * opened is replaced, so every passkey that stays has to be asked: `options.keeping` names those the configuration doesn't.
    * It syncs with every home first, and is refused if it would take back what someone wrote while it waited.
@@ -597,7 +646,7 @@ export class ColophonSession {
   enactChange(id: string, options: ChangeOptions = {}): Promise<void> {
     return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, signal, options)));
   }
-  /** Calls off every waiting change of law. */
+  /** Calls off every waiting change of law. With `options.only` (IDs from `notices.waiting`), nothing is signed when others wait too: `staleRevision`. */
   cancelChanges(options: ChangeOptions = {}): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal, options))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
   async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { this.worker.requireOwnerController(); await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
@@ -763,9 +812,9 @@ export class ColophonSession {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
       ended(exchangeReason(result, this.current.homes) ?? (more ? { code: 'notSyncing' } : undefined));
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
-      // Keep records received from a reachable home, but only date a successful exchange.
+      // Keep records received from a reachable home, but only date a successful exchange: a refused write is no sync.
       const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
-      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok ? { lastSyncedMs: Date.now() } : {}),
+      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok && !fellShort({ homeFaults: result.faults, homeIssues: result.issues }) ? { lastSyncedMs: Date.now() } : {}),
         syncState: result.unauthorized ? { kind: 'unauthorized' }
           : result.failed ? { kind: 'error', reason: result.faults.some(f => cannotReadHistory(f.fault)) ? HomeWords.cannotRead : 'A home exchange could not finish.' }
           : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
@@ -776,8 +825,8 @@ export class ColophonSession {
       return { ok, more };
     } catch (error) {
       ended(reasonFor(error));
-      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
-      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }
+      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' }, settledSyncState: this.current.settledSyncState }); return { ok: false, more }; }
+      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message }, homeFaults: [], homeIssues: [] }); return { ok: false, more }; }
       this.set({ syncState: { kind: 'error', reason: describe(error) } });
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
       return { ok: false, more };
@@ -860,7 +909,7 @@ export class ColophonSession {
     this.usable = !lost;
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
-      memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
+      memberId: s.memberId ?? this.current.memberId, members: s.members, libraryKeys: s.libraryKeys, libraryOwnerSlots: s.libraryOwnerSlots, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
       testLibraryEndsMs: s.testLibraryEndsMs, cannotFollowSinceMs: s.cannotFollowSinceMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     if (!lost) this.scheduleCheckpoint();
@@ -870,7 +919,7 @@ export class ColophonSession {
   private showRefusal(refusal: SessionRefusal): void { this.apply(refusal.snapshot); this.set({ lastError: refusal.error.message }); }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined, cannotFollowSinceMs: undefined });
+    this.set({ context: crypto.randomUUID(), members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined, cannotFollowSinceMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {
@@ -907,7 +956,8 @@ export class ColophonSession {
       if (error.outcome === 'cancelled') return;
       phase = { kind: 'failed', failure: { kind: 'keysUnavailable', detail: error.message } };
     } else if (error instanceof StorageError) {
-      this.set({ phase: error.reason === 'unavailable' && error.message.includes('download pending') ? { kind: 'waitingForDownload' } : { kind: 'retry' } }); return;
+      this.set({ phase: error.reason === 'unavailable' && error.message.includes('download pending') ? { kind: 'waitingForDownload' }
+        : { kind: 'retry', ...(error.reason === 'limitExceeded' ? { full: true as const } : {}) } }); return;
     } else if (error instanceof SessionError && error.code === 'cancelled') {
       return;
     } else phase = { kind: 'failed', failure: { kind: 'other', detail: describe(error) } };

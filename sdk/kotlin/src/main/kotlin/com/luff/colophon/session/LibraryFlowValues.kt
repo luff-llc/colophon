@@ -24,8 +24,24 @@ sealed class LibraryFlowNotice {
     data object NotSyncing : LibraryFlowNotice()
     /** A new key ([name]) waits out the library's delay before it takes effect: until [untilMs], when known. */
     data class KeyWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** This app's own key is a key of the library now, and signs from here on. */
+    data object BecameKey : LibraryFlowNotice()
+    /** No passkey is held here and no computer has the library's key: only [device] has one, and it can't make this one a key yet. */
+    data class KeyFromDeviceNotYet(val device: String) : LibraryFlowNotice()
+    /** This device lets others in once its own key, which waits until [untilMs] when known, is one of the library's. */
+    data class WaitsForKeyChange(val untilMs: Long?) : LibraryFlowNotice()
+    /** The new key is in, and the one it replaces still opens the library: Replace Key on that one again finishes. */
+    data object ReplacementUnfinished : LibraryFlowNotice()
+    /** Another key is still being added here: finish it, or stop its change, before adding one more. */
+    data object KeyPending : LibraryFlowNotice()
     /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
     data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. */
+    data class RemovedDeviceKeyStays(val name: String, val key: String) : LibraryFlowNotice()
+    /** Device [name] was removed; its key goes too, but only once the library's delay is over: until [untilMs], when known. */
+    data class RemovedDeviceKeyWaits(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** Key [name] stays: another change took effect before its removal, or someone stopped it ([LibraryKey.removalEnded]). */
+    data class KeyRemovalEnded(val name: String) : LibraryFlowNotice()
     /** The library's own rules make this change wait: a computer with its key proposes it, for [untilMs]. */
     data class ChangeNeedsProposal(val untilMs: Long?) : LibraryFlowNotice()
     /** A change to the library's homes waits out its delay: it takes effect at [untilMs], when known. */
@@ -42,6 +58,22 @@ sealed class LibraryFlowNotice {
     data object ChangeNotFinishedHere : LibraryFlowNotice()
     /** A wider access for [name] that the library's rules hold until [untilMs]. */
     data class AccessWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** The passkey the person chose names no library. */
+    data object PasskeyNotForLibrary : LibraryFlowNotice()
+    /** On the first open, the library of the passkey the person chose can't be reached. Nothing was made. */
+    data object PasskeyLibraryNotReached : LibraryFlowNotice()
+    /** The library the passkey opens is the one open here. */
+    data object AlreadyThisLibrary : LibraryFlowNotice()
+    /** Joining a library beside the one here did not finish. The one here is as it was. */
+    data class JoinFailed(val problem: JoinProblem) : LibraryFlowNotice()
+    /** Stop Asking, for a library asked for beside the one here, which is as it was. */
+    data object JoinStopped : LibraryFlowNotice()
+    /** Find My Library found none. */
+    data class HostedLibraryNotFound(val why: HomeLookupFailure) : LibraryFlowNotice()
+    /** This device uses the library and can't change its keys, so it can't add one. */
+    data object OwnerChangesKeys : LibraryFlowNotice()
+    /** The access is not what the person read any more, or can't be given this way. Nothing was signed; read it again. */
+    data object AccessChanged : LibraryFlowNotice()
     /** [name] was let in, but the change has not reached the home yet: it gets in once this device syncs. */
     data class LetInNotSent(val name: String) : LibraryFlowNotice()
     /** [name] was let in without everything it asked for. Not [sent]: the change has not reached the home yet. */
@@ -50,8 +82,25 @@ sealed class LibraryFlowNotice {
     data object CannotLetIn : LibraryFlowNotice()
     /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
     data class CompareCheckFirst(val name: String) : LibraryFlowNotice()
+    /**
+     * The person said that this phone, which asked by a short code, and the other device show different checks: it stopped
+     * asking. [keptLibrary]: it has a library of its own, which is as it was.
+     */
+    data class JoiningCheckDiffered(val keptLibrary: Boolean) : LibraryFlowNotice()
+    /** More than ten minutes passed since [name]'s request was read: it is read again before anyone is let in. */
+    data class CheckTooLate(val name: String) : LibraryFlowNotice()
+    /** [name]'s request was turned down on another device: only a new one from it can be allowed. */
+    data class RequestTurnedDown(val name: String) : LibraryFlowNotice()
+    /** [name] asked again since the list was read, so nothing was answered: the list shows the new request. */
+    data class AskedAnew(val name: String) : LibraryFlowNotice()
     /** The person said the two checks differ: the request was turned down. */
     data class ChecksDiffered(val name: String, val kind: DeviceAsking.Kind) : LibraryFlowNotice()
+    /** The answer to a suggestion was saved on this device; what the library decided couldn't be confirmed yet. */
+    data object SuggestionUnconfirmed : LibraryFlowNotice()
+    /** Another device had answered this suggestion the other way, and that stands: it is [accepted] now, or declined. */
+    data class SuggestionChanged(val accepted: Boolean) : LibraryFlowNotice()
+    /** An app's details and its place as the default were answered in opposite ways. */
+    data class AppChoiceSplit(val detailsAccepted: Boolean) : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
     data object NeedsHomeFirst : LibraryFlowNotice()
     /** This device can't make that kind of key (no security key support here). */
@@ -127,6 +176,8 @@ data class LibraryKey(
     val waitingUntilMs: Long? = null,
     /** In the library, but it can't unlock it yet: `finishWaitingKey` gives it its own way in. */
     val isUnfinished: Boolean = false,
+    /** Nothing holds it back any more: `finishWaitingKey` makes it a key now, with one more prompt. Offer Finish then. */
+    val canFinish: Boolean = false,
     /** A removal of this key waits; it stops being a key at [removingAtMs], when known. */
     val isBeingRemoved: Boolean = false,
     val removingAtMs: Long? = null,
@@ -134,9 +185,34 @@ data class LibraryKey(
     val isRemovedWithMore: Boolean = false,
     /** When it was last used with a home, when one has said. */
     val lastUsedMs: Long? = null,
+    /** The device that held it, which was removed: whoever has that device can still use this key ([LibraryPageFacts.removedDeviceKeys]). */
+    val removedDevice: String? = null,
+    /**
+     * Its removal, asked for on this device, waits no more and it is still a key: another change took effect first, which
+     * ends all that wait, or someone stopped it. Offer Remove Key again (unless [isLastOwner]) and Keep Key.
+     */
+    val removalEnded: Boolean = false,
 ) {
     enum class Kind { THIS_DEVICE, OTHER_DEVICE, PASSKEY, SECURITY_KEY }
 }
+
+/** How this app's own key can become a key of the library ([DeviceLibraryFlow.makeThisDeviceAKey]). */
+sealed class BecomeKey {
+    /** With the library's passkey, which this app holds. */
+    data object WithPasskey : BecomeKey()
+    /** By one command on [computer], which has the library's key ("MacBook", or "the computer that made your library"). */
+    data class AtComputer(val computer: String) : BecomeKey()
+    /** Not from here: only [device], another device with an app, holds a key, and it can't make this one a key yet. */
+    data class NotYet(val device: String) : BecomeKey()
+}
+
+/** The one moment a computer approves: this app's key becomes a key of the library. */
+data class LibraryKeyApproval(
+    /** What the computer is called, or "the computer that made your library". */
+    val computer: String,
+    /** The one command to run there, for a Copy button. */
+    val command: String,
+)
 
 /** A device in the library, with what it may do. */
 data class LibraryDevice(
@@ -169,6 +245,12 @@ data class LibraryAccess(
     val following: LibraryFollowing? = null,
     val followingApp: String? = null,
     val lastSeenMs: Long? = null,
+    /** The services it may sign for; null when this device can't list them. Empty once its access ended. */
+    val services: List<ServiceTerms>? = listOf(),
+    /** An agent gets more only from a review of what it has ([DeviceLibraryFlow.renewalReview]). */
+    val isAgent: Boolean = false,
+    internal val account: String? = null,
+    internal val since: ULong = 0uL,
 )
 
 /** A home the library names. [isMain]: it puts changes to keys and homes in order. */
@@ -266,7 +348,7 @@ enum class RequestSource {
      * or a link that another camera app opened is [RELAYED], as is a scanner that can't say where its code came from.
      */
     CAMERA,
-    /** Any other way: a pasted line, a picture, a link, a message, a home's list, a short code, [LibraryDeviceRequest.code]. */
+    /** Any other way: a pasted line, a picture, a link, a message, a short code. A row of the home's list is read as this by itself. */
     RELAYED,
 }
 
@@ -275,6 +357,8 @@ sealed class LetInProblem {
     data object NotARequest : LetInProblem()
     data object OtherLibrary : LetInProblem()
     data object ThisDevice : LetInProblem()
+    /** A device of the library turned this request down: its device has to ask anew. */
+    data object TurnedDown : LetInProblem()
     /** Another request's check is still being compared; one is at most ten minutes. */
     data object AnotherBeingChecked : LetInProblem()
     /** Five requests were read within an hour and not confirmed. */
@@ -289,10 +373,26 @@ sealed class LetInProblem {
     data object KeyRequest : LetInProblem()
     /** The request ended unanswered at [atMs]; the other device asks again. */
     data class Ended(val atMs: Long) : LetInProblem()
+    /** No device shows that short code now: mistyped, ended (codes last 10 minutes) or answered by another device. */
+    data object CodeNotFound : LetInProblem()
+    /** The home could not be asked about the short code. */
+    data object CannotReachHome : LetInProblem()
 }
 
 /** A device asking to open this library right now; its [code] goes to `read(code, RequestSource.RELAYED)`. */
-data class LibraryDeviceRequest(val id: String, val name: String, val code: String)
+data class LibraryDeviceRequest(val id: String, val name: String, internal val code: String)
+
+/** What [DeviceLibraryFlow.joinRequests] knows of the devices waiting at the library's home. */
+enum class JoinRequestList {
+    /** Not read yet, or there is no library or home to read. */
+    NOT_READ,
+    /** As the home gave it at the last read. */
+    READ,
+    /** The last read failed. The rows are the earlier ones: more devices may be waiting. */
+    FAILED,
+    /** The library's home keeps no such list: a device asks by its code only. */
+    NO_LIST,
+}
 
 /** How well the library survives the loss of this device. */
 enum class LibraryProtection {
@@ -319,6 +419,7 @@ data class LibraryPageFacts(
     val canChangeKeys: Boolean,
     /** The line another device types to use this library (`<library ID> <home>`); null without a home. */
     val libraryAddress: String?,
+    /** The requests this device can answer: those waiting at the home ([DeviceLibraryFlow.joinRequests]) and those it holds, one a device. */
     val devicesAsking: List<LibraryDeviceRequest>,
     /** The end of a test library, while it lasts. */
     val testLibraryEndsMs: Long?,
@@ -329,4 +430,28 @@ data class LibraryPageFacts(
     /** Since when this app can't read the newest changes, once that has lasted an hour: say so and offer the update. */
     val cannotFollowSinceMs: Long? = null,
     val ownAccessEnded: LibraryOwnAccessEnded? = null,
+    /** How this app's own key can become a key of the library; null when it is one, or its change waits. */
+    val becomeKey: BecomeKey? = null,
+    /** How the sync stands: `words.rowStatus` and `words.syncLine` say it. */
+    val sync: LibrarySyncStatus = LibrarySyncStatus.DeviceOnly,
+    /** Those of [keys] whose device was removed and that are still keys, as the library says it: `words.removedDeviceKey` over the page, until they are gone. */
+    val removedDeviceKeys: List<LibraryKey> = listOf(),
 )
+
+/** Why joining a library beside the one here did not finish. */
+enum class JoinProblem {
+    /** This device is not online. */
+    OFFLINE,
+    /** The library's home did not answer, or does not hold that library. */
+    HOME_UNREACHABLE,
+    HOME_BUSY,
+    OTHER,
+}
+
+/** One way to a library the person already has ([DeviceLibraryFlow.waysIn]). */
+enum class LibraryWayIn { PASSKEY, FIND_MY_LIBRARY, ANOTHER_DEVICE, ADDRESS }
+
+/** What the library on this device holds, said before this app uses another one: saved changes by part. */
+data class LibraryContents(val parts: Map<String, Int>) {
+    val total: Int get() = parts.values.sum()
+}
