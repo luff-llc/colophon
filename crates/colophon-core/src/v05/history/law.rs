@@ -2497,9 +2497,7 @@ impl State {
         for (index, change) in
             self.check_writing(&next, given, proposal.issued, entry.seq, proposal.seq, retained)?
         {
-            if self.may_be_refused(index, &change) {
-                next.keep_laws_of(self, entry.seq);
-            }
+            next.note_what_stood(self, index, &change);
             next.members[index].writing.push(change);
         }
         // A key the change admits is a member from here on: the law's grant says it belongs,

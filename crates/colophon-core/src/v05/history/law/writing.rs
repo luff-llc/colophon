@@ -388,7 +388,7 @@ impl State {
     }
 
     /// Whether the laws before the entry that makes this change might refuse something it keeps.
-    pub(super) fn may_be_refused(&self, index: usize, change: &WriteChange) -> bool {
+    fn may_be_refused(&self, index: usize, change: &WriteChange) -> bool {
         let Some(member) = self.members.get(index).filter(|_| change.asks) else { return false };
         let id = member.request.member_id();
         let need = if change.level == Writing::Write { Access::Write } else { Access::Propose };
@@ -411,6 +411,18 @@ impl State {
             })
     }
 
+    /// Note what stood before the entry that makes this change of what `index` writes, if the law
+    /// is asked about what it keeps.
+    pub(super) fn note_what_stood(&mut self, before: &Self, index: usize, change: &WriteChange) {
+        if !change.asks {
+            return;
+        }
+        self.before.entry(change.seq).or_default();
+        if before.may_be_refused(index, change) {
+            self.keep_laws_of(before, change.seq);
+        }
+    }
+
     /// Keep the laws of `before` with the entry that keeps only what they allowed.
     pub(super) fn keep_laws_of(&mut self, before: &Self, seq: u64) {
         self.before.entry(seq).or_default().laws.get_or_insert_with(|| {
@@ -419,12 +431,13 @@ impl State {
         });
     }
 
-    /// The seqs of the entries before which the law might have refused something they keep.
+    /// The seqs of the entries that keep only what the law before them allowed.
     pub(crate) fn asks_before(&self) -> impl Iterator<Item = u64> + '_ {
-        self.before.iter().filter(|(_, was)| was.laws.is_some()).map(|(seq, _)| *seq)
+        self.before.keys().copied()
     }
 
-    /// This state under the laws before entry `seq`, with the members it ended.
+    /// This state under the laws before entry `seq`, with the members it ended. None where they
+    /// could refuse nothing the entry keeps.
     pub(crate) fn as_before(&self, seq: u64) -> Option<Self> {
         let was = self.before.get(&seq)?.laws.as_ref()?;
         let mut out = self.clone();

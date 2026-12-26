@@ -718,6 +718,9 @@ fn by_its_own_word(out: &mut Out) {
     // What the owner named stays when the helper gives the right up and doesn't name it.
     let rows = json!([retained(&HELPER, "write", &[], &[]), retained(&HELPER, "propose", &[], &[])]);
     d.leaves("desk:write", json!({"retained": rows}), &[], NINE + 130);
+    // Nor is it asked about when the helper is out.
+    let removed = json!([{"member": HELPER.id, "kept": [digest], "heads": []}]);
+    d.leaves(&HELPER.id, json!({"removed": removed}), &["desk:read"], NINE + 140);
     d.r.done(out, "record-own-word-named-before", json!({"card": [shown("at night", &night)]}), 0);
 
     let (mut d, (night, night_digest), (work, work_digest)) =
@@ -760,4 +763,21 @@ fn by_its_own_word(out: &mut Out) {
     d.leaves(&HELPER.id, json!({"removed": removed}), &["desk:read", "desk:write"], NINE + 100);
     d.says("0h", "24h", &[100]);
     d.r.done(out, "record-own-word-unknown", json!({}), 0);
+
+    // One entry ends two, and a rule has a say in what only one of them wrote.
+    let (mut d, night, work, digest) = office("Two are put out together, one of them under a rule");
+    let x = Draft { at: Some(100), ..draft(&ANN, 3, "card", titled("by another")) };
+    let (other, other_digest) = put(&mut d.r, x, "admitted");
+    let mut kept = [night, digest];
+    kept.sort();
+    let mut removed = [json!({"member": HELPER.id, "kept": kept, "heads": []}), json!({"member": ANN.id, "kept": [other_digest], "heads": []})];
+    removed.sort_by_key(|row| row["member"].as_str().unwrap().to_owned());
+    let mut e = d.r.c.act("end", "member.remove", sg![A], NINE + 100);
+    e.fields["removed"] = json!(removed);
+    let env = d.r.c.sign(&e);
+    let (me, at) = (d.r.c.id(), d.since(&HELPER.id));
+    d.r.c.left(env, &me, &HELPER.id, at);
+    d.r.c.members.retain(|id| *id != ANN.id);
+    d.end(&[&ANN.id, "desk:read", "desk:write"]);
+    d.r.done(out, "record-own-word-two", json!({"card": [shown("at work", &work), shown("by another", &other)]}), 0);
 }

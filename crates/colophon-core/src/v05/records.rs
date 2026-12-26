@@ -789,11 +789,16 @@ impl RecordAuthority {
     /// What the law says of a member's record at its date: the law before entry `seq`, or
     /// today's. Yes where the law before it could refuse nothing the entry keeps.
     pub(crate) fn answers_before(&self, seq: Option<u64>, id: &str, ns: &str, need: Access, at_ms: i64) -> Answer {
-        let state = match seq {
-            None => Some(&self.state),
-            Some(seq) => self.before.get(&seq).and_then(|was| was.get_or_init(|| self.state.as_before(seq).map(Box::new)).as_deref()),
+        let state = match seq.map(|seq| (seq, self.before.get(&seq))) {
+            None => &self.state,
+            // No entry of this history that keeps anything so.
+            Some((_, None)) => return Answer::No,
+            Some((seq, Some(was))) => match was.get_or_init(|| self.state.as_before(seq).map(Box::new)) {
+                Some(state) => state,
+                None => return Answer::Yes,
+            },
         };
-        state.map_or(Answer::Yes, |state| state.member_answers_records_at(id, ns, need, at_ms))
+        state.member_answers_records_at(id, ns, need, at_ms)
     }
 
     pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
