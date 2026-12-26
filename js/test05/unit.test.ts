@@ -1391,6 +1391,36 @@ describe('approval and pairing', () => {
     later.close(); first.close(); second.close();
   });
 
+  test('a lost ledger first seen by a clock that ran ahead opens an hour after the clock is corrected', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
+    await store.remove(ledger(first, 'bin'));
+    const at = async (minutes: number): Promise<Device> => {
+      const device = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner, now: () => Date.now() + minutes * 60_000 });
+      await device.session.restore();
+      return device;
+    };
+    for (const minutes of [24 * 60, 0, 55]) {
+      const again = await at(minutes);
+      await expect(again.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+      again.close();
+    }
+    const later = await at(65);
+    await later.session.abandonApproval((await later.session.beginApproval(await commitment(second))).pairing);
+    later.close(); first.close(); second.close();
+  });
+
+  test('the one ledger an earlier version kept for every library is not looked at, and the count then holds', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await store.write('pairing-ledger.bin', new TextEncoder().encode("an earlier version's ledger"));
+    await store.write('pairing-ledger.generation', new TextEncoder().encode('5'));
+    const updated = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await updated.session.restore();
+    for (let i = 0; i < 5; i++) await updated.session.abandonApproval((await updated.session.beginApproval(await commitment(second))).pairing);
+    await expect(updated.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+    updated.close(); first.close(); second.close();
+  });
+
   test('when the ledger cannot be persisted, no nonce is produced', async () => {
     const { first, second, store } = await ledgerWorld();
     store.failLedger = true;

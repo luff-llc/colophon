@@ -262,6 +262,39 @@ class ApprovalPairingTest {
         } finally { first.close(); second.close() }
     }
 
+    /** A lost ledger first seen by a clock that ran ahead opens an hour after the clock is corrected, not when that wrong hour is over. */
+    @Test fun aLostLedgerSeenByAWrongClockOpensAnHourAfterTheCorrection() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            first.session.abandonApproval(first.session.beginApproval(commitment(second.session)).pairing)
+            ledgerFile(first, "bin").delete()
+            suspend fun at(minutes: Int) = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir,
+                now = { System.currentTimeMillis() + minutes * 60_000L }).also { it.session.restore() }
+            for (minutes in listOf(24 * 60, 0, 55)) {
+                val again = at(minutes)
+                assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { again.session.beginApproval(commitment(second.session)) }.code)
+                again.session.shutdown()
+            }
+            val later = at(65)
+            later.session.abandonApproval(later.session.beginApproval(commitment(second.session)).pairing)
+            later.session.shutdown()
+        } finally { first.close(); second.close() }
+    }
+
+    /** After an update from a version that kept one ledger for every library: what that one counted is not looked at, and the count then holds. */
+    @Test fun theUpdateToALedgerPerLibraryClosesNobodyOut() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            File(first.dir, "pairing-ledger.bin").writeText("an earlier version's ledger")
+            File(first.dir, "pairing-ledger.generation").writeText("5")
+            val updated = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir)
+            updated.session.restore()
+            repeat(5) { updated.session.abandonApproval(updated.session.beginApproval(commitment(second.session)).pairing) }
+            assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { updated.session.beginApproval(commitment(second.session)) }.code)
+            updated.session.shutdown()
+        } finally { first.close(); second.close() }
+    }
+
     /** When the ledger cannot be persisted, no nonce is produced. */
     @Test fun withoutAPersistedLedgerThereIsNoNonce() = runBlocking<Unit> {
         val (first, second) = world()
