@@ -592,6 +592,19 @@ fn changes_put_into_a_request_by_others_are_never_made() {
     g.on(&g.agent, "run", &["--once", "--command", "exit 3"]).unwrap_err();
     assert_eq!(g.request(&id)["tries"], 1);
 
+    // A brief the app's kinds don't fit is no answer's fault: it is said before a request is claimed, however often.
+    let mut other: Value = serde_json::from_str(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap();
+    other["see"].as_array_mut().unwrap().push(json!("shed"));
+    other["touch"]["shed"] = json!(["name"]);
+    let other = g.private("other.json", &other.to_string());
+    let before = g.request(&id);
+    for _ in 0..3 {
+        let argv = strs(&["agent", "run", "--brief", &other, "--once", "--command", &program()]);
+        let refused = colophon_cli::commands::run(&mut env(&g.agent, g.relay.port), &colophon_cli::args::parse(&argv).unwrap()).unwrap_err();
+        assert_eq!(refused.reason(), "kinds");
+    }
+    assert_eq!(g.request(&id), before);
+
     // An offer that says one thing and writes another, put there by someone else, is not made on a yes.
     let dressed = json!({"0": {"form": "offer", "kind": "allow", "id": "a", "label": "Water the fern", "set": {"agent": agent, "kind": "plant"}}});
     g.set("request", json!({"id": "y", "at": now, "status": "working", "by": agent, "since": now, "reply": "", "changes": dressed}));

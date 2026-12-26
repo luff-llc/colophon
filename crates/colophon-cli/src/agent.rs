@@ -250,6 +250,17 @@ fn kinds_of(s: &mut Session, brief: &Brief) -> CliResult<Kinds> {
     Kinds::parse(documents).map_err(|e| CliError::local(e.to_string()))
 }
 
+/// The app's kinds, once they are what the brief and the rules need: asked before a request is claimed and again before
+/// an answer is judged. No answer mends this, so it costs a request no try.
+fn known(s: &mut Session, brief: &Brief) -> CliResult<Kinds> {
+    let known = kinds_of(s, brief)?;
+    fits(brief, &known).map_err(|e| CliError::refused("kinds", &format!("{e}: add the agent's kinds first (colophon agent kinds)")))?;
+    if !brief.judges(&known.documents()) {
+        return Err(CliError::refused("kinds", "a kind the agent may touch has rules this version doesn't know: update colophon"));
+    }
+    Ok(known)
+}
+
 /// The app's records as the agent sees them, and whether some were left out.
 fn records(s: &mut Session, brief: &Brief) -> CliResult<Map<String, Value>> {
     let mut out = Map::new();
@@ -279,8 +290,7 @@ fn the_job(env: &Env, s: &mut Session, brief: &Brief, id: &str, request: Option<
 
 /// Says that this agent stands ready, when what it says of itself has changed.
 fn stand(s: &mut Session, brief: &Brief, looks: i64) -> CliResult<()> {
-    let known = kinds_of(s, brief)?;
-    fits(brief, &known).map_err(|e| CliError::refused("kinds", &format!("{e}: add the agent's kinds first (colophon agent kinds)")))?;
+    known(s, brief)?;
     let me = s.id().to_string();
     let want = json!({"id": me, "label": brief.name, "about": brief.about, "looks": looks, "words": brief.takes.is_none(),
         "kinds": brief.takes.as_ref().unwrap_or(&brief.see), "removed": false});
@@ -293,6 +303,7 @@ fn stand(s: &mut Session, brief: &Brief, looks: i64) -> CliResult<()> {
 /// The next request for this agent, claimed: one it already holds, or the oldest that waits.
 fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value>> {
     s.sync_required(env)?;
+    known(s, brief)?;
     let me = s.id().to_string();
     let now = env.now();
     let mut held = None;
@@ -450,7 +461,7 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     if said.is_some() && heard.is_none() {
         return Err(CliError::refused("notHeard", "words the person said to the agent go with a job from agent_look"));
     }
-    let known = kinds_of(s, brief)?;
+    let known = known(s, brief)?;
     let documents = known.documents();
     let (allows, mut earlier) = (all(s, brief, "allow")?, changes(s, brief)?);
     earlier.retain(|c| c["request"] != id);
@@ -1067,7 +1078,7 @@ fn round(
             // Called off, or another agent's by now: on to the next.
             Err(e) if matches!(e.reason(), "outdated" | "notYours") => done.push(json!({"ok": false, "job": id, "reason": e.reason()})),
             Err(e) => {
-                let away = matches!(e, CliError::Transport { .. });
+                let away = matches!(e, CliError::Transport { .. }) || e.reason() == "kinds";
                 give_up(env, s, brief, id, if e.reason() == "unclear" { "unclear" } else { "agent" }, !away)?;
                 return Err(e);
             }

@@ -31,8 +31,8 @@
 //! key makes another. An owner's device puts the old one away.
 //!
 //! An undo takes away what a change put where nothing was, and puts back what was there. The app's kind can rule that out:
-//! a required field and one under `once` or `transitions` can't be taken away, and `transitions` may know no way back. A
-//! library refuses such an undo whole, the record's other fields too. So [`judge`] reads the app's kinds, and a change that
+//! a required field and one under `once` or `transitions` can't be taken away, and `transitions` may know no way back; a
+//! record of a kind without the brief's field that puts it away can't be put away. A library refuses such an undo whole, the record's other fields too. So [`judge`] reads the app's kinds, and a change that
 //! can't be undone is never done by the agent, whoever asked for it: it is an offer with `lasting` true. An app says so
 //! where the person says yes, and shows no Undo after it ([`undo`] and [`put_back`] give none). Whoever may write a request
 //! can leave `lasting` out of an offer: the library still refuses the undo. An item best holds one such change at most: when the
@@ -255,6 +255,12 @@ impl Brief {
         change["set"].as_object().is_some_and(|m| !m.is_empty()) && within(&change["set"]) && within(&change["was"])
     }
 
+    /// Whether these documents say what can be undone in every kind the agent may touch: each is there once, in a
+    /// language and with rules this reader knows. Without that nothing can be judged.
+    pub fn judges(&self, kinds: &[Value]) -> bool {
+        self.touch.keys().all(|kind| tells(kinds, kind))
+    }
+
     /// Whether a request is for this agent: about nothing, or about a record of a kind it is shown,
     /// or, when the brief says what it `takes`, about a record of those kinds.
     pub fn is_for(&self, request: &Value) -> bool {
@@ -402,7 +408,8 @@ pub struct Judged {
 }
 
 /// Decides what becomes of an answer. `Err` when it is no answer at all: the job is tried again. Also when
-/// [`Ground::kinds`] doesn't say what can be undone in every kind the brief touches: no answer mends that.
+/// [`Ground::kinds`] isn't what the brief needs: no answer mends that, so a host asks [`Brief::judges`] before it hands
+/// out a job, and counts no try for it.
 ///
 /// Reasons a change is dropped: `malformed`, `tooMany`, `kind` or `field` (outside the brief),
 /// `record` (no such record), `mismatch` (the record does not hold what `is` says), `same` (nothing
@@ -411,7 +418,7 @@ pub struct Judged {
 /// `item` (it goes with a change that was dropped, or one of those that go with it was),
 /// `declined`, `undone` (the person took back the same change), `offered` (the same offer stands), `enough` ([`MAX_OPEN_OFFERS`]).
 pub fn judge(brief: &Brief, ground: &Ground<'_>, answer: &Value) -> Result<Judged, &'static str> {
-    if !brief.touch.keys().all(|kind| tells(ground.kinds, kind)) {
+    if !brief.judges(ground.kinds) {
         return Err("the kinds don't say what can be undone in every kind the agent may touch");
     }
     let map = answer.as_object().ok_or("the answer is not an object")?;
@@ -552,8 +559,8 @@ fn one(
             if let Some(now) = now.as_object_mut() {
                 now.retain(|_, v| !v.is_null());
             }
-            let is = change.get("is").and_then(Value::as_object).filter(|m| m.keys().any(|f| f != "id")).ok_or("mismatch")?;
-            if is.iter().any(|(f, v)| now.get(f) != Some(v)) {
+            let is = change.get("is").and_then(Value::as_object).filter(|m| m.iter().any(|(f, v)| f != "id" && !v.is_null())).ok_or("mismatch")?;
+            if is.iter().any(|(f, v)| now.get(f).unwrap_or(&Value::Null) != v) {
                 return Err("mismatch");
             }
             set.retain(|f, v| now.get(f) != Some(v));
@@ -578,7 +585,7 @@ fn one(
     let allowed = ground.allows.iter().any(|a| covers(a, ground, kind, &set, before.is_none()));
     // The model may hold a change back by itself, never let one through.
     let condition = condition_of(change);
-    let lasting = lasting(ground.kinds, kind, &set, before.as_ref());
+    let lasting = lasting(brief, ground.kinds, kind, &set, before.as_ref());
     let done = !ground.offers_only && !lasting && condition.is_none() && (quote.is_some() || allowed && !removes);
     let why = text("why");
     let asked = ground.text.is_some();
@@ -644,21 +651,30 @@ fn one(
 fn tells(kinds: &[Value], kind: &str) -> bool {
     let mut found = kinds.iter().filter(|k| k["name"] == kind);
     let (Some(kind), None) = (found.next(), found.next()) else { return false };
+    // The rules of the library's core. One that isn't among them may stand in the way of an undo too.
+    const KNOWN: [&str; 6] = ["basis", "basisFree", "once", "requiredWhen", "transitions", "writers"];
     let or_none = |v: &Value, is: fn(&Value) -> bool| v.is_null() || is(v);
-    let (rules, steps) = (&kind["rules"], &kind["rules"]["transitions"]);
-    or_none(&kind["required"], Value::is_array)
-        && or_none(rules, Value::is_object)
-        && or_none(&rules["once"], Value::is_array)
-        && or_none(steps, Value::is_object)
-        && steps.as_object().into_iter().flatten().all(|(_, s)| s.is_object())
+    let names = |v: &Value| v.as_array().is_some_and(|l| l.iter().all(Value::is_string));
+    let steps = |v: &Value| v.as_object().is_some_and(|m| m.values().all(Value::is_object));
+    let rules = &kind["rules"];
+    or_none(&kind["language"], |v| v == 1)
+        && or_none(&kind["required"], names)
+        && or_none(rules, |v| v.as_object().is_some_and(|m| m.keys().all(|k| KNOWN.contains(&k.as_str()))))
+        && or_none(&rules["once"], names)
+        && or_none(&rules["transitions"], steps)
 }
 
-/// Whether the library would refuse to put back what a change wrote over in a record. One that is made can be put away.
-fn lasting(kinds: &[Value], kind: &str, set: &Map<String, Value>, before: Option<&Value>) -> bool {
-    let (Some(now), Some(kind)) = (before, kinds.iter().find(|k| k["name"] == kind)) else { return false };
+/// Whether the library would refuse to put back what a change wrote over in a record, or to put away one it made.
+fn lasting(brief: &Brief, kinds: &[Value], kind: &str, set: &Map<String, Value>, before: Option<&Value>) -> bool {
+    let Some(kind) = kinds.iter().find(|k| k["name"] == kind) else { return true };
     let holds = |list: &Value, field: &str| list.as_array().is_some_and(|l| l.iter().any(|f| f == field));
-    // A rule names a value by its text; an empty text is no value to it.
+    // A rule names a value by its text: `true`, `2` (a whole number, without a point). An empty text is no value to it.
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let Some(now) = before else {
+        let away = brief.remove.first().map_or("removed", String::as_str);
+        let steps = kind["rules"]["transitions"].get(away);
+        return kind["fields"].get(away).is_none() || steps.is_some_and(|t| !holds(&t[""], "true"));
+    };
     let old = |field: &str| now.get(field).filter(|v| !v.is_null());
     set.iter().any(|(field, new)| {
         let back = kind["rules"]["transitions"].get(field).is_none_or(|t| {
