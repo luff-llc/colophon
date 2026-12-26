@@ -134,8 +134,24 @@ export class LibraryKeys {
     });
   }
 
-  /** Stops every change that waits, not one alone: ask first with `LibraryFlowWords.stopChange`. */
-  async stop(): Promise<void> { await this.flow.step(async () => { await this.session.cancelChanges(); await this.send(); }); }
+  /**
+   * Stops every change that waits, not one alone: ask first with `LibraryFlowWords.stopChange`. `shown` is all of `waiting` as
+   * the person read it. When something else waits by then, nothing is stopped and the notice says so.
+   */
+  async stop(shown: readonly LibraryWaitingChange[]): Promise<void> {
+    await this.flow.step(async () => {
+      const { flow, session } = this;
+      // Read from what this device holds: a sync first could put one in force that is due.
+      const now = this.waiting;
+      if (now.length === 0) return flow.set({ notice: { kind: 'changeNoLongerWaits' } });
+      if (now.length !== shown.length || !now.every(w => shown.some(s => s.id === w.id && sameEffects(s.does, w.does)))) return flow.set({ notice: { kind: 'waitingChanged' } });
+      try { await session.cancelChanges(now.map(w => w.id)); } catch (error) {
+        if (error instanceof SessionError && error.code === 'staleRevision') return flow.set({ notice: { kind: 'waitingChanged' } });
+        throw error;
+      }
+      await this.send();
+    });
+  }
 
   /**
    * Removes a key, never the last that can change the library. Where the library's rules make it wait, a notice says until

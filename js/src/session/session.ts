@@ -616,8 +616,8 @@ export class ColophonSession {
   enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], asSigned = false): Promise<void> {
     return this.owner(signal => this.queueSync(() => this.worker.enactChange(id, keeping, signal, asSigned)));
   }
-  /** Calls off every waiting change of law. */
-  cancelChanges(): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal))); }
+  /** Calls off every waiting change of law. With `only` (IDs from `notices.waiting`), nothing is signed when others wait too: `staleRevision`. */
+  cancelChanges(only?: readonly string[]): Promise<void> { return this.owner(signal => this.queueSync(() => this.worker.cancelChanges(signal, only))); }
   /** The existing device's half of "add a device": seals the vault seed to the new device. */
   async transferSeed(pairing: glue.AccountPairing): Promise<SealedSeed> { this.worker.requireOwnerController(); await this.restore(); return this.worker.transferSeed(pairing, this.life.signal); }
   /** The new device's half: takes the sealed seed and builds this controller's own slot. */

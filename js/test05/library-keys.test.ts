@@ -83,7 +83,13 @@ test('a key or an access that waits says until when, is finished once it is due,
   await flow.keys.finish(change!);
   expect(flow.state.notice).toEqual({ kind: 'changeWaiting', dueMs: change!.dueMs });
 
-  await flow.keys.stop();
+  // Another change came after the list was read: neither is stopped until the person has read both.
+  const shown = flow.keys.waiting;
+  await owner.session.addController(await WebCryptoKeyProvider.generate(), 'Another tablet', OWNER);
+  await flow.keys.stop(shown);
+  expect(flow.state.notice).toEqual({ kind: 'waitingChanged' });
+  expect(flow.keys.waiting.length).toBe(2);
+  await flow.keys.stop(flow.keys.waiting);
   expect(flow.state.notice).toBeUndefined();
   expect(flow.keys.waiting).toEqual([]);
   expect(flow.keys.rows.some(k => k.id === id)).toBe(false);
@@ -156,7 +162,7 @@ test('a change that would take back what someone wrote stays waiting, and one th
   expect(flow.state.notice).toEqual({ kind: 'changeStaysWaiting' });
   expect(flow.keys.waiting.length).toBe(1);
 
-  await flow.keys.stop();
+  await flow.keys.stop(flow.keys.waiting);
   await flow.keys.remove(await keyIdOf(owner.owner));
   await settle(owner);
   later(2 * HOUR);
@@ -166,4 +172,32 @@ test('a change that would take back what someone wrote stays waiting, and one th
   expect(flow.state.notice).toEqual({ kind: 'changeNotFinishedHere' });
   expect(flow.keys.waiting.length).toBe(1);
   owner.close(); phone.close();
+}, 60_000);
+
+test('of two removals that wait, only one can take effect: a key that changes the library stays', async () => {
+  const { owner, settle, slow, flowOf, later } = await library();
+  const flow = await flowOf(owner), { session } = owner;
+  const tablet = await WebCryptoKeyProvider.generate(), other = await keyIdOf(tablet), own = await keyIdOf(owner.owner);
+  await session.addController(tablet, 'Ana’s tablet', OWNER);
+  await settle(owner);
+  await slow();
+  // Neither is the last key while both removals only wait.
+  for (const id of [other, own]) {
+    await flow.keys.remove(id);
+    expect(flow.state.notice).toMatchObject({ kind: 'keyRemovalWaiting', key: { id } });
+  }
+  await settle(owner);
+  expect(flow.keys.waiting.map(w => w.isRecorded)).toEqual([true, true]);
+  later(2 * HOUR);
+  // The one that takes effect ends the other, which was made for the rules before it. Asked for by hand, past the flow.
+  const removes = (id: string) => session.notices.waiting.find(w => w.dropsKeys.includes(id))!.id, ownRemoval = removes(own);
+  await session.enactChange(removes(other));
+  expect(session.notices.waiting).toEqual([]);
+  for (const asSigned of [false, true]) expect(await session.enactChange(ownRemoval, [], asSigned).then(() => 'done', () => 'refused')).toBe('refused');
+  // The last one can't be removed any more, by the flow or by the act itself.
+  await flow.keys.remove(own);
+  expect(flow.state.notice).toEqual({ kind: 'lastKey' });
+  expect(await session.performAct('key.remove', { key: own }).then(() => 'done', () => 'refused')).toBe('refused');
+  expect(session.libraryKeys.map(k => k.id)).toEqual([own]);
+  owner.close();
 }, 60_000);

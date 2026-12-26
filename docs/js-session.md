@@ -378,7 +378,8 @@ library's rules make it wait, the notice says until when, and removing it again 
 lines of `flow.words.waitingChange(change)`; what can't be told from here is said there (`mayDoMore`), never left out.
 `keys.finish(change)` takes the change the person read: it asks every home first, and if the change does something else by
 then, no longer waits, or would take back what someone wrote, it signs nothing and the notice says so. Offer it while
-`change.finish` is `now`. `keys.stop()` stops everything that waits, so ask with `flow.words.stopChange`. The library's
+`change.finish` is `now`. `keys.stop(shown)` stops everything that waits, so ask with
+`flow.words.stopChange` and pass the whole list that was on the screen: when something else waits by then, nothing is stopped. The library's
 other passkeys are asked for where a key is removed: give `LibraryFlowOptions.relyingParty`, and `passkey` where the page's
 own prompt is not the way to ask.
 

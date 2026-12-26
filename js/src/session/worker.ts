@@ -1209,10 +1209,13 @@ export class SessionWorker {
     if (waiting.removesKeyOnly && waiting.recorded && Number(waiting.dueMs) <= this.nowMs) return this.enactChange(waiting.id, keeping, signal);
     return this.gated(() => this.reconcile(signal));
   }
-  /** Calls off every waiting change of law, signed by the owner key. */
-  cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {
-    return this.ownerOperation(signal, (owner, custody, ownerId, waiting) =>
-      this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'cancel' }), waiting));
+  /** Calls off every waiting change of law, signed by the owner key. With `only`, just when those are the ones that wait. */
+  cancelChanges(signal?: AbortSignal, only?: readonly string[]): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const ids = waitingChanges(owner).map(c => c.id);
+      if (only && (ids.length !== only.length || !ids.every(id => only.includes(id)))) throw new SessionError('staleRevision');
+      await this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'cancel' }), waiting);
+    });
   }
   /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
   previewAct(act: string, args: unknown): string {

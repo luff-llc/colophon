@@ -148,6 +148,7 @@
         ],
         "tests": [
           "js/test05/library-keys.test.ts#keys are listed with their dates, and one is removed at once, but never the last",
+          "js/test05/library-keys.test.ts#of two removals that wait, only one can take effect: a key that changes the library stays",
           "js/test05/library-keys.test.ts#a removal that waits is finished by another device, only as it was read and while the homes answer"
         ]
       },

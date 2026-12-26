@@ -59,7 +59,7 @@ export type LibraryFlowNotice =
   | { kind: 'keyRemovedWithMore'; key: LibraryKey }
   /** `dueMs`: absent while no home has recorded the change. */
   | { kind: 'changeWaiting'; dueMs?: number }
-  | { kind: 'changeNoLongerWaits' | 'changeReadsDifferently' | 'changeNotFinishedHere' }
+  | { kind: 'changeNoLongerWaits' | 'changeReadsDifferently' | 'waitingChanged' | 'changeNotFinishedHere' }
   /** Finished now, it would take back what someone wrote, or put out someone let in since. */
   | { kind: 'changeStaysWaiting' }
   | { kind: 'checkNotCompared'; name: string }

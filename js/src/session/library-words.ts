@@ -120,6 +120,7 @@ export class LibraryFlowWords {
       case 'changeStaysWaiting':
         return 'The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again.';
       case 'changeReadsDifferently': return 'Your library changed since you read this, so nothing was done. Read the change again, then finish it.';
+      case 'waitingChanged': return 'What waits changed since you read it, so nothing was stopped. Read all of it again, then stop it.';
       case 'changeNoLongerWaits': return 'That change isn’t waiting any more: it took effect, or someone stopped it.';
       case 'changeNotFinishedHere':
         return `${sentenceCase(this.thisDevice)} can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys.`;
