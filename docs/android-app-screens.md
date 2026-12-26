@@ -106,7 +106,7 @@ Null: `words.letInProblem(flow.letInProblem.value)`. The watch interval must be 
 
 - A released app makes no new member or owner key where the Keystore has no secure hardware; a debuggable app (emulator, tests) still does. New notice `NoSecureHardware` (making a library, asking to join, signing in with the passkey): the first choice stays. A release build on an emulator can't make a library.
 - Keys made earlier always load. To warn: off the main thread, `AndroidDevice.memberKeys(context).inSecureHardware` and `ownerKeys(context).inSecureHardware`; when either is false show `words.keysInSoftware` on the Library page. It is a line, never a block. Ask only once a library is open: the call makes the pair when there is none.
-- An app with its own `AndroidOwnerKeyStore` passes its context (`AndroidOwnerKeyStore(context)`), or a debug build on an emulator makes no owner key. An own `OwnerKeyStore` sets `StoredOwnerKey.securityLevel`.
+- An app with its own `AndroidOwnerKeyStore` passes its context (`AndroidOwnerKeyStore(context)`), or a debug build on an emulator makes no owner key. An own `OwnerKeyStore` sets `StoredOwnerKey.securityLevel`. It is also asked for a third key, `….owner.making`, while a pair is made, and its `delete` throws unless the key is gone.
 
 ## Pushes of waiting changes (keys.push)
 > Holds from the commit that adds this file. The other sections hold from 8546264a.

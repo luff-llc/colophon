@@ -26,7 +26,8 @@ import java.security.spec.ECGenParameterSpec
  * Construction does not touch Keystore. The first provider call, on the session thread, does.
  * A pair that Keystore would keep in software is not made, except in a debuggable app (an emulator has nothing else):
  * the first call throws [KeyCustodyException.NoSecureHardware] and nothing is left behind. A pair made earlier always
- * loads, whatever keeps it; [inSecureHardware] says so.
+ * loads, whatever keeps it; [inSecureHardware] says so. Until a new pair is checked, a third entry marks it as being made:
+ * a pair found with that mark is deleted and made anew.
  * An incomplete alias pair fails closed and is left in place. Hardware failure does not mint a
  * software key. Replacing a lost alias pair is refused by the session journal, not by generating
  * a second identity for an existing library.
@@ -70,10 +71,14 @@ class KeystoreKeys private constructor(
         @JvmSynthetic internal fun over(pairs: KeystorePairs, prefix: String, softwareAllowed: Boolean) =
             KeystoreKeys { materialize(prefix, null, pairs, softwareAllowed) }
 
+        /** One at a time in a process: another object of the same prefix must not take a pair being made for one left behind. */
+        @Synchronized
         private fun materialize(prefix: String, presence: KeystorePresence?, pairs: KeystorePairs, softwareAllowed: Boolean): Loaded {
             return try {
                 val signingAlias = "$prefix.signing"
                 val agreementAlias = "$prefix.agreement"
+                val making = "$prefix.making"
+                if (pairs.contains(making)) for (alias in listOf(signingAlias, agreementAlias, making)) pairs.delete(alias)
                 val hasSigning = pairs.contains(signingAlias)
                 val hasAgreement = pairs.contains(agreementAlias)
                 if (hasSigning != hasAgreement) {
@@ -82,7 +87,7 @@ class KeystoreKeys private constructor(
                 if (hasSigning) {
                     pairs.checkPresence(signingAlias, presence)
                     pairs.checkPresence(agreementAlias, presence)
-                } else create(signingAlias, agreementAlias, presence, pairs, softwareAllowed)
+                } else create(signingAlias, agreementAlias, making, presence, pairs, softwareAllowed)
                 Loaded(PlatformKeys(pairs.load(signingAlias), pairs.load(agreementAlias)),
                     weaker(pairs.securityLevel(signingAlias), pairs.securityLevel(agreementAlias)))
             } catch (error: KeyCustodyException.NoSecureHardware) { throw error
@@ -92,14 +97,21 @@ class KeystoreKeys private constructor(
         }
 
         /** Only a new pair is refused for what keeps it: refusing one that is in use would lock the person out of their library. */
-        private fun create(signingAlias: String, agreementAlias: String, presence: KeystorePresence?, pairs: KeystorePairs, softwareAllowed: Boolean) {
-            val deletePartial = { pairs.deleteQuietly(signingAlias); pairs.deleteQuietly(agreementAlias) }
-            generateIdentity(signingAlias, agreementAlias,
-                generate = { alias, purpose, strong -> pairs.generate(alias, purpose, strong, presence) }, deletePartial = deletePartial)
-            if (!softwareAllowed && !(isSecureHardware(pairs.securityLevel(signingAlias)) && isSecureHardware(pairs.securityLevel(agreementAlias)))) {
+        private fun create(signingAlias: String, agreementAlias: String, making: String, presence: KeystorePresence?, pairs: KeystorePairs, softwareAllowed: Boolean) {
+            val deletePartial = { pairs.delete(signingAlias); pairs.delete(agreementAlias) }
+            // The mark is any entry of that name, in the same store as the pair: it goes last, and only then is the pair used.
+            pairs.generate(making, KeyProperties.PURPOSE_SIGN, false, null)
+            try {
+                generateIdentity(signingAlias, agreementAlias,
+                    generate = { alias, purpose, strong -> pairs.generate(alias, purpose, strong, presence) }, deletePartial = deletePartial)
+                if (!softwareAllowed && !(isSecureHardware(pairs.securityLevel(signingAlias)) && isSecureHardware(pairs.securityLevel(agreementAlias))))
+                    throw KeyCustodyException.NoSecureHardware()
+            } catch (error: Exception) {
                 deletePartial()
-                throw KeyCustodyException.NoSecureHardware()
+                pairs.delete(making)
+                throw error
             }
+            pairs.delete(making)
         }
 
         /**
@@ -154,6 +166,12 @@ internal fun isSecureHardware(level: Int): Boolean = level == KeyProperties.SECU
 
 private fun weaker(a: Int, b: Int): Int = if (isSecureHardware(a) == isSecureHardware(b)) minOf(a, b) else if (isSecureHardware(a)) b else a
 
+/** Throws unless [alias] is gone afterwards. */
+internal fun KeyStore.deleteForSure(alias: String) {
+    if (containsAlias(alias)) deleteEntry(alias)
+    check(!containsAlias(alias)) { "Keystore still holds $alias" }
+}
+
 /** The key pairs Keystore holds for this app, by alias. */
 internal interface KeystorePairs {
     fun contains(alias: String): Boolean
@@ -162,7 +180,8 @@ internal interface KeystorePairs {
     fun checkPresence(alias: String, presence: KeystorePresence?)
     /** `KeyProperties.SECURITY_LEVEL_…`; unknown when it can't be read, which never keeps a key from loading. */
     fun securityLevel(alias: String): Int
-    fun deleteQuietly(alias: String)
+    /** Throws unless [alias] is gone. */
+    fun delete(alias: String)
 }
 
 private object AndroidPairs : KeystorePairs {
@@ -213,13 +232,7 @@ private object AndroidPairs : KeystorePairs {
 
     override fun securityLevel(alias: String): Int = try { info(alias).securityLevel } catch (_: Exception) { KeyProperties.SECURITY_LEVEL_UNKNOWN }
 
-    override fun deleteQuietly(alias: String) {
-        try {
-            val store = store()
-            if (store.containsAlias(alias)) store.deleteEntry(alias)
-        } catch (_: Exception) {
-        }
-    }
+    override fun delete(alias: String) = store().deleteForSure(alias)
 }
 
 /**

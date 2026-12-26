@@ -46,7 +46,7 @@ interface OwnerKeyStore {
     fun load(alias: String): StoredOwnerKey?
     /** Generate a non-exportable P-256 key with this purpose and authentication policy. */
     fun generate(alias: String, usage: OwnerKeyUsage, strongBox: Boolean, presence: OwnerPresence): StoredOwnerKey
-    /** Delete only an alias created by a failed creation attempt. */
+    /** Delete an alias of a creation attempt. Throws unless it is gone afterwards. */
     fun delete(alias: String)
 }
 
@@ -96,7 +96,8 @@ class KeystoreOwnerKey private constructor(private val signing: StoredOwnerKey, 
     companion object {
         /**
          * Open a dedicated owner alias pair. Existing partial/lost keys are never replaced. A new pair that would be kept in
-         * software is refused ([KeyCustodyException.NoSecureHardware]) unless [store] allows it; one made earlier always loads.
+         * software is refused ([KeyCustodyException.NoSecureHardware]) unless [store] allows it; one made earlier always loads. Until
+         * a new pair is checked, a third entry of [store] marks it: a pair found with that mark is deleted and made anew.
          */
         @Synchronized
         fun openOrCreate(aliasPrefix: String, presence: OwnerPresence = OwnerPresence(), store: OwnerKeyStore = AndroidOwnerKeyStore()): KeystoreOwnerKey = keyCall {
@@ -104,6 +105,8 @@ class KeystoreOwnerKey private constructor(private val signing: StoredOwnerKey, 
             if (store.apiLevel < 31) keyFailure(KeyOutcome.UNSUPPORTED_HERE, "Keystore agreement requires API 31+")
             val signingAlias = "$aliasPrefix.owner.signing"
             val agreementAlias = "$aliasPrefix.owner.agreement"
+            val making = "$aliasPrefix.owner.making"
+            if (store.load(making) != null) for (alias in listOf(signingAlias, agreementAlias, making)) store.delete(alias)
             val signing = store.load(signingAlias)
             val agreement = store.load(agreementAlias)
             if ((signing == null) != (agreement == null)) keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Incomplete owner alias pair")
@@ -122,7 +125,16 @@ class KeystoreOwnerKey private constructor(private val signing: StoredOwnerKey, 
                         throw error
                     }
                 }
-                try { generate(true) } catch (_: StrongBoxUnavailableException) { generate(false) }
+                store.generate(making, OwnerKeyUsage.SIGN, false, presence)
+                val made = try {
+                    try { generate(true) } catch (_: StrongBoxUnavailableException) { generate(false) }
+                } catch (error: Exception) {
+                    // The mark goes last: it stays when something of the pair does.
+                    for (alias in listOf(signingAlias, agreementAlias, making)) store.delete(alias)
+                    throw error
+                }
+                store.delete(making)
+                made
             }
             if (keys.first.presence != presence || keys.second.presence != presence) keyFailure(KeyOutcome.PRESENCE_FAILED, "Existing owner authentication policy differs")
             val result = KeystoreOwnerKey(keys.first, keys.second)

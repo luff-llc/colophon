@@ -5,6 +5,7 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import org.luff.colophon.deleteForSure
 import org.luff.colophon.isDebuggable
 import java.security.InvalidAlgorithmParameterException
 import java.security.KeyFactory
@@ -56,5 +57,5 @@ class AndroidOwnerKeyStore(context: Context? = null) : OwnerKeyStore {
         }
         return load(alias) ?: keyFailure(KeyOutcome.HARDWARE_UNAVAILABLE, "Generated owner key missing")
     }
-    override fun delete(alias: String) { store().deleteEntry(alias) }
+    override fun delete(alias: String) = store().deleteForSure(alias)
 }
