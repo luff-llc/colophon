@@ -5797,8 +5797,8 @@ public interface AccountEngineInterface {
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
     fun `lawAppJson`(`nonce`: kotlin.String): kotlin.String?
     
@@ -7874,8 +7874,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
     @Throws(AccountException::class)override fun `lawAppJson`(`nonce`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(

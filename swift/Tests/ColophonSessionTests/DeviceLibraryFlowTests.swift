@@ -126,7 +126,7 @@ import ColophonHosts
         #expect(try await session.worker.lawApp(nonce: nonce)?.scope["kitchen"] == nil)
 
         // What the next open does once the app is past its guards (an app that lists kitchen among its collections).
-        let kept = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName, scope: whole)
+        let kept = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName)
         #expect(kept == true, "\(flow.everydayUseWhyNot ?? "")")
         let after = try #require(try await session.worker.lawApp(nonce: nonce))
         #expect(after.account == before.account)
@@ -136,27 +136,20 @@ import ColophonHosts
 
         // In step already: nothing more is written.
         let head = try await session.acceptedAuthorityHead().sequence
-        let again = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName, scope: whole)
+        let again = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName)
         #expect(again == true)
         #expect(try await session.acceptedAuthorityHead().sequence == head)
+        // An owner takes the section out of the app's entry on purpose: no later open puts it back.
+        let narrowed = whole.filter { $0.key != "kitchen" }
+        try await session.performAct("app.access", arguments: DeviceLibraryFlow.everydayAccessArguments(account: after.account, scope: narrowed))
+        #expect(try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName) == true)
+        #expect(try await session.worker.lawApp(nonce: nonce)?.scope == narrowed)
         // An app with no entry on this key yet gets nil: app.add comes next.
-        let none = try await flow.keepEverydayEntryInStep(session, app: "Other", scope: whole)
+        let none = try await flow.keepEverydayEntryInStep(session, app: "Other")
         #expect(none == nil)
     }
 
-    /// The scope that keeps an entry in step only grows it: a level the key lost stays, a wider one is taken.
-    @Test func everydayAccessOnlyGrows() throws {
-        let same = DeviceLibraryFlow.everydayAccessScope(entry: ["reading.books": "write"], key: ["reading.books": "write"])
-        #expect(same == nil)
-        let gained = DeviceLibraryFlow.everydayAccessScope(entry: ["reading.books": "write"],
-                                                          key: ["reading.books": "write", "kitchen": "write"])
-        #expect(gained == ["reading.books": "write", "kitchen": "write"])
-        let lost = DeviceLibraryFlow.everydayAccessScope(entry: ["reading.books": "write", "kitchen": "write"],
-                                                        key: ["reading.books": "write"])
-        #expect(lost == nil)
-        let raised = DeviceLibraryFlow.everydayAccessScope(entry: ["notes": "read", "reading.books": "write"],
-                                                          key: ["notes": "propose", "reading.books": "read"])
-        #expect(raised == ["notes": "propose", "reading.books": "write"])
+    @Test func everydayAccessArgumentsNameTheAccountAndItsScope() throws {
         let data = try DeviceLibraryFlow.everydayAccessArguments(account: "a1", scope: ["kitchen": "write"])
         #expect(String(decoding: data, as: UTF8.self) == #"{"account":"a1","scope":{"kitchen":"write"}}"#)
     }

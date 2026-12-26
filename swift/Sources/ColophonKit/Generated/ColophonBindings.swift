@@ -1652,8 +1652,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
     func lawAppJson(nonce: String) throws  -> String?
     
@@ -3343,8 +3343,8 @@ open func latestEpoch(namespace: String)throws  -> UInt64  {
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
 open func lawAppJson(nonce: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {

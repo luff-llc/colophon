@@ -1925,8 +1925,8 @@ impl AccountEngine {
         self.run_early(|e| law_view(e.account().law_show()))
     }
     /// This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-    /// or `None` while the law has none. The app keeps it in step with the key's access by
-    /// `app.access`.
+    /// or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+    /// what the key was given since the entry was last written is added to it.
     pub fn law_app_json(&self, nonce: String) -> Result<Option<String>, AccountError> {
         self.run_early(|e| Ok(e.account().law_app(&nonce)?.map(|v| v.to_string())))
     }

@@ -28,18 +28,6 @@ extension DeviceLibraryFlow {
         return scope
     }
 
-    /// The scope that keeps an app's existing entry in step with its key's access, or nil when the entry already covers
-    /// it. Each namespace keeps the wider of the two levels, so the result only ever grows the entry: a namespace the key
-    /// lost stays listed (the key's own terms still hold it back), and narrowing an app is a person's change.
-    nonisolated static func everydayAccessScope(entry: [String: String], key: [String: String]) -> [String: String]? {
-        let rank = ["read": 0, "propose": 1, "write": 2]
-        var merged = entry
-        for (namespace, level) in key where (rank[level] ?? -1) > (rank[entry[namespace] ?? ""] ?? -1) {
-            merged[namespace] = level
-        }
-        return merged == entry ? nil : merged
-    }
-
     /// `app.access`'s arguments: the app's account and the scope it holds from now on.
     nonisolated static func everydayAccessArguments(account: String, scope: [String: String]) throws -> Data {
         let object: [String: Any] = ["account": account, "scope": scope]
@@ -54,12 +42,13 @@ extension DeviceLibraryFlow {
         var takesNothing: Bool { endsMembership != true && (endsReading ?? []).isEmpty && (endsWriting ?? []).isEmpty }
     }
 
-    /// Widens this app's existing entry to `scope` (the key's whole access) with `app.access`, only growing it and only
-    /// when a preview says the change ends nothing. Nil when the app has no entry on this key yet (`app.add` is next);
+    /// Widens this app's existing entry with `app.access` by what its key was given after the entry was last written, as
+    /// the core works it out: what an owner left out of the entry, or took out of it, stays out. Written only when a
+    /// preview says the change ends nothing. Nil when the app has no entry on this key yet (`app.add` is next);
     /// true when the entry is in step afterwards, false when it was left as it is.
-    func keepEverydayEntryInStep(_ session: ColophonSession, app: String, scope: [String: String]) async throws -> Bool? {
+    func keepEverydayEntryInStep(_ session: ColophonSession, app: String) async throws -> Bool? {
         guard let entry = try await session.worker.lawApp(nonce: app.lowercased()) else { return nil }
-        guard let wider = Self.everydayAccessScope(entry: entry.scope, key: scope) else { return true }
+        guard let wider = entry.widen else { return true }
         let access = try Self.everydayAccessArguments(account: entry.account, scope: wider)
         let check = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.access", arguments: access))
         guard check.takesNothing else {
@@ -75,7 +64,7 @@ extension DeviceLibraryFlow {
     }
 
     /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once, and
-    /// widens an existing entry to the key's access when the key was given more since (`app.access`).
+    /// widens an existing entry by what the key was given since (`app.access`).
     /// Called from the key watch, so it runs at open, after a join or a bring-in, and when this device becomes a key.
     func keepEverydayUse(_ session: ColophonSession) async {
         guard allowsDeviceLibraryActions, let library = session.libraryID, let member = session.memberID,
@@ -122,8 +111,8 @@ extension DeviceLibraryFlow {
                     return false
                 }
                 // The app already has an entry on this key: a second `app.add` is refused, so the entry follows the key's
-                // access through `app.access` (a section the key was given after the entry was written), and only grows.
-                if let kept = try await self?.keepEverydayEntryInStep(session, app: app, scope: scope) { return kept }
+                // access through `app.access`: a section the key was given after the entry was written is added to it.
+                if let kept = try await self?.keepEverydayEntryInStep(session, app: app) { return kept }
                 let arguments = try Self.everydayUseArguments(member: member, app: app, scope: scope)
                 // Only an act that takes nothing away from anyone is written without a person.
                 let preview = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.add", arguments: arguments))
