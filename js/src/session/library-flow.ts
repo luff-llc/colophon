@@ -20,6 +20,7 @@ import type { PasskeyRegistration } from './passkey.js';
 import type { KeyDescriptor } from './records.js';
 import type { ColophonSession } from './session.js';
 import { MeetingPlace } from './short-code.js';
+import { librarySyncStatus, type LibrarySyncStatus } from './sync-status.js';
 import { FetchHomeTransport, type HomeTransport } from './transport.js';
 import { ConfiguredHome } from './types.js';
 import { glue } from './wasm.js';
@@ -178,6 +179,14 @@ export class LibraryFlow {
   /** This device holds a key that changes the library's keys, and it is in force. Only such a device lets others in. */
   get canChangeKeys(): boolean {
     return this.session.state.libraryKeys.some(k => k.id === this.ownKeyId && !k.suspended && !k.provisional && k.roles.includes(glue.ControllerRole.Control));
+  }
+
+  /** What the last exchange with the homes came to, and when one last worked. `words.syncLine` and `words.rowStatus` say it. */
+  get syncStatus(): LibrarySyncStatus { return librarySyncStatus(this.session.state, this.session.homesConfigured); }
+  /** The host that keeps the library, for `words.rowStatus`. Undefined while no home does. */
+  get homeName(): string | undefined {
+    const [first] = this.session.worker.configuration.homes ?? [];
+    return first && new URL(first.endpoint).host;
   }
 
   /** Where short codes meet, or undefined when the library has no home and none was named. @internal */

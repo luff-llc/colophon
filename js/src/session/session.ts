@@ -13,6 +13,7 @@ import type { InboxCall } from './home-inbox.js';
 import { Modules } from './modules.js';
 import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
+import { fellShort } from './sync-status.js';
 import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -804,9 +805,9 @@ export class ColophonSession {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
       ended(exchangeReason(result, this.current.homes) ?? (more ? { code: 'notSyncing' } : undefined));
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
-      // Keep records received from a reachable home, but only date a successful exchange.
+      // Keep records received from a reachable home, but only date a successful exchange: a refused write is no sync.
       const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
-      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok ? { lastSyncedMs: Date.now() } : {}),
+      this.set({ homeFaults: result.faults, homeIssues: result.issues, ...(ok && !fellShort({ homeFaults: result.faults, homeIssues: result.issues }) ? { lastSyncedMs: Date.now() } : {}),
         syncState: result.unauthorized ? { kind: 'unauthorized' }
           : result.failed ? { kind: 'error', reason: result.faults.some(f => cannotReadHistory(f.fault)) ? HomeWords.cannotRead : 'A home exchange could not finish.' }
           : result.homeUnavailable ? { kind: 'offline', reason: HomeWords.unavailable } : { kind: 'idle' } });
@@ -818,7 +819,7 @@ export class ColophonSession {
     } catch (error) {
       ended(reasonFor(error));
       if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' }, settledSyncState: this.current.settledSyncState }); return { ok: false, more }; }
-      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }
+      if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message }, homeFaults: [], homeIssues: [] }); return { ok: false, more }; }
       this.set({ syncState: { kind: 'error', reason: describe(error) } });
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
       return { ok: false, more };

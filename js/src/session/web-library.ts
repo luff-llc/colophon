@@ -21,6 +21,7 @@ import { reasonWords } from './reasons.js';
 import { ColophonSession } from './session.js';
 import { attachPageEvents, LibraryScheduler } from './scheduler.js';
 import { MeetingPlace, ShortCode } from './short-code.js';
+import { librarySyncStatus } from './sync-status.js';
 import { FetchHomeTransport } from './transport.js';
 import { ConfiguredHome, type DomainCommand } from './types.js';
 import { glue, init, isAccountFault } from './wasm.js';
@@ -701,10 +702,17 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         render();
       } catch { /* the private store didn't answer; the next change of fate reads it again */ } finally { reading = false; }
     };
-    const heldLines = (): string[] => {
+    /** What keeps the library from syncing, unless the gate says it. */
+    const syncLines = (gateStatus?: string): string[] => {
+      const status = librarySyncStatus(session.state, session.homesConfigured);
+      return gateStatus || status.kind === 'synced' ? [] : [flowWords.syncLine(status)].filter(line => line !== undefined);
+    };
+    const heldLines = (syncSaid: boolean): string[] => {
       const lines = (items: OutboxItem[], count: (n: number) => string): string[] => {
         const why = items[0]?.why;
         if (!why) return [];
+        // The line before it says why nothing syncs.
+        if (syncSaid && ['offline', 'homeBusy', 'notSyncing', 'homeRefusedChanges'].includes(why.code)) return [count(items.length)];
         const said = reasonWords(why, options.appName);
         return [`${count(items.length)} ${said.title}. ${said.line}`];
       };
@@ -746,7 +754,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
           actions: actions(gate.actions), ...(gate.detail ? { detail: gate.detail } : {}) });
         return;
       }
-      const next = renderer.status({ lines: [gate.status ?? '', ...heldLines(), ...dateLines()].filter(Boolean), actions: [...actions(gate.actions), ...heldActions()] });
+      const sync = syncLines(gate.status);
+      const next = renderer.status({ lines: [gate.status ?? '', ...sync, ...heldLines(sync.length > 0), ...dateLines()].filter(Boolean), actions: [...actions(gate.actions), ...heldActions()] });
       next.dataset.testid = 'library.status';
       if (!content) {
         content = options.content(session, handle);

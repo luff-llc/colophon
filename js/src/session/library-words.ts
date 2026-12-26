@@ -11,6 +11,7 @@ import type { LibraryDevice } from './library-devices.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
 import type { LibrarySuggestion, SuggestionAnswer } from './library-suggestions.js';
 import { dayWords } from './gate.js';
+import type { LibrarySyncStatus } from './sync-status.js';
 import type { LibraryProblem } from './library-problem.js';
 import type { LibraryRenewal, RenewalRecord, ServiceTerms } from './types.js';
 import { glue } from './wasm.js';
@@ -125,6 +126,36 @@ export class LibraryFlowWords {
   /** "this browser". */
   readonly thisDevice: string;
   constructor(readonly appName: string, device: string) { this.thisDevice = `this ${device}`; }
+
+  /** The Library row: where the library is kept, or what stops it syncing. */
+  rowStatus(status: LibrarySyncStatus, homeName: string | undefined): string {
+    switch (status.kind) {
+      case 'synced': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
+      case 'refused': if (status.refusal === 'homeFull') return 'Home full'; if (status.refusal === 'accessEnded') return 'Read-only at your home'; return 'Not syncing';
+      default: return 'Not syncing';
+    }
+  }
+  /** One line under the Library page's header, and over the content when something is wrong: when it last synced and what to do. */
+  syncLine(status: LibrarySyncStatus, nowMs: number = Date.now()): string | undefined {
+    if (status.kind === 'deviceOnly') return undefined;
+    const last = status.lastMs, here = this.thisDevice, app = this.appName;
+    if (status.kind === 'synced') return last === undefined ? undefined : nowMs - last < 60_000 ? 'Synced just now' : `Synced ${when(last, nowMs)}`;
+    const line = (): string => {
+      switch (status.kind) {
+        case 'offline': return `Changes stay on ${here} until your home answers; ${app} tries again by itself.`;
+        case 'homeUnavailable': return `Your home isn’t working right now. Changes stay on ${here}; ${app} tries again by itself.`;
+        case 'notAccepted': return `Your home stopped accepting changes from ${here}. They stay here. Open Settings > Library to check your keys and homes.`;
+        case 'updateNeeded': return `This version of ${app} can’t read your library’s latest changes. Yours stay on ${here} until you update ${app}.`;
+        case 'refused': switch (status.refusal) {
+          case 'homeFull': return `Your home is full, so new changes stay on ${here} only. Remove some items or add a bigger home.`;
+          case 'notPaidFor': return `Your library’s home isn’t paid for changes from ${app}, so they stay on ${here}. Add access in ${app} > Settings > Library.`;
+          case 'accessEnded': return `Your home’s access ended, so your library can be read there but not changed. Renew it to sync again; changes stay on ${here} until then.`;
+          case 'other': return `Your home didn’t accept ${here}’s latest changes. They stay on ${here}.`;
+        }
+      }
+    };
+    return `${last === undefined ? '' : `Not synced since ${time(last, nowMs)}. `}${line()}`;
+  }
 
   /** The screen in place of the library while it can't be opened (`libraryProblem`, `problemFor`). */
   cannotOpen(problem: LibraryProblem, nowMs: number = Date.now()): { title: string; lines: string[] } {

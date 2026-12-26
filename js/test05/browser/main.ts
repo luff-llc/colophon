@@ -306,12 +306,13 @@ async function main(): Promise<void> {
     const prefix = `over-${crypto.randomUUID().slice(0, 8)}`;
     const views: WebLibraryScreen[] = [];
     let opened = false;
+    let over: string[] = [];
     await mountWebLibrary(document.createElement('main'), {
       appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes',
       wasm: new URL('/colophon_wasm_bg.wasm', location.href),
       renderer: {
         screen: view => { views.push(view); return document.createElement('div'); },
-        status: () => document.createElement('div'), page: () => document.createElement('div'),
+        status: view => { over = view.lines; return document.createElement('div'); }, page: () => document.createElement('div'),
       },
       content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
     });
@@ -347,6 +348,14 @@ async function main(): Promise<void> {
     for (let n = 0; n < 400 && !opened; n++) { if (n % 40 === 0) press(views.at(-1)!, 'join.check'); await sleep(50); }
     assert(opened, 'let in');
     equal((await library.outbox.settled(early.id))?.kind, 'applied', 'the change went in');
+    // The line over the content says when the home can't take anything, and goes away by itself.
+    assert(await settle({ session: library.session! }), 'synced');
+    assert(!over.some(line => line.includes('Not synced')), () => over.join(' | '));
+    const real = globalThis.fetch;
+    globalThis.fetch = Object.assign(async () => new Response('', { status: 500 }), { preconnect: () => {} });
+    try { await library.session!.syncNow(); } finally { globalThis.fetch = real; }
+    assert(over.some(line => line.startsWith('Not synced since ') && line.includes('Your home isn’t working right now.')), () => over.join(' | '));
+    assert(await settle({ session: library.session! }) && !over.some(line => line.includes('Not synced')), () => over.join(' | '));
     await owner.session.revoke(library.session!.memberId!);
     assert(await settle(owner), () => owner.describe());
     for (let n = 0; n < 40 && views.at(-1)!.id !== 'library.denied'; n++) { await library.session!.syncNow(); await sleep(100); }
