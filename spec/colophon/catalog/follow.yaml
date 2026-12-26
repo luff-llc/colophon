@@ -1,0 +1,40 @@
+- id: library.follow
+  title: Let an agent follow along
+  summary: >-
+    A key let in only for this keeps a live connection to the home and knows what the person is doing now: the episode
+    that plays and where it is, what was just said in it, their latest notes and what else changed in the parts it may
+    read. The agent reads that before each message, without the network and without a model turn per change.
+  surfaces: [library]
+  interactions:
+    - trigger: An episode starts, pauses or changes on a device that publishes what plays
+      result: "`colophon now` says so at once, with a position that moves with the clock"
+    - trigger: An app only saves its place
+      result: The last saved place is shown, with a line that whether it still plays isn't known
+    - trigger: The person sends their agent a message
+      result: The agent's host adds what is going on to that message; nothing is added when nothing is going on
+    - trigger: The person removes the key
+      result: Following ends and what was kept is emptied
+  states: [following, reconnecting, nothing going on, off, access ended]
+  settings: []
+  data: {reads: [listening.podcasts, any part the key may read], writes: []}
+  copy: []
+  accessibility: {label: "", identifier: library.follow, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  platforms:
+    cli:
+      status: implemented
+      source: [crates/colophon-cli/src/follow.rs#run, crates/colophon-cli/src/now.rs#context]
+      tests: [crates/colophon-cli/tests/follow_relay.rs#an_agent_follows_what_plays]
+  acceptance:
+    - given: An agent's key that may read podcasts, and a phone that publishes what plays
+      when: The phone starts, pauses or changes an episode
+      then: "`colophon now` says it, with the title and what was just said"
+    - given: A running `colophon follow`
+      when: The home restarts
+      then: It connects again by itself and hears the next change
+    - given: A running `colophon follow`
+      when: The person removes its key
+      then: It ends, and no title, note or transcript stays in its folder
