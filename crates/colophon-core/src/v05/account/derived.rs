@@ -456,7 +456,7 @@ impl Derived {
         if auth_print(&verdict, &auth) != prior.print {
             return None;
         }
-        let (effective, verified_pending) = effective_objects(&inputs.persisted.without_late(inputs.objects), auth.state());
+        let (effective, verified_pending) = effective_objects(inputs.objects, auth.state());
         Some(Retimed {
             verdict,
             auth,
@@ -558,7 +558,7 @@ impl Derived {
             let idx = crate::v05::live::LiveIndex::of(inputs.live, &metas, &j);
             (j, idx)
         };
-        let (effective, verified_pending) = effective_objects(&inputs.persisted.without_late(inputs.objects), auth.state());
+        let (effective, verified_pending) = effective_objects(inputs.objects, auth.state());
         let windex = WriteIndex::of(&judgement, &auth);
         let head_order = Self::head_order_of(&live);
         let mut derived = Self {

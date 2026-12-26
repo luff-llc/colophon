@@ -71,7 +71,7 @@ pub(crate) fn second_words(s: &Session, second: &CameSecond) -> Option<String> {
     let mut out: Vec<String> = Vec::new();
     if !second.changes.is_empty() {
         let changes: Vec<&str> = second.changes.iter().map(|c| c.text.as_str()).collect();
-        out.push(format!("This did not happen, because another device changed the library first or the library's home got it too late: {}", changes.join(" ")));
+        out.push(format!("This did not happen, because another device changed the library first: {}", changes.join(" ")));
         out.push("Do it again if you still want it.".into());
     }
     let records = |n: u64| if n == 1 { "1 record".to_string() } else { format!("{n} records") };

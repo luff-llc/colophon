@@ -2317,21 +2317,11 @@ impl<S: RecordSource> Engine<S> {
         if objects.entries.is_empty() && objects.pending.is_empty() && objects.heads.is_empty() {
             return Ok(());
         }
-        // A home that serves an entry it had called late has it after all.
-        for digest in self.account.late_among(&objects.entries) {
-            if let Some(changes) = self.account.note_late(&digest, false)? {
-                super::absorb(&mut report.changes, changes);
-            }
-        }
         let now = self.account.now_ms();
         let claimed = match objects.heads.as_slice() {
             [head] => claimed_head(head),
             _ => None,
         };
-        // The first time a home covers the place of an entry it had called late.
-        let known = self.home_mut(home).acked;
-        let decided = claimed.as_ref().filter(|(seq, _)| self.account.late_between(known, *seq));
-        let decided = decided.and_then(|_| objects.heads.first().cloned());
         let faults_before = report.faults.len();
         let mut pending = objects.pending.clone();
         // Store dependencies first so an interrupted host write can be reopened safely.
@@ -2383,9 +2373,6 @@ impl<S: RecordSource> Engine<S> {
             && claimed.is_some()
         {
             self.home_mut(home).accepted_head = claimed;
-            if let Some(head) = decided {
-                self.keep_head(home, head, report);
-            }
         }
         super::absorb(&mut report.changes, c);
         Ok(())
@@ -2729,17 +2716,17 @@ impl<S: RecordSource> Engine<S> {
             let path = self.entry_path(entry.seq, &entry.env.digest, e);
             self.store_intake_file(path, e.clone(), report);
         }
-        self.keep_head(home, split.head.clone(), report);
+        let head_path = format!("{}/{home}.json", paths::HEADS);
+        self.ix.listing.insert(head_path.clone());
+        self.ix.have.insert(
+            head_path.clone(),
+            Have {
+                sha: super::sha(&split.head),
+                version: None,
+            },
+        );
+        report.store.push((head_path, split.head.clone()));
         self.judge_head(home, split.head, true, report)
-    }
-
-    /// Store the head that decided between two entries, for whoever opens these files alone.
-    fn keep_head(&mut self, home: &str, head: Vec<u8>, report: &mut Report) {
-        let path = format!("{}/{home}.json", paths::HEADS);
-        self.ix.listing.insert(path.clone());
-        let have = Have { sha: super::sha(&head), version: None };
-        self.ix.have.insert(path.clone(), have);
-        report.store.push((path, head));
     }
 
     // Each home may serve only its own displaced recording. Advancing
@@ -3120,9 +3107,6 @@ impl<S: RecordSource> Engine<S> {
                     return Ok(());
                 }
                 let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
-                if let Some(entry) = entry.as_ref().filter(|_| code == "refused:late") {
-                    self.set_late_aside(home, entry, report)?;
-                }
                 report.faults.push(Fault::Refused {
                     home: home.into(),
                     what: entry.map_or_else(
@@ -3141,30 +3125,6 @@ impl<S: RecordSource> Engine<S> {
         }
         if r.status != 200 {
             self.home_mut(home).deferred_authority = None;
-        }
-        Ok(())
-    }
-
-    /// A home takes an entry only within a time after its date (§13.1 Clock), so one that was made
-    /// here while the library's first home could not be reached and came to it later is taken by
-    /// nobody, and nor is anything that goes on from it. It did not happen: the library goes on from
-    /// the entry before it, and the person is told as of a change that came second.
-    fn set_late_aside(&mut self, home: &str, entry: &crate::v05::history::Entry, report: &mut Report) -> Result<()> {
-        let homes = self.exchange_homes();
-        let decides = match homes.iter().find(|h| h.primary) {
-            Some(first) => first.id == home,
-            None => homes.len() == 1,
-        };
-        let stands = self.account.branch_digests().contains(&entry.env.digest);
-        let none_has_it = self.exchange.homes.values().all(|h| h.acked < entry.seq);
-        // By this device's clock too: a home whose clock is wrong may take it once that is put right.
-        let old = self.account.now_ms() > entry.issued.saturating_add(crate::v05::history::home::WINDOW);
-        if !(decides && stands && none_has_it && old) {
-            return Ok(());
-        }
-        if let Some(changes) = self.account.note_late(&entry.env.digest, true)? {
-            self.note_intake(&Intake::default(), &changes, false);
-            super::absorb(&mut report.changes, changes);
         }
         Ok(())
     }

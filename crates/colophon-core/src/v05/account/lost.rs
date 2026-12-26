@@ -122,40 +122,11 @@ impl Account {
         for e in beside {
             let Some(previous) = &e.previous else { continue };
             // One past the branch only waits, unless it goes on from one that lost.
-            let second = e.seq <= branch.len() as u64 || self.persisted.is_late(&e.env.digest);
-            if (second && stands.contains(previous)) || lost.contains_key(previous) {
+            if (e.seq <= branch.len() as u64 && stands.contains(previous)) || lost.contains_key(previous) {
                 lost.insert(e.env.digest.clone(), e);
             }
         }
         lost
-    }
-
-    /// Hold an entry of this device as one the home could no longer take, or as any other again.
-    /// Nothing changes where it is so already.
-    pub(crate) fn note_late(&mut self, digest: &str, late: bool) -> Result<Option<super::Changes>> {
-        if self.persisted.is_late(digest) == late {
-            return Ok(None);
-        }
-        let persisted = self.persisted.with_late(digest, late);
-        let d = self.candidate(&self.objects, &self.records, &persisted, self.now_ms)?;
-        let (objects, records) = (self.objects.clone(), self.records.clone());
-        Ok(Some(self.commit(d, objects, records, persisted, self.now_ms)))
-    }
-
-    /// The entries among these that this device holds as too late for the home.
-    pub(crate) fn late_among(&self, entries: &[Vec<u8>]) -> Vec<String> {
-        if !self.persisted.has_late() {
-            return Vec::new();
-        }
-        let digests = entries.iter().filter_map(|bytes| parse_entry(bytes).ok()).map(|e| e.env.digest);
-        digests.filter(|digest| self.persisted.is_late(digest)).collect()
-    }
-
-    /// Whether an entry held as too late for the home has its place after `after` and up to `to`.
-    pub(crate) fn late_between(&self, after: u64, to: u64) -> bool {
-        self.persisted.has_late()
-            && self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok())
-                .any(|e| e.seq > after && e.seq <= to && self.persisted.is_late(&e.env.digest))
     }
 
     /// Whether an entry at `seq` is held that is not the one that stands.
