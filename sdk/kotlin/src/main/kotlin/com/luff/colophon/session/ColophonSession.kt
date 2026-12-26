@@ -826,13 +826,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
                 else -> HomeSyncState.Idle
             }
+            val whole = settledWhole(status, result.issues.toList(), result.faults.toList())
             set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
-                // A home that took none of this device's changes did not sync them: the last sync stays when it was.
-                lastSyncedMs = if (status == HomeSyncState.Idle && !keepsLastSync(result.issues.toList(), result.faults.toList())) worker.configuration.now() else lastSyncedMs,
-                sentUpToMs = if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) started else sentUpToMs) }
+                // An exchange that left something undone at a home is no sync: the last one stays when it was.
+                lastSyncedMs = if (whole) worker.configuration.now() else lastSyncedMs,
+                sentUpToMs = if (whole) started else sentUpToMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) keepUp()
+            if (whole) keepUp()
             status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false

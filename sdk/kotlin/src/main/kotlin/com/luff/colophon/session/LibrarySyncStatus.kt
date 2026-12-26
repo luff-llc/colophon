@@ -7,8 +7,14 @@ import com.luff.colophon.ExchangeFaultKind
 sealed class LibrarySyncStatus {
     /** No home: the library lives on this device only. */
     data object DeviceOnly : LibrarySyncStatus()
-    /** The last exchange finished ([atMs] null: not yet this launch). */
-    data class Synced(val atMs: Long?) : LibrarySyncStatus()
+    /** The last exchange finished with every home, at [atMs], and nothing in it was left undone. */
+    data class Synced(val atMs: Long) : LibrarySyncStatus()
+    /** No exchange has ended since the app opened: whether the home has everything isn't known yet. */
+    data object NotYet : LibrarySyncStatus()
+    /** The last exchange ended with something left undone at a home. The app tries again by itself. */
+    data class Unfinished(val lastSyncedMs: Long?) : LibrarySyncStatus()
+    /** This library doesn't sync any more: it was stopped. */
+    data class Off(val lastSyncedMs: Long?) : LibrarySyncStatus()
     /** The home did not answer. Changes stay on this device until it does; the app tries again by itself. */
     data class Offline(val lastSyncedMs: Long?) : LibrarySyncStatus()
     /** The home answered that it can't now (busy, or a fault of its own). The app tries again by itself. */
@@ -44,6 +50,8 @@ val SessionState.syncStatus: LibrarySyncStatus
     get() {
         if (homes.isEmpty()) return LibrarySyncStatus.DeviceOnly
         val last = lastSyncedMs
+        // No exchange runs any more, so what the last one met says nothing.
+        if (phase.isStopped) return LibrarySyncStatus.Off(last)
         // The connection itself failed: what an earlier exchange met says nothing about now.
         if ((settledSyncState as? HomeSyncState.Offline)?.reason.let { it != null && it != HomeWords.UNAVAILABLE }) return LibrarySyncStatus.Offline(last)
         if (homeIssues.any { it.problem == HomeProblem.Offline || it.problem is HomeProblem.TooSlow }) return LibrarySyncStatus.Offline(last)
@@ -53,12 +61,17 @@ val SessionState.syncStatus: LibrarySyncStatus
         if (homeFaults.any { it.cannotReadHistory }) return LibrarySyncStatus.UpdateNeeded(last)
         return when (settledSyncState) {
             HomeSyncState.Unauthorized, is HomeSyncState.Error -> LibrarySyncStatus.NotAccepted(last)
-            else -> LibrarySyncStatus.Synced(last)
+            // Only this is synced: an exchange ended and left nothing undone. Anything not named here isn't.
+            HomeSyncState.Idle -> if (!settledWhole(HomeSyncState.Idle, homeIssues, homeFaults)) LibrarySyncStatus.Unfinished(last)
+                else last?.let { LibrarySyncStatus.Synced(it) } ?: LibrarySyncStatus.NotYet
+            HomeSyncState.Disabled -> if (last == null) LibrarySyncStatus.NotYet else LibrarySyncStatus.Off(last)
+            else -> LibrarySyncStatus.Unfinished(last)
         }
     }
 
-/** Whether a home took nothing of this exchange for now, or refused what this device sent: that was no sync. */
-internal fun keepsLastSync(issues: List<HomeIssue>, faults: List<HomeFault>): Boolean = isHomeBusy(issues, faults) || refusal(issues, faults) != null
+/** Whether an exchange that ended as [state] left nothing undone at any home: only that is a sync. */
+internal fun settledWhole(state: HomeSyncState, issues: List<HomeIssue>, faults: List<HomeFault>): Boolean =
+    state == HomeSyncState.Idle && issues.isEmpty() && faults.isEmpty()
 
 private fun isHomeBusy(issues: List<HomeIssue>, faults: List<HomeFault>): Boolean =
     issues.any { it.problem is HomeProblem.HomeUnavailable || it.problem is HomeProblem.RemoteCallRefused && it.problem.retryAfterSeconds != null } ||

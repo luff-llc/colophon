@@ -38,7 +38,9 @@ class LaunchAndSyncTest {
             suspend fun sync(): LibrarySyncStatus { test.pass(60_000); phone.session.syncNow(); return page().sync }
 
             // The home refuses what this phone writes: it still answers, and nothing was synced.
-            phone.session.perform(DomainCommand("notes", "note.put", """{"id":"a","text":"a"}"""), phone.session.observedRevision)
+            suspend fun write(id: String) =
+                phone.session.perform(DomainCommand("notes", "note.put", """{"id":"$id","text":"a"}"""), phone.session.observedRevision)
+            write("a")
             phone.heard = { if (it.method == HttpMethod.GET) null else
                 HttpAnswer(507u, listOf(Header("Content-Type", "application/json")), """{"result":"refused:overQuota"}""".toByteArray()) }
             val full = sync()
@@ -57,6 +59,36 @@ class LaunchAndSyncTest {
             assertEquals<LibrarySyncStatus>(LibrarySyncStatus.Offline(last), offline.copy(syncState = HomeSyncState.Syncing).syncStatus, "not while the next try runs")
             phone.online = true
             assertEquals<LibrarySyncStatus>(LibrarySyncStatus.Synced(test.now.get() + 60_000), sync())
+
+            // Something this app has no name for was left undone at the home: that was no sync either.
+            val synced = assertIs<LibrarySyncStatus.Synced>(page().sync).atMs
+            write("b")
+            phone.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url) HttpAnswer(302u, listOf(Header("Location", "https://elsewhere.test/")), ByteArray(0)) else null }
+            val undone = sync()
+            assertTrue(undone !is LibrarySyncStatus.Synced, "$undone ${phone.session.homeFaults} ${phone.session.homeIssues}")
+            assertEquals<Long?>(synced, phone.session.state.value.lastSyncedMs)
+            phone.heard = { null }
+            val whole = phone.session.state.value.let { sync(); phone.session.state.value }
+            assertIs<LibrarySyncStatus.Synced>(whole.syncStatus)
+            for (kind in ExchangeFaultKind.entries) {
+                val fault = HomeFault("home", ExchangeFault(kind, "home", null, null, null, null, null, null, null, listOf(), null))
+                assertTrue(whole.copy(homeFaults = listOf(fault)).syncStatus !is LibrarySyncStatus.Synced, "$kind")
+            }
+            for (problem in listOf(HomeProblem.AuthorityDeferred("x"), HomeProblem.InsecureEndpoint("x"), HomeProblem.CallRefused("x"), HomeProblem.CallNotBound("x"),
+                HomeProblem.StillWaiting, HomeProblem.WaitingForApproval)) {
+                val left = whole.copy(homeIssues = listOf(HomeIssue("home", problem))).syncStatus
+                assertEquals<LibrarySyncStatus>(LibrarySyncStatus.Unfinished(whole.lastSyncedMs), left, "$problem")
+                assertEquals("Not syncing", words.rowStatus(left, page().homes.first()))
+                assertTrue("didn’t finish" in words.syncLine(left)!!)
+            }
+            // Before the first exchange of a launch ended nothing is known, and a stopped library has no more of them.
+            for (state in listOf(HomeSyncState.Idle, HomeSyncState.Disabled)) {
+                val fresh = whole.copy(settledSyncState = state, lastSyncedMs = null).syncStatus
+                assertEquals<LibrarySyncStatus>(LibrarySyncStatus.NotYet, fresh)
+                assertEquals("Not synced yet", words.rowStatus(fresh, page().homes.first()))
+            }
+            assertIs<LibrarySyncStatus.Off>(whole.copy(phase = SessionPhase.Stopped(2, null)).syncStatus)
+            assertIs<LibrarySyncStatus.Off>(whole.copy(settledSyncState = HomeSyncState.Disabled).syncStatus)
 
             // A change this version can't read: the update is what helps.
             val unread = HomeFault("home", ExchangeFault(ExchangeFaultKind.NO_PROGRESS, "home", null, "authority", "newerFormat", null, null, null, null, listOf(), null))
