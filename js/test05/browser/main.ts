@@ -406,8 +406,9 @@ async function main(): Promise<void> {
     const prefix = `gone-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], real = globalThis.fetch;
     const account = 'cd'.repeat(32), home = `${location.origin}/nobody/v1/libraries/${account}`;
     let status = 404;
+    const offline = (): never => { throw new TypeError('Failed to fetch'); };
     globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
-      String(input instanceof Request ? input.url : input).startsWith(home) ? new Response(status === 403 ? '{"result":"refused:revoked"}' : '', { status }) : real(input, init), { preconnect: () => {} });
+      String(input instanceof Request ? input.url : input).startsWith(home) ? status === 0 ? offline() : new Response(status === 403 ? '{"result":"refused:revoked"}' : '', { status }) : real(input, init), { preconnect: () => {} });
     try {
       await mountWebLibrary(document.createElement('main'), {
         appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', wasm: new URL('/colophon_wasm_bg.wasm', location.href),
@@ -424,6 +425,11 @@ async function main(): Promise<void> {
       status = 403;
       asked.actions.find(a => a.id === 'join.check')!.run();
       await until('the home answered', v => v.notice.textContent!.includes('Not let in yet'));
+      const drawn = views.length;
+      status = 0;
+      asked.actions.find(a => a.id === 'join.check')!.run();
+      await until('offline, with the last check', v => v.notice.textContent === 'Not online. This browser keeps asking when it’s back. Checked just now.');
+      equal(views.length, drawn, 'the code stayed on the screen');
       status = 404;
       asked.actions.find(a => a.id === 'join.check')!.run();
       const gone = await until('the home lost it', v => v.id === 'library.homeGone');

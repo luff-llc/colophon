@@ -14,7 +14,7 @@ import { JoinWait, type JoinWaitState } from './join-wait.js';
 import { base64url, WebCryptoKeyProvider } from './keys.js';
 import { Library, type LibraryWriteOptions } from './library.js';
 import { canLeave, libraryProblem, problemFor, triesAgain, type LibraryProblem } from './library-problem.js';
-import { LetInWords, LibraryFlowWords } from './library-words.js';
+import { LetInWords, LibraryFlowWords, when } from './library-words.js';
 import { findHostedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 import { LibraryOutbox, type OutboxItem, type OutboxTicket } from './outbox.js';
 import { reasonWords } from './reasons.js';
@@ -206,7 +206,10 @@ export function webLibraryWords(appName: string, items: string) {
     notYet: `Not let in yet. ${appName} keeps checking while this page is open.`,
     notLetIn: 'Not let in.',
     offline: 'Check that this device is online.',
-    cannotReach: `${appName} can’t reach your library’s home. Check your connection; ${appName} keeps checking.`,
+    keepsAsking: 'Not online. This browser keeps asking when it’s back.',
+    homeNotWorking: 'Your library’s home isn’t working right now. This browser keeps asking.',
+    checked: (ms: number, nowMs: number) => nowMs - ms < 60_000 ? 'Checked just now.' : `Checked ${when(ms, nowMs)}.`,
+    cannotReach: `${appName} couldn’t check with your library’s home. This browser keeps asking.`,
     notAtAddress: 'Your library’s home didn’t answer for this address. Check that you copied the whole line, or start over with the address again.',
     accessUntil: (ms: bigint) => `This browser can use your library until ${dayWords(ms)}.`,
     refreshFailed: `${appName} couldn’t show ${items}. Try again in a moment.`,
@@ -268,9 +271,18 @@ export function waitingLines(words: ReturnType<typeof webLibraryWords>, state: J
   ].filter(Boolean);
 }
 
-/** The words for a failed check or open, chosen by kind; the error's own text is never shown. */
-function failureWords(words: ReturnType<typeof webLibraryWords>, error: unknown): string {
-  return isAccountFault(error) ? words.notAtAddress : words.cannotReach;
+/** The line under the code after a check: what kept it from an answer (never the error's own text), and when the home last answered. */
+export function checkedLine(words: ReturnType<typeof webLibraryWords>, check: { error?: unknown; checkedMs?: number; asked?: boolean }, nowMs: number = Date.now()): string {
+  const failure = (): string => {
+    switch (problemFor(check.error).kind) {
+      case 'unreachable': return words.keepsAsking;
+      case 'homeBusy': return words.homeNotWorking;
+      case 'homeGone': return words.notAtAddress;
+      default: return words.cannotReach;
+    }
+  };
+  return [check.error !== undefined ? failure() : check.asked ? words.notYet : '',
+    check.checkedMs === undefined ? '' : words.checked(check.checkedMs, nowMs)].filter(Boolean).join(' ');
 }
 
 /** The mark a gate screen carries, by its identifier. */
@@ -463,7 +475,6 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     let answering = false;
     let stopped = false;
     let admitted = false;
-    let failing = false;
     // The home as the session reaches it.
     const [home] = session.worker.configuration.homes ?? [];
     let gone = false;
@@ -497,10 +508,11 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       if (was) draw();
       const waits = wait.state.kind === 'waiting';
       // Once the wait is over nothing keeps checking, so the words don't say so.
-      if (error !== undefined) notice.textContent = waits || isAccountFault(error) ? failureWords(words, error) : words.offline;
-      else if (asked) notice.textContent = wait.state.kind === 'waiting' && wait.state.letIn ? '' : waits ? words.notYet : words.notLetIn;
-      else if (failing) notice.textContent = '';
-      failing = error !== undefined;
+      const said = wait.state.kind === 'waiting' && wait.state.letIn && error === undefined ? '' : waits ? checkedLine(words, { error, checkedMs: wait.checkedMs, asked })
+        : error !== undefined ? isAccountFault(error) ? words.notAtAddress : words.offline
+        : asked ? words.notLetIn : '';
+      // Said again only when it changed: a screen reader reads every change of it aloud.
+      if (notice.textContent !== said) notice.textContent = said;
     };
     // The device that typed this browser's code waits for the request there, until the code ends.
     const deliver = async () => {

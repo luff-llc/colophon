@@ -4,7 +4,7 @@ import { describe, expect, test } from 'bun:test';
 import { HomeTransportError } from '../src/session/errors.js';
 import { REQUEST_LIFETIME_MS } from '../src/session/home-inbox.js';
 import { checkDelayMs, JoinWait, type JoinWaitState } from '../src/session/join-wait.js';
-import { waitingLines, webLibraryWords } from '../src/session/web-library.js';
+import { checkedLine, waitingLines, webLibraryWords } from '../src/session/web-library.js';
 import type { HomeAnswer, HomeRequest, HomeTransport } from '../src/session/transport.js';
 
 const MADE = Date.parse('2026-12-20T09:00:00Z');
@@ -121,6 +121,23 @@ describe('a browser waiting to be let in', () => {
     expect(await wait.check().catch(error => error)).toBeInstanceOf(HomeTransportError);
     expect(w.sent).toEqual([]);
     expect(wait.state).toMatchObject({ kind: 'waiting', inbox: 'unknown' });
+  });
+
+  test('a check that gets no answer keeps the time of the last one that did, and says why', async () => {
+    const words = webLibraryWords('Notes', 'your notes');
+    let fails: unknown;
+    const { w, wait } = world(() => answer(200, held()), async () => { if (fails) throw fails; return false; });
+    const line = async (asked = false) => checkedLine(words, { error: await wait.check().then(() => undefined, error => error), checkedMs: wait.checkedMs, asked }, w.now);
+    expect(await line()).toBe('Checked just now.');
+    expect(await line(true)).toBe('Not let in yet. Notes keeps checking while this page is open. Checked just now.');
+    w.now += 10 * 60_000;
+    fails = new HomeTransportError('offline', 'offline');
+    const offline = await line();
+    expect(offline.startsWith('Not online. This browser keeps asking when it’s back. Checked at ')).toBe(true);
+    expect(wait.checkedMs).toBe(MADE);
+    expect(wait.nextMs).toBeGreaterThan(0);
+    fails = undefined;
+    expect(await line()).toBe('Checked just now.');
   });
 
   test('a request the home lost is sent again', async () => {

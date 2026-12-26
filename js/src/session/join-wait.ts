@@ -50,6 +50,8 @@ export class JoinWait {
   state: JoinWaitState;
   /** When the request ends: by its own signed date, or earlier where its home says so. */
   endsMs: number | undefined;
+  /** When the library's home last said whether this browser is let in. A check that got no answer doesn't move it. */
+  checkedMs: number | undefined;
   private readonly signedEndsMs: number | undefined;
   private readonly now: () => number;
   private readonly abort = new AbortController();
@@ -90,6 +92,7 @@ export class JoinWait {
       // Let in comes first: a request allowed late, or after a decline, is still an open library.
       const admitted = await this.options.join();
       if (this.stopped) return;
+      this.checkedMs = this.now();
       if (admitted === true) return this.become({ kind: 'admitted' });
       // The home lists it no more: asking there again would only list it once more.
       if (admitted === 'letIn') return this.become({ kind: 'waiting', inbox: 'unknown', letIn: true });
