@@ -267,3 +267,24 @@ fn it_ends_with_its_reader_and_a_signal_leaves_the_member_free() {
     child.wait().unwrap();
     g.run(&g.agent, &["query", "garden__list", "--input", r#"{"kind": "plant"}"#]);
 }
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn it_goes_on_when_more_time_was_given_while_it_was_away() {
+    let g = garden_until("25s");
+    let agent = g.run(&g.agent, &["status"])["members"][0]["memberId"].as_str().unwrap().to_string();
+    let began = Instant::now();
+    let down = Arc::new(AtomicBool::new(false));
+    let mut watch = Watch::start(&g.agent, without_stream(g.relay.port, down.clone()), "5s");
+    g.plant(&g.owner, "p1");
+    assert_eq!(watch.line(8)["changed"], json!(["garden"]));
+    down.store(true, SeqCst);
+    watch.says("Trying again");
+    std::thread::sleep(Duration::from_secs(28).saturating_sub(began.elapsed()));
+    // After the end, while the agent hears nothing.
+    g.run(&g.owner, &["access", &agent, "--until", "90d", "--yes"]);
+    g.plant(&g.owner, "p2");
+    down.store(false, SeqCst);
+    assert_eq!(watch.line(45)["changed"], json!(["garden"]));
+    assert!(watch.child.try_wait().unwrap().is_none());
+}
