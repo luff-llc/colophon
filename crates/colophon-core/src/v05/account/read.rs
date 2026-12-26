@@ -117,7 +117,8 @@ pub struct HomeInfo {
     pub status: String,
     /// Its endpoints.
     pub endpoints: Vec<String>,
-    /// The policy's `primaryHome` is this one.
+    /// It is the one that orders the library's changes ([`Account::main_home`]). In a library from before 1.0, the
+    /// one its policy names, if any.
     pub primary: bool,
 }
 
@@ -1205,7 +1206,8 @@ impl Account {
     }
 
     fn homes_at(&self, st: &crate::v05::history::State) -> Vec<HomeInfo> {
-        let primary = st.keyring().policy.primary_home().map(str::to_string);
+        // A library from before 1.0 shows only the one its policy names, as it always did.
+        let primary = if st.is_v1() { st.main_home() } else { st.keyring().policy.primary_home().map(str::to_string) };
         st.members()
             .iter()
             .filter(|m| {
