@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-pub(super) const WINDOW: i64 = 300_000;
+pub(crate) const WINDOW: i64 = 300_000;
 const AUTHORITY_FACT: &str = "authority:";
 const MAX_AUTHORITY_FACTS: usize = 64;
 /// The persisted format of [`HomeState`]: 2 stores bytes as base64 and keeps the checkpoint's

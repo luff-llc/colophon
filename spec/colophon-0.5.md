@@ -2657,6 +2657,11 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   of this member the history that stands does not take. It MUST NOT write those again unasked. Asked, it
   writes each once, sealed anew, with the date it had and with the new IDs of what it names. A file is
   sealed under the key that lost too, so it and what names it are left out unless its chunks are sealed anew.
+- **A change that came too late.** An entry kept here while no home could be reached can come to the
+  home that decides after its time (§13.1 Clock). No home takes it then, nor what goes on from it.
+  Where that home answers `refused:late`, no home has acknowledged the entry and it is more than 300 s
+  old by this device's clock too, it did not happen, and the host does as for a change that came
+  second. The device goes on from the entry before it. Where a home serves the entry after all, it stands.
 - **What is written after a removal that came second.** A record cites a seq, not an entry, so where
   the lost entry made no new epoch the history that stands admits what was written under it, and the
   one it removed holds the key. For each namespace someone reads on in, a session MUST NOT send a home
