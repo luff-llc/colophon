@@ -1186,15 +1186,16 @@ import Observation
 
     /// How an exchange with the homes ended.
     enum SyncOutcome: Equatable, Sendable {
-        /// Every home was read and took what this device sent. A stopped library, which exchanges nothing, counts too.
+        /// Every home was read and took what this device sent.
         case synced
-        /// A home said no to something, and asking again won't change that. `read`: all it has was read all the same.
+        /// Nothing went wrong, and it is no sync: a home said no to something, which asking again won't change, or something
+        /// is left for the next one, or the library is stopped and exchanges nothing. `read`: all the homes have was read all the same.
         case refused(read: Bool)
         case failed
     }
     /// Runs one exchange pass with every home now and refreshes when something arrived. Returns true when it read all the
-    /// homes have, also when a home refused what this device sent (`homeFaults`, `homeIssues`): `lastSynced` moves only
-    /// when none did.
+    /// homes have, also when a home did not take what this device sent (`homeFaults`, `homeIssues`): read, not sent.
+    /// `lastSynced` moves only when every home took it all.
     @discardableResult public func syncNow() async -> Bool { await syncNow(checking: nil) }
     @discardableResult func syncNow(checking check: UnusedCheck?) async -> Bool {
         switch await sync(checking: check) {
@@ -1236,7 +1237,7 @@ import Observation
         // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
         guard libraryID != nil, phase != .locked else { return .failed }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
-        if phase.isStopped { syncState = .disabled; return .synced }
+        if phase.isStopped { syncState = .disabled; return .refused(read: true) }
         defer {
             if canPublish(lease, generation) { onPass?() }
         }
@@ -1253,7 +1254,7 @@ import Observation
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
-            if result.stopped { syncState = .disabled; await refresh(); return .synced }
+            if result.stopped { syncState = .disabled; await refresh(); return .refused(read: true) }
             var outcome = SyncOutcome.failed
             // A reachable home can supply new records even when the whole sync must retry.
             if result.unauthorized { syncState = .unauthorized }
@@ -1267,8 +1268,9 @@ import Observation
                 // sync, so with two homes it is the last one in which neither did that.
                 let refused = result.issues.contains { if case .remoteCallRefused(_, nil) = $0.problem { true } else { false } }
                     || result.faults.contains { $0.fault.isRefusal }
-                if !refused { lastSynced = .now; onSynced?() }
-                outcome = refused ? .refused(read: !result.readRefused) : .synced
+                let open = result.leftOpen
+                if !refused, open == nil { lastSynced = .now; onSynced?() }
+                outcome = refused || open != nil ? .refused(read: !result.readRefused && open ?? true) : .synced
             }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh() }

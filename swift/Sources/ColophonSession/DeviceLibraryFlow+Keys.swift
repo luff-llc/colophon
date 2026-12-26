@@ -99,7 +99,7 @@ extension DeviceLibraryFlow {
         if let held = keys.first(where: { $0.holder == member.id }) { return (held.id, false) }
         let alike = keys.filter { $0.holder == nil && $0.id != deviceOwnerID && accountLabelsReadAlike(a: $0.label, b: member.label) }
         guard let key = alike.first else { return (nil, false) }
-        let others = (session?.members ?? []).contains { $0.id != member.id && accountLabelsReadAlike(a: $0.label, b: member.label) }
+        let others = (session?.members ?? []).contains { !$0.provisional && $0.id != member.id && accountLabelsReadAlike(a: $0.label, b: member.label) }
         let its = alike.count == 1 && key.label == member.label && key.addedSeq >= member.since && !others
         return its ? (key.id, false) : (nil, true)
     }

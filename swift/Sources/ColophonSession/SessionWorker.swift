@@ -2556,14 +2556,15 @@ actor SessionWorker {
         }
     }
     /// The IDs of all that waits, and whether every home this app exchanges with is known to hold the library's changes up
-    /// to the last one here.
+    /// to the last one here. When the library names homes and this app reaches none, nothing is known.
     func afterSync() async throws -> (waiting: Set<String>, homesHoldAll: Bool) {
         try await gated {
             guard let engine else { throw SessionError.notReady }
             let (waiting, head, homes, known) = try await engine.run {
                 (try Self.waitingChanges($0), try $0.headSeq(), try $0.exchangeHomes(), try $0.homesHold())
             }
-            let holdAll = homes.filter { transport(for: $0) != nil }.allSatisfy { home in known.contains { $0.home == home.id && $0.seq >= head } }
+            let reached = homes.filter { transport(for: $0) != nil }
+            let holdAll = (homes.isEmpty || !reached.isEmpty) && reached.allSatisfy { home in known.contains { $0.home == home.id && $0.seq >= head } }
             return (Set(waiting.map(\.id)), holdAll)
         }
     }
@@ -4204,14 +4205,24 @@ actor SessionWorker {
         var deferred = false
         /// A home refused to say what it has, so the pass did not read all of it.
         var readRefused = false
+        /// The faults of the last pass with each home. Each pass reads the home anew, so what an earlier one left open and
+        /// this one didn't is done.
+        var standing: [HomeFault] = []
+        /// The library names homes, and this device has a way to none of them.
+        var noHomeHere = false
+        /// No sync: something could not be read or trusted, or nothing was sent.
         var failed: Bool {
-            // Nothing was sent, or an answer could not be read, so the pass is no sync.
-            faults.contains { $0.stopsAtHistory || $0.headNotTaken || $0.fault.kind == .malformed || $0.fault.kind == .redirect } || issues.contains { issue in
-                switch issue.problem {
-                case .stillWaiting, .responseTooLarge, .tooManySteps, .insecureEndpoint, .callNotBound: true
-                default: false
-                }
+            faults.contains { $0.bearing == .fails } || issues.contains { $0.problem.bearing == .fails }
+                || Dictionary(grouping: standing.filter { $0.fault.kind == .cursorReset }, by: \.home).values.contains { $0.count > 1 }
+        }
+        /// Nothing went wrong, and something is left all the same: true when that is only of what this device sends, false
+        /// when it is also of what the homes have. Nil when all is done.
+        var leftOpen: Bool? {
+            var all: Bool? = noHomeHere ? false : nil
+            for bearing in standing.map(\.bearing) + issues.map(\.problem.bearing) {
+                if case .leavesOpen(let read) = bearing { all = (all ?? true) && read }
             }
+            return all
         }
         /// The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that
         /// brought the stop in ended there. Not a failure: the session shows the stopped phase and runs no sync loop.
@@ -4284,6 +4295,7 @@ actor SessionWorker {
         let awaitingApproval = me?.kind == .unknown
         // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
         let ranOut = me?.member.map { $0.revokedAt == nil && ($0.lastMs.map { nowMs > $0 } ?? false) } ?? false
+        result.noHomeHere = !homes.isEmpty && homes.allSatisfy { transport(for: $0) == nil }
         for home in homes {
             guard let configured = transport(for: home) else { continue }
             // The home asked for time (`Retry-After`): it is not contacted again before then.
@@ -4327,6 +4339,7 @@ actor SessionWorker {
             let started = ContinuousClock.now
             var progress = true
             var passIndex = 0
+            var passFaults = result.faults.count
             var stopped: HomeProblem?
             var problemHome = home.id
             var recovered = false
@@ -4348,7 +4361,7 @@ actor SessionWorker {
                 let entries = try await gated { try await refreshForExchange(engine) }
                 passInputs = try Self.signingInputs(entries)
             }
-            progress = false; passIndex += 1
+            progress = false; passIndex += 1; passFaults = result.faults.count
             // Every pass, since each one forgets what the home said in the one before.
             if checkingUnused { try await gated { try await engine.run { try $0.exchangeCheckUnused(home: home.id) } } }
             var steps = 0
@@ -4520,6 +4533,7 @@ actor SessionWorker {
                 if !(error is CancellationError), (try? await Self.isStopped(engine)) == true { result.stopped = true; result.changed = true; break }
                 throw error
             }
+            result.standing += result.faults[passFaults...]
             if let stopped {
                 result.record(HomeIssue(home: problemHome, problem: stopped))
                 await abortPass(engine, home: home.id)

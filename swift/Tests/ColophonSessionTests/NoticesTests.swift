@@ -129,7 +129,7 @@ import Testing
         try #require(read.count == 1)
 
         home.answer = { $0.method == .post && $0.url.hasSuffix("/authority") ? HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notGranted")) : nil }
-        await #expect(throws: SessionError.self) { try await session.cancelChanges(only: read) }
+        await #expect(throws: SessionError.changeRefused("refused:notGranted")) { try await session.cancelChanges(only: read) }
         #expect(session.notices.waiting.map(\.id) == read, "nothing was stopped")
         home.answer = nil
         try #require(await session.syncNow())

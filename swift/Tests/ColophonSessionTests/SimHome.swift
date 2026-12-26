@@ -82,11 +82,15 @@ final class SimHome: HomeTransport, @unchecked Sendable {
     // Like the relay, serve the stored signature. Two witnesses of the same
     // head must embed identical evidence when they independently record final.
     private var signedHead: (body: Data, envelope: Data)?
+    /// The head this home signs instead of its own: an earlier entry's, as from an old backup, or another entry in the
+    /// same place.
+    enum WrongHead: Sendable { case earlier, other }
+    var wrongHead: WrongHead?
     private func headEnvelope() -> Data? {
-        guard let seq = entries.keys.max(), let entry = entries[seq], let account,
+        guard let last = entries.keys.max(), case let seq = wrongHead == .earlier ? last - 1 : last, let entry = entries[seq], let account,
               let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let body = object["body"] as? String,
               let decoded = Data(base64Encoded: body) else { return nil }
-        let head: [String: Any] = ["protocol": "colophon/head/5", "account": account, "authority": ["seq": seq, "digest": Self.hex(decoded)],
+        let head: [String: Any] = ["protocol": "colophon/head/5", "account": account, "authority": ["seq": seq, "digest": Self.hex(wrongHead == .other ? decoded + Data([32]) : decoded)],
                                    "by": id, "issued": (try? accountFormatDate(ms: now())) ?? ""]
         let headBody = Self.canonical(head)
         if let signedHead, signedHead.body == headBody { return signedHead.envelope }

@@ -89,6 +89,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(try device.medium.listing().filter { $0.path.hasPrefix("ops/") }.count == 1, "nothing new was written")
         // No exchange runs: not a failure, and the home is never contacted.
         #expect(await device.session.syncNow())
+        #expect(await device.session.sync() != .synced)
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .updateNeeded(lastSynced: device.session.lastSynced))
         #expect(device.session.syncState == .disabled)
         #expect(home.requestLog.isEmpty, "\(home.requestLog)")
 
@@ -341,6 +343,79 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(await device.session.syncNow())
         #expect(try #require(device.session.lastSynced) > last)
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
+    }
+
+    /// A home that went back, or that names another history, was not synced with, and says so until it is right again.
+    @Test(arguments: [(.earlier, .rollback), (.other, .fork)] as [(SimHome.WrongHead, ExchangeFaultKind)])
+    func aHomeWithAnotherHistoryDidNotSync(head: SimHome.WrongHead, kind: ExchangeFaultKind) async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try await device.session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        try #require(await device.session.sync() == .synced, "\(device.session.homeFaults)")
+        let last = try #require(device.session.lastSynced)
+        home.wrongHead = head
+        #expect(await device.session.sync() == .failed, "\(device.session.homeFaults)")
+        #expect(device.session.homeFaults.contains { $0.fault.kind == kind }, "\(device.session.homeFaults)")
+        #expect(device.session.lastSynced == last)
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .notAccepted(lastSynced: last))
+        home.wrongHead = nil
+        #expect(await device.session.sync() == .synced, "\(device.session.homeFaults)")
+    }
+
+    private func fault(_ kind: ExchangeFaultKind, feed: String? = nil, code: String? = nil, status: UInt32? = nil) -> HomeFault {
+        HomeFault(home: "home", fault: ExchangeFault(kind: kind, home: "home", path: nil, feed: feed, code: code, what: nil, why: nil,
+                                                     purpose: nil, audience: nil, endpoints: [], status: status))
+    }
+    /// What a sync's outcome is made of: whether it failed, and whether something is still open (`leftOpen`).
+    private struct Weighed: Equatable { var failed = false; var open: Bool? }
+    /// Every kind of fault, by what is left of the sync it stands in: whether it failed, and whether something is still open.
+    @Test func everyFaultIsWeighed() {
+        func weighed(_ faults: [HomeFault], standing: Bool = true) -> Weighed {
+            var result = SessionWorker.ExchangeResult()
+            result.faults = faults
+            if standing { result.standing = faults }
+            return Weighed(failed: result.failed, open: result.leftOpen)
+        }
+        let failing = [fault(.rollback), fault(.fork), fault(.foreignAccount), fault(.mismatch), fault(.malformed), fault(.redirect),
+                       fault(.noProgress, feed: "authority"), fault(.noProgress, feed: "changes"), fault(.badObject, code: "badSignature"),
+                       fault(.badObject), fault(.status, status: 0), fault(.status, status: 302)]
+        for each in failing {
+            for standing in [true, false] { #expect(weighed([each], standing: standing).failed, "\(each)") }
+        }
+        for code in ["notARecord", "notALiveValue"] {
+            #expect(weighed([fault(.badObject, code: code)]) == Weighed(), "one record is left out, and the rest is synced")
+        }
+        for (each, read) in [(fault(.more), false), (fault(.headAhead), false), (fault(.conflict), true), (fault(.race), true)] {
+            #expect(weighed([each]) == Weighed(open: read), "\(each)")
+            #expect(weighed([each], standing: false) == Weighed(), "a later pass did it")
+        }
+        #expect(weighed([fault(.race), fault(.more)]) == Weighed(open: false))
+        #expect(weighed([fault(.cursorReset)]) == Weighed(), "it listed again at once")
+        #expect(weighed([fault(.cursorReset), fault(.cursorReset)]).failed)
+        // Told by what the home said, not by these two.
+        for each in [fault(.unauthorized), fault(.refused, code: "refused:notGranted"), fault(.status, status: 503), fault(.status, status: 413)] {
+            #expect(weighed([each]) == Weighed())
+        }
+    }
+
+    /// Every issue of the exchange itself, the same way.
+    @Test func everyIssueIsWeighed() {
+        func weighed(_ problem: HomeProblem) -> Weighed {
+            var result = SessionWorker.ExchangeResult()
+            result.record(HomeIssue(home: "home", problem: problem))
+            return Weighed(failed: result.failed, open: result.leftOpen)
+        }
+        for problem in [.insecureEndpoint("http://a"), .responseTooLarge(limit: 1), .tooManySteps(1), .callNotBound("a"),
+                        .callRefused(code: "refused:revoked"), .stillWaiting] as [HomeProblem] {
+            #expect(weighed(problem).failed, "\(problem)")
+        }
+        #expect(weighed(.authorityDeferred(warning: "an older home")) == Weighed(open: true))
+        #expect(weighed(.waitingForApproval) == Weighed(open: false))
+        for problem in [.offline, .tooSlow(seconds: 1), .homeUnavailable(retryAfterSeconds: nil), .remoteCallRefused(code: "refused:closed")] as [HomeProblem] {
+            #expect(weighed(problem) == Weighed(), "\(problem)")
+        }
     }
 
     /// A home that takes nothing but answers what it has was read: that is enough to open a library, and no sync.

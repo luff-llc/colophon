@@ -768,7 +768,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     // Exchange with the homes
 
-    /** Runs one exchange with every home now and refreshes when something arrived. False when it failed. Passes never overlap. */
+    /**
+     * Runs one exchange with every home now and refreshes when something arrived. False when it failed. True also when a home
+     * did not take, or not yet, what this device sent (`homeFaults`, `homeIssues`): `lastSyncedMs` moves only when every home took
+     * it all. Passes never overlap.
+     */
     suspend fun syncNow(): Boolean {
         if (!homesConfigured) return false
         return syncMutex.withLock { facade { runSync() } }
@@ -796,15 +800,16 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 result.unauthorized -> HomeSyncState.Unauthorized
                 result.failed -> HomeSyncState.Error(
                     if (result.faults.any { it.cannotReadHistory }) HomeWords.CANNOT_READ else "A home exchange could not finish.")
-                result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
+                result.offline -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
                 else -> HomeSyncState.Idle
             }
+            val clean = status == HomeSyncState.Idle && !result.leftOpen && result.faults.isEmpty() && result.issues.isEmpty()
             set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
-                lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs,
-                sentUpToMs = if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) started else sentUpToMs) }
+                lastSyncedMs = if (status == HomeSyncState.Idle && !result.leftOpen) System.currentTimeMillis() else lastSyncedMs,
+                sentUpToMs = if (clean) started else sentUpToMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) keepUp()
+            if (clean) keepUp()
             status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false

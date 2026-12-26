@@ -1860,11 +1860,23 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                          var changed: Boolean = false, var unauthorized: Boolean = false,
                          /** A retry deadline also applies when the issue itself is WaitingForApproval. */
                          var unavailable: Boolean = false,
-                         var failed: Boolean = false,
+                         /** The library names homes, and this device has a way to none of them. */
+                         var noHomeHere: Boolean = false,
                          /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that brought the stop in ended there. Not a failure. */
                          var stopped: Boolean = false) {
         val settledHomes = mutableSetOf<String>()
         var signingInputs: Set<MediumEntry>? = null
+        /** The faults of the last pass with each home. Each pass reads the home anew, so what an earlier one left open and this one didn't is done. */
+        val standing = ArrayList<HomeFault>()
+        private fun any(bearing: SyncBearing) = faults.any { it.bearing == bearing } || issues.any { it.problem.bearing == bearing }
+        /** No sync: something could not be read or trusted, or nothing was sent. */
+        val failed: Boolean get() = any(SyncBearing.FAILS) ||
+            standing.filter { it.fault.kind == ExchangeFaultKind.CURSOR_RESET }.groupBy { it.home }.values.any { it.size > 1 }
+        /** A home will answer later. */
+        val offline: Boolean get() = unavailable || any(SyncBearing.UNAVAILABLE)
+        /** Nothing went wrong, and it is no sync all the same: a home said no to something, or something is left for the next one. */
+        val leftOpen: Boolean get() = noHomeHere || any(SyncBearing.REFUSED) ||
+            (standing.map { it.bearing } + issues.map { it.problem.bearing }).any { it == SyncBearing.LEAVES_OPEN }
     }
 
     /** Tests only: answers `exchange_next` for a home instead of the engine when it returns a step. */
@@ -1893,13 +1905,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val awaitingApproval = me?.kind == StandingKind.UNKNOWN
         // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
         val ranOut = me?.member?.let { m -> m.revokedAt == null && m.lastMs?.let { nowMs > it } == true } == true
+        result.noHomeHere = homes.isNotEmpty() && homes.all { transportFor(it) == null }
         for (home in homes) {
             val configured = transportFor(home) ?: continue
             if (deferred(home.id, result)) continue
             retry.remove(home.id)
             if (!configured.isAllowed) {
                 result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint)))
-                result.failed = true
                 continue
             }
             // The pass starts from fresh local state.
@@ -1918,6 +1930,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val started = System.nanoTime()
             var progress = true
             var passIndex = 0
+            var passFaults = result.faults.size
             var stopped: HomeProblem? = null
             var problemHome = home.id
             var recovered = false
@@ -1928,7 +1941,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             // run passes until one moves nothing, at most HomeLimits.PASSES.
             homeLoop@ while (progress && passIndex < HomeLimits.PASSES) {
                 if (owner != null && passIndex > 0) passInputs = gated { refreshOwner(engine) }
-                progress = false; passIndex++
+                progress = false; passIndex++; passFaults = result.faults.size
                 var steps = 0
                 while (true) {
                     steps++
@@ -2058,7 +2071,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 }
                                 val named = HomeFault(if (peerHead) destination else fault.home, fault)
                                 result.faults.add(named)
-                                if (named.stopsAtHistory) result.failed = true // Nothing was sent, so the pass is no sync.
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }
                             if (report.store.isNotEmpty() || report.changes.reorganized || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {
@@ -2093,15 +2105,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 }
                 throw e
             }
+            result.standing.addAll(result.faults.drop(passFaults))
             val problem = stopped
             if (problem != null) {
                 result.issues.add(HomeIssue(problemHome, problem))
-                when (problem) {
-                    is HomeProblem.TooSlow -> result.unavailable = true
-                    HomeProblem.StillWaiting, is HomeProblem.TooManySteps, is HomeProblem.CallNotBound,
-                    is HomeProblem.ResponseTooLarge, is HomeProblem.InsecureEndpoint -> result.failed = true
-                    else -> Unit
-                }
             }
             if (abandon && !result.unauthorized) result.unavailable = true
             if (abandon || problem != null) abortPass(engine, home.id)

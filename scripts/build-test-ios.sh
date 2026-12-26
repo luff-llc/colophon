@@ -56,7 +56,7 @@ if [[ "$mode" == --test ]]; then
   }
   trap cleanup EXIT
   if [[ "$sim" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
-    udid="$sim"
+    udid="$(tr a-f A-F <<<"$sim")" # as simctl prints it
   elif command -v press >/dev/null; then
     udid="$(press sim acquire --owner "colophon-test-ios-$$" --device-type "$sim" --boot --ttl 2h --wait)"
     leased=1

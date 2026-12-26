@@ -22,6 +22,8 @@ extension DeviceLibraryFlow {
     }
 
     static func syncStatus(of session: ColophonSession) -> LibrarySyncStatus {
+        // The library went on in a form that this version can't read, so it exchanges nothing here (spec §1 "A stop").
+        if session.phase.isStopped { return .updateNeeded(lastSynced: session.lastSynced) }
         guard session.hasConfiguredHomes else { return .deviceOnly }
         let last = session.lastSynced
         if isOffline(session) { return .offline(lastSynced: last) }
