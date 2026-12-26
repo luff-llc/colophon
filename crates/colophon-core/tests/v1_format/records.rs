@@ -184,6 +184,7 @@ pub fn cases(out: &mut Out) {
     accepted(out);
     many_at_once(out);
     versions(out);
+    named(out);
     a_second_epoch(out);
     nobody(out);
     not_admitted(out);
@@ -493,6 +494,22 @@ fn versions(out: &mut Out) {
     r.done(out, "record-kind-versions", json!({
         "card": [row("a", &more, json!({"more": "now"}))], "stamp": [row("a", &stamped, json!({"title": "now"}))],
     }), 2);
+}
+
+fn named(out: &mut Out) {
+    let called = |name: &str| with(&card(), json!({"name": name}));
+    let names = ["__proto__", "_view", "constructor"];
+    let mut r = Records::new(
+        "Records of kinds with unusual names",
+        "A record belongs to the kind it names, whatever that name means to the language a reader is written in.",
+        json!(names.map(called)),
+    );
+    let mut records = json!({});
+    for (i, kind) in names.into_iter().enumerate() {
+        let id = r.write(&PHONE, i as u64 + 1, kind, json!({"id": "a", "title": kind}));
+        records[kind] = json!([row("a", &id, json!({"title": kind}))]);
+    }
+    r.done(out, "record-kind-names", records, 0);
 }
 
 /// Records of a few writers at random, in no order: writes, suggestions, and answers to any of them,

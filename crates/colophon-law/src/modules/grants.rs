@@ -40,10 +40,10 @@ pub fn record_act(namespace: &str, act: RecordAct) -> Act {
     format!("{namespace}.{}", act.name())
 }
 
-/// Whether every part between two dots starts with a letter or a digit, so that no name is a path
-/// (`..`) or seems to end where it doesn't.
+/// Whether every part between two dots starts with a letter, a digit or `_`, so that no name is a path
+/// (`..`), an option (`-a`) or seems to end where it doesn't.
 pub fn dotted(name: &str) -> bool {
-    name.split('.').all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric()))
+    name.split('.').all(|part| part.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 /// Whether a text can name a namespace: 1 to 128 lowercase ASCII letters and digits, with single
