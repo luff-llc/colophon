@@ -1395,17 +1395,19 @@ export class SessionWorker {
   }
   /**
    * Adds a passkey that opens and changes the library by itself, or goes on with one whose addition waited: `done` once it
-   * has a lock of its own. A change this device's key signed that adds it and nothing else takes effect first, once it is due.
+   * has a lock of its own. `change` is the change that adds it and waits, when this call signed it: keep it, and give it back
+   * as `made` to finish it here once it is due. Any other change that adds the key stays waiting, for a person to read whole
+   * and finish (`enactChange`): the core doesn't prove that one does nothing else.
    */
-  async appointKey(key: KeyDescriptor, label: string, possession: AsyncKeyProvider, signal?: AbortSignal): Promise<{ done: boolean; snapshot: SessionSnapshot }> {
+  async appointKey(key: KeyDescriptor, label: string, possession: AsyncKeyProvider, made?: string, signal?: AbortSignal): Promise<{ done: boolean; change?: string; snapshot: SessionSnapshot }> {
     const id = glue.account_key_id(key.signing);
     const due = await this.gated(async () => {
       await this.reconcile(signal);
       const ownerId = await this.ownerId();
-      return waitingChanges(this.requireEngine()).find(c => c.by === ownerId && addsOnly(c, id) && c.recorded && Number(c.dueMs) <= this.nowMs);
+      return waitingChanges(this.requireEngine()).find(c => c.id === made && c.by === ownerId && addsOnly(c, id) && c.recorded && Number(c.dueMs) <= this.nowMs);
     });
     if (due) await this.enactChange(due.id, [], signal);
-    let done = false;
+    let done = false, change: string | undefined;
     const once = new AskedOnce(possession);
     try {
       const snapshot = await this.ownerOperation(signal, async (owner, ownerCustody, ownerId, waiting) => {
@@ -1415,7 +1417,7 @@ export class SessionWorker {
           if (waitingChanges(owner).some(c => c.addsKeys.some(k => k.id === id))) return;
           const roles = [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover];
           await this.act(owner, custody, ownerId, [await this.keyAct(key, label, roles, custody, waiting)], waiting);
-          if (!isKey()) return;
+          if (!isKey()) { change = waitingChanges(owner).find(c => c.by === ownerId && addsOnly(c, id))?.id; return; }
         }
         if (!plain<SlotInfo[]>(owner.run(e => e.slots())).some(s => s.controllers.length === 1 && s.controllers[0]!.id === id)) {
           const single = plain<Policy>(owner.run(e => e.policy())).addThreshold === 1n && this.formOf(owner, ownerId) === glue.SignForm.Raw;
@@ -1424,7 +1426,7 @@ export class SessionWorker {
         }
         done = true;
       });
-      return { done, snapshot };
+      return { done, ...(change === undefined ? {} : { change }), snapshot };
     } finally { once.close(); }
   }
   /** The existing device's half of seed transfer: seals the vault seed to the device that confirmed `pairing`. */

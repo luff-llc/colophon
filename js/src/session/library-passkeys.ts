@@ -18,7 +18,10 @@ export interface PendingPasskey {
   readonly name: string;
   /** Until when the library's rules hold it. Absent while no home has recorded the change, or when nothing holds it. */
   readonly untilMs?: number;
-  /** Finish Adding (`finishAdding`) can go on now: it asks for the passkey once. */
+  /**
+   * Finish Adding (`finishAdding`) can go on now: it asks for the passkey once. False while a change that this browser didn't
+   * keep as its own adds it: that one is read and finished in the waiting changes (`keys.finish`) first.
+   */
   readonly canFinish: boolean;
 }
 
@@ -26,6 +29,8 @@ interface Kept {
   account: string; id: string; name: string; key: KeyDescriptor;
   /** The library had it, as a key or in a change that waits. Gone after that, someone removed it or stopped the change. */
   asked: boolean;
+  /** The waiting change this browser signed to add it: the only one Finish Adding finishes. */
+  change?: string;
 }
 const FILE = 'pending-passkey.json';
 const bytes = (text: string): Uint8Array => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
@@ -34,9 +39,9 @@ const encode = ({ key, ...note }: Kept): Uint8Array => new TextEncoder().encode(
   signing: base64url(key.signing), credential: base64url(key.credential!), rp: key.rp, origins: key.origins, authorityOrigins: key.authorityOrigins }));
 function decode(data: Uint8Array): Kept | undefined {
   try {
-    const n = JSON.parse(new TextDecoder().decode(data)) as { account: string; name: string; asked?: boolean; signing: string; credential: string; rp: string; origins: string[]; authorityOrigins: string[] };
+    const n = JSON.parse(new TextDecoder().decode(data)) as { account: string; name: string; asked?: boolean; change?: string; signing: string; credential: string; rp: string; origins: string[]; authorityOrigins: string[] };
     const key: KeyDescriptor = { form: glue.SignForm.Webauthn, signing: bytes(n.signing), rp: n.rp, credential: bytes(n.credential), origins: [...n.origins], authorityOrigins: [...n.authorityOrigins] };
-    return { account: n.account, name: n.name, key, asked: n.asked === true, id: glue.account_key_id(key.signing) };
+    return { account: n.account, name: n.name, key, asked: n.asked === true, ...(typeof n.change === 'string' ? { change: n.change } : {}), id: glue.account_key_id(key.signing) };
   } catch { return undefined; }
 }
 
@@ -53,7 +58,7 @@ export class LibraryPasskeys {
     if (!kept || kept.account !== session.libraryId) return undefined;
     const change = session.notices.waiting.find(w => w.addsKeys.some(k => k.id === kept.id));
     return { id: kept.id, name: kept.name, ...(change?.recorded ? { untilMs: Number(change.dueMs) } : {}),
-      canFinish: this.flow.canChangeKeys && (!change || change.recorded && Number(change.dueMs) <= this.flow.now) };
+      canFinish: this.flow.canChangeKeys && (!change || change.id === kept.change && change.recorded && Number(change.dueMs) <= this.flow.now) };
   }
 
   /**
@@ -101,7 +106,11 @@ export class LibraryPasskeys {
   private async go(): Promise<'added' | 'waiting' | undefined> {
     const { flow, session } = this, kept = this.kept!;
     let done: boolean;
-    try { done = await session.appointKey(flow.passkey(kept.key), kept.name); } catch (error) {
+    try {
+      const appointed = await session.appointKey(flow.passkey(kept.key), kept.name, kept.change);
+      ({ done } = appointed);
+      if (appointed.change !== undefined) { kept.change = appointed.change; await this.store.write(FILE, encode(kept)); }
+    } catch (error) {
       const unsupported = error instanceof KeyCustodyError && error.outcome === 'unsupportedHere';
       // Nothing was signed for it: a prompt that was closed, or a passkey that can't open a library, leaves nothing to finish.
       if ((unsupported || flow.noticeFor(error).kind === 'passkeyCancelled') && !this.isKnown(kept.id)) await this.forget(kept);
@@ -116,6 +125,8 @@ export class LibraryPasskeys {
       if (!sent) this.say({ kind: 'notSyncing' });
       return 'added';
     }
+    const change = session.notices.waiting.find(w => w.addsKeys.some(k => k.id === kept.id));
+    if (change?.recorded && Number(change.dueMs) <= flow.now && change.id !== kept.change) return this.say({ kind: 'keyChangeUnread', name: kept.name });
     const until = this.pending?.untilMs;
     this.say({ kind: 'keyWaiting', name: kept.name, ...(until === undefined ? {} : { dueMs: until }) });
     return 'waiting';

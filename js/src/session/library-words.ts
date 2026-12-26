@@ -136,6 +136,7 @@ export class LibraryFlowWords {
         if (notice.dueMs === undefined) return `“${notice.name}” becomes a key once your home has checked the change. ${KeysWords.title} shows it as waiting until then.`;
         return notice.dueMs <= nowMs ? `“${notice.name}” can become a key now. Open ${KeysWords.title} and choose ${KeysWords.finishAdding}.`
           : `“${notice.name}” becomes a key ${when(notice.dueMs, nowMs)}. Until then it waits, so a lost or stolen key can’t add keys unseen. Come back to ${KeysWords.title} then to finish.`;
+      case 'keyChangeUnread': return `“${notice.name}” isn’t a key yet. Read the change that adds it in ${KeysWords.waitingChanges} and finish it there, then choose ${KeysWords.finishAdding}.`;
       case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
       case 'keyRemovalWaiting':
         return notice.dueMs <= nowMs ? `Removing ${this.quotedKey(notice.key)} waits your library’s waiting period. It shows as being removed in Keys until then.`

@@ -111,6 +111,30 @@ test('a passkey that had to wait is finished after a reload, asked for once, and
   expect(there.passkeys.pending).toBeUndefined();
   expect(await privateStore.list('pending')).toEqual([]);
 
+  // A change that adds it but that this browser didn't keep as its own is read whole first.
+  const other = await library();
+  await other.device.session.performAct('delay.set', { seconds: 3600, veto: { key: await keyIdOf(other.device.owner) } });
+  await other.settle(other.device);
+  const reading = await other.flowOf(other.device);
+  expect(await reading.passkeys.add()).toBe('waiting');
+  const note = JSON.parse(new TextDecoder().decode(await other.privateStore.read('pending-passkey.json'))) as { change?: string };
+  expect(note.change).toBe(other.device.session.notices.waiting[0]!.id);
+  other.device.close();
+  await other.privateStore.write('pending-passkey.json', new TextEncoder().encode(JSON.stringify({ ...note, change: undefined })));
+  other.later(2 * HOUR);
+  const reopened = await other.open(other.device), unread = await other.flowOf(reopened);
+  await other.settle(reopened);
+  expect(unread.passkeys.pending).toMatchObject({ id: other.id, canFinish: false });
+  expect(await unread.passkeys.finishAdding()).toBeUndefined();
+  expect(unread.state.notice).toMatchObject({ kind: 'keyChangeUnread' });
+  expect(reopened.session.libraryKeys.some(k => k.id === other.id)).toBe(false);
+  await unread.keys.finish(unread.keys.waiting[0]!);
+  expect(unread.state.notice).toBeUndefined();
+  expect(unread.passkeys.pending).toMatchObject({ canFinish: true });
+  expect(await unread.passkeys.finishAdding()).toBe('added');
+  expect(other.opensAlone(reopened)).toBe(true);
+  reopened.close();
+
   // One whose change is stopped is not added again later.
   await there.keys.remove(id);
   await settle(again); later(2 * HOUR); await settle(again);

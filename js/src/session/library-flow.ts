@@ -65,6 +65,8 @@ export type LibraryFlowNotice =
   | { kind: 'passkeyNotMade' }
   /** A new passkey waits the library's delay. `dueMs`: absent while no home has recorded the change. */
   | { kind: 'keyWaiting'; name: string; dueMs?: number }
+  /** The change that adds the passkey is due, but this browser didn't keep it as its own: read it whole and finish it (`keys.finish`), then finish adding. */
+  | { kind: 'keyChangeUnread'; name: string }
   /** No other key could change the library. */
   | { kind: 'lastKey' }
   | { kind: 'keyRemovalWaiting'; key: LibraryKey; dueMs: number }

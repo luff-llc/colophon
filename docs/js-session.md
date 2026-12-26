@@ -392,8 +392,10 @@ and one more that proves it is held and makes its own lock, so it opens the libr
 make it wait, the answer is `waiting` and a notice says until when. The step is kept in this browser's private store, public
 parts only: `passkeys.pending` has it after a reload too, and while `pending.canFinish`, Finish Adding is
 `passkeys.finishAdding()`, which asks for the passkey once. Its row in `keys.rows` has `isUnfinished`. If the key is
-removed or its change is stopped, here or on another device, the step ends. `session.appointKey(key, label)` is the same
-without a flow.
+removed or its change is stopped, here or on another device, the step ends. Finish Adding finishes only the change that this
+browser signed and kept. If another one adds the key, `pending.canFinish` stays false and the notice `keyChangeUnread` says to
+read that change whole and finish it (`flow.keys.finish`); Finish Adding goes on after that. `session.appointKey(key, label)`
+is the same without a flow: keep the `change` it answers with, and pass it again as `made`.
 
 ### Suggestions, on your own screens
 
