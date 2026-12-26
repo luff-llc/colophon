@@ -228,7 +228,8 @@ import Testing
         #expect(asking.id == member)
         await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
         await flow.joiningCheckMatches(try JoinCheckTests.waiting(flow))
-        #expect(flow.journey?.pair.kept == world.library, "\(flow.state)")
+        // It made nothing of its own meanwhile, so the library opens without a question.
+        #expect(flow.session?.libraryID == world.library && flow.session?.memberID == member, "\(flow.state)")
         #expect(owner.members.contains { $0.id == member && $0.revokedAt == nil })
         #expect(owner.members.contains { $0.id == removed && $0.revokedAt != nil })
         await flow.session?.lock()
