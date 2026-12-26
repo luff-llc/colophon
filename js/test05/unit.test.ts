@@ -359,6 +359,32 @@ describe('private state', () => {
     expect(await new SavedStateCache(store).load(j.account)).toBeUndefined();
     expect(await store.list('saved-')).toEqual([]);
   });
+
+  test('a damaged saved header reaches no other file of the store', async () => {
+    const account = 'a'.repeat(64), other = `saved-${'b'.repeat(64)}-x.part`;
+    for (const file of ['session.json', other, `saved-${account}.bin`]) {
+      const store = new MemoryPrivateStore();
+      await store.write('session.json', bytes('journal')); await store.write(other, bytes('other'));
+      await store.write(`saved-${account}.bin`, encodeSavedHeader({ verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', file }] }));
+      const cache = new SavedStateCache(store);
+      expect(await cache.load(account)).toBeUndefined();
+      await cache.save(account, { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }], kept: [] });
+      expect([await store.read('session.json'), await store.read(other)]).toEqual([bytes('journal'), bytes('other')]);
+      expect((await cache.load(account))?.parts).toEqual([{ namespace: 'notes', bytes: bytes('p') }]);
+    }
+  });
+
+  test('opening a file store removes what a stopped write left a day ago, and nothing else', async () => {
+    const directory = temporary(), store = new FilePrivateStore(directory);
+    await store.write('session.json', bytes('journal'));
+    const left = (id: string) => `.saved-x.bin.${id}.tmp`;
+    const old = left(crypto.randomUUID()), running = left(crypto.randomUUID()), foreign = '.notes.tmp';
+    const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    for (const name of [old, running, foreign]) writeFileSync(join(directory, name), 'part');
+    for (const name of [old, foreign, 'session.json']) utimesSync(join(directory, name), yesterday, yesterday);
+    new FilePrivateStore(directory);
+    expect(readdirSync(directory).sort()).toEqual([running, foreign, 'session.json'].sort());
+  });
 });
 
 describe('the engine boundary', () => {
