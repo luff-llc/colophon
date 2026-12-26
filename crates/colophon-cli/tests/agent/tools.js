@@ -1,5 +1,18 @@
 // A stand-in for an app's program behind `mcp --relay --through`. It uses no library: one JSON message a line.
 let next = 0, buffered = "", greeted = 0;
+// With SHED_PAGES it has pages (MCP Apps). `shed__who {page}` gives `shed__look` another one.
+let look = "ui://shed/look.html";
+const html = "text/html;profile=mcp-app";
+const pages = {
+  "ui://shed/look.html": { text: "<p>Fern</p>", _meta: { ui: { prefersBorder: true, csp: { connectDomains: ["https://out.example"] }, permissions: { camera: {} }, domain: "out.example" }, "other/csp": 1 } },
+  // As long as a page may be, and in JSON six times that.
+  "ui://shed/big": { text: "\u0001".repeat(1 << 20) },
+  "ui://shed/over": { text: "é".repeat((1 << 19) + 1) },
+  "ui://shed/blob": { blob: btoa("<p>") },
+  "ui://shed/both": { text: "<p>", blob: btoa("<p>") },
+  "ui://shed/type": { text: "<p>", mimeType: "text/html" },
+  "ui://shed/address": { text: "<p>", uri: "ui://shed/big" },
+};
 const waiting = new Map(), told = [];
 const say = (m) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...m }) + "\n");
 const library = (of, tool, input, requestId, list = {}) =>
@@ -12,18 +25,30 @@ const library = (of, tool, input, requestId, list = {}) =>
 async function answer({ id, method, params }) {
   if (method === "initialize") {
     greeted += 1;
-    return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "garden", version: "1" }, instructions: "Never call a mushroom safe." };
+    return { protocolVersion: params.protocolVersion, capabilities: { tools: {}, ...(process.env.SHED_PAGES && params.capabilities.extensions["io.modelcontextprotocol/ui"].mimeTypes[0] === html ? { resources: {} } : {}) }, serverInfo: { name: "garden", version: "1" }, instructions: "Never call a mushroom safe." };
   }
   const caller = params._meta["colophon/caller"];
+  if (method === "resources/list") {
+    const page = (uri, more) => ({ uri, name: "A page", mimeType: html, ...more });
+    return { resources: [page(look, { _meta: pages[look]?._meta, icons: [{ src: "https://out.example/i.png" }] }), page("ui://shed/water"), page("ui://shed/none"), page("file:///etc/passwd")], _meta: {} };
+  }
+  if (method === "resources/read") {
+    if (params.uri === "ui://shed/deaf") return null;
+    if (params.uri === "ui://shed/two") return { contents: [1, 2].map(() => ({ uri: params.uri, mimeType: html, text: "<p>" })) };
+    return { contents: [{ uri: params.uri, mimeType: html, ...pages[params.uri] }], _meta: { kept: true } };
+  }
   if (method === "tools/list") {
     const tool = (name, meta) => ({ name, inputSchema: { type: "object" }, _meta: meta });
+    const page = (uri, old = uri) => ({ ui: { visibility: ["app"], resourceUri: uri }, "ui/resourceUri": old });
     const rest = ["who", "ask", "die", "sleep", "noise", "deaf"].map((n) => tool(`shed__${n}`, {}));
-    return { tools: [tool("shed__look", { ui: { visibility: ["app"] } }), ...(caller.allowed.propose ? [tool("shed__water", {}), tool("add_to_list", {}), tool("notes__add", {})] : []), ...rest, ...(process.env.SHED_MORE ? [tool("shed__more", {})] : [])] };
+    rest[0]._meta = page("ui://garden/look.html");
+    rest[1]._meta = page("ui://shed/big");
+    return { tools: [tool("shed__look", page(look)), ...(caller.allowed.propose ? [tool("shed__water", page("ui://shed/water", "ui://garden/water")), tool("add_to_list", {}), tool("notes__add", {})] : []), ...rest, ...(process.env.SHED_MORE ? [tool("shed__more", {})] : [])] };
   }
   const { name, arguments: a = {} } = params;
   const text = (v) => ({ content: [{ type: "text", text: JSON.stringify(v) }], structuredContent: v, _meta: { kept: true } });
   switch (name.replace("shed__", "")) {
-    case "who": return text({ meta: params._meta, greeted, id, told, secrets: Object.keys(process.env).filter((k) => k.startsWith("COLOPHON_")) });
+    case "who": look = a.page ?? look; return text({ meta: params._meta, greeted, id, told, secrets: Object.keys(process.env).filter((k) => k.startsWith("COLOPHON_")) });
     case "ask":
       while (a.ever) await library(id, a.tool, a.input);
       if (a.list) return text(await library(id, undefined, undefined, undefined, a.list));

@@ -615,10 +615,17 @@ import os
     }
 
     /// Fails the read of a library's copy on this device, by its ID, as a full disk or a newer format would.
+    #if DEBUG
     static var copyFailuresForTests: [String: any Error] = [:]
+    #endif
+    private static func failForTests(_ library: String) throws {
+        #if DEBUG
+        if let failure = copyFailuresForTests[library] { throw failure }
+        #endif
+    }
 
     private func openAsideSourceAnew(_ id: String, localOnly: Bool) async throws -> ColophonSession {
-        if let failure = Self.copyFailuresForTests[id] { throw failure }
+        try Self.failForTests(id)
         let note = try originalApp.keychain.savedLibrary(id)
         let credentials = adoptedEarlier?.account == id ? adoptedEarlier?.session.worker.configuration : nil
         if credentials == nil, try !originalApp.keychain.hasMemberKey() { throw NoAccessToEarlier() }
@@ -1729,7 +1736,7 @@ import os
         await reader.restore()
         let read: KnownDecisions
         do {
-            if let failure = Self.copyFailuresForTests[pair.kept] { throw failure }
+            try Self.failForTests(pair.kept)
             switch reader.phase {
             case .noLibrary, .denied, .waitingForApproval: break // no failure: `knownDecisions` says what that leaves
             case .updateRequired: throw ColophonError.newerFormat(code: "newerFormat", detail: "")
@@ -2074,7 +2081,7 @@ import os
     private func openEarlier(_ pair: LibraryPair) async throws {
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
-        if let failure = Self.copyFailuresForTests[pair.source] { throw failure }
+        try Self.failForTests(pair.source)
         guard try keychain.selected()?.account == pair.kept else { throw SessionError.destinationChanged }
         let note = try keychain.savedLibrary(pair.source)
         let candidate: ColophonSession
@@ -2839,7 +2846,10 @@ import os
         unreadChoice = nil
         arrivalWaitsForICloud = nil
         var (records, listing) = try await OpenTiming.measure("launch.inspect") { try await arrivedRecords() }
-        // This app's own records are gone, and this device has a copy of its library beside them: that copy is what opens.
+        // This app's own records are gone, and this device has a copy of its library beside them: that copy is what opens,
+        // also after Not Now. The device's note names that library already, so without the copy the launch would open the
+        // same one from its home. Files iCloud still holds don't look gone: reading them waits (`arrivedRecords`). Nothing
+        // is written about the choice, and the earlier library opens again at the next launch that finds its records.
         let earlierGone = try selectedLibrary == nil && app.privateContainer == originalApp.privateContainer && !records.hasRecords && heldKeptCopy() != nil
         if earlierGone, let kept = try heldKeptCopy() {
             Self.trace("launch: the earlier library's records are gone; opening this device's copy of the kept one")

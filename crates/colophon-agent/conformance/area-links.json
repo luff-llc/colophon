@@ -1,0 +1,11 @@
+{
+  "format": "colophon/area/1",
+  "section": "links",
+  "name": "Save links",
+  "controls": {
+    "add_link": {"who": "agent", "does": "draft", "control": "links.add", "label": "Add a link", "inputs": [{"name": "url", "label": "Address", "type": "string"}, {"name": "title", "label": "Title", "type": "string", "required": false}]},
+    "tick_link": {"who": "agent", "does": "draft", "control": "links.tick", "label": "Tick or untick a link", "inputs": [{"name": "link", "label": "Link", "type": "string"}, {"name": "on", "label": "Ticked", "type": "boolean"}]},
+    "send": {"who": "agent", "does": "suggest", "control": "links.send", "label": "Send to the reading app"},
+    "save": {"who": "person", "does": "save", "control": "links.save", "label": "Save", "writes": {"kind": "link", "fields": ["url", "title"]}}
+  }
+}

@@ -322,6 +322,23 @@ struct FolderMediumTests {
         for write in ops { #expect(try medium.read(write.path) == write.bytes) }
     }
 
+    /// Handed no loose records, a run merges the packs that are there and packs none: apps that can't read a pack may share
+    /// the folder (`SessionWorker.makesPacks`). The merged pack is one any build that read the small ones reads.
+    @Test func aRunHandedNoLooseRecordsOnlyMerges() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root, coordinated: false)
+        let loose = (1 ... 300).map { MediumWrite(path: "ops/a/\($0).json", bytes: Data("op \($0)".utf8)) }
+        try medium.write(loose)
+        #expect(!medium.hasPacksToMerge())
+        #expect(try medium.pack(minimumLoose: 1, candidates: []) == 0)
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("packs").path))
+        for n in 1 ... 9 { try addPack(root, [("ops/b/\(n).json", Data("packed \(n)".utf8))]) }
+        #expect(medium.hasPacksToMerge())
+        #expect(try medium.pack(minimumLoose: 1, candidates: []) == 9)
+        #expect(try packNames(root).count == 1 && medium.packablePaths().count == 300)
+        for n in 1 ... 9 { #expect(try medium.read("ops/b/\(n).json") == Data("packed \(n)".utf8)) }
+    }
+
     /// One run writes one pack, so what it holds in memory is bounded; the next ones go on, with loose records first.
     @Test func aRunWritesOnePackAndTheNextGoesOn() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }

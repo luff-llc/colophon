@@ -518,6 +518,17 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     }
 }
 
+extension Pending {
+    /// Whether this change, signed before libraries had a law, may still take effect by itself. One that is past its time
+    /// and still not in force never will; neither will one whose time no home has said within a week. What it was signed
+    /// for may then be signed again. A veto alone doesn't say so: it may have reached the homes too late. One that came in
+    /// time takes the change off the list once the library records it.
+    func stillWaits(at nowMs: Int64) -> Bool {
+        let week = issuedMs.addingReportingOverflow(7 * 86_400_000)
+        return (dueMs ?? (week.overflow ? .max : week.partialValue)) > nowMs
+    }
+}
+
 /// What a person may be shown about this account that is not content (§17.5, §18).
 public struct SessionNotices: Equatable, Sendable {
     public let notices: Notices
@@ -543,6 +554,32 @@ public struct SessionNotices: Equatable, Sendable {
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
+
+    /// When a waiting change that adds one of these keys to the library can take effect; nil when none waits. A change
+    /// signed by a version from before libraries had a law waits in `pending`, not among the changes of law.
+    func addsKeyDue(_ ids: Set<String>) -> Int64? {
+        waiting.first { $0.addsKeys.contains { ids.contains($0.id) } }?.dueMs ?? earlierAddition(ids)?.dueMs
+    }
+    /// The change that adds one of these keys and was signed before libraries had a law, while the library lists it.
+    func earlierAddition(_ ids: Set<String>) -> Pending? {
+        pending.first { !ids.isDisjoint(with: $0.adds) }
+    }
+    /// Whether adding this key can be finished here now: nothing waits for it any more, or what waits may take effect. One
+    /// that still waits is never signed a second time.
+    func canFinishAdding(_ id: String, at nowMs: Int64) -> Bool {
+        if let change = waiting.first(where: { $0.addsKeys.contains { $0.id == id } }) { return change.recorded && change.dueMs <= nowMs }
+        return !(earlierAddition([id])?.stillWaits(at: nowMs) ?? false)
+    }
+    private func earlierRemoval(_ id: String) -> Pending? { pending.first { $0.removes.contains(id) } }
+
+    /// Whether a waiting change removes this key. Its time may not be known yet (`dropsKeyDue`).
+    func dropsKey(_ id: String) -> Bool {
+        waiting.contains { $0.dropsKeys.contains(id) } || earlierRemoval(id) != nil
+    }
+    /// The same for a waiting change that removes this key.
+    func dropsKeyDue(_ id: String) -> Int64? {
+        waiting.first { $0.dropsKeys.contains(id) }?.dueMs ?? earlierRemoval(id)?.dueMs
+    }
     /// Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen.
     public var unseenActivations: [SeenActivation] { notices.activations }
     /// The account names no home: warn (spec §18, guide §5). Without a home there is no witness of time or order.

@@ -32,11 +32,14 @@ let depth = 0;
 
 /**
  * One `AccountEngine` and its lifecycle. Every engine call is synchronous and JavaScript has one thread, so calls are
- * ordered by construction; what this adds is the rule of docs/bindings-05.md §3b: `lock` before the object is freed,
+ * ordered by construction; what this adds is the rule of docs/bindings-05.md §3b: the object is freed when its session ends,
  * and a locked or discarded engine answers `Locked` instead of a dead wasm object's plain `Error`.
  */
 export class ColophonEngine {
   private engine: AccountEngine | undefined;
+  /** Calls of this engine in progress, and the engine to free once they have returned. */
+  private calls = 0;
+  private ending: AccountEngine | undefined;
   private constructor(readonly account: string, readonly identity: Identity, engine: AccountEngine) { this.engine = engine; }
 
   /** Opens the engine over `medium`. See `AccountEngine.open` for the arguments. The device key is lent for the call. */
@@ -60,19 +63,36 @@ export class ColophonEngine {
   run<T>(body: (engine: AccountEngine) => T): T {
     if (!this.engine) throw makeFault('Locked', 'locked', 'this engine was locked or discarded; open a new one');
     const outer = depth++ === 0, started = outer ? performance.now() : 0;
-    try { return body(this.engine); } finally { depth--; if (outer) engineTime.ms += performance.now() - started; }
+    this.calls++;
+    try { return body(this.engine); } finally {
+      if (--this.calls === 0) this.end();
+      depth--; if (outer) engineTime.ms += performance.now() - started;
+    }
   }
   get isLocked(): boolean { return this.engine === undefined; }
 
-  /** Overwrites the engine's keys and opened plaintext and frees it. Further calls are `Locked`. Never throws. */
+  /**
+   * Frees the engine: its keys, opened plaintext and folded state are zeroed as each block is freed (the wasm build's
+   * allocator). Further calls are `Locked`. Never throws. `AccountEngine.lock` is not called first: it keeps an engine
+   * open for its verified history, and for that it judges every record it holds again. A lock that arrives during a
+   * call of this engine (from the medium it reads through) refuses further calls at once and frees when that call
+   * returns: the engine cannot be freed while Rust is running in it.
+   */
   lock(): void {
     const engine = this.engine;
     if (!engine) return;
     this.engine = undefined;
-    try { engine.lock(); } catch { /* an engine that cannot lock is freed all the same */ }
-    try { engine.free(); } catch { /* already freed */ }
+    this.ending = engine;
+    if (this.calls === 0) this.end();
   }
-  /** Drops the engine after a call that ended in `Integrity` (it is unusable). */
+  private end(): void {
+    const engine = this.ending;
+    if (!engine) return;
+    this.ending = undefined;
+    // Freeing is the only wipe, so a failure is said. It throws nothing: other engines are still to be locked.
+    try { engine.free(); } catch (error) { console.error('colophon: an engine was not freed; what it opened may still be in memory', error); }
+  }
+  /** Frees the engine, as `lock` does, after a call that ended in `Integrity` (it is unusable). */
   discard(): void { this.lock(); }
 
   /** The secrets are wiped whether the call succeeds, refuses or the engine is locked. */
