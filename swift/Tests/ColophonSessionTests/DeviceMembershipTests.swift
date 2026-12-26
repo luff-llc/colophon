@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Testing
@@ -125,6 +126,72 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
         }
     }
     #endif
+
+    /// Handles the enclave refuses stand in for a locked device: the key's ID is still known, and it signs nothing. Public
+    /// keys of another key that was there before count for nothing.
+    @Test func theOwnerKeyIsKnownWhileItCannotSign() async throws {
+        let items = MemoryKeychainItems()
+        let keychain = DeviceKeychain(accessGroup: "test.locked", backend: .secureEnclave, items: items)
+        let expected = try await SoftwareKeys().publicKeys()
+        let stored = Data([1, 0, 0, 1, 7, 0, 1, 7])
+        #expect(items.add(Self.item("owner", "test.locked"), secret: SecretBytes(copying: stored), tag: nil) == errSecSuccess)
+        let beside = Data(SHA256.hash(data: stored)) + expected.signing + expected.agreement
+        #expect(items.add(Self.item("owner.public", "test.locked"), secret: SecretBytes(copying: beside), tag: nil) == errSecSuccess)
+        let known = try await keychain.ownerKeys.publicKeys()
+        #expect(known.signing == expected.signing && known.agreement == expected.agreement)
+        await #expect(throws: (any Error).self) { _ = try await keychain.ownerKeys.sign(body: Data([1])) }
+
+        try items.remove(Self.item("owner", "test.locked"))
+        let other = SecretBytes(copying: Data([1, 0, 0, 1, 8, 0, 1, 8]))
+        #expect(items.add(Self.item("owner", "test.locked"), secret: other, tag: nil) == errSecSuccess)
+        await #expect(throws: (any Error).self) { _ = try await keychain.ownerKeys.publicKeys() }
+    }
+
+    /// A keychain that can't be read, as before the first unlock, never leads to a second owner key.
+    @Test func aKeyThatCannotBeReadIsNotReplaced() async throws {
+        #expect(try KeychainSecret.found(errSecSuccess))
+        #expect(try !KeychainSecret.found(errSecItemNotFound))
+        for status in [errSecInteractionNotAllowed, errSecAuthFailed, errSecNotAvailable, OSStatus(-99_999)] {
+            #expect(throws: (any Error).self) { _ = try KeychainSecret.found(status) }
+        }
+        let items = UnreadableItems()
+        let keychain = DeviceKeychain(accessGroup: "test.unreadable", backend: .secureEnclave, items: items)
+        await #expect(throws: (any Error).self) { _ = try await keychain.ownerKeys.publicKeys() }
+        await #expect(throws: (any Error).self) { _ = try await keychain.ownerKeys.sign(body: Data([1])) }
+        #expect(items.added == 0)
+    }
+
+    private final class UnreadableItems: KeychainItemStore, @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var added: Int { lock.withLock { count } }
+        func read(_ item: KeychainItem) throws -> SecretBytes? { throw StorageError.unavailable("Keychain: \(errSecInteractionNotAllowed)") }
+        func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { lock.withLock { count += 1 }; return errSecSuccess }
+        func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus { errSecItemNotFound }
+        func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { errSecItemNotFound }
+        func remove(_ item: KeychainItem) throws {}
+    }
+
+    /// What is kept beside a new owner key is the enclave's own, and forgetting the device leaves neither.
+    @Test(.enabled(if: SecureEnclave.isAvailable))
+    func theStoredPublicKeysAreTheEnclaves() async throws {
+        let items = MemoryKeychainItems()
+        let keychain = DeviceKeychain(accessGroup: "test.points", backend: .secureEnclave, items: items)
+        _ = try await keychain.ownerKeys.publicKeys()
+        let shown = try await keychain.ownerKeys.publicKeys()
+        let beside = try #require(try items.read(Self.item("owner.public", "test.points"))).withUnsafeBytes { Data($0.dropFirst(32)) }
+        #expect(beside == shown.signing + shown.agreement)
+        let body = Data("signed".utf8)
+        let signature = try await keychain.ownerKeys.sign(body: body)
+        let key = try P256.Signing.PublicKey(x963Representation: shown.signing)
+        #expect(key.isValidSignature(try P256.Signing.ECDSASignature(rawRepresentation: signature), for: body))
+        try keychain.forget()
+        #expect(items.isEmpty)
+    }
+
+    private static func item(_ account: String, _ group: String) -> KeychainItem {
+        KeychainItem(service: "works.luff.colophon.device", account: account, accessGroup: group)
+    }
 
     @Test func theAccountNoteKeepsOtherLibrariesWhenTheCurrentLibraryChanges() throws {
         let items = MemoryKeychainItems()
