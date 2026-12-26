@@ -23,7 +23,7 @@ pub(super) fn hours() -> Value {
     json!({"format": "colophon/rule/1", "engine": "cedar/4", "source": HOURS})
 }
 /// A rule no reader of 1.0 can run.
-fn foreign() -> Value {
+pub(super) fn foreign() -> Value {
     json!({"format": "colophon/rule/1", "engine": "abacus/9", "beads": 100})
 }
 pub(super) fn digest(document: &Value) -> String {
@@ -32,7 +32,7 @@ pub(super) fn digest(document: &Value) -> String {
 fn office() -> Value {
     json!({"rule": digest(&hours()), "with": {"from": "9h", "offset": "0h", "to": "17h"}})
 }
-fn unknown() -> Value {
+pub(super) fn unknown() -> Value {
     json!({"rule": digest(&foreign()), "with": {}})
 }
 pub(super) fn both(a: Value, b: Value) -> Value {

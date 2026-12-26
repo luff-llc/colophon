@@ -204,7 +204,7 @@ impl State {
             let ran_out = || self.ran_out_at(index, ns, need, at_ms);
             let turn = match (before, after) {
                 (true, true) => {
-                    (brought.law && named.contains(&scope) && next.writes_by_a_rule(id, ns, need, at_ms)).then_some(Turn::Stays)
+                    (self.is_v1() && brought.law && named.contains(&scope) && next.writes_by_a_rule(id, ns, need, at_ms)).then_some(Turn::Stays)
                 }
                 (true, false) => Some(Turn::Closes { until: None }),
                 (false, true) => {
@@ -303,7 +303,8 @@ impl State {
         let mut out = Unsaid::default();
         for (scope, (index, turn)) in &changes {
             if *turn == Turn::Stays {
-                rows.next();
+                let (id, ns, level) = scope;
+                rows.next_if(|row| row_is(row, id, ns, *level));
             }
             if !matches!(turn, Turn::Closes { .. }) {
                 continue;

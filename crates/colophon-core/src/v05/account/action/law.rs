@@ -598,6 +598,10 @@ impl Account {
         let asked_anew = st.writing_asked_anew(next, issued_ms);
         let mut rows = BTreeMap::new();
         let stays = |id: &str, ns: &str, level: Writing| asked_anew.iter().any(|(m, n, l)| m == id && n == ns && *l == level);
+        // Nothing the rules refuse, or can't be asked about here, is let in by a row of those.
+        let accepted = |id: &str, ns: &str, need: Access, at: i64, said: Option<Retained>| {
+            said == Some(Retained::InTime) || st.member_answers_records_at(id, ns, need, at) == Answer::Yes
+        };
         // What the new rules would refuse of those that stay. Nothing else needs a word.
         let mut refused: BTreeSet<&str> = BTreeSet::new();
         for (id, ns, level) in &asked_anew {
@@ -659,10 +663,7 @@ impl Account {
                 }
                 if stays(id, ns, of) {
                     let need = if proposal { Access::Propose } else { Access::Write };
-                    // Nothing the rules refuse, or can't be asked about here, is let in by this.
-                    if said != Some(Retained::InTime)
-                        && st.member_answers_records_at(id, ns, need, r.created_ms) != Answer::Yes
-                    {
+                    if !accepted(id, ns, need, r.created_ms, said) {
                         continue;
                     }
                     if next.member_answers_records_at(id, ns, need, r.created_ms) != Answer::Yes {
@@ -710,6 +711,12 @@ impl Account {
                 )?;
                 if stays(&head.author, &head.namespace, Writing::Write) {
                     let at = header.created.1;
+                    let said = st.retained_write(
+                        &head.author, &head.namespace, false, header.authority, at, &head.digest, |_| None,
+                    );
+                    if said == Some(Retained::Kept) || !accepted(&head.author, &head.namespace, Access::Write, at, said) {
+                        continue;
+                    }
                     if next.member_answers_records_at(&head.author, &head.namespace, Access::Write, at) == Answer::Yes {
                         continue;
                     }
@@ -1468,6 +1475,8 @@ impl Account {
             "a member this removes wrote since the change was made: make it again to keep that, and cancel it first if it waits",
         )?;
         let Some(after) = after else {
+            // Only a change of law and giving up a grant say what is kept of writing that ends.
+            require(retained.is_empty(), "this change ends no writing, so it keeps nothing of it")?;
             return Ok(copies);
         };
         let scopes = retained

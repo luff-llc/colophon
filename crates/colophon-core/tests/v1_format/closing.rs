@@ -2,7 +2,7 @@
 //! permission it takes away or that ran out, and as one of the owner's devices.
 
 use super::epochs::NS;
-use super::rules::{both, digest, documents, hours};
+use super::rules::{both, digest, documents, foreign, hours, unknown};
 use super::records::{card, draft, lets_in_until, row, text, Draft, Records, ANN, HELPER, PHONE};
 use super::*;
 use std::sync::LazyLock;
@@ -534,4 +534,66 @@ fn other_rules(out: &mut Out) {
     d.r.c.left(good, &me, "night", since);
     d.says("9h", "17h", &[100]);
     d.r.done(out, "record-other-rules-left", json!({}), 0);
+
+    let mut d = Desk::new("A row says what stays, and only of its own member and level, up to the change");
+    // The rules in force refuse the night, and the owner may still name what was written then.
+    let next = d.law("6h", "9h");
+    d.change(&next, Value::Null, 96);
+    let x = d.draft(NINE + 5, 1, "refused before", None);
+    let (let_in, let_in_digest) = put(&mut d.r, x, "admitted");
+    let x = d.draft(100, 2, "asked by another row", None);
+    let (_, across) = put(&mut d.r, x, "refused:notGranted");
+    let x = d.draft(NINE + 60, 3, "dated after the change", None);
+    let (_, later) = put(&mut d.r, x, "refused:notGranted");
+    // A member whose grant ran out, named in the row of the helper alone.
+    let by_ann = Draft { at: Some(NINE + 5), ..draft(&ANN, 4, "card", titled("another's")) };
+    let ann_until = granted(&d.r.c, &ANN, json!({"expires": T0_SECONDS + 100}));
+    d.change(&ann_until, Value::Null, 97);
+    let (_, anothers) = put(&mut d.r, Draft { authority: d.at, ..by_ann }, "refused:notGranted");
+    let next = d.law("10h", "17h");
+    let mut named = [&let_in_digest, &later, &anothers];
+    named.sort();
+    let write = retained(&HELPER, "write", &named, &[]);
+    let propose = retained(&HELPER, "propose", &[&across], &[]);
+    let ann = |level| retained(&ANN, level, &[], &[]);
+    let kept = rows(vec![write.clone(), propose.clone(), ann("write"), ann("propose")]);
+    let place = kept.as_array().unwrap().iter().position(|r| *r == write).unwrap();
+    let long = |n: usize| (0..n).map(|n| format!("{n:064x}")).collect::<Vec<_>>();
+    for (field, value) in [("heads", long(17)), ("digests", long(15_406))] {
+        let mut wrong = kept.clone();
+        wrong[place][field] = json!(value);
+        d.r.c.refuse(change(&d.r.c, &next, wrong, NINE + 20), "malformed");
+    }
+    // Who may not change the law keeps nothing either.
+    let mut e = d.r.c.change("amend", &next, sg![HELPER], NINE + 20);
+    e.fields["retained"] = kept.clone();
+    d.r.c.refuse(d.r.c.sign(&e), "badSignature");
+    d.change(&next, kept, NINE + 20);
+    for (from, to) in [("0h", "24h"), ("6h", "9h"), ("10h", "17h")] {
+        d.says(from, to, &[100, NINE + 5, NINE + 20, NINE + 60]);
+    }
+    d.r.c.members.retain(|id| *id != ANN.id);
+    d.r.done(out, "record-other-rules-named", json!({"card": [shown("refused before", &let_in)]}), 0);
+
+    let mut d = Desk::new("A rule this version can't run, and what the change keeps");
+    let x = d.draft(100, 1, "named", None);
+    let (named, digest) = put(&mut d.r, x, "admitted");
+    let x = d.draft(101, 2, "not named", None);
+    put(&mut d.r, x, "held:unavailable");
+    let x = d.draft(102, 3, "a kept head", Some(&"9".repeat(64)));
+    let (head, head_digest) = put(&mut d.r, x, "admitted");
+    let mut next = d.law("0h", "24h");
+    let app = json!({"account": d.app, "level": "use"});
+    let grants = next["grants"].as_array_mut().unwrap();
+    grants.iter_mut().find(|g| g["id"] == "desk:write").unwrap()["holder"] = both(app, unknown());
+    let mut e = d.r.c.change("amend", &next, sg![A], 120);
+    e.fields["rules"] = documents(&[foreign()]);
+    e.fields["retained"] = json!([retained(&HELPER, "write", &[&digest], &[&head_digest])]);
+    let env = d.r.c.sign(&e);
+    d.r.c.installed(env, &next);
+    let since = Some(d.r.c.chain.envs.len());
+    let x = Draft { authority: since, ..d.draft(130, 4, "since", None) };
+    put(&mut d.r, x, "newerFormat");
+    d.says("0h", "24h", &[100, 101, 102, 120, 130]);
+    d.r.done(out, "record-other-rules-unknown", json!({"card": [shown("a kept head", &head), shown("named", &named)]}), 0);
 }

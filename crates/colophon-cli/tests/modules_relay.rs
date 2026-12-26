@@ -228,8 +228,8 @@ fn a_modules_translations_go_in_with_it_and_only_its_own_come_out() {
         std::fs::write(&path, text).unwrap();
         path.to_str().unwrap().to_owned()
     };
-    // It may read the translations too, which the library starts to keep with this module.
-    let work = json!([{"id": "work", "acts": ["@.tidy.read", "@.tidy.write", "library.translations.read"]}]);
+    // It may use the translations too, which the library starts to keep with this module.
+    let work = json!([{"id": "work", "acts": ["@.tidy.read", "@.tidy.write", "library.translations.read", "library.translations.write"]}]);
     let first = file("first.json", tidy(&[("a", "First."), ("b", "Second.")], work.clone()));
     let next = file("next.json", tidy(&[("b", "Second, better."), ("c", "Third."), ("d", "Fourth.")], work));
     let named = |name: &str| run(&owner, p, &["read", "library.translations", "get", &json!({"kind": "translation", "id": format!("{name}@notes")}).to_string()])["value"].clone();
@@ -245,6 +245,10 @@ fn a_modules_translations_go_in_with_it_and_only_its_own_come_out() {
     assert_eq!((&done["translations"], &done["held"]), (&json!(["a@notes", "b@notes"]), &json!(false)), "{done}");
     let a = named("a")["value"].clone();
     assert!(run(&tmp.join("agent"), p, &["read", "library.translations"]).to_string().contains("a@notes"));
+    // Whatever it was given there, only a device of the owner's says what a translation is.
+    let own = json!({"id": "z", "document": a["document"]}).to_string();
+    let not = refused(&tmp.join("agent"), p, &["write", "library.translations", "translation", &own]);
+    assert!(not.contains("document"), "{not}");
     assert_eq!((&a["module"], &a["document"]["from"]["namespace"]), (&json!("tidy@notes"), &json!("notes.tidy")), "{a}");
     assert_eq!(a["brought"].as_str().unwrap().len(), 64);
     assert_eq!(install("upgrade", &first, "notes", "--yes")["changed"], false, "all of it is in");
