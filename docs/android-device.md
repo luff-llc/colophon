@@ -160,6 +160,15 @@ A change that takes effect ends every other one that waits. A key whose removal 
 stopped on another device, is still a key: the step that finds it says `KeyRemovalEnded`, and its row has `removalEnded` until it is
 removed again or kept with `keepKey(id)`.
 
+## Telling of changes that wait
+
+A change of keys, homes or access that waits is one the person should hear of on every phone. Give
+`AndroidLibrary.start(…, notices = WaitingChangeNotifications(context, icon))` and call `AndroidLibrary.refreshRegularly(context, hours)`:
+when a sync in the background finds such a change that this app didn't make, the person gets one notification, once per app.
+On screen show `facts(…).waitingChanges`; what still waits when the app leaves the screen is told then. There is no push: Android
+decides when the sync runs. The app declares and asks for `POST_NOTIFICATIONS`; without it nothing is shown, and it is told once
+it may be. Any other way to show it is a `WaitingChangeNotices` of the app's own.
+
 ## Make This Device a Key
 
 An app let in by another device reads and writes, but can't change the library's keys or let devices in. `facts(…).becomeKey`

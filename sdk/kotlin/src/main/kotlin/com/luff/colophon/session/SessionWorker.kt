@@ -566,7 +566,39 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
         return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges),
-            engine.run { e -> journal.refused.mapNotNull(e::refusedStands) }, toldHeldOff(engine))
+            engine.run { e -> journal.refused.mapNotNull(e::refusedStands) }, toldHeldOff(engine), changesMadeHere())
+    }
+
+    /** Whether, since the notices were last told of, a home showed its head in some pass and this device then held all that head covers. */
+    private var aHomeWasRead = false
+    /** A sync starts: what an earlier one read no longer counts. */
+    fun startsReadingHomes() { aHomeWasRead = false }
+    /** The notices to tell of after an exchange; null when no home was read since the last time. */
+    suspend fun noticesReadFromHome(): SessionNotices? = gated {
+        if (!aHomeWasRead || engine == null) return@gated null
+        currentNotices().also { aHomeWasRead = false }
+    }
+
+    /** Apart from the journal, which another session over the same files may have written since this one read it. */
+    private val madeHereFile = File(configuration.privateDirectory, "changes-made-here.json")
+    /** The changes of law this app's own sessions signed that had to wait. One that no longer waits goes with the next one signed. */
+    private fun changesMadeHere(): Set<String> = try {
+        AtomicFile.read(madeHereFile, 1 shl 20)?.let { bytes -> (Json.parse(String(bytes)) as List<*>).map { it as String }.toSet() }.orEmpty()
+    } catch (_: Exception) { setOf() }
+    /**
+     * Remembers the waiting change [sign] makes, so this app doesn't tell its person of their own act. Only the signature
+     * comes in between, nothing from a home or another app. One that can't be noted is told of.
+     */
+    private suspend fun notingChangesMadeHere(owner: ColophonEngine, sign: suspend () -> Written): Written {
+        val before = owner.run(::waitingChanges).map { it.id }.toSet()
+        val written = sign()
+        try {
+            val now = owner.run(::waitingChanges).map { it.id }.toSet()
+            val made = now - before
+            // Calling changes off notes nothing: until that is saved, they still wait.
+            if (made.isNotEmpty()) AtomicFile.write(madeHereFile, Json.write((changesMadeHere().intersect(now + before) + made).sorted()).toByteArray())
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        return written
     }
 
     /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -922,7 +954,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
         // The person may have said no while a key was asked.
         if (stopped()) throw ApprovalStopped()
-        owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(raw, terms, listOf(ownerId), listOf(vote), pairing, it) } }
+        notingChangesMadeHere(owner) {
+            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(raw, terms, listOf(ownerId), listOf(vote), pairing, it) } }
+        }
     }
     /**
      * One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. [homes]: the
@@ -932,10 +966,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                               homes: List<String> = listOf()): Written {
         val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
-        return owner.execute(custody, then) { e -> withEntropy(32) {
-            if (homes.isEmpty()) e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it)
-            else e.beginLawWithHomes(change, homes, listOf(), listOf(ownerId), listOf(vote), it)
-        } }
+        return notingChangesMadeHere(owner) {
+            owner.execute(custody, then) { e -> withEntropy(32) {
+                if (homes.isEmpty()) e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it)
+                else e.beginLawWithHomes(change, homes, listOf(), listOf(ownerId), listOf(vote), it)
+            } }
+        }
     }
     /** Named acts (their `{act, args}`) that stand or fall together, persisted with what they leave owed. */
     @JvmSynthetic internal suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>,
@@ -2034,6 +2070,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     }
                     when (step.kind) {
                         ExchangeStepKind.DONE -> {
+                            if (owner == null && engine.run { it.exchangeHistoryRead(home.id) }) aHomeWasRead = true
                             if (owner != null && !progress) {
                                 if (result.settledHomes.isEmpty()) result.signingInputs = passInputs
                                 else if (result.signingInputs != passInputs) result.signingInputs = null

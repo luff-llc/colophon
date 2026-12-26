@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
 
 /** Who asks for the library. */
 enum class LibraryEntry {
@@ -54,6 +55,8 @@ interface LibraryBackgroundWork {
  *
  * [scope] is the process's own (an Android `Application`'s), so a write's apply outlives the screen that made it.
  * [socket]: how to open a home's live stream; without one the homes are polled while the app is in the foreground.
+ * [notices] shows the changes of keys, homes and access that wait and were not made in this app, once each, when a sync
+ * finds them while the app is not in front.
  */
 class Library(
     private val app: DeviceApp,
@@ -63,13 +66,19 @@ class Library(
     private val socket: SocketFactory? = null,
     private val clock: HostClock = SystemHostClock,
     private val work: LibraryBackgroundWork? = null,
+    notices: WaitingChangeNotices? = null,
 ) {
     val scheduler: LibraryScheduler get() = app.scheduler
     private val opening = Mutex()
     private class Opening(val entry: LibraryEntry, val result: Deferred<ColophonSession>)
     private var open: Opening? = null
     @Volatile private var streams: SessionStreams? = null
-    @Volatile private var inForeground = true
+    /** Whether the person has the app before them, and how often it came to the front. */
+    @Volatile private var front = WaitingChangesTold.Front(now = true, times = 0)
+    private val inForeground get() = front.now
+    private val teller = notices?.let {
+        WaitingChangesTeller(flow, WaitingChangesTold(File(app.privateDirectory, "waiting-changes-told.json"), { front }, LibraryFlowWords(app.appName, "")::moment, it))
+    }
     @Volatile private var playing = false
 
     companion object {
@@ -197,14 +206,15 @@ class Library(
 
     /** The app is on screen: what waits for it runs, and a home's stream that waits tries again. */
     fun foreground() {
-        inForeground = true
+        front = WaitingChangesTold.Front(now = true, times = front.times + 1)
         streams?.retryNow()
         scope.launch { scheduler.setMode(mode()) }
     }
 
     /** The app left the screen: nothing periodic runs, and the library is saved for the next open. */
     fun background() {
-        inForeground = false
+        front = front.copy(now = false)
+        teller?.let { scope.launch { it.leftFront() } }
         scope.launch {
             scheduler.setMode(mode())
             flow.session?.takeIf { it.hasUsableContent }?.saveForNextOpen()
@@ -231,10 +241,12 @@ class Library(
 
     /**
      * The system gave the app a moment in the background: opens the library, puts in what waits and runs one exchange
-     * with its homes. True when nothing is left to try again for.
+     * with its homes. True when nothing is left to try again for. Once it read all the history one home shows, the person
+     * is told of each new change that waits, also when another home could not be reached.
      */
     suspend fun backgroundRefresh(): Boolean {
         val session = try { ready() } catch (_: LibraryUnavailable) { return false }
+        teller?.hear(session)
         val finished = session.syncNow()
         tellOutbox(session, session.state.value)
         return finished || !session.homesConfigured
@@ -269,6 +281,7 @@ class Library(
                 Triple(session, state.takeIf { session == null }, reason.takeIf { session == null })
             }.distinctUntilChanged().collectLatest { (session, _, _) ->
                 if (session == null) { outbox.waits(applying = closedReason(), sending = null); return@collectLatest }
+                teller?.let { launch { it.hear(session) } }
                 val live = socket?.let { SessionStreams(session, scope, it, clock) }
                 streams = live
                 try {

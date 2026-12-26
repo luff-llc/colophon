@@ -98,6 +98,111 @@
     ]
   },
   {
+    "id": "keys.waiting-told",
+    "title": "A change that waits is told of on every device",
+    "summary": "When a sync finds a change of the library's keys, homes or access that waits and was not made in this app, the person gets one notification, once per app and also after a relaunch. On screen the app shows it itself: what still waits when it leaves the screen is told then. A sync that read no home's history tells of nothing. The app asks for the permission; without it nothing is shown and nothing counts as told. No push is needed: the app syncs in the background now and then.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Another device adds a key to a library whose changes wait, and this device's app syncs in the background",
+        "result": "One notification says what kind of change waits and from when it can take effect; tapping it opens the app"
+      }
+    ],
+    "states": [
+      "not told",
+      "told",
+      "held back while the app is on screen"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "waiting changes"
+      ],
+      "writes": [
+        "which changes were told, on this device only"
+      ]
+    },
+    "copy": [
+      "A key is being added to your library",
+      "A key is being removed from your library",
+      "Your new key is waiting",
+      "A change to your library’s homes is waiting",
+      "A change to who can use your library is waiting",
+      "It can take effect from about 16 Dec 2026, 14:05. If you don’t know of it, open the app now."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": [
+        "The words name no device or key: a notification can show on a locked screen."
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "keys.waiting"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonHosts/WaitingChangesTold.swift#WaitingChangesTold",
+          "swift/Sources/ColophonSession/GateModel.swift#waitingNotifications"
+        ],
+        "tests": [
+          "swift/Tests/ColophonHostsTests/WaitingChangesToldTests.swift#eachChangeIsToldOnceAlsoByTwoSyncsAtOnceAndAfterARelaunch",
+          "swift/Tests/ColophonSessionTests/WaitingNotificationTests.swift#aBackgroundSyncTellsOfAChangeMadeElsewhereAndNotOfThisAppsOwn"
+        ]
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/WaitingChangesTold.kt#WaitingChangesTold",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/WaitingChangesTold.kt#waitingNotices",
+          "sdk/android/src/main/kotlin/org/luff/colophon/device/WaitingChangeNotifications.kt#WaitingChangeNotifications"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingChangesToldTest.kt#aSyncInTheBackgroundTellsOnceOfAChangeMadeOnAnotherPhone",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingChangesToldTest.kt#onlyWhatWasSurelyShownCountsAsTold"
+        ]
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "Two phones with one library whose key changes wait, and a security key added on the first",
+        "when": "The second phone's app syncs twice in the background",
+        "then": "It shows one notification for the change, and the first phone shows none"
+      },
+      {
+        "given": "The second phone's app is on screen",
+        "when": "The sync finds the change",
+        "then": "Nothing is shown until the app leaves the screen"
+      },
+      {
+        "given": "The home can't be reached, or doesn't show its newest history",
+        "when": "The app syncs in the background",
+        "then": "Nothing is shown"
+      }
+    ]
+  },
+  {
     "id": "keys.list-remove",
     "title": "List and remove keys from the computer",
     "summary": "`colophon keys` lists every key with its name, kind, the date it was added, whether it can change keys and any waiting change's date; `colophon keys remove` removes a lost one after asking.",

@@ -798,7 +798,23 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** Runs one exchange with every home now and refreshes when something arrived. False when it failed. Passes never overlap. */
     suspend fun syncNow(): Boolean {
         if (!homesConfigured) return false
-        return syncMutex.withLock { facade { runSync() } }
+        return syncMutex.withLock { facade {
+            worker.startsReadingHomes()
+            runSync().also { tellWhatHomesShowed() }
+        } }
+    }
+    /** Called after an exchange in which a home showed all its history, before the next one starts, with the notices it left. */
+    internal var onNoticesSynced: (suspend (SessionNotices) -> Unit)? = null
+    /** The notices of the last exchange that ended before anyone listened: the launch syncs before its session is handed out. */
+    private var unheardNotices: SessionNotices? = null
+    internal suspend fun takeUnheardNotices(): SessionNotices? = facade { unheardNotices.also { unheardNotices = null } }
+    /** What one home has just shown is told of, however the rest of the sync ended. */
+    private suspend fun tellWhatHomesShowed() {
+        if (phase == SessionPhase.Locked) return
+        val lease = context
+        val read = try { worker.noticesReadFromHome() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return
+        if (lease != context) return
+        onNoticesSynced?.invoke(read) ?: run { unheardNotices = read }
     }
     private suspend fun runSync(): Boolean {
         restore()

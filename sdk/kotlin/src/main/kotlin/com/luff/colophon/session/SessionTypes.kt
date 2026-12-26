@@ -356,7 +356,9 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
                           /** Changes the homes refused ([SessionError.ChangeRefused]) that were made after all. Nobody should make them again. Answered as [cameSecond] is. */
                           val madeAfterAll: List<LostChange> = listOf(),
                           /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, when the library changes, or with `retryHeldOff`. */
-                          val heldOff: String? = null) {
+                          val heldOff: String? = null,
+                          /** Those of [waiting] that this app's own session signed. One signed elsewhere with a key this device also holds is not among them. */
+                          internal val madeHere: Set<String> = setOf()) {
     /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
     val pending: List<Pending> get() = notices.pending
     /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
