@@ -254,7 +254,7 @@ impl Account {
             out.push(SlotOption {
                 index,
                 kind: s.kind().to_string(),
-                label: s.label().to_string(),
+                label: crate::v05::names::shown(s.label()),
                 controllers: s
                     .controllers()
                     .iter()
@@ -263,7 +263,7 @@ impl Account {
                             id.clone(),
                             k.controllers
                                 .get(id)
-                                .map(|c: &Controller| c.label().to_string())
+                                .map(|c: &Controller| crate::v05::names::shown(c.label()))
                                 .unwrap_or_default(),
                         )
                     })

@@ -9555,3 +9555,59 @@ fn nobody_accepts_a_suggestion_with_one_record_they_could_not_write() {
     k.answer(true, &id).unwrap();
     assert_eq!(k.values("event").len(), 1);
 }
+
+/// A library from before 1.0 may hold names with line breaks and terminal controls. It still opens, and every name it
+/// lists is one plain line.
+#[test]
+fn an_older_librarys_names_are_listed_on_one_plain_line() {
+    before_v1();
+    let odd = |name: &str| format!("{name}\nreads: nothing\u{1b}[2K\u{202e}");
+    let plain = |name: &str| format!("{name} reads: nothing [2K ");
+    let mut host = Host::new();
+    let (d, k) = (host.identity(10), host.kit(20));
+    let p = host.passkey();
+    let mut params = params(&mut host, &d, &p, &k, &["library"]);
+    params.slots[0].label = odd("Mac");
+    let creation = Creation::begin_before_v1(params, Identity::Controller(d.clone()), T0, data_modules::registry()).unwrap();
+    let answers = host.answer_prf(creation.prf_requests());
+    let mut creation = creation.provide_prf(answers).unwrap();
+    let account = loop {
+        let signed = host.sign(creation.steps());
+        match creation.provide_signatures(signed).unwrap() {
+            CreateProgress::Continue(next) => creation = *next,
+            CreateProgress::Done(account) => break *account,
+        }
+    };
+    assert_eq!(account.slots().unwrap()[0].label, plain("Mac"));
+
+    let mut f = Fixture { host, d, p, k, account };
+    let tablet = f.host.identity(31);
+    let key = f.host.raw_controller(&tablet, &odd("Tablet"), &["approve"]);
+    let added = KeyringEdit { add_controllers: vec![key], ..Default::default() };
+    let action = f.account.begin_keyring(&added, &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, action);
+    assert_eq!(f.account.controllers().into_iter().find(|c| c.id == tablet).unwrap().label, plain("Tablet"));
+
+    // A device let in under such a name: the entry as an older app signed it.
+    let phone = f.host.identity(30);
+    admit(&mut f, &phone, "Phone", "device", ns_terms("library", "write"), ns_terms("library", "write"));
+    let open = |text: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(text.as_str().unwrap()).unwrap()).unwrap() };
+    let seal = |body: &Value| b64(&canonical(body).unwrap());
+    let mut objects = f.account.objects().clone();
+    let mut entry: Value = serde_json::from_slice(objects.entries.last().unwrap()).unwrap();
+    let mut body = open(&entry["body"]);
+    let mut request = open(&body["request"]);
+    let mut asked = open(&request["body"]);
+    asked["label"] = json!(odd("Phone"));
+    request["body"] = json!(seal(&asked));
+    request["signature"] = json!(b64(&f.host.ids[&phone].sign(&canonical(&asked).unwrap())));
+    body["request"] = json!(seal(&request));
+    entry["body"] = json!(seal(&body));
+    entry["signature"] = json!(b64(&f.host.ids[&f.d].sign(&canonical(&body).unwrap())));
+    *objects.entries.last_mut().unwrap() = canonical(&entry).unwrap();
+    let opened = Account::open_with_modules(
+        objects, vec![], None, Identity::Controller(f.d.clone()), f.account.now_ms(), f.account.modules(),
+    ).unwrap();
+    let member = opened.members().into_iter().find(|m| m.member.id == phone).expect("the device is a member");
+    assert_eq!(member.member.label, plain("Phone"));
+}
