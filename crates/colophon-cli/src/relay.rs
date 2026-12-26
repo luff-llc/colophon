@@ -1243,7 +1243,7 @@ impl Wire<'_> {
 
     fn answer(&mut self, answers: Vec<Answered>) -> CliResult<()> {
         for (call, reply) in answers {
-            let frame = self.device.answer(call, reply, fresh()?).map_err(cli)?;
+            let frame = self.device.answer(call, reply, self.env.now(), self.pairings, fresh()?).map_err(cli)?;
             self.send(vec![frame])?;
         }
         Ok(())

@@ -1384,7 +1384,7 @@ uint64_t uniffi_colophon_ffi_fn_constructor_librarygateway_new(RustBuffer origin
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ANSWER
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ANSWER
-RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_answer(uint64_t ptr, uint64_t call, RustBuffer reply_json, RustBuffer random, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_colophon_ffi_fn_method_librarygateway_answer(uint64_t ptr, uint64_t call, RustBuffer reply_json, int64_t now_ms, RustBuffer random, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_LIBRARYGATEWAY_ASK_CODE

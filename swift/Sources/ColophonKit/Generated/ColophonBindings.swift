@@ -6303,9 +6303,9 @@ public protocol LibraryGatewayProtocol: AnyObject, Sendable {
     
     /**
      * The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
-     * to send.
+     * to send. A pairing that was removed or ended while the call waited is told so instead.
      */
-    func answer(call: UInt64, replyJson: String?, random: Data) throws  -> String
+    func answer(call: UInt64, replyJson: String?, nowMs: Int64, random: Data) throws  -> String
     
     /**
      * Ask the relay for a new selection code.
@@ -6471,15 +6471,16 @@ public convenience init(origin: String, app: String?, entries: [GatewayEntry], r
     
     /**
      * The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
-     * to send.
+     * to send. A pairing that was removed or ended while the call waited is told so instead.
      */
-open func answer(call: UInt64, replyJson: String?, random: Data)throws  -> String  {
+open func answer(call: UInt64, replyJson: String?, nowMs: Int64, random: Data)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_librarygateway_answer(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(call),
         FfiConverterOptionString.lower(replyJson),
+        FfiConverterInt64.lower(nowMs),
         FfiConverterData.lower(random),uniffiCallStatus
     )
 })
@@ -25542,7 +25543,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountlivewrite_step() != 52482) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_librarygateway_answer() != 28453) {
+    if (uniffi_colophon_ffi_checksum_method_librarygateway_answer() != 56517) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_librarygateway_ask_code() != 37484) {
