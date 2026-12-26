@@ -3951,7 +3951,7 @@ import os
                 state = previous
                 notice = LibraryNotice(kind: kind)
             }
-            if asks(error, toRun: { [weak self] in await self?.signInWithPasskey(typedHome: typedHome) }) { notice = nil }
+            if asks(error, toRun: { [weak self] in await self?.signInWithPasskey(typedHome: typedHome, comingBackWith: passkeys, renewed: renewed) }) { notice = nil }
         }
         passkeySetAside = nil
     }
