@@ -13,7 +13,7 @@ extension DeviceLibraryFlow {
         /// Made in this device's copy of the library; a library with a home sends it at once when it can.
         case added
         /// This device may not change that collection. `canAllow`: it holds a key of the library that can let it at once, so
-        /// the person can be asked here (`add(_:allowing:)` with `allowing: true`); also when they were asked and didn't
+        /// the person can be asked here (`add(_:askingPerson:)` with `askingPerson: true`); also when they were asked and didn't
         /// agree, or no window could ask them. Nothing was changed.
         case needsAccess(canAllow: Bool)
         /// The library isn't open, is being brought together with another one, or doesn't keep that collection; or the app
@@ -24,17 +24,17 @@ extension DeviceLibraryFlow {
 
     /// Adds `command`'s record. One at a time.
     ///
-    /// `allowing`: where this device may not change the collection yet, ask the person. It is a request, never their answer:
+    /// `askingPerson`: where this device may not change the collection yet, ask the person. It is a request, never their answer:
     /// the SDK shows its own question, which names the collection and what is given, in the window passkeys are asked from
     /// (`View.webAuthnAmbientPresentation`), so the app shows none of its own. When they agree, a device that holds a key
     /// of the library signs the change of access. That access stays after this one record: the device's key may read and
-    /// change the whole collection from then on, in every app here that uses the key. Without `allowing`, access is never
+    /// change the whole collection from then on, in every app here that uses the key. Without `askingPerson`, access is never
     /// widened.
-    public func add(_ command: DomainCommand, allowing: Bool = false) async -> AddOutcome {
+    public func add(_ command: DomainCommand, askingPerson: Bool = false) async -> AddOutcome {
         let before = adding
         let work = Task { () -> (AddOutcome, ColophonSession?) in
             await before?.value
-            return await self.addNow(command, allowing: allowing)
+            return await self.addNow(command, asking: askingPerson)
         }
         adding = Task {
             guard let side = await work.value.1 else { return }
@@ -63,7 +63,7 @@ extension DeviceLibraryFlow {
         declared.contains(space) && !["library", "colophon"].contains { space == $0 || space.hasPrefix($0 + ".") }
     }
 
-    private func addNow(_ command: DomainCommand, allowing: Bool) async -> (AddOutcome, ColophonSession?) {
+    private func addNow(_ command: DomainCommand, asking: Bool) async -> (AddOutcome, ColophonSession?) {
         let space = command.namespace
         guard allowsDeviceLibraryActions, let open = session, open.hasUsableContent, !open.holdsWrites,
               let library = open.libraryID, !app.namespaces.contains(space),
@@ -85,7 +85,7 @@ extension DeviceLibraryFlow {
             if !Self.writes(space, in: side) {
                 guard try await side.declaredNamespaces().contains(space) else { return (.unavailable, side) }
                 let canAllow = try await Self.canWiden(to: space, in: side, keychain: part.keychain)
-                guard allowing, canAllow else { return (.needsAccess(canAllow: canAllow), side) }
+                guard asking, canAllow else { return (.needsAccess(canAllow: canAllow), side) }
                 guard await personAllows(space) else { return (.needsAccess(canAllow: true), side) }
                 // The library can have changed while the question was there.
                 guard session === open, !open.holdsWrites, side.libraryID == library,

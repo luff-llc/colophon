@@ -183,7 +183,7 @@ import os
     var app: DeviceApp
     /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
     @ObservationIgnored var adding: Task<Void, Never>?
-    /// The question `add(_:allowing:)` has on screen, and how it is asked: always by the SDK, except in a test.
+    /// The question `add(_:askingPerson:)` has on screen, and how it is asked: always by the SDK, except in a test.
     @ObservationIgnored var askingPerson: Task<Bool, any Error>?
     @ObservationIgnored var finishesAdding = false
     @ObservationIgnored var asksPerson: @MainActor @Sendable (PersonQuestion) async throws -> Bool = {

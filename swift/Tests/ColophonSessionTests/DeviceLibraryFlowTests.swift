@@ -163,7 +163,7 @@ import ColophonHosts
         var answer = false
     }
 
-    /// `allowing` is the app's request, never the person's answer: the SDK asks, and only their yes changes what the device
+    /// `askingPerson` is the app's request, never the person's answer: the SDK asks, and only their yes changes what the device
     /// may do. What the app didn't declare, and the library's own records, are refused without a question.
     @Test func onlyThePersonLetsAnAppAddWhereItHasNoAccess() async throws {
         let fixture = try Fixture()
@@ -190,7 +190,7 @@ import ColophonHosts
         let unasked = await flow.add(try book("one"))
         #expect(unasked == .needsAccess(canAllow: true))
         #expect(asked.questions.isEmpty)
-        let no = await flow.add(try book("one"), allowing: true)
+        let no = await flow.add(try book("one"), askingPerson: true)
         #expect(no == .needsAccess(canAllow: true))
         #expect(asked.questions.count == 1)
         #expect(asked.questions.first?.title == "Let This iPhone Change Your Books?")
@@ -201,13 +201,13 @@ import ColophonHosts
         #expect(still == .needsAccess(canAllow: true))
 
         for space in ["library.names", "library", "library.devices", "listening.podcasts"] {
-            let outcome = await flow.add(try DomainCommand(namespace: space, kind: "names", payload: ["id": "names"]), allowing: true)
+            let outcome = await flow.add(try DomainCommand(namespace: space, kind: "names", payload: ["id": "names"]), askingPerson: true)
             #expect(outcome == .unavailable, "\(space)")
         }
         #expect(asked.questions.count == 1)
 
         asked.answer = true
-        let yes = await flow.add(try book("one"), allowing: true)
+        let yes = await flow.add(try book("one"), askingPerson: true)
         #expect(yes == .added)
         #expect(asked.questions.count == 2)
         #expect(try await written() == 1)
@@ -231,7 +231,7 @@ import ColophonHosts
         let session = try #require(flow.session)
         defer { session.stopSync() }
         let command = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one", "title": "Emma", "creator": "Jane Austen"])
-        let adding = Task { await flow.add(command, allowing: true) }
+        let adding = Task { await flow.add(command, askingPerson: true) }
         while flow.askingPerson == nil { try await Task.sleep(for: .milliseconds(10)) }
         await flow.finishAdding()
         let outcome = await adding.value
