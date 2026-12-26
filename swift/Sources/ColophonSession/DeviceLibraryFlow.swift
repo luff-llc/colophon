@@ -162,10 +162,13 @@ import os
         do {
             try originalApp.keychain.setFollowsAlong(on)
             followAlong = on
+            offNotKept = false
         } catch {
-            if !on { followAlong = false }
+            if !on { followAlong = false; offNotKept = true }
         }
     }
+    /// The person turned it off here and the keychain still says on: that isn't read back as their word.
+    @ObservationIgnored private var offNotKept = false
 
     /// This app tells what the person does (`Library.onFollowAlong`), so its screens show the switch.
     package func offerFollowAlong() { followAlong = (try? originalApp.keychain.followsAlong()) ?? false }
@@ -173,7 +176,12 @@ import os
     /// Another app on the device may have turned it on or off meanwhile. What can't be read (a device locked since it
     /// started) leaves it as it was.
     package func readFollowAlong() {
-        guard followAlong != nil, let on = try? originalApp.keychain.followsAlong(), on != followAlong else { return }
+        guard followAlong != nil else { return }
+        if offNotKept {
+            do { try originalApp.keychain.setFollowsAlong(false) } catch { return }
+            offNotKept = false
+        }
+        guard let on = try? originalApp.keychain.followsAlong(), on != followAlong else { return }
         followAlong = on
     }
 

@@ -100,11 +100,14 @@ import ColophonHosts
     }
 
     /// Off until the person turns it on, and one switch for every app of the group on the device.
-    @Test func followingAlongIsOffUntilThePersonTurnsItOn() throws {
+    @Test func followingAlongIsOffUntilThePersonTurnsItOn() async throws {
         let fixture = try Fixture()
         let app = fixture.app("Player")
         let player = fixture.flow(app, named: "Player")
         let reader = fixture.flow(fixture.app("Reader"), named: "Reader")
+        await player.start()
+        let session = try #require(player.session)
+        defer { session.stopSync() }
         // An app that tells nothing has no switch to turn.
         player.setFollowAlong(true)
         #expect(player.followAlong == nil)
@@ -123,6 +126,31 @@ import ColophonHosts
         try app.keychain.forget()
         player.readFollowAlong()
         #expect(player.followAlong == false)
+    }
+
+    /// Turned off is off, also when the keychain can't let go of it yet.
+    @Test func turnedOffIsNotReadBackAsOn() async throws {
+        let fixture = try Fixture()
+        let items = FaultyKeychainItems()
+        var app = fixture.app("Player")
+        app.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: items)
+        let player = fixture.flow(app, named: "Player")
+        await player.start()
+        let session = try #require(player.session)
+        defer { session.stopSync() }
+        player.offerFollowAlong()
+        player.setFollowAlong(true)
+        #expect(player.followAlong == true)
+        items.fail("followAlong", .unremovable)
+        player.setFollowAlong(false)
+        #expect(player.followAlong == false)
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        // It is taken away as soon as that works, for the other apps too.
+        items.fail("none", .gone)
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        #expect(try app.keychain.followsAlong() == false)
     }
 
     /// An episode suggests a book: Taupe adds it to a collection it doesn't open. The change lands in the one library, the
@@ -255,13 +283,26 @@ import ColophonHosts
         items.fail("owner", .unreadable)
         #expect(await flow.add(book, askingPerson: true) == .unavailable)
         #expect(asked.questions.count == 1)
+        // What this device may give itself is looked at again after the yes: here its key went while the question was there.
         items.fail("none", .gone)
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            items.fail("owner", .gone)
+            return true
+        }
+        #expect(await flow.add(book, askingPerson: true) == .needsAccess(canAllow: false))
+        #expect(asked.questions.count == 2)
+        items.fail("none", .gone)
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            return asked.answer
+        }
         // The yes, then a change the library refuses: that is a failed add, and the access stays.
         let refused = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one"])
         #expect(await flow.add(refused, askingPerson: true) == .failed)
-        #expect(asked.questions.count == 2)
+        #expect(asked.questions.count == 3)
         #expect(await flow.add(book) == .added)
-        #expect(asked.questions.count == 2)
+        #expect(asked.questions.count == 3)
     }
 
     /// A change of access that fails leaves no key of the library in the session.
@@ -304,6 +345,14 @@ import ColophonHosts
         await flow.finishAdding()
         let outcome = await adding.value
         #expect(outcome == .needsAccess(canAllow: true))
+    }
+
+    /// The last word of a collection's name can be another collection's: one this version has no name for is named whole.
+    @Test func theQuestionNamesACollectionItDoesNotKnowWhole() {
+        let question = DeviceLibraryFlow.question("example.other.books", app: "Reader", device: "iPhone")
+        #expect(question.title == "Let This iPhone Change Your Collection “example.other.books”?")
+        #expect(question.message.contains("add to your collection “example.other.books”."))
+        #expect(LibraryFlowWords.part("example.other.books") == "books")
     }
 
     @Test func anAppAddsOnlyToWhatItDeclared() {

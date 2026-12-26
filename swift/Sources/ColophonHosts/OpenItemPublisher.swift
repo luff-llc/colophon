@@ -26,27 +26,33 @@ public struct OpenItem: Sendable, Equatable {
 ///
 /// The app makes one, beside its `Library`, and calls `show(_:on:)` when a screen with a thing on it is up or changes and
 /// `close(_:)` when it goes. It says nothing until the person turns following on (`LibraryFlow.followAlong`), and keeps the
-/// last value until then, so the app never asks. When the app opens another library, call `show(_:on:)` again for what is
-/// open there: what was shown before belongs to the earlier one.
+/// last value until then, so the app never asks. When the app has another session open (`Library.session`), of another
+/// library or of the same one opened again, call `show(_:on:)` again for what is open there: what was shown before
+/// belongs to the earlier one.
 @MainActor public final class OpenItemPublisher {
     static let cellName = "open"
     /// §S13: said again this often, and dropped by the others after three times as long.
     static let repeatEvery = Duration.seconds(20)
     static let timeoutMs = 60_000
+    /// The most bytes a cell's payload may have (§S1), and so what is said in one.
+    static let mostBytes = 8_192
     /// Said again this many times, a second apart, after joining: the others take nothing but a hello from a member until
     /// they have answered each other's hellos (§S3), so what is said right behind the first hello is lost.
     static let repeatsAfterJoining = 2
 
-    private struct Shown { let screen: AnyHashable; let item: OpenItem; let since: ContinuousClock.Instant }
+    struct Shown { let screen: AnyHashable; let item: OpenItem; let since: ContinuousClock.Instant }
 
     private let part: String
     private let label: String
     private let clock = ContinuousClock()
+    /// The switch as the device has it now, read before anything is said: another app here can have turned it off.
+    private let allowed: @MainActor () -> Bool
     private var home: (session: ColophonSession, stream: HomeStreamHost)?
-    /// The library last told: what is open belongs to it.
-    private var library: String?
+    /// The session last told: what is open belongs to it.
+    private struct Earlier { weak var session: ColophonSession? }
+    private var earlier: Earlier?
     /// What the app's screens show, the one shown or changed last at the end.
-    private var shown: [Shown] = []
+    private(set) var shown: [Shown] = []
     private var cell: CellSession?
     /// Something was said that the others may still think is open.
     private var saidOpen = false
@@ -58,10 +64,13 @@ public struct OpenItem: Sendable, Equatable {
     /// others.
     public init(library: Library, part: String, label: String) {
         self.part = part; self.label = label
+        allowed = { [weak library] in library?.stillFollowsAlong() ?? false }
         library.onFollowAlong { [weak self] session, stream in self?.follow(session, stream) }
     }
     /// For tests: a session and its stream, without a `Library`.
-    init(part: String, label: String) { self.part = part; self.label = label }
+    init(part: String, label: String, allowed: @escaping @MainActor () -> Bool = { true }) {
+        self.part = part; self.label = label; self.allowed = allowed
+    }
 
     /// `screen` (any value that names it) shows `item`. Of several screens the one shown or changed last is what is told.
     public func show(_ item: OpenItem, on screen: AnyHashable) {
@@ -80,18 +89,20 @@ public struct OpenItem: Sendable, Equatable {
     }
 
     func follow(_ session: ColophonSession?, _ stream: HomeStreamHost?) {
-        running?.cancel()
+        let saying = running
+        saying?.cancel()
         running = nil
         if let cell {
-            // Turned off, or another library: say goodbye rather than let the others wait it out.
-            Task { try? await cell.leave(); cell.close() }
+            // Turned off, or another library: say goodbye rather than let the others wait it out. After what was being
+            // said, which would otherwise come behind the goodbye and stand until it times out.
+            Task { await saying?.value; try? await cell.leave(); cell.close() }
         }
         cell = nil
         saidOpen = false
-        if let now = session?.libraryID {
-            // Another library: what is open came from the one before, and that one's readers aren't this one's.
-            if let library, library != now { shown = [] }
-            library = now
+        if let session {
+            // Another session: what is open came from the one before, and that one's readers may not be this one's.
+            if let earlier, earlier.session !== session { shown = [] }
+            earlier = Earlier(session: session)
         }
         home = session.flatMap { session in stream.map { (session, $0) } }
         wake()
@@ -110,6 +121,11 @@ public struct OpenItem: Sendable, Equatable {
         var failures = 0, again = 0
         while !Task.isCancelled {
             changed = false
+            // Before each time it is said, the repeats too. The library says so itself (`follow`), which ends this.
+            guard allowed() else {
+                if !Task.isCancelled { running = nil }
+                return
+            }
             guard let payload = self.payload() else {
                 running = nil
                 return
@@ -165,7 +181,8 @@ public struct OpenItem: Sendable, Equatable {
     /// What to say now: what is open, that nothing is, or nil when the others already know that nothing is.
     private func payload() -> Data? {
         guard let top = shown.last else { return saidOpen ? Self.encode(label: label, item: nil, openFor: .zero) : nil }
-        return Self.encode(label: label, item: top.item, openFor: clock.now - top.since)
+        // One that fits in no frame (its ID is too long) isn't told, nor is what was open before it left standing.
+        return Self.encode(label: label, item: top.item, openFor: clock.now - top.since) ?? Self.encode(label: label, item: nil, openFor: .zero)
     }
 
     static func encode(label: String, item: OpenItem?, openFor: Duration) -> Data? {
@@ -176,17 +193,25 @@ public struct OpenItem: Sendable, Equatable {
             var label: String
             var open: Open?
         }
-        // By scalar, not by character, so what is said always fits in a frame.
+        // By scalar, not by character, so one of many marks isn't longer than it looks.
         func cut(_ text: String?, _ most: Int) -> String? {
-            text.flatMap { $0.isEmpty ? nil : String(String.UnicodeScalarView($0.unicodeScalars.prefix(most))) }
-        }
-        let open = item.map { item in
-            Told.Open(id: item.id, title: cut(item.title, 200) ?? "Untitled", from: cut(item.from, 200), place: cut(item.place, 100),
-                      progressPermille: item.progress.flatMap { $0.isFinite ? Int((min(max($0, 0), 1) * 1_000).rounded()) : nil },
-                      text: cut(item.text, 1_000), forMs: max(0, Int64(openFor / .milliseconds(1))))
+            text.flatMap { $0.isEmpty || most == 0 ? nil : String(String.UnicodeScalarView($0.unicodeScalars.prefix(most))) }
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try? encoder.encode(Told(label: cut(label, 60) ?? "A device", open: open))
+        // A character can take six bytes as JSON writes it, so what doesn't fit is cut shorter until it does.
+        var most = 1_000
+        while true {
+            let open = item.map { item in
+                Told.Open(id: item.id, title: cut(item.title, min(200, most)) ?? "Untitled", from: cut(item.from, min(200, most)),
+                          place: cut(item.place, min(100, most)),
+                          progressPermille: item.progress.flatMap { $0.isFinite ? Int((min(max($0, 0), 1) * 1_000).rounded()) : nil },
+                          text: cut(item.text, most), forMs: max(0, Int64(openFor / .milliseconds(1))))
+            }
+            guard let data = try? encoder.encode(Told(label: cut(label, 60) ?? "A device", open: open)) else { return nil }
+            if data.count <= mostBytes { return data }
+            guard most > 0 else { return nil }
+            most /= 2
+        }
     }
 }

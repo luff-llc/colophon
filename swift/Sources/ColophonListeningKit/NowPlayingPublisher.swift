@@ -15,6 +15,10 @@ import Foundation
 @MainActor public final class NowPlayingPublisher {
     private let label: String
     private let folder: URL
+    /// The switch as the device has it now: another app here can have turned it off.
+    private let allowed: @MainActor () -> Bool
+    /// How often the switch is read while a cell is joined, whether or not the player changes.
+    private let lookEvery: Duration
     private let clock = ContinuousClock()
     private var home: (session: ColophonSession, stream: HomeStreamHost)?
     /// Counts the homes there have been, so what was begun for an earlier one is dropped.
@@ -26,15 +30,21 @@ import Foundation
     private var work: Task<Void, Never>?
     /// What was begun for an earlier home: it lets go of its claims before the next join opens them.
     private var ending: Task<Void, Never>?
+    /// Reads the switch while a cell is joined: what plays stands for the others until this device says otherwise.
+    private var watch: Task<Void, Never>?
 
     /// `label` names this device for the person's others. `folder` keeps the claims, one small database per library: a
     /// folder of this app's own, not one other apps share.
     public init(library: Library, label: String, folder: URL) {
         self.label = label; self.folder = folder
+        allowed = { [weak library] in library?.stillFollowsAlong() ?? false }
+        lookEvery = .seconds(20)
         library.onFollowAlong { [weak self] session, stream in self?.follow(session, stream) }
     }
     /// For tests: a session and its stream, without a `Library`.
-    init(label: String, folder: URL) { self.label = label; self.folder = folder }
+    init(label: String, folder: URL, lookEvery: Duration = .seconds(20), allowed: @escaping @MainActor () -> Bool = { true }) {
+        self.label = label; self.folder = folder; self.lookEvery = lookEvery; self.allowed = allowed
+    }
 
     /// What the player does now; nil when it holds no episode any more.
     public func update(_ report: NowPlayingPlayback?) {
@@ -53,10 +63,14 @@ import Foundation
         work?.cancel()
         let earlier = work ?? ending
         work = nil
+        watch?.cancel()
+        watch = nil
         if let cell {
             // Turned off, or another library: the others hear that it stopped here, and the role is free, rather than
             // take the last "playing" for live.
             cell.onEvent = nil
+            // A request for the role that is still open would take it after the goodbye.
+            cell.cancelRequest()
             ending = Task { await cell.leave(); cell.close(); await earlier?.value }
         } else {
             ending = earlier
@@ -92,6 +106,8 @@ import Foundation
         // The one that plays is never asked to stop; one that is paused lets another have the role at once.
         cell.handoffPolicy = report.playing ? .never : .automatic
         if !alreadySaid(report) {
+            // When it is off, the library has said so already (`follow`), and this cell is on its way out.
+            guard allowed(), cell === self.cell else { return }
             // A refusal is of an episode or show ID the cell can't carry: it plays without being told.
             guard (try? cell.update(episode: report.episode, show: report.show, positionMs: report.positionMs,
                                     ratePermille: report.ratePermille, playing: report.playing)) != nil else { return }
@@ -101,7 +117,7 @@ import Foundation
     }
 
     private func join() {
-        guard work == nil, let home, let library = home.session.libraryID else { return }
+        guard work == nil, self.home != nil, allowed(), work == nil, let home, let library = home.session.libraryID else { return }
         let mine = generation
         let database = folder.appendingPathComponent("now-playing-\(library).sqlite")
         let earlier = ending
@@ -119,12 +135,29 @@ import Foundation
                 // The stream came back, or the cell opened after all: say it now, not at the next change.
                 if case .availabilityChanged(.available) = event { self?.tell() }
             }
+            look()
             tell()
         }
     }
 
+    /// Reads the switch now and then, for as long as this cell is joined.
+    private func look() {
+        let mine = generation, every = lookEvery
+        watch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: every)
+                guard !Task.isCancelled, let self, mine == self.generation else { return }
+                if !self.allowed() {
+                    // The library says so itself; without one (a test) it ends here.
+                    if mine == self.generation { self.follow(nil, nil) }
+                    return
+                }
+            }
+        }
+    }
+
     private func takeRole(_ cell: NowPlayingSession) {
-        guard work == nil else { return }
+        guard work == nil, allowed(), work == nil, cell === self.cell else { return }
         let mine = generation
         work = Task {
             if case .unavailable(let why) = cell.state.availability, why.isWorthAnotherTry { await cell.retry() }

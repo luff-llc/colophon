@@ -46,6 +46,54 @@ import ColophonSession
         try await b.when("B hears it leave") { last("gone") }
     }
 
+    /// Another app on the device turned the switch off and nobody told this one: it reads it before it says anything.
+    @Test func nothingIsSaidOnceTheSwitchIsOff() async throws {
+        let (relay, a, b) = try await world()
+        defer { a.close(); b.close(); relay.stop() }
+        try await a.startStream(); try await b.startStream()
+        try await a.when("A's stream is live") { await a.stream.live }
+        try await b.when("B's stream is live") { await b.stream.live }
+        let heard = OSAllocatedUnfairLock<[String]>(initialState: [])
+        var options = CellHostOptions(account: try ColophonHostAccount(session: b.device.session), carrier: b.stream,
+                                      namespace: "listening.podcasts", cell: OpenItemPublisher.cellName, store: MemoryClaimStore())
+        options.policy = try OpenItemPublisher.policy()
+        let listener = try await CellSession.join(options)
+        defer { listener.close() }
+        let token = listener.events { event in
+            guard case .presenceChanged(_, let payload?) = event else { return }
+            heard.withLock { $0.append(String(decoding: payload, as: UTF8.self)) }
+        }
+        defer { token.cancel() }
+        let device = FollowSwitch()
+        let phone = OpenItemPublisher(part: "listening.podcasts", label: "Phone", allowed: { device.on })
+        phone.show(OpenItem(id: "one", title: "One"), on: "shelf")
+        phone.follow(a.device.session, a.stream)
+        try await b.when("B hears what is open") { heard.withLock { $0.contains { $0.contains(#""id":"one""#) } } }
+        device.on = false
+        phone.show(OpenItem(id: "two", title: "Two"), on: "page")
+        try await Task.sleep(for: .seconds(3))
+        #expect(heard.withLock { !$0.contains { $0.contains(#""id":"two""#) } })
+        phone.follow(nil, nil)
+    }
+
+    /// What is open belongs to the session it was shown in: another one, also of the same library, starts with nothing.
+    @Test func anotherSessionStartsWithNothingOpen() async throws {
+        let (relay, a, b) = try await world()
+        defer { a.close(); b.close(); relay.stop() }
+        let phone = OpenItemPublisher(part: "listening.podcasts", label: "Phone")
+        phone.show(OpenItem(id: "one", title: "One"), on: "shelf")
+        phone.follow(a.device.session, a.stream)
+        #expect(phone.shown.count == 1)
+        // Off and on again is the same session.
+        phone.follow(nil, nil)
+        phone.follow(a.device.session, a.stream)
+        #expect(phone.shown.count == 1)
+        #expect(a.device.session.libraryID == b.device.session.libraryID)
+        phone.follow(b.device.session, b.stream)
+        #expect(phone.shown.isEmpty)
+        phone.follow(nil, nil)
+    }
+
     @Test func whatIsSaidFitsInAFrame() throws {
         let long = String(repeating: "界", count: 5_000)
         let item = OpenItem(id: "a", title: long, from: long, place: long, progress: 7, text: long)
@@ -54,5 +102,16 @@ import ColophonSession
         let open = try #require((try JSONSerialization.jsonObject(with: told) as? [String: Any])?["open"] as? [String: Any])
         #expect(open["progressPermille"] as? Int == 1_000)
         #expect(open["forMs"] as? Int == 2_000)
+
+        // Characters that take six bytes each as JSON writes them.
+        let controls = String(repeating: "\u{1}", count: 5_000)
+        let wide = OpenItem(id: "a", title: controls, from: controls, place: controls, text: controls)
+        let bounded = try #require(OpenItemPublisher.encode(label: controls, item: wide, openFor: .zero))
+        #expect(bounded.count <= OpenItemPublisher.mostBytes)
+        #expect(String(decoding: bounded, as: UTF8.self).contains(#""id":"a""#))
+        #expect(OpenItemPublisher.encode(label: "Phone", item: OpenItem(id: long, title: "Long"), openFor: .zero) == nil)
     }
 }
+
+/// The device's switch, as a publisher reads it.
+@MainActor final class FollowSwitch { var on = true }

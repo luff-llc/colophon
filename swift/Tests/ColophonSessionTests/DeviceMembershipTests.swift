@@ -217,6 +217,26 @@ final class FaultyKeychainItems: KeychainItemStore, @unchecked Sendable {
         #expect(items.isEmpty)
     }
 
+    /// The switch belongs to the library it was turned on for: one that could not be removed as the device left is off in
+    /// the next library.
+    @Test func aFollowAlongSwitchLeftBehindIsOffInAnotherLibrary() throws {
+        let items = FaultyKeychainItems()
+        let keychain = DeviceKeychain(accessGroup: "test.follow", backend: .software, items: items)
+        #expect(throws: SessionError.notReady) { try keychain.setFollowsAlong(true) }
+        try keychain.setAccount(DeviceAccount(account: "one", home: nil, homeLabel: ""))
+        try keychain.setFollowsAlong(true)
+        #expect(try keychain.followsAlong())
+        items.fail("followAlong", .unremovable)
+        #expect(throws: (any Error).self) { try keychain.forget() }
+        items.fail("none", .gone)
+        #expect(try keychain.account() == nil)
+        #expect(try !keychain.followsAlong())
+        try keychain.setAccount(DeviceAccount(account: "two", home: nil, homeLabel: ""))
+        #expect(try !keychain.followsAlong())
+        try keychain.setFollowsAlong(true)
+        #expect(try keychain.followsAlong())
+    }
+
     private static func item(_ account: String, _ group: String) -> KeychainItem {
         KeychainItem(service: "works.luff.colophon.device", account: account, accessGroup: group)
     }

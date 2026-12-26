@@ -195,6 +195,11 @@ public final class Library: Sendable {
         host.addFollower(follower)
     }
 
+    /// Whether the person still lets agents follow along, as the device has it now: another app here can have turned it
+    /// off without this one hearing of it. A publisher asks before it says anything and as long as it repeats it. When it
+    /// is off, every follower was told so (`onFollowAlong`) by the time this returns.
+    @MainActor package func stillFollowsAlong() -> Bool { host.stillFollowsAlong() }
+
     // MARK: The app's mode
 
     /// The app plays (or runs something the person started) in the background, or stopped. Background work keeps to the
@@ -400,6 +405,12 @@ private actor Opener {
         reportFollowed()
         followers.append(follower)
         follower(followed?.session, followed?.stream)
+    }
+
+    func stillFollowsAlong() -> Bool {
+        flow.readFollowAlong()
+        reportFollowed()
+        return flow.followAlong == true
     }
 
     private func observeFollowAlong() {

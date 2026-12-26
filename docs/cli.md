@@ -365,7 +365,8 @@ they just say?" while you listen.
    give another end (`--expires`). Removing the key in Settings > Library > Access, or with
    `colophon revoke`, ends it at once, and what was kept is emptied.
 2. In an app on each device, turn on Settings > Library > Access > Let Agents Follow Along. It is
-   off until you do, and covers every app that shares the library on that device. Without it, the
+   off until you do, covers every app that shares the library on that device, and is off again when the
+   device opens another library. Without it, the
    agent knows only what the apps save.
 3. Keep `colophon --dir ~/.colophon-follow follow` running. It holds one live connection to the
    home, so changes arrive as they happen, and writes what is going on to a file in that folder

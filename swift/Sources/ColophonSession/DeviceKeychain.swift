@@ -330,13 +330,23 @@ public struct DeviceKeychain: Sendable {
     private var followAlongItem: KeychainItem { KeychainItem(service: Self.service, account: "followAlong", accessGroup: accessGroup) }
 
     /// Whether the person lets agents follow along with what they do on this device, in every app of the group. Off until
-    /// they turn it on.
-    func followsAlong() throws -> Bool { try items.read(followAlongItem) != nil }
+    /// they turn it on. The item names the library it was turned on for, whose agents they are: in another one it is off,
+    /// also when the item could not be removed as the device left (`forget`).
+    func followsAlong() throws -> Bool {
+        guard let kept = try items.read(followAlongItem), let library = try account()?.account else { return false }
+        return kept.withUnsafeBytes { Data($0) } == Data(library.utf8)
+    }
 
     func setFollowsAlong(_ on: Bool) throws {
         guard on else { return try items.remove(followAlongItem) }
-        let status = items.add(followAlongItem, secret: SecretBytes(copying: Data([1])), tag: nil)
-        guard status == errSecSuccess || status == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(status)") }
+        guard let library = try account()?.account else { throw SessionError.notReady }
+        guard try !followsAlong() else { return }
+        // What is there was turned on for another library.
+        try items.remove(followAlongItem)
+        let status = items.add(followAlongItem, secret: SecretBytes(copying: Data(library.utf8)), tag: nil)
+        // Another app here turned it on in the same moment.
+        if status == errSecDuplicateItem, try followsAlong() { return }
+        guard status == errSecSuccess else { throw StorageError.unavailable("Keychain: \(status)") }
     }
 
     public func forget() throws {
