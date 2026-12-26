@@ -17,6 +17,10 @@ An address with a port is such a field. Builds before level 7 refuse it, stop at
 stop, so nobody would hear of it. It can stand in many places, some signed inside the entry, so `needs` looks at every text and
 opens what is signed (`names_a_port`). It is part of what 1.0 freezes, so `V1_ASKS` is 7 too.
 
+A number protects from the build that has it on: this one asks before it writes such an entry or lets an older app in. An
+earlier build that is handed such a history still stops without a word. The few builds that take a port and still say 6 are
+named as too old though they would follow.
+
 A debug build stops with an assertion when it folds an entry whose `needs` is above `READS`, so a new kind or operation that
 was not added here fails the first test that writes one. A new field of an old entry is not caught: that one is yours.
 

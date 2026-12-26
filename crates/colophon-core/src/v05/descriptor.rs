@@ -757,7 +757,8 @@ mod tests {
         }
         assert!(is_web_origin("https://keys.id.example"));
         assert!(!is_web_origin("https://keys.id.example/"));
-        assert!(!is_web_origin("https://keys.id.example:443"));
+        // No build takes a page at a port, so what a passkey says of its page asks nothing of a reader.
+        assert!(!is_web_origin("https://keys.id.example:443") && !is_web_origin("https://keys.id.example:8443"));
         assert!(is_platform_origin("android:apk-key-hash:abc"));
         assert!(!is_platform_origin("http://x"));
         assert!(!is_platform_origin("https:x"));

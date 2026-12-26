@@ -104,13 +104,15 @@ impl World {
     }
     /// A second home let in by a change of law, which 0.7.0 doesn't read.
     fn new_home(&mut self) -> colophon_core::v05::account::PendingAction {
-        let (_, change) =
-            home_appointment(&mut self.s.f.host, self.owner.account(), 71, "https://b.example/");
+        self.new_home_at("https://b.example/")
+    }
+    fn new_home_at(&mut self, address: &str) -> colophon_core::v05::account::PendingAction {
+        let (_, change) = home_appointment(&mut self.s.f.host, self.owner.account(), 71, address);
         let appoint = change.0["homes"]["appoint"][0].clone();
         let request = decode_base64(appoint["request"].as_str().unwrap(), 1 << 16).unwrap();
         let account = self.owner.account().id();
         let fetched =
-            HomeRequestFetched::from_home(account, "https://b.example/", &request).unwrap();
+            HomeRequestFetched::from_home(account, address, &request).unwrap();
         let seed = self.s.f.host.fresh();
         let act = self
             .owner
@@ -158,6 +160,39 @@ fn a_change_an_older_device_could_not_read_waits_for_a_person() {
     let phone = |r: &colophon_core::v05::readers::Reader| r.id == w.phone;
     let stands = w.owner.readers().into_iter().find(phone).unwrap();
     assert_eq!((stands.follows, stands.behind), (Follows::NeedsUpdate, 1));
+}
+
+/// A build before addresses could have a port stops at a home that has one, and doesn't say so. The phone here is such a
+/// one: a home without a port holds nobody up, one with a port waits for a person. Taking the phone's access away
+/// then waits for nobody, though the library names the port.
+#[test]
+fn a_home_at_a_port_waits_for_who_reads_no_port_and_a_removal_after_it_does_not() {
+    let mut w = world();
+    w.pass(Some(w.list(0, 6, NOW)), NOW);
+    let plain = w.new_home();
+    assert!(plain.needs() < 7 && w.owner.left_behind(&plain).is_empty());
+    let mut ported = w.new_home_at("https://b.example:8443/");
+    assert_eq!(ported.needs(), 7);
+    let left = w.owner.left_behind(&ported);
+    assert_eq!(left.iter().map(|l| &l.id).collect::<Vec<_>>(), [&w.phone]);
+    ported.leave_behind();
+    let signatures = w.s.f.host.sign(ported.steps());
+    w.owner.finish_write(ported, signatures).unwrap();
+    // Whoever comes now has to read it: the command line and the apps compare this with what a newcomer says.
+    assert_eq!(w.owner.library_needs(), 7);
+
+    let mut old = w.list(0, 6, NOW);
+    old["readers"][1]["reads"] = json!(6);
+    w.pass(Some(old), NOW + SEC);
+    let (phone, d) = (w.phone.clone(), w.s.f.d.clone());
+    let seed = w.s.f.host.fresh();
+    let account = w.owner.account();
+    let evidence = account.begin_act("device.remove", &json!({"key": phone}), vec![], &[d], Some(seed)).unwrap();
+    let votes = w.s.f.host.vote(&evidence);
+    let action = w.owner.account().begin_law(evidence, votes).unwrap();
+    assert_eq!((w.owner.homes_behind(&action), w.owner.left_behind(&action)), (vec![], vec![]));
+    let signatures = w.s.f.host.sign(action.steps());
+    w.owner.finish_write(action, signatures).unwrap();
 }
 
 #[test]

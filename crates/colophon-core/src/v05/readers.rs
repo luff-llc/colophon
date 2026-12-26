@@ -152,7 +152,8 @@ fn declares_since_4(body: &Value) -> bool {
 /// Whether an https address with a port stands anywhere in `body`, also inside what it carries signed: a member's
 /// request and terms, a key's description, a link, a transition. Those are JSON in base64, one in the other, so every
 /// text is looked at and opened where it can be. A name that only looks like such an address counts too: asking a
-/// reader for too much is said to a person, asking for too little leaves it behind without a word.
+/// reader for too much is said to a person, asking for too little leaves it behind without a word. What stands outside
+/// the body names none: a passkey signs only on a page without a port (`descriptor::is_web_origin`), in every build.
 fn names_a_port(body: &Value) -> bool {
     /// `https://host:8443/path`, up to the colon after the host.
     fn ported(text: &str) -> bool {
@@ -863,6 +864,16 @@ mod tests {
             for (place, body, before) in places(plain) {
                 assert_eq!(asked(body), before, "{place}: {plain}");
             }
+        }
+        // Held as the text of an object or a list, in base64 or as it is, and as a field's name.
+        let address = "https://home.example:8443";
+        let [object, list] = [json!({"a": address}), json!([address])];
+        for held in [json!(object.to_string()), json!(list.to_string()), json!(sealed(&list)), json!([sealed(&json!([sealed(&object)]))]), json!({address: 1})] {
+            assert_eq!(asked(json!({"kind": "vault", "held": held})), 7, "{held}");
+        }
+        // Text that only begins as such a one does.
+        for held in ["e", "eyJ", "every", "WyJ", "{", "[1", "https://"] {
+            assert_eq!(asked(json!({"kind": "vault", "held": held})), 2, "{held}");
         }
         // What this build doesn't know at all still asks for more than it reads.
         assert_eq!(asked(json!({"kind": "later", "home": "https://home.example:8443"})), READS + 1);

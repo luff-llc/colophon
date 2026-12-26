@@ -215,6 +215,8 @@ mod tests {
         assert_eq!(newcomer_words(0, None), None);
         assert_eq!(newcomer_words(3, Some(3)), None);
         assert!(newcomer_words(3, Some(2)).is_some_and(|w| w.contains("too old")));
+        // What a build from before addresses could have a port says, and a 1.0 library or one with such a home asks.
+        assert!(newcomer_words(colophon_core::v05::readers::V1_ASKS, Some(6)).is_some_and(|w| w.contains("too old")));
         assert!(newcomer_words(3, None).is_some_and(|w| w.contains("up to date")));
     }
 
