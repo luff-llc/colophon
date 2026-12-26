@@ -1978,6 +1978,51 @@ fn an_upgrade_stopped_as_it_gives_the_name_goes_on() {
     assert_eq!(rig.home_ops(), last + 1);
 }
 
+/// Two devices that were offline both take the one step a kind allows. The later one was refused,
+/// and stays behind: the move is whole without it.
+#[test]
+fn an_upgrade_is_whole_without_a_change_that_a_kind_refused() {
+    let rig = Rig::new();
+    let kinds = rig.owner_root.with_extension("steps.json");
+    std::fs::write(&kinds, json!([{"name": "task", "version": 2, "merge": "fields", "maxBytes": 400,
+        "required": [], "fields": {"state": {"type": "string"}}, "rules": {"transitions": {"state": {"": ["open", "shut"]}}}}]).to_string()).unwrap();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let old = made["account"].as_str().unwrap();
+    let owner = format!("{old}/owner");
+    rig.owner_ok(&["--as", &owner, "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    std::fs::remove_file(&kinds).unwrap();
+    let asked = rig.owner_ok(&["--as", "phone", "request", "--account", old, "--home", made["home"].as_str().unwrap(),
+        "--role", "device", "--label", "Phone", "--write", "work"]);
+    rig.owner_ok(&["--as", &owner, "approve", asked["request"].as_str().unwrap(), "--yes"]);
+    let device = format!("{old}/device");
+    for who in ["phone", &device] {
+        rig.owner_ok(&["--as", who, "sync"]);
+    }
+    for (who, state) in [("device", "open"), ("phone", "shut")] {
+        rig.clock.set(rig.clock.get() + SEC);
+        let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, old, who).unwrap();
+        let mut s = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap();
+        let offline = s.engine.account().begin_write("work", "task", json!({"id": "t", "state": state}),
+            colophon_core::v05::records::Level::Write, colophon_cli::host::fresh().unwrap()).unwrap().unwrap();
+        s.act(offline).unwrap();
+    }
+    for who in ["phone", &device, "phone", &device] {
+        rig.owner_ok(&["--as", who, "sync"]);
+    }
+    let state = |id: &str| rig.owner_ok(&["--as", &format!("{id}/device"), "read", "work"])["value"]["state"].clone();
+    let before = state(old);
+    assert_eq!(before["invalid"], 1, "one of the two was refused: {before:#}");
+
+    let rehearsed = rig.owner(&["upgrade", "--from", old, "--rehearse"]).unwrap();
+    assert_eq!((rehearsed.exit, &rehearsed.value["ok"]), (0, &json!(true)), "{:#}", rehearsed.value);
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let moved = rig.owner(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]).unwrap();
+    assert_eq!((moved.exit, &moved.value["ok"]), (0, &json!(true)), "{:#}", moved.value);
+    let after = state(moved.value["into"].as_str().unwrap());
+    assert_eq!(after["records"]["task"][0]["value"], before["records"]["task"][0]["value"], "{after:#}");
+    assert!(after["invalid"].is_null() || after["invalid"] == 0, "{after:#}");
+}
+
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
 /// of it goes on with that library, and does not make another.
 #[test]
