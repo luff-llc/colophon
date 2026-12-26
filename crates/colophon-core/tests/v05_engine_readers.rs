@@ -651,6 +651,10 @@ const WRITES: [&str; 4] = ["notes.read", "notes.propose", "notes.write", "notes.
 /// and rules that ask for two of three keys. Nothing in it is too new for its home, which has an older version. `limited`
 /// holds the laptop to its notes, until then (seconds).
 fn world_with_rules(limited: Option<u64>) -> World {
+    world_with_app(limited, None)
+}
+/// The same, with a `budget` in the grant of the laptop's app.
+fn world_with_app(limited: Option<u64>, budget: Option<u64>) -> World {
     before_v1();
     let mut f = create(&[NOTES, BOOKS]);
     let home = appoint_home(&mut f);
@@ -671,7 +675,7 @@ fn world_with_rules(limited: Option<u64>) -> World {
         reach: colophon_law::Level::Use,
         since: 0,
         cap: None,
-        budget: None,
+        budget,
     });
     if limited.is_some() {
         let own = law.grants.iter_mut().find(|g| g.id == laptop).unwrap();
@@ -807,6 +811,18 @@ fn narrowing_one_row_and_widening_another_is_no_removal() {
     let d = w.s.f.d.clone();
     assert!(!changed(true, &|g| g.holder = Validator::either(g.holder.clone(), Validator::Key(d.clone()))));
     assert!(!changed(true, &|g| g.id = "app:another".into()), "a new row");
+}
+
+/// A grant written anew has spent nothing yet, so one with a budget says less only where it stays as it is.
+#[test]
+fn a_change_that_lifts_a_budget_is_no_removal() {
+    let w = world_with_app(None, Some(5));
+    let changed = |change: &dyn Fn(&mut Grant)| w.takes(w.draft(|law| change(w.grant(law, true))));
+    assert!(changed(&|_| ()));
+    for budget in [None, Some(5), Some(4), Some(6)] {
+        assert!(!changed(&|g| (g.acts, g.budget) = (vec!["notes.read".into()], budget)), "{budget:?}");
+    }
+    assert!(!changed(&|g| g.budget = None));
 }
 
 /// The home a change puts out needn't read it, and the one that stays has to. The law names a home by a grant of its own

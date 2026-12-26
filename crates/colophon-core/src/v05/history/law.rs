@@ -1296,7 +1296,8 @@ impl State {
             (None, _) => false,
         };
         // A grant that is written anew begins its budget again, and holds again if it had ended.
-        if (pass_on, reach, cap, budget) != (&was.pass_on, &was.reach, &was.cap, &None)
+        if (pass_on, reach, cap) != (&was.pass_on, &was.reach, &was.cap)
+            || (budget, &was.budget) != (&None, &None)
             || *holder != without_keys(&was.holder, &lost)
             || ends_later
             || self.has_ended(account, was)
