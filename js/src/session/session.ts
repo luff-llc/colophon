@@ -10,7 +10,7 @@ import {
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
 import { Modules } from './modules.js';
-import { homeRefusalOf, reasonFor, type LibraryReason } from './reasons.js';
+import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
 import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult } from './worker.js';
 
@@ -29,7 +29,8 @@ const FIRST_ROWS_MS = 50;
 export type ExchangeObserver = () => (why?: LibraryReason) => void;
 
 /** What kept a home from taking everything this device holds, or undefined when nothing did. */
-function exchangeReason(result: ExchangeResult): LibraryReason | undefined {
+function exchangeReason(result: ExchangeResult, homes: Home[]): LibraryReason | undefined {
+  if (removedAtHome({ homes, homeIssues: result.issues, homeFaults: result.faults })) return { code: 'removed', sinceMs: null, canStillRead: true };
   for (const { problem } of result.issues) {
     switch (problem.kind) {
       case 'authorityDeferred': continue;
@@ -753,7 +754,7 @@ export class ColophonSession {
     const ended = (why?: LibraryReason): void => { for (const tell of finished) tell(why); finished = []; };
     try {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
-      ended(exchangeReason(result) ?? (more ? { code: 'notSyncing' } : undefined));
+      ended(exchangeReason(result, this.current.homes) ?? (more ? { code: 'notSyncing' } : undefined));
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
       // Keep records received from a reachable home, but only date a successful exchange.
       const ok = !result.unauthorized && !result.failed && !result.homeUnavailable;
