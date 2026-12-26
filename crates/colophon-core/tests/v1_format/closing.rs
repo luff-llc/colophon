@@ -2,6 +2,7 @@
 //! permission it takes away or that ran out, and as one of the owner's devices.
 
 use super::epochs::NS;
+use super::rules::{both, digest, documents, foreign, hours, unknown};
 use super::records::{card, draft, lets_in_until, row, text, Draft, Records, ANN, HELPER, PHONE};
 use super::*;
 use std::sync::LazyLock;
@@ -14,6 +15,8 @@ const OWNER: &str = "A member linked by a key that the law's sensitive or amend 
 const CLOSED: &str = "A permission to write or suggest that a member loses while it stays is closed by the entry that takes it away: retained has a row for it, in the order of member, section and level, and the row names what is kept, by digests and by heads that keep every record they reach back to. A record that cites an earlier entry and isn't named is refused, and held while a header between a head and it may be missing. A chain is of one author in one section and of no live value: at a header of another it ends, and nothing is missing.";
 const RAN_OUT: &str = "Until an entry closes a permission that only ran out, by the end of a grant or of the member's terms, a record that cites an earlier entry and is dated before the end stands, whenever it arrives. Its date is its writer's word: in that time an end holds a writer off only as far as the homes refuse what arrives late. The next change of law closes the permission as one it takes away, and names what is kept. One that gives it back closes nothing.";
 const DATED: &str = "A record's date is its writer's word. It may be older than the entry the record cites, for an app keeps the dates of what it had before, and a date ahead of the reader's clock holds up no record: it changes neither its place nor what others may do. So the end of a permission holds a writer off only as far as the homes refuse what arrives late, until an entry closes it.";
+
+const OTHER_RULES: &str = "A change of the rules a permission is used under takes it from nobody, so it closes nothing. What was written before is asked about under the rules in force now, at its own date, but for what the change keeps: its retained may have a row, in its place among the others, for a permission that stays and that the new law gives only where a rule says yes. The row names records as any other does, and what it names stays, whatever a later change says. What it doesn't name is refused only if the rules now say no, and then held while a header between a head and it may be missing. A row for a permission the law gives without a rule is malformed, and so is one in an entry that only ends a grant.";
 
 /// The kinds of these cases: in one of them, a field is the owner's to write.
 fn kinds() -> Value {
@@ -97,6 +100,7 @@ pub fn cases(out: &mut Out) {
     terms_ran_out(out);
     waits(out);
     dated(out);
+    other_rules(out);
 }
 
 fn new_key(c: &Case) -> Value {
@@ -345,4 +349,251 @@ fn dated(out: &mut Out) {
     let (same, _) = put(&mut r, at(90, 2, "as old"), "admitted");
     let (ahead, _) = put(&mut r, at(365 * 86_400, 3, "a year ahead"), "admitted");
     r.done(out, "record-dates", json!({"card": [shown("a year ahead", &ahead), shown("as old", &same), shown("older than the library", &older)]}), 0);
+}
+
+/// The helper runs an app of the library, which may write between these hours.
+struct Desk {
+    r: Records,
+    app: String,
+    at: Option<usize>,
+}
+impl Desk {
+    /// The app is there all day at first.
+    fn new(title: &'static str) -> Self {
+        let r = Records::new(title, OTHER_RULES, kinds());
+        let founding = with(&law(key(&*HELPER)), json!({"amend": {"account": r.c.id(), "level": "amend"}, "levels": {}}));
+        let app = account_of(&founding, "desk");
+        let mut desk = Self { r, app: app.clone(), at: None };
+        let next = desk.law("0h", "24h");
+        let mut e = desk.r.c.change("amend", &next, sg![A], 95);
+        e.fields["accounts"] = json!({app.clone(): founding});
+        e.fields["founded"] = json!({app.clone(): "desk"});
+        e.fields["rules"] = documents(&[hours()]);
+        let env = desk.r.c.sign(&e);
+        desk.r.c.installed(env, &next);
+        desk.r.c.owned.insert(app, founding);
+        desk.at = Some(desk.r.c.chain.envs.len());
+        desk
+    }
+    fn asks(from: &str, to: &str) -> Value {
+        json!({"rule": digest(&hours()), "with": {"from": from, "offset": "0h", "to": to}})
+    }
+    fn law(&self, from: &str, to: &str) -> Value {
+        let app = json!({"account": self.app, "level": "use"});
+        let mut next = self.r.c.next(json!({}));
+        let grants = next["grants"].as_array_mut().unwrap();
+        grants.retain(|g| !g["id"].as_str().unwrap().starts_with("desk:"));
+        grants.push(grant("desk:read", app.clone(), &[&format!("{NS}.read")]));
+        grants.push(grant("desk:write", both(app, Self::asks(from, to)), &[&format!("{NS}.propose"), &format!("{NS}.write")]));
+        next
+    }
+    /// What the engine says of a time of day. The cases begin at eight.
+    fn says(&mut self, from: &str, to: &str, at: &[i64]) {
+        let hour = |h: &str| h.trim_end_matches('h').parse::<i64>().unwrap() * 3_600 - 8 * 3_600;
+        for at in at {
+            for act in ["propose", "write"] {
+                let said = if (hour(from)..hour(to)).contains(at) { "yes" } else { "no" };
+                let q = json!({"account": self.r.c.id(), "act": format!("{NS}.{act}"), "at": T0_SECONDS + at, "says": said});
+                self.r.c.engine.push(with(&Self::asks(from, to), q));
+            }
+        }
+    }
+    fn draft(&self, at: i64, clock: u64, id: &str, previous: Option<&String>) -> Draft<'static> {
+        Draft { at: Some(at), authority: self.at, previous: previous.cloned(), ..draft(&HELPER, clock, "card", titled(id)) }
+    }
+    fn change(&mut self, next: &Value, kept: Value, at: i64) {
+        let env = change(&self.r.c, next, kept, at);
+        self.r.c.installed(env, next);
+        self.at = Some(self.r.c.chain.envs.len());
+    }
+}
+
+/// Nine o'clock and ten, in the seconds of a case.
+const NINE: i64 = 3_600;
+const TEN: i64 = 7_200;
+
+fn other_rules(out: &mut Out) {
+    let shown = |id: &str, operation: &str| row(id, operation, json!({"title": id}));
+    let mut d = Desk::new("A rule leaves less time, and the change keeps what was written before");
+    let before = d.at;
+    let (first, digest) = { let x = d.draft(100, 1, "first", None); put(&mut d.r, x, "admitted") };
+    let (second, chain) = { let x = d.draft(101, 2, "second", Some(&digest)); put(&mut d.r, x, "admitted") };
+    let (listed, listed_digest) = { let x = d.draft(102, 3, "listed", None); put(&mut d.r, x, "admitted") };
+    let x = Draft { level: "propose", ..d.draft(103, 4, "asked", None) };
+    let (asked, asked_digest) = put(&mut d.r, x, "admitted");
+    d.r.proposals.insert(asked, json!("pending"));
+    let x = d.draft(104, 5, "not named", Some(&chain));
+    put(&mut d.r, x, "refused:notGranted");
+    // Dated in the hours there are now, and named by nobody.
+    let x = d.draft(NINE + 10, 6, "in time", None);
+    let (in_time, in_time_digest) = put(&mut d.r, x, "admitted");
+
+    let next = d.law("9h", "17h");
+    let write = retained(&HELPER, "write", &[&listed_digest], &[&chain]);
+    let propose = retained(&HELPER, "propose", &[&asked_digest], &[]);
+    let phone = retained(&PHONE, "write", &[], &[]);
+    for wrong in [
+        json!([]),
+        rows(vec![write.clone(), propose.clone(), phone]),
+        json!([propose, write]),
+        json!([write, write]),
+        json!([retained(&HELPER, "owner", &[], &[]), write]),
+        json!([with(&write, json!({"note": "more"}))]),
+        json!([with(&write, json!({"heads": null}))]),
+        json!([with(&write, json!({"digests": ["2".repeat(64), "1".repeat(64)]}))]),
+        json!([with(&write, json!({"namespace": "elsewhere"}))]),
+    ] {
+        d.r.c.refuse(change(&d.r.c, &next, wrong, 120), "malformed");
+    }
+    d.change(&next, json!([write, propose]), 120);
+    let x = d.draft(130, 7, "too early", None);
+    put(&mut d.r, x, "refused:notGranted");
+    let x = Draft { authority: before, ..d.draft(131, 8, "too early, by an older entry", None) };
+    put(&mut d.r, x, "refused:notGranted");
+    let x = d.draft(NINE + 20, 9, "after nine", None);
+    let (after, after_digest) = put(&mut d.r, x, "admitted");
+
+    // Later still. What was kept needs no word again, and this one names the rest.
+    let next = d.law("10h", "17h");
+    d.change(&next, json!([retained(&HELPER, "write", &[&after_digest, &in_time_digest], &[])]), NINE + 100);
+    // The permission ends: what is kept so far stays.
+    let mut ends = d.r.c.next(json!({}));
+    ends["grants"].as_array_mut().unwrap().retain(|g| g["id"] != "desk:write");
+    let none = vec![retained(&HELPER, "write", &[], &[]), retained(&HELPER, "propose", &[], &[])];
+    let x = d.draft(TEN + 10, 10, "after ten", None);
+    put(&mut d.r, x, "refused:notGranted");
+    closes(&mut d.r.c, &ends, none, TEN + 100);
+    let times = [100, 101, 102, 103, 104, 130, 131, NINE + 10, NINE + 20, TEN + 10];
+    for from in ["0h", "9h", "10h"] {
+        d.says(from, if from == "0h" { "24h" } else { "17h" }, &times);
+    }
+    d.r.done(out, "record-other-rules", json!({"card": [shown("after nine", &after), shown("first", &first), shown("in time", &in_time),
+        shown("listed", &listed), shown("second", &second)]}), 0);
+
+    let mut d = Desk::new("A rule leaves less time, and the change says nothing of it");
+    let x = d.draft(100, 1, "early", None);
+    put(&mut d.r, x, "refused:notGranted");
+    let x = d.draft(NINE + 10, 2, "in time", None);
+    let (in_time, _) = put(&mut d.r, x, "admitted");
+    let next = d.law("9h", "17h");
+    d.change(&next, Value::Null, NINE + 20);
+    d.says("9h", "17h", &[100, NINE + 10]);
+    d.r.done(out, "record-other-rules-unsaid", json!({"card": [shown("in time", &in_time)]}), 0);
+
+    let mut d = Desk::new("A rule leaves less time, and a header of a kept chain isn't held");
+    let x = d.draft(100, 1, "maybe reached", None);
+    put(&mut d.r, x, "held:unavailable");
+    let x = d.draft(NINE + 10, 2, "in time", None);
+    let (in_time, _) = put(&mut d.r, x, "admitted");
+    let x = d.draft(101, 3, "named", Some(&"9".repeat(64)));
+    let (named, head) = put(&mut d.r, x, "admitted");
+    let next = d.law("9h", "17h");
+    d.change(&next, json!([retained(&HELPER, "write", &[], &[&head])]), NINE + 20);
+    d.says("9h", "17h", &[100, 101, NINE + 10]);
+    d.r.done(out, "record-other-rules-incomplete", json!({"card": [shown("in time", &in_time), shown("named", &named)]}), 0);
+
+    let mut d = Desk::new("A change of the rules that waits keeps what its signer knew of");
+    let home = d.r.c.home(&A, 96);
+    let slow = d.r.c.next(json!({"amendDelay": 100}));
+    d.r.c.amend(&slow, sg![A], 97);
+    d.at = Some(d.r.c.chain.envs.len());
+    let x = d.draft(100, 1, "named", None);
+    let (named, digest) = put(&mut d.r, x, "admitted");
+    let x = d.draft(101, 2, "not named", None);
+    put(&mut d.r, x, "refused:notGranted");
+    let next = d.law("9h", "17h");
+    let mut e = d.r.c.change("propose", &next, sg![A], 120);
+    e.fields["retained"] = json!([retained(&HELPER, "write", &[&digest], &[])]);
+    let env = d.r.c.sign(&e);
+    d.r.c.receipts.push(d.r.c.receipt(&home, &env, 130));
+    d.r.c.accept(env.clone());
+    d.at = Some(d.r.c.chain.envs.len());
+    let x = d.draft(140, 3, "while it waited", None);
+    put(&mut d.r, x, "refused:notGranted");
+    let enacted = d.r.c.enact(&env, 230);
+    d.r.c.installed(enacted, &next);
+    d.says("9h", "17h", &[100, 101, 140]);
+    d.r.done(out, "record-other-rules-after-a-wait", json!({"card": [shown("named", &named)]}), 0);
+
+    let mut d = Desk::new("Who gives up a grant keeps nothing that the rules refuse");
+    // It writes at night by a second grant, which it gives up.
+    let night = grant("night", json!({"account": d.app, "level": "use"}), &[&format!("{NS}.write")]);
+    let mut next = d.law("9h", "17h");
+    next["grants"].as_array_mut().unwrap().push(night);
+    d.change(&next, Value::Null, 96);
+    let x = d.draft(100, 1, "at night", None);
+    let (_, digest) = put(&mut d.r, x, "refused:notGranted");
+    let since = d.r.c.law["grants"].as_array().unwrap().iter().find(|g| g["id"] == "night").unwrap()["since"].as_u64().unwrap();
+    let (me, app, revision) = (d.r.c.id(), d.app.clone(), d.r.c.revision());
+    let mut seen = [(me.as_str(), revision), (app.as_str(), 0)];
+    seen.sort_unstable();
+    let mut e = d.r.c.leave(&me, "night", since, &seen, sg![HELPER], 120);
+    let good = d.r.c.sign(&e);
+    e.fields["retained"] = json!([retained(&HELPER, "write", &[&digest], &[])]);
+    d.r.c.refuse(d.r.c.sign(&e), "malformed");
+    d.r.c.left(good, &me, "night", since);
+    d.says("9h", "17h", &[100]);
+    d.r.done(out, "record-other-rules-left", json!({}), 0);
+
+    let mut d = Desk::new("A row says what stays, and only of its own member and level, up to the change");
+    // The rules in force refuse the night, and the owner may still name what was written then.
+    let next = d.law("6h", "9h");
+    d.change(&next, Value::Null, 96);
+    let x = d.draft(NINE + 5, 1, "refused before", None);
+    let (let_in, let_in_digest) = put(&mut d.r, x, "admitted");
+    let x = d.draft(100, 2, "asked by another row", None);
+    let (_, across) = put(&mut d.r, x, "refused:notGranted");
+    let x = d.draft(NINE + 60, 3, "dated after the change", None);
+    let (_, later) = put(&mut d.r, x, "refused:notGranted");
+    // A member whose grant ran out, named in the row of the helper alone.
+    let by_ann = Draft { at: Some(NINE + 5), ..draft(&ANN, 4, "card", titled("another's")) };
+    let ann_until = granted(&d.r.c, &ANN, json!({"expires": T0_SECONDS + 100}));
+    d.change(&ann_until, Value::Null, 97);
+    let (_, anothers) = put(&mut d.r, Draft { authority: d.at, ..by_ann }, "refused:notGranted");
+    let next = d.law("10h", "17h");
+    let mut named = [&let_in_digest, &later, &anothers];
+    named.sort();
+    let write = retained(&HELPER, "write", &named, &[]);
+    let propose = retained(&HELPER, "propose", &[&across], &[]);
+    let ann = |level| retained(&ANN, level, &[], &[]);
+    let kept = rows(vec![write.clone(), propose.clone(), ann("write"), ann("propose")]);
+    let place = kept.as_array().unwrap().iter().position(|r| *r == write).unwrap();
+    let long = |n: usize| (0..n).map(|n| format!("{n:064x}")).collect::<Vec<_>>();
+    for (field, value) in [("heads", long(17)), ("digests", long(15_406))] {
+        let mut wrong = kept.clone();
+        wrong[place][field] = json!(value);
+        d.r.c.refuse(change(&d.r.c, &next, wrong, NINE + 20), "malformed");
+    }
+    // Who may not change the law keeps nothing either.
+    let mut e = d.r.c.change("amend", &next, sg![HELPER], NINE + 20);
+    e.fields["retained"] = kept.clone();
+    d.r.c.refuse(d.r.c.sign(&e), "badSignature");
+    d.change(&next, kept, NINE + 20);
+    for (from, to) in [("0h", "24h"), ("6h", "9h"), ("10h", "17h")] {
+        d.says(from, to, &[100, NINE + 5, NINE + 20, NINE + 60]);
+    }
+    d.r.c.members.retain(|id| *id != ANN.id);
+    d.r.done(out, "record-other-rules-named", json!({"card": [shown("refused before", &let_in)]}), 0);
+
+    let mut d = Desk::new("A rule this version can't run, and what the change keeps");
+    let x = d.draft(100, 1, "named", None);
+    let (named, digest) = put(&mut d.r, x, "admitted");
+    let x = d.draft(101, 2, "not named", None);
+    put(&mut d.r, x, "held:unavailable");
+    let x = d.draft(102, 3, "a kept head", Some(&"9".repeat(64)));
+    let (head, head_digest) = put(&mut d.r, x, "admitted");
+    let mut next = d.law("0h", "24h");
+    let app = json!({"account": d.app, "level": "use"});
+    let grants = next["grants"].as_array_mut().unwrap();
+    grants.iter_mut().find(|g| g["id"] == "desk:write").unwrap()["holder"] = both(app, unknown());
+    let mut e = d.r.c.change("amend", &next, sg![A], 120);
+    e.fields["rules"] = documents(&[foreign()]);
+    e.fields["retained"] = json!([retained(&HELPER, "write", &[&digest], &[&head_digest])]);
+    let env = d.r.c.sign(&e);
+    d.r.c.installed(env, &next);
+    let since = Some(d.r.c.chain.envs.len());
+    let x = Draft { authority: since, ..d.draft(130, 4, "since", None) };
+    put(&mut d.r, x, "newerFormat");
+    d.says("0h", "24h", &[100, 101, 102, 120, 130]);
+    d.r.done(out, "record-other-rules-unknown", json!({"card": [shown("a kept head", &head), shown("named", &named)]}), 0);
 }
