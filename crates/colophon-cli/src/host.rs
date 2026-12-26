@@ -1314,19 +1314,41 @@ impl Session {
             }
             return Ok(());
         }
-        let (done, said) = self.upkeep(env)?;
+        let (done, said) = match self.upkeep(env) {
+            // Nobody asked for this, so what they did ask for is answered all the same, from what is kept here.
+            Err(e) if serves => {
+                self.reopen(env)?;
+                self.put_off(env, &e);
+                return Ok(());
+            }
+            r => r?,
+        };
+        self.said_upkeep = false;
         for line in &said {
             env.say(line);
         }
         out.upkeep = said;
         if done {
-            let after = self.exchange(env)?;
+            let after = match self.exchange(env) {
+                Err(e) if serves => {
+                    self.put_off(env, &e);
+                    return Ok(());
+                }
+                r => r?,
+            };
             out.stopped = after.stopped;
             out.faults.extend(after.faults);
             out.warnings.extend(after.warnings);
             out.deferred |= after.deferred;
         }
         Ok(())
+    }
+
+    /// Say once, in a server, that its own work on the library's keys failed: each catch-up tries again.
+    fn put_off(&mut self, env: &mut Env, e: &CliError) {
+        if !std::mem::replace(&mut self.said_upkeep, true) {
+            env.say(&format!("colophon mcp: the library's keys need renewing, and that failed: {}. It is tried again.", e.detail()));
+        }
     }
 
     pub(crate) fn came_second(&self) -> colophon_core::v05::account::CameSecond {

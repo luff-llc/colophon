@@ -813,8 +813,8 @@ fn create(
     let home = library_url(&origin, slot.as_deref(), &account_id);
     let slot = slot.unwrap_or_else(|| account_id.clone());
     if !homeless {
-        // Nothing is kept or sent yet. A new library asks for the newest.
-        home_reads(env, &home, readers::READS)?;
+        // Nothing is kept or sent yet.
+        home_reads(env, &home, readers::V1_ASKS)?;
     }
 
     // 2. The home's place for it, and the home's member request.

@@ -100,7 +100,11 @@ impl Session {
         // owner's completes it: nothing is stored in the library until then.
         let account = self.engine.account();
         if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
-            crate::behind::settle(&self.engine.law_leaves_behind(&evidence)?.1)?;
+            let (behind, left) = self.engine.law_leaves_behind(&evidence)?;
+            if let Some(home) = behind {
+                return Err(crate::behind::home_needs_update(home.endpoints.first().unwrap_or(&home.label)));
+            }
+            crate::behind::settle(&left)?;
             return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
         }
         let action = account.begin_law(evidence, vec![signature])?;

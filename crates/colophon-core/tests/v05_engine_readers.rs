@@ -735,7 +735,8 @@ fn taking_a_key_out_and_loosening_a_rule_is_no_removal() {
     base.grants.retain(|g| g.id != w.phone);
     assert!(w.takes(base.clone()), "the key and the phone go, and nothing else");
     let one = Validator::AtLeast(1, vec![Validator::Key(d.clone()), Validator::Key(p.clone())]);
-    let looser: [(&str, fn(&mut Law) -> &mut Validator); 4] =
+    type Door = fn(&mut Law) -> &mut Validator;
+    let looser: [(&str, Door); 4] =
         [("use", |l| &mut l.use_), ("sensitive", |l| &mut l.sensitive), ("veto", |l| &mut l.veto), ("recovery", |l| &mut l.recovery)];
     for (door, of) in looser {
         for less in [one.clone(), Validator::Key(d.clone()), Validator::Anyone] {

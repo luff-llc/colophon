@@ -14,11 +14,12 @@ use colophon_cli::host::Env;
 use colophon_cli::mcp::{MemberTools, Server};
 use colophon_cli::state::{KeyFile, MemberFile};
 use colophon_cli::transport::{HttpRequest, Transport};
-use colophon_core::v05::account::request_info;
+use colophon_core::v05::account::{request_info, LawChange};
 use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::engine::exchange::{Method, Request, Response};
 use colophon_core::v05::readers::READS;
 use colophon_core::v05::write::format_date;
+use colophon_law::Validator;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -98,8 +99,13 @@ impl Drop for Rig {
 impl Rig {
     /// A library at a home, with its key kept on this computer as `owner`.
     fn new() -> Self {
+        Self::of(|_| ())
+    }
+    /// The same, once `changed`.
+    fn of(changed: impl FnOnce(&mut Fixture)) -> Self {
         let mut f = create(&[NS]);
         let home = appoint_home(&mut f);
+        changed(&mut f);
         let now = f.account.now_ms() + 60 * SEC;
         f.account.advance(now).unwrap();
         let mut sim = SimHome::new(&f, &home, BASE, now);
@@ -292,6 +298,56 @@ fn a_change_the_home_cannot_read_waits_for_its_update() {
     rig.ok(&["--as", "owner", "sync"]);
     rig.ok(&link);
     assert_eq!(rig.head(), head + 1);
+}
+
+/// The phone, in a library whose home has a version from before 0.7 and holds nothing too new for it.
+fn phone_at_an_old_home(changed: impl FnOnce(&mut Fixture)) -> (Rig, String) {
+    before_v1();
+    let mut phone = String::new();
+    let rig = Rig::of(|f| {
+        phone = f.host.identity(31);
+        let terms = || terms_for(&[(NS, "write")]);
+        admit(f, &phone, "Phone", "device", terms(), terms());
+        changed(f);
+    });
+    rig.world.borrow_mut().reads = Some("0".into());
+    (rig, phone)
+}
+
+#[test]
+fn a_removal_an_old_home_cannot_read_names_the_flag_that_passes_it() {
+    let (rig, phone) = phone_at_an_old_home(|_| ());
+    let head = rig.head();
+    let refused = rig.cli(&["--as", "owner", "revoke", &phone]).unwrap_err();
+    assert_eq!((refused.reason(), refused.exit_code()), ("leavesBehind", EXIT_REFUSED), "{refused}");
+    assert!(refused.detail().contains("needn't wait for a home"), "{refused}");
+    assert!(refused.detail().contains("run it again with --leave-behind"), "{refused}");
+    assert_eq!(refused.to_json()["leavesBehind"].as_array().unwrap().len(), 1);
+    assert_eq!(rig.head(), head);
+    rig.ok(&["--as", "owner", "revoke", &phone, "--leave-behind"]);
+    assert!(rig.head() > head);
+}
+
+/// Two owners decide together: the first signature isn't given either for what the home can't read.
+#[test]
+fn a_change_for_two_owners_waits_for_the_home_before_the_first_signs() {
+    let (rig, phone) = phone_at_an_old_home(|f| {
+        let (me, world) = f.account.law_world();
+        let mut law = world.law(&me).unwrap().clone();
+        let two = Validator::AtLeast(2, vec![Validator::Key(f.d.clone()), Validator::Key(f.p.clone())]);
+        (law.sensitive, law.amend) = (two.clone(), two);
+        let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &[f.d.clone()]).unwrap();
+        support::run(&mut f.account, &f.host, evidence);
+    });
+    let account = rig.world.borrow().f.account.id().as_str().to_owned();
+    let proof = rig.ok(&["--as", "owner", "members", "link", &phone, "--project", &account]);
+    let link = ["--as", "owner", "members", "link", &phone, "--proof", proof.value["proof"].as_str().unwrap(), "--leave-behind"];
+    let refused = rig.cli(&link).unwrap_err();
+    assert_eq!(refused.reason(), "homeNeedsUpdate", "{refused}");
+    // Once the home is updated it comes to who else has to sign.
+    rig.world.borrow_mut().reads = Some(READS.to_string());
+    let asked = rig.cli(&link).unwrap_err();
+    assert_eq!(asked.reason(), "needsOwner", "{asked}");
 }
 
 #[test]

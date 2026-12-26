@@ -299,6 +299,25 @@ fn a_command_that_reads_leaves_the_library_as_it_is() {
             "name": "reading.books__books", "arguments": {}}}),
     ];
     let asks = asks.map(|m| format!("{m}\n")).concat();
+    // When that work fails, a read is answered all the same, and the server says once what failed.
+    let held_off = owner.join(&account).join("owner").join(colophon_cli::dir::HELD_OFF_FILE);
+    let kept = std::fs::read(&held_off).ok();
+    std::fs::write(&held_off, vec![b' '; (1 << 16) + 1]).unwrap();
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let heard = said.clone();
+    here.diag = Box::new(move |l| heard.borrow_mut().push(l.to_owned()));
+    let twice = format!("{asks}{}\n", asks.lines().last().unwrap());
+    let mut answers = Vec::new();
+    colophon_cli::mcp::serve(&mut here, Some(&as_owner), twice.as_bytes(), &mut answers).unwrap();
+    let answers = String::from_utf8(answers).unwrap();
+    assert_eq!(answers.matches("\"isError\":false").count(), 2, "{answers}");
+    let failed = said.borrow().iter().filter(|l| l.contains("need renewing, and that failed")).count();
+    assert_eq!(failed, 1, "{:?}", said.borrow());
+    assert_eq!(head(&mut here), at);
+    match kept {
+        Some(bytes) => std::fs::write(&held_off, bytes).unwrap(),
+        None => std::fs::remove_file(&held_off).unwrap(),
+    }
     for _ in 0..40 {
         let mut answers = Vec::new();
         colophon_cli::mcp::serve(&mut here, Some(&as_owner), asks.as_bytes(), &mut answers).unwrap();
