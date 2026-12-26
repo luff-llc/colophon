@@ -451,6 +451,7 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
         return Err(CliError::refused("notHeard", "words the person said to the agent go with a job from agent_look"));
     }
     let known = kinds_of(s, brief)?;
+    let documents = known.documents();
     let (allows, mut earlier) = (all(s, brief, "allow")?, changes(s, brief)?);
     earlier.retain(|c| c["request"] != id);
     let waiting = earlier.iter().filter(|c| c["heard"] == true && c["form"] == "offer" && c.get("answer").is_none()).count();
@@ -471,6 +472,7 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
             allows: &allows,
             earlier: &earlier,
             now: &now,
+            kinds: &documents,
             // A look needs nobody's leave but `allow`; only what an agent merely heard, or brings by a way
             // the person did not let save, is never more than offered.
             offers_only: !reach.saves,
@@ -480,7 +482,6 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     )
     .map_err(|why| CliError::refused("unclear", why))?;
     // The rules know the brief; the app's kinds say whether a value fits its field.
-    let documents = known.documents();
     let mut dropped: Vec<Value> = judged.dropped.iter().map(|(n, why)| json!({"change": n, "why": why})).collect();
     judged.changes.retain(|n, c| {
         let kind = c["kind"].as_str().unwrap_or_default();
@@ -1124,7 +1125,10 @@ fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> 
         for c in changes.iter().filter(|c| c["request"] == r["id"] && !c["with"].is_u64()) {
             let how = c["answer"].as_str().unwrap_or(if c["form"] == "done" { "done" } else { "offered" });
             // What a yes would pass over is read before it is given: the words a change hangs on, on its own line.
-            let only = |c: &Value| c["condition"].as_str().map(|w| format!(", only if: {:?}", one_line(w))).unwrap_or_default();
+            let only = |c: &Value| {
+                let on = c["condition"].as_str().map(|w| format!(", only if: {:?}", one_line(w))).unwrap_or_default();
+                if c["lasting"] == true { on + ", can't be undone" } else { on }
+            };
             said.push_str(&format!("  {how}: {}{}  ({})\n", one_line(&text(c, "label")), only(c), text(c, "ref")));
             // One yes makes every part, so every part is shown.
             for part in changes.iter().filter(|p| p["request"] == r["id"] && p["with"].as_u64().is_some_and(|h| text(c, "ref").ends_with(&format!(".{h}")))) {
@@ -1191,6 +1195,9 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
         }
         ("decline", _, _) if !standing => (Vec::new(), "declined"),
         ("undo", _, Some(writes)) => (writes, "undone"),
+        ("undo", _, None) if parts.iter().any(|(_, c)| c["lasting"] == true) => {
+            return Err(CliError::refused("lasting", "the app's own rules know no way back from that change; it was said when it was offered"));
+        }
         _ => return Err(CliError::refused("answered", "that change does not stand that way now")),
     };
     let wrote = !writes.is_empty();

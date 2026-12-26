@@ -30,10 +30,15 @@
 //! An agent makes its own `agent` record: nobody else's can be changed by it, and one that comes back with another
 //! key makes another. An owner's device puts the old one away.
 //!
-//! An undo takes away what a change put where nothing was. Some fields can't be taken away: a required one, and one
-//! the app's kind has under `once` or `transitions`. The write is refused whole then, the record's other fields too,
-//! so don't let an agent touch such a field where it may be unset. An offer to fill a field is gone once someone has
-//! filled it, also when they emptied it again in an app that writes `""` for empty: that is a value someone set.
+//! An undo takes away what a change put where nothing was, and puts back what was there. The app's kind can rule that out:
+//! a required field and one under `once` or `transitions` can't be taken away, and `transitions` may know no way back. A
+//! library refuses such an undo whole, the record's other fields too. So [`judge`] reads the app's kinds, and a change that
+//! can't be undone is never done by the agent, whoever asked for it: it is an offer with `lasting` true. An app says so
+//! where the person says yes, and shows no Undo after it ([`undo`] and [`put_back`] give none).
+//!
+//! An offer to fill a field is gone once someone has filled it. When they empty it again, the offer stands again only if
+//! the app takes the field away (`null` in a write, `clear-fields` in a tool call). An app that writes `""` instead leaves
+//! a value someone set, and the offer stays gone: so write `""` only where it means something else than empty.
 //!
 //! These rules came with `request` 4 and `agent` 2. A library that has an older version of the two kinds can't take
 //! them: an app that has records there makes new kinds, or a new section, and moves what it wants to keep.
@@ -81,7 +86,7 @@
 //! 1. A change is **done** when the person asked for it: the answer quotes the words that ask, and
 //!    those words are in the request. Or when a standing [`allow`](kinds) covers it. A quote shows
 //!    that the words were said, not that they mean the change: that is the agent's reading, and why
-//!    everything done can be undone. In particular it does not show that the words were not denied ("don't put
+//!    everything done can be undone, and what can't be is only offered. In particular it does not show that the words were not denied ("don't put
 //!    milk on the list"), hung on a condition, or meant for more than once: a quote can leave out the "not".
 //!    The model can say so itself: a change with a `condition`, the words it hangs on, is offered or dropped and never
 //!    done. That only ever holds a change back. They are the model's words, and nobody checks them: an app shows them
@@ -371,6 +376,8 @@ pub struct Ground<'a> {
     pub begun: &'a Value,
     /// Now, as the library writes a date (`YYYY-MM-DDTHH:MM:SSZ`).
     pub now: &'a str,
+    /// The app's kind documents, which say what can be undone. A kind that isn't there has no rules.
+    pub kinds: &'a [Value],
     /// Nothing is done, everything is offered: for an agent reached in a way the person trusts less.
     pub offers_only: bool,
 }
@@ -561,7 +568,8 @@ fn one(
     let allowed = ground.allows.iter().any(|a| covers(a, ground, kind, &set, before.is_none()));
     // The model may hold a change back by itself, never let one through.
     let condition = condition_of(change);
-    let done = !ground.offers_only && condition.is_none() && (quote.is_some() || allowed && !removes);
+    let lasting = lasting(ground.kinds, kind, &set, before.as_ref());
+    let done = !ground.offers_only && !lasting && condition.is_none() && (quote.is_some() || allowed && !removes);
     let why = text("why");
     let asked = ground.text.is_some();
     if !ground.text.is_some_and(|t| !t.is_empty()) {
@@ -606,6 +614,9 @@ fn one(
         out["was"] = set.keys().filter_map(|f| now.get(f).map(|v| (f.clone(), v.clone()))).collect::<Map<_, _>>().into();
     }
     out["set"] = Value::Object(set);
+    if lasting {
+        out["lasting"] = json!(true);
+    }
     if let Some(q) = quote {
         out["quote"] = json!(cut(q, 1000));
     }
@@ -616,6 +627,21 @@ fn one(
         out["condition"] = json!(cut(&c, 1000));
     }
     Ok(out)
+}
+
+/// Whether the library would refuse to put back what a change wrote over in a record. One that is made can be put away.
+fn lasting(kinds: &[Value], kind: &str, set: &Map<String, Value>, before: Option<&Value>) -> bool {
+    let (Some(now), Some(kind)) = (before, kinds.iter().find(|k| k["name"] == kind)) else { return false };
+    let holds = |list: &Value, field: &str| list.as_array().is_some_and(|l| l.iter().any(|f| f == field));
+    // A rule names a value by its text; an empty text is no value to it.
+    let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let old = |field: &str| now.get(field).filter(|v| !v.is_null());
+    set.iter().any(|(field, new)| {
+        let back = kind["rules"]["transitions"].get(field).is_none_or(|t| {
+            old(field).map(text).filter(|v| !v.is_empty()).is_some_and(|old| holds(&t[text(new)], &old))
+        });
+        !back || holds(&kind["rules"]["once"], field) || old(field).is_none() && holds(&kind["required"], field)
+    })
 }
 
 /// What a change hangs on. Whatever stands there counts, also something that is no text: only `null`, or a text of
@@ -736,18 +762,23 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
                 now[remove] = json!(false);
                 stands(c, Some(&now), remove).then(|| named(c, Map::from_iter([(remove.to_string(), json!(false))])))?
             };
-            out.push((kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?));
+            out.push((c["lasting"] == true, (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));
         }
     }
-    Some(out)
+    // What can't be undone comes last: when a library refuses a write before it, the others are taken back.
+    out.sort_by_key(|(lasting, _)| *lasting);
+    Some(out.into_iter().map(|(_, write)| write).collect())
 }
 
 /// The writes that take an [`item`] back, last part first: each part by [`undo`], so what a person changed since
 /// stays theirs. None when the first part doesn't stand: the rest would be left without what it speaks of. A
-/// `quiet` part stays.
+/// `quiet` part stays. None too when a part is `lasting`: the library would refuse it, and the rest would be taken back alone.
 pub fn put_back(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, remove: &str) -> Option<Vec<(String, Value)>> {
     let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands(c, Some(now), remove));
     let parts = item(changes, place);
+    if parts.iter().any(|(_, c)| c["lasting"] == true && c["quiet"] != true) {
+        return None;
+    }
     standing(parts.first()?.1)?;
     let mut out = Vec::new();
     for (_, c) in parts.into_iter().rev().filter(|(_, c)| c["quiet"] != true) {
@@ -789,11 +820,14 @@ pub fn stands(change: &Value, now: Option<&Value>, remove: &str) -> bool {
     (now[remove] != true || set.get(remove) == Some(&json!(true))) && set.iter().all(|(f, v)| now.get(f) == Some(v))
 }
 
-/// The fields to write to undo a change: none when there is nothing to undo. A field someone changed
+/// The fields to write to undo a change: none when there is nothing to undo, or when it is `lasting`. A field someone changed
 /// since stays theirs. A field that was not there is `null`, which takes it away again (a
 /// tool call names such fields in `clear-fields` instead). `remove` is the brief's first field that puts a record away.
 pub fn undo(change: &Value, now: &Value, remove: &str) -> Option<Value> {
     let set = change.get("set")?.as_object()?;
+    if change["lasting"] == true {
+        return None;
+    }
     if change.get("was").is_none() {
         // A record a person has worked on since is theirs.
         let same = now[remove] != true && set.iter().all(|(f, v)| now.get(f) == Some(v));
@@ -855,7 +889,7 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `kinds` | nothing | the four kind documents |
 /// | `takes` | `brief`, `request` | whether the request is for this agent |
 /// | `job` | `brief`, `id`, `request`, `records`, `kinds`, `earlier`, `allows`, `now` | the job |
-/// | `judge` | `brief`, `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped`, and `language` when given |
+/// | `judge` | `brief`, `kinds` (the app's documents), `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped`, and `language` when given |
 /// | `serves` | `agent`, `request` | whether an `agent` record says it takes such a request |
 /// | `covers` | `brief`, `change` | whether a kept change is one the agent may bring: ask before taking or undoing it |
 /// | `apply`, `stands`, `undo` | `change`, `now`, `remove` | the fields to write or null; `stands`: whether it does |
@@ -901,6 +935,8 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
                     allows: &list(&g["allows"]),
                     earlier: &list(&g["earlier"]),
                     now: need("now")?,
+                    // Without them a change that can't be undone would pass for one that can.
+                    kinds: input["kinds"].as_array().ok_or("judging needs \"kinds\", the app's documents")?,
                     // Saving is said, never assumed.
                     offers_only: g["offersOnly"] != false,
                     begun: &g["begun"],

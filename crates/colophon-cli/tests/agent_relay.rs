@@ -608,6 +608,16 @@ fn changes_put_into_a_request_by_others_are_never_made() {
     g.on(&g.owner, "take", &["z.0"]).unwrap_err();
     assert_eq!(g.record("plant", "p2")["place"], "kitchen", "the first part was taken back");
 
+    // What the app's rules know no way back from says so before the yes, and has no undo after it.
+    let lasts = json!({"0": {"form": "offer", "kind": "plant", "id": "p2", "label": "Basil: to the sill", "was": {"place": "kitchen"}, "set": {"place": "sill"}, "lasting": true}});
+    g.set("request", json!({"id": "l", "at": now, "status": "working", "by": agent, "since": now, "reply": "", "changes": lasts}));
+    let shown = colophon_cli::commands::run(&mut env(&g.owner, g.relay.port), &colophon_cli::args::parse(&strs(&["agent", "show", "--brief", &file("brief.json")])).unwrap()).unwrap();
+    assert!(shown.text.as_deref().unwrap().contains("offered: Basil: to the sill, can't be undone  (l.0)"), "{:?}", shown.text);
+    g.person("take", &["l.0"]);
+    assert_eq!(g.on(&g.owner, "undo", &["l.0"]).unwrap_err().reason(), "lasting");
+    assert_eq!(g.record("plant", "p2")["place"], "sill");
+    g.set("plant", json!({"id": "p2", "place": "kitchen"}));
+
     // The same when an agent stopped after it decided and goes on: it takes back what it wrote, and leaves alone
     // what stood already by the person's own hand.
     for (id, by_hand, place) in [("d1", false, "kitchen"), ("d2", true, "sill")] {
