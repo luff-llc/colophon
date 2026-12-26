@@ -183,9 +183,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if waiting.approvers.isEmpty {
             lines.append("If you made \(library) with the colophon command on a computer, copy the request and run colophon approve with it there.")
         }
-        if let check = waiting.check, waiting.comparesCheck {
-            lines.append("\(capitalThisDevice) is \(check). Your other device shows the same before it lets \(thisDevice) in: choose \(Check.match) here when it does, and \(Check.differ) if it shows anything else.")
-        } else if let check = waiting.check {
+        if let check = waiting.check {
             lines.append("\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
         }
         if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }

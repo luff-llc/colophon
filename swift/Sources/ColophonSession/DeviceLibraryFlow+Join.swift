@@ -22,28 +22,6 @@ extension DeviceLibraryFlow {
         await performLaunch(quietPasskey: false, checking: true)
     }
 
-    /// They Match, on the joining device: the device that lets this one in shows the same check. Opens the library once it
-    /// was let in (`WaitingForDevice.comparesCheck`).
-    public func confirmJoinCheck() async {
-        guard case .waiting(var waiting) = state, waiting.comparesCheck, !isWorking else { return unavailableAction() }
-        do {
-            guard let note = try app.keychain.account() else { throw SessionError.destinationChanged }
-            try app.keychain.updateAccount(note.account) { $0.comparesCheck = nil }
-        } catch {
-            notice = failed(error)
-            return
-        }
-        waiting.comparesCheck = false
-        state = .waiting(waiting)
-        await checkAgain()
-    }
-
-    /// They Don't Match: the library a home named is not the person's, so this device stops asking to join it.
-    public func joinCheckDoesNotMatch() async {
-        guard case .waiting(let waiting) = state, waiting.comparesCheck else { return unavailableAction() }
-        await stopWaiting()
-    }
-
     /// Gives up on the library this device asked to join. The library it had before is put back when there was one;
     /// otherwise the app opens a new library of its own on this device.
     public func stopWaiting() async {
@@ -201,7 +179,7 @@ extension DeviceLibraryFlow {
     /// Asks to join `target`, keeping this app's records where they are: the joined library opens beside them (as the
     /// kept library of a bring-in does), so once this device is let in the journey offers to bring them in, and a
     /// join that fails or is given up only selects the earlier library again. Nothing is moved or set aside.
-    func switchLibrary(to target: (account: String, home: URL), comparesCheck: Bool = false) async {
+    func switchLibrary(to target: (account: String, home: URL)) async {
         var previous: (library: String, records: String)?
         await manage { session in
             // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
@@ -228,7 +206,7 @@ extension DeviceLibraryFlow {
         do {
             let kept = try keptApp(target.account)
             let opening = try await ColophonDevice.join(kept, account: target.account, home: target.home,
-                                                        homeLabel: target.home.host() ?? "", comparesCheck: comparesCheck)
+                                                        homeLabel: target.home.host() ?? "")
             // Remember the library to go back to, so Stop Asking can after a relaunch too, and that this app's own
             // records stay beside the joined library while it waits.
             try? kept.keychain.updateAccount(target.account) { note in
@@ -333,7 +311,6 @@ extension DeviceLibraryFlow {
         var waiting = Self.waiting(for: request, keptLabel: note?.joiningKeptLabel)
         waiting.canUsePasskey = ceremonies.supportsPRF(kind: .passkey)
         waiting.putsBackLibrary = note?.joiningInsteadOf != nil
-        waiting.comparesCheck = note?.comparesCheck == true
         waiting.hasEnded = waiting.ends.map { $0 <= settings.now() } ?? false
         if let atHome, atHome.member == request.memberID {
             waiting.atHome = atHome.kept

@@ -193,9 +193,6 @@ public struct WaitingForDevice: Sendable, Equatable {
     /// What this device shows of its own request: twelve characters in three groups, such as `K7QF 9M2T XC4D`. Show it as
     /// long as this device waits. The device that lets it in shows the same, unless its camera read the request.
     public var check: String?
-    /// This device got the library's name from a home, by a short code: show They Match (`LibraryFlow.confirmJoinCheck()`)
-    /// and They Don't Match (`joinCheckDoesNotMatch()`) beside the check. The library is not opened before They Match.
-    public var comparesCheck = false
     public init(code: String, link: URL?, approvers: [String], canUsePasskey: Bool) {
         self.code = code; self.link = link; self.approvers = approvers; self.canUsePasskey = canUsePasskey
     }
@@ -903,10 +900,6 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// When the last check while waiting reached the home; nil before the first.
     var waitingCheckedAt: Date? { get }
     func stopWaiting() async
-    /// They Match, while `WaitingForDevice.comparesCheck`: the device that lets this one in shows the same check.
-    func confirmJoinCheck() async
-    /// They Don't Match: stops asking, as `stopWaiting()` does.
-    func joinCheckDoesNotMatch() async
     /// After the request ended unanswered: makes a new request and waits again.
     func askAgain() async
 
@@ -1064,8 +1057,6 @@ public extension LibraryFlow {
     func refreshRequests() async {}
     func watchRequests(every interval: Duration) async {}
     func watchAnotherDevice(every interval: Duration) async {}
-    func confirmJoinCheck() async {}
-    func joinCheckDoesNotMatch() async { await stopWaiting() }
 
     #if DEBUG
     func openRehearsal(address: String, keyFile: URL, scratch: URL) async throws { throw SessionError.notReady }
