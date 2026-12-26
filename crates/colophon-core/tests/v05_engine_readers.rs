@@ -425,7 +425,35 @@ fn a_device_let_in_since_the_list_is_asked_for_until_it_is_on_it() {
     listed["readers"].as_array_mut().unwrap().push(called);
     assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + 7 * MINUTE)), 1);
     assert!(named(&mut w).is_empty());
-    assert_eq!(readers_asked(&w.pass(Some(listed), NOW + SEC + 9 * MINUTE)), 0, "it is on the list");
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + 9 * MINUTE)), 0, "it is on the list");
+}
+
+/// A record by it shows that it has called, so nobody is asked about a device that is there and reads everything.
+#[test]
+fn a_device_let_in_since_the_list_is_asked_for_at_once_when_it_writes() {
+    let mut w = world();
+    let listed = w.list(0, READS, NOW);
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC)), 1);
+    w.s.f.account.advance(NOW + 2 * SEC).unwrap();
+    let tablet = w.s.f.host.identity(33);
+    let terms = || terms_for(&[(NOTES, "write")]);
+    admit(&mut w.s.f, &tablet, "Tablet", "device", terms(), terms());
+    w.src.store_account(&w.s.f.account);
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + 3 * SEC)), 0);
+    let mut writer = member_session(&w.s.f, &tablet);
+    let mut write = |w: &mut World, id: &str| {
+        let seed = w.s.f.host.fresh();
+        let note = json!({"id": id, "title": id});
+        let action = writer.begin_write(NOTES, "createNotebook", note, colophon_core::v05::records::Level::Write, seed).unwrap().unwrap();
+        for (path, bytes) in stores_of(&run(&mut writer, &w.s.f.host, action)) {
+            w.s.sim.store(&path, bytes);
+        }
+    };
+    write(&mut w, "first");
+    // A home that relays what it wrote and never lists it is asked no more than once a minute for that.
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + 4 * SEC)), 1);
+    write(&mut w, "second");
+    assert_eq!(readers_asked(&w.pass(Some(listed), NOW + 5 * SEC)), 0);
 }
 
 /// Nobody stops following a library at an accepted suggestion of several records, but an older version shows nothing of

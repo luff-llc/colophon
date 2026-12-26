@@ -3006,7 +3006,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() and 0xFFFF) != 8162) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_cannot_follow_since() and 0xFFFF) != 22268) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_cannot_follow_since() and 0xFFFF) != 29236) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_close_aside_keys_json() and 0xFFFF) != 25478) {
@@ -3081,7 +3081,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_history_json() and 0xFFFF) != 24206) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_home_behind() and 0xFFFF) != 12472) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_home_behind() and 0xFFFF) != 20177) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_homes() and 0xFFFF) != 60073) {
@@ -3102,7 +3102,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() and 0xFFFF) != 3767) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() and 0xFFFF) != 49673) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() and 0xFFFF) != 22606) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_law_check_json() and 0xFFFF) != 7767) {
@@ -3129,7 +3129,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() and 0xFFFF) != 46252) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_left_behind_json() and 0xFFFF) != 5543) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_left_behind_json() and 0xFFFF) != 13275) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_library_needs() and 0xFFFF) != 17950) {
@@ -3144,7 +3144,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_load() and 0xFFFF) != 36821) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_may_pack() and 0xFFFF) != 46991) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_may_pack() and 0xFFFF) != 12014) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_me() and 0xFFFF) != 55437) {

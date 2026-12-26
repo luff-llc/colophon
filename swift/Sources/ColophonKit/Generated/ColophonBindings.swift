@@ -25388,7 +25388,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_budget_scope_unavailable() != 8162) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_cannot_follow_since() != 22268) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_cannot_follow_since() != 29236) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_close_aside_keys_json() != 25478) {
@@ -25463,7 +25463,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_history_json() != 24206) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_home_behind() != 12472) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_home_behind() != 20177) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_homes() != 60073) {
@@ -25484,7 +25484,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() != 3767) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() != 49673) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() != 22606) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_check_json() != 7767) {
@@ -25511,7 +25511,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_ledger_json() != 46252) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_left_behind_json() != 5543) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_left_behind_json() != 13275) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_library_needs() != 17950) {
@@ -25526,7 +25526,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_load() != 36821) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_may_pack() != 46991) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_may_pack() != 12014) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_me() != 55437) {

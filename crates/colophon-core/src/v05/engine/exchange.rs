@@ -489,6 +489,10 @@ struct Home {
     readers_asked_ms: Option<i64>,
     /// How often it was asked again since for a member its list lacks.
     readers_again: u32,
+    /// Whose records it listed as new in this pass: they have called, whatever its last list said.
+    wrote: BTreeSet<String>,
+    /// When it was last asked for that alone.
+    readers_wrote_ms: Option<i64>,
     /// When it gave that list, by this engine's clock.
     readers_at_ms: Option<i64>,
     /// Where this engine got no further though the home has more.
@@ -548,6 +552,8 @@ impl Default for Home {
             readers: None,
             readers_asked_ms: None,
             readers_again: 0,
+            wrote: BTreeSet::new(),
+            readers_wrote_ms: None,
             readers_at_ms: None,
             cannot_follow: None,
         }
@@ -1278,7 +1284,8 @@ impl<S: RecordSource> Engine<S> {
     /// Ask the home who follows the library, and only as one of the library's keys or devices: once
     /// in [`READERS_EVERY_MS`], and sooner while its list lacks a member let in that lately, who
     /// would otherwise be named as left behind after it was here. That member may never call, so
-    /// each time the wait doubles from [`READERS_AGAIN_MS`].
+    /// each time the wait doubles from [`READERS_AGAIN_MS`]. Once the home lists a record by it, it has
+    /// called: the home is asked at once then, though not twice within that time.
     fn plan_readers(&mut self, home: &str) {
         let now = self.account.now_ms();
         if !self.home_mut(home).keeps_readers || !readers::may_list(&self.account) {
@@ -1291,10 +1298,18 @@ impl<S: RecordSource> Engine<S> {
         }
         let sooner = READERS_AGAIN_MS.saturating_mul(1 << h.readers_again.min(8));
         let wait = if lacks { sooner.min(READERS_EVERY_MS) } else { READERS_EVERY_MS };
-        if h.readers_asked_ms.is_some_and(|at| now >= at && now - at < wait) {
-            return;
+        let within = |asked: Option<i64>, wait: i64| asked.is_some_and(|at| now >= at && now - at < wait);
+        let wrote = std::mem::take(&mut h.wrote);
+        let listed = h.readers.as_ref().map(|l| &l.readers[..]).unwrap_or_default();
+        let called = wrote.iter().any(|id| !listed.iter().any(|r| r.signer.strip_prefix("member:") == Some(id)));
+        if within(h.readers_asked_ms, wait) {
+            if !lacks || !called || within(h.readers_wrote_ms, READERS_AGAIN_MS) {
+                return;
+            }
+            h.readers_wrote_ms = Some(now);
+        } else {
+            h.readers_again += u32::from(lacks && h.readers_asked_ms.is_some());
         }
-        h.readers_again += u32::from(lacks && h.readers_asked_ms.is_some());
         h.readers_asked_ms = Some(now);
         self.enqueue(
             home,
@@ -4006,6 +4021,11 @@ impl<S: RecordSource> Engine<S> {
                 fresh += 1;
                 h.pass_entries += 1;
                 h.remote.insert(p.to_string(), sha.to_string());
+                if let paths::Kind::Op { author, .. } = &kind {
+                    if !self.ix.have.contains_key(p) {
+                        h.wrote.insert(author.clone());
+                    }
+                }
                 // 0.3 §8.4 step 2: a genesis under another envelope is checked once; if it is
                 // the same body it is the same object, and never asked about again.
                 if p == "authority/00000001.json"
