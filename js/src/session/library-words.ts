@@ -466,6 +466,7 @@ export class LibraryFlowWords {
     if (asking.asksForMore) lines.push('It asks for more than can be given here, such as letting sessions it starts sign for it. It won’t get that.');
     if (reads.length + asking.services.length === 0 && !asking.asksForMore) lines.push('It asks for nothing in your library.');
     if (asking.endsMs !== undefined) lines.push(`Its access ends ${day(asking.endsMs, nowMs)}.`);
+    if (asking.needsNewVersion) lines.push(`Make sure ${kind === 'agent' ? 'the colophon command where it runs' : 'the app that asks'} is up to date. An older version can’t open your library.`);
     return { title: 'Let this device in?', lines };
   }
 

@@ -41,6 +41,19 @@ describe('a browser waiting to be let in', () => {
     expect(wait.nextMs).toBeUndefined();
   });
 
+  test('says what it reads with its request, once its home is known to take that', async () => {
+    for (const reads of ['6; Taupe/1.4', undefined]) {
+      const sent: HomeRequest[] = [];
+      let joined = false;
+      const transport: HomeTransport = { send: async r => { sent.push(r); return answer(r.method === 'POST' ? 201 : 200, held()); } };
+      const wait = new JoinWait({ home: HOME, request, transport, now: () => MADE, changed: () => {},
+        join: async () => { joined = true; return false; }, reads: () => { expect(joined).toBe(true); return reads; } });
+      await wait.check();
+      await wait.check();
+      expect(sent.map(r => r.headers.find(h => h.name === 'Colophon-Reads')?.value)).toEqual([reads, undefined]);
+    }
+  });
+
   test('the home’s dates count only within the life this browser signed, and a decline is still asked about', async () => {
     const END = MADE + REQUEST_LIFETIME_MS;
     for (const [said, ends] of [[END + 86_400_000 * 365, END], [0, END], [END - 5000, END - 5000]] as const) {

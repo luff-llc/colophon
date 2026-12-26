@@ -961,6 +961,10 @@ export class SessionWorker {
       return { request, pairing };
     });
   }
+  /** What a home about to hold the library, or a device about to be let in, has to read. */
+  libraryNeeds(): Promise<number> {
+    return this.gated(async () => { if (!this.engine) await this.reconcile(); return this.requireEngine().run(e => e.library_needs()); });
+  }
   /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
   relayedRequest(data: Uint8Array): Promise<RelayedRequest> {
     return this.gated(async () => {

@@ -5,6 +5,7 @@ import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
 import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.accountCurrentWebauthnController
+import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.accountVerifyHistory
 import java.io.File
 import java.io.FileOutputStream
@@ -138,6 +139,8 @@ class DeviceApp(
     val appVersion: String = "",
 ) {
     val memberLabel: String get() = "$appName on $deviceLabel"
+    /** What this app says it reads, with a request it sends to a home ([HomeInbox.post]). */
+    internal val reads: String get() = accountReadsHeader(appName, appVersion)
 
     /** This app over another library's records on this device: the same key, its own files and note. */
     internal fun over(medium: RecordMedium, directory: File, notes: DeviceNoteStore) = DeviceApp(appName, deviceLabel, namespaces,

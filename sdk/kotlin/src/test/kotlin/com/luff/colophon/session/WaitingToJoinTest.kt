@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.HttpMethod
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertContentEquals
@@ -21,7 +22,10 @@ class WaitingToJoinTest {
             val address = phones.library(old)
             val new = phones.Phone("New phone")
             new.flow.start()
+            val said = ArrayList<String?>()
+            new.before = { r -> if (r.method == HttpMethod.POST && r.url.endsWith("/requests")) said.add(r.headers.firstOrNull { it.name == "Colophon-Reads" }?.value) }
             new.flow.askAnotherDevice(address)
+            assertEquals(listOf<String?>(new.app.reads), said, "the home hears what this app reads")
             val first = new.waiting
             assertEquals(DeviceLibraryFlow.requestEnd(DeviceLibraryFlow.requestEnvelope(first.code)!!), first.endsMs)
 

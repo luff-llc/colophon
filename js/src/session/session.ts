@@ -428,6 +428,8 @@ export class ColophonSession {
   rejectPairing(pairing: glue.AccountPairing): Promise<void> { return this.worker.rejectPairing(pairing); }
   /** Ends a ceremony this device started (the person cancelled, the other device went away). It stays counted. */
   async abandonApproval(pairing: glue.AccountPairing): Promise<void> { this.worker.requireOwnerController(); return this.worker.abandonApproval(pairing); }
+  /** What a device about to be let in has to read (`account_reads_of` what it says of itself). 0: any version opens the library. */
+  async libraryNeeds(): Promise<number> { await this.restore(); return this.worker.libraryNeeds(); }
   /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
   async scanRequest(data: Uint8Array): Promise<ScannedRequest> { this.worker.requireOwnerController(); await this.restore(); return this.worker.scanRequest(data); }
   /**

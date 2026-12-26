@@ -65,6 +65,8 @@ export interface DeviceAsking {
   readonly services: readonly ServiceTerms[];
   /** It also asks for something never given here: sessions of its own that sign for its services, or bringing a library in. */
   readonly asksForMore: boolean;
+  /** This library asks for a newer version of the asking app than the first ones, and its request doesn't say which it has. */
+  readonly needsNewVersion: boolean;
   /** The end the request itself asked for. */
   readonly askedEndMs?: number;
   /** The check of a request that was relayed: twelve characters in three groups, which the asking device shows too. */
@@ -195,6 +197,7 @@ export class LetIn {
     if (!asked) return { kind: 'unknownTerms' };
     const operations = kind === 'agent' ? askedOperations(asked.records) : [];
     const { context } = session;
+    const needsNewVersion = await session.libraryNeeds() > 0;
     const startedMs = this.flow.now;
     let request: AccessRequest, pairing: glue.AccountPairing, check: string | undefined;
     try {
@@ -214,7 +217,7 @@ export class LetIn {
       reviewId: crypto.randomUUID(), id: request.id, name: glue.account_shown_name(info.label), kind,
       reads: asked.records.map(r => r.namespace), changes: asked.records.filter(r => r.access === 'write').map(r => r.namespace),
       suggests: asked.records.filter(r => r.access === 'propose').map(r => r.namespace),
-      operations, services: asked.services, asksForMore: asked.more, allowedServices: [],
+      operations, services: asked.services, asksForMore: asked.more, needsNewVersion, allowedServices: [],
       ...(asked.endsMs === undefined ? {} : { askedEndMs: asked.endsMs, endsMs: asked.endsMs }),
       ...(check === undefined ? {} : { check }), comparesCheck: source !== 'camera',
     });

@@ -331,6 +331,11 @@ async function main(): Promise<void> {
     for (let n = 0; n < 400 && !views.at(-1)!.lines[0]!.includes('listed there'); n++) await sleep(25);
     const waiting = views.at(-1)!;
     assert(waiting.lines[0]!.includes('listed there') && waiting.lines.some(line => line.includes('The request ends on ')), () => waiting.lines.join(' | '));
+    // It named what it reads there, once the home had said that it takes that.
+    const call = await owner.session.inboxCall('GET', '/requests');
+    const listed = await call.transport.send({ method: 'GET', url: `${relay.base}/requests`, headers: [{ name: 'Authorization', value: call.authorization }], body: new Uint8Array() });
+    const { requests } = JSON.parse(new TextDecoder().decode(listed.body)) as { requests: { reads?: number }[] };
+    equal(requests[0]?.reads, glue.account_reads_of(glue.account_reads_header('', '')), 'the home keeps what the app reads beside its request');
     const library = Library.shared!;
     const early = await library.write(change('early'));
     press(waiting, 'join.startOver');

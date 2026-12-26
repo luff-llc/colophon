@@ -90,11 +90,12 @@ object HomeInbox {
         return "$scheme://$host${if (uri.port >= 0) ":${uri.port}" else ""}/v1/meetings"
     }
 
-    private suspend fun send(transport: HomeTransport, method: HttpMethod, url: String, authorization: String? = null,
+    private suspend fun send(transport: HomeTransport, method: HttpMethod, url: String, authorization: String? = null, reads: String? = null,
                              body: ByteArray = ByteArray(0), allowingLoopbackHttp: Boolean): HttpAnswer {
         if (!HomeLimits.isAllowed(url, allowingLoopbackHttp)) throw HomeTransportException.InsecureEndpoint(url)
         val headers = listOfNotNull(
             if (method != HttpMethod.GET) Header("Content-Type", "application/json") else null,
+            reads?.let { Header("Colophon-Reads", it) },
             authorization?.let { Header("Authorization", it) })
         val answer = transport.send(HttpRequest(0uL, "", method, url, headers, body))
         if (answer.body.size > MOST_BYTES) throw HomeTransportException.ResponseTooLarge(MOST_BYTES)
@@ -121,9 +122,13 @@ object HomeInbox {
 
     // The inbox
 
-    /** Posts this device's signed request to its library's home ([base], the library's place there). */
-    suspend fun post(request: ByteArray, base: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport): Status =
-        status(send(transport, HttpMethod.POST, base.trimEnd('/') + "/requests", body = request, allowingLoopbackHttp = allowingLoopbackHttp), 200, 201)
+    /**
+     * Posts this device's signed request to its library's home ([base], the library's place there). [reads] is what this app
+     * reads (`accountReadsHeader(app, version)`): the home keeps it beside the request, so whoever lets this device in is told
+     * when the app is too old for the library.
+     */
+    suspend fun post(request: ByteArray, base: String, allowingLoopbackHttp: Boolean = false, reads: String? = null, transport: HomeTransport): Status =
+        status(send(transport, HttpMethod.POST, base.trimEnd('/') + "/requests", reads = reads, body = request, allowingLoopbackHttp = allowingLoopbackHttp), 200, 201)
 
     /**
      * The home's answer to this device's request. [Failure.NotFound] when the home holds none (it ended, or the home
@@ -170,8 +175,8 @@ object HomeInbox {
         meeting(send(transport, HttpMethod.POST, "$place/$id/answer", allowingLoopbackHttp = allowingLoopbackHttp,
             body = json("account" to account, "home" to home.trimEnd('/'), "from" to from)), 200)
 
-    suspend fun deliverMeeting(id: String, request: ByteArray, place: String, allowingLoopbackHttp: Boolean = false, transport: HomeTransport) {
-        val answer = send(transport, HttpMethod.POST, "$place/$id/request", allowingLoopbackHttp = allowingLoopbackHttp, body = request)
+    suspend fun deliverMeeting(id: String, request: ByteArray, place: String, allowingLoopbackHttp: Boolean = false, reads: String? = null, transport: HomeTransport) {
+        val answer = send(transport, HttpMethod.POST, "$place/$id/request", reads = reads, allowingLoopbackHttp = allowingLoopbackHttp, body = request)
         if (answer.status.toInt() != 200) throw failure(answer)
     }
 
