@@ -124,7 +124,8 @@ removed again or kept with `keepKey(id)`.
 nothing). `accept(row)` and `decline(row)` read the suggestion again and sign only if it still reads the same; `notice` says
 when another device had answered otherwise (`SuggestionChanged`, `AppChoiceSplit`) or the home couldn't confirm it
 (`SuggestionUnconfirmed`). `answer(rows, accept)` answers several and returns a `SuggestionAnswer` for each. An app that
-shows its own default-app or book suggestions asks for `library` or `reading.books` among its namespaces.
+shows its own default-app or book suggestions asks for `library` or `reading.books` among its namespaces. `canAccept` is true only for a row whose `line`
+says what a yes would do; every row can be declined. Names and text from whoever suggested it show as plain text.
 
 ## Chat apps through the relay
 

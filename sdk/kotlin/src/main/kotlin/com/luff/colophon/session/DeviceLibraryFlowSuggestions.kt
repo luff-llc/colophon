@@ -23,12 +23,14 @@ data class LibrarySuggestion(
     @get:JvmSynthetic internal val reviewedHeads: List<String> = listOf(),
     @get:JvmSynthetic internal val bookReviewed: Boolean = false,
 ) {
-    /** Whether the full change could be shown and its target is available. Declining is always possible. */
+    /** Whether [line] says what a yes would do and its target is available. Declining is always possible. */
     val canAccept: Boolean get() = when {
         // Several records at once are shown by the app whose they are, not in one line here.
         kind == "colophon.suggest" -> false
         namespace == "reading.books" -> bookReviewed
-        else -> destination != null || !(namespace == LIBRARY && kind in setOf("app", "default"))
+        namespace == LIBRARY -> (kind == "app" || kind == "default") && destination != null
+        // Without a line the person would say yes to something this doesn't show.
+        else -> line != null
     }
 }
 
@@ -132,7 +134,7 @@ internal class DeviceLibrarySuggestions(private val app: () -> DeviceApp, privat
         val paired = HashSet<String>()
         val rows = waiting.map { item ->
             val suggester = names[item.proposer]?.takeIf { it.isNotEmpty() } ?: LibraryFlowWords.Suggestions.UNKNOWN_SUGGESTER
-            val row = LibrarySuggestion(item.id, item.namespace, item.chatApp?.let { LibraryFlowWords.Suggestions.chatApp(it.callsItself, suggester) } ?: suggester,
+            val row = LibrarySuggestion(item.id, item.namespace, item.chatApp?.let { LibraryFlowWords.Suggestions.chatApp(accountShownName(it.callsItself), suggester) } ?: suggester,
                 item.kind, line(item.payloadJson), reviewContext = session.context)
             when {
                 item.namespace == "reading.books" -> BookReview(item, session).review(row)
@@ -149,7 +151,10 @@ internal class DeviceLibrarySuggestions(private val app: () -> DeviceApp, privat
     /** What [payload] says an app is; null unless it is whole. */
     private fun offered(payload: String): LibraryApp? = Json.obj(payload)?.let {
         LibraryApp(it.string("id") ?: return null, it.string("name") ?: return null, it.string("publisher") ?: return null, it.string("link") ?: return null)
-    }?.takeIf { it.name.isNotEmpty() && it.link.isNotEmpty() }
+    }?.takeIf { shownText(it.name) != null && it.link.isNotEmpty() }
+
+    /** An app as the library's words name it. */
+    private fun named(app: LibraryApp) = "${accountShownName(app.name)} by ${accountShownName(app.publisher)}"
 
     private suspend fun app(item: Suggestion, row: LibrarySuggestion, session: ColophonSession): LibrarySuggestion {
         val unavailable = row.copy(line = "The suggested app is unavailable.")
@@ -157,40 +162,42 @@ internal class DeviceLibrarySuggestions(private val app: () -> DeviceApp, privat
         // A failed lookup can't be treated as an app the library doesn't have.
         val existing = try { session.libraryApp(app.id) } catch (e: CancellationException) { throw e } catch (_: Exception) { return unavailable }
         return row.copy(destination = existing ?: app, line = when {
-            existing == null || existing == app -> "Use ${app.name} by ${app.publisher} to open items"
+            existing == null || existing == app -> "Use ${named(app)} to open items"
             // The same app with a new way in: say it changed, never show the link itself.
-            existing.name == app.name && existing.publisher == app.publisher -> "${app.name} by ${app.publisher} changed how it opens items"
-            else -> "Open items with ${app.name} by ${app.publisher} instead of ${existing.name} by ${existing.publisher}"
+            existing.name == app.name && existing.publisher == app.publisher -> "${named(app)} changed how it opens items"
+            else -> "Open items with ${named(app)} instead of ${named(existing)}"
         })
     }
 
     /** Null when the payload doesn't name a part and an app. */
     private suspend fun default(item: Suggestion, row: LibrarySuggestion, group: List<Suggestion>, session: ColophonSession): LibrarySuggestion? {
         val target = Json.obj(item.payloadJson) ?: return null
-        val part = LibraryFlowWords.part(target.string("id") ?: return null)
+        val part = accountShownName(LibraryFlowWords.part(target.string("id") ?: return null))
         val id = target.string("app") ?: return null
         val unavailable = row.copy(line = "The suggested app for $part is unavailable.")
         val existing = try { session.libraryApp(id) } catch (e: CancellationException) { throw e } catch (_: Exception) { return unavailable }
         // Changed details of an app the library has are a decision of their own.
         val registration = if (id == item.proposer && item.chatApp == null && group.size == 2) group.firstOrNull { it.kind == "app" } else null
         val app = registration?.let { offered(it.payloadJson) }?.takeIf { it.id == id && (existing == null || existing == it) }
-        if (app != null) return row.copy(registrationId = registration.id, destination = app, line = "Add this app and open $part with ${app.name} by ${app.publisher}")
-        if (existing == null || existing.name.isEmpty() || existing.link.isEmpty()) return unavailable
-        return row.copy(destination = existing, line = "Open $part with ${existing.name} by ${existing.publisher}")
+        if (app != null) return row.copy(registrationId = registration.id, destination = app, line = "Add this app and open $part with ${named(app)}")
+        if (existing == null || shownText(existing.name) == null || existing.link.isEmpty()) return unavailable
+        return row.copy(destination = existing, line = "Open $part with ${named(existing)}")
     }
 
     companion object {
         private const val SIGN_TRIES = 3
 
-        /** The first text a payload carries under a common name, cut to one short line. */
+        /** The first text a payload carries under a common name, as one short line of plain text. */
         fun line(payload: String): String? {
             val fields = Json.obj(payload) ?: return null
             for (key in listOf("title", "text", "note", "body", "name", "quote")) {
-                val text = fields.string(key)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-                if (text.codePointCount(0, text.length) <= 140) return text
-                return text.substring(0, text.offsetByCodePoints(0, 139)) + "…"
+                return shownText(fields.string(key) ?: continue) ?: continue
             }
             return null
         }
+
+        /** [text] by the library's rule for a name someone else chose; null when it shows nothing. */
+        private fun shownText(text: String): String? = accountShownName(text).takeIf { it != NOTHING_SHOWN }
+        private val NOTHING_SHOWN = accountShownName("")
     }
 }

@@ -44,7 +44,7 @@ class SuggestionsTest {
             write(phone, "addBook", mapOf("id" to "b", "title" to "Old title", "creator" to "A. Reader"))
             write(phone, "addNote", mapOf("id" to "n", "book" to "b", "text" to "First note"))
             test.sync(phone, tablet)
-            suggest(tablet, "addBook", mapOf("id" to "new", "title" to "Dune", "creator" to "Frank Herbert"))
+            suggest(tablet, "addBook", mapOf("id" to "new", "title" to "Du\u202ene\u200b", "creator" to "Frank Herbert"))
             suggest(tablet, "editBook", mapOf("id" to "b", "isbn" to null, "title" to "Remove"))
             suggest(tablet, "editNote", mapOf("id" to "n", "text" to "A better line\nISBN — Remove"))
             suggest(tablet, "addBook", mapOf("id" to "odd", "title" to "Odd", "creator" to "X", "example.extra" to "y"))
@@ -56,7 +56,7 @@ class SuggestionsTest {
             test.sync(tablet, phone)
 
             val shown = rows(phone)
-            assertEquals("Add book\nTitle — \"Dune\"\nAuthor — \"Frank Herbert\"", shown.single { "Dune" in it.line.orEmpty() }.line)
+            assertEquals("Add book\nTitle — \"Du\\u{202e}ne\\u{200b}\"\nAuthor — \"Frank Herbert\"", shown.single { "Herbert" in it.line.orEmpty() }.line)
             val edit = shown.single { it.kind == "editBook" }
             assertEquals("Edit book\n\"Old title\" by \"A. Reader\"\nTitle — \"Remove\"\nISBN — Remove", edit.line)
             val note = shown.single { it.kind == "editNote" }
@@ -65,7 +65,7 @@ class SuggestionsTest {
             val asked = shown.single { it.kind == "addNote" }
             assertTrue(asked.canAccept && "calls itself “Chat”" in asked.from, "$asked")
             // A field this review has no words for is never signed unseen.
-            val odd = shown.single { it.kind == "addBook" && "Dune" !in it.line.orEmpty() }
+            val odd = shown.single { it.kind == "addBook" && "Herbert" !in it.line.orEmpty() }
             assertFalse(odd.canAccept)
             phone.flow.accept(odd)
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.CouldNotFinish, phone.flow.notice.value)
@@ -91,6 +91,8 @@ class SuggestionsTest {
         val test = PhonesAtAHome("suggested-answers")
         try {
             val (phone, tablet) = test.phoneAndTablet()
+            // Its record is later than the tablet's by then: the tablet's earlier answer is the one that stands.
+            suspend fun phoneWritesMore(id: String) = write(phone, "addBook", mapOf("id" to id, "title" to id, "creator" to "Y"))
             for (id in listOf("one", "two", "three", "four")) suggest(tablet, "addBook", mapOf("id" to id, "title" to id, "creator" to "X"))
             test.sync(tablet, phone)
             val shown = rows(phone)
@@ -102,10 +104,12 @@ class SuggestionsTest {
             }
             // The tablet said no first; this phone doesn't know yet.
             declinedOnTheTablet(row("one"))
+            phoneWritesMore("more")
             phone.flow.accept(row("one"))
             assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.SuggestionChanged(accepted = false), phone.flow.notice.value)
 
             declinedOnTheTablet(row("two"))
+            phoneWritesMore("again")
             val answers = phone.flow.answer(listOf(row("two"), row("three"), row("one")), accept = true)
             assertEquals(mapOf(row("two").id to SuggestionAnswer.Differs(accepted = false), row("three").id to SuggestionAnswer.Settled,
                 row("one").id to SuggestionAnswer.NotAnswered(null)), answers)
@@ -125,13 +129,22 @@ class SuggestionsTest {
         val test = PhonesAtAHome("suggested-app")
         try {
             val (phone, tablet) = test.phoneAndTablet()
-            val mine = LibraryApp(tablet.session.memberId!!, "Bluebird", "Example", "bluebird://record/{namespace}/{kind}/{id}")
+            val mine = LibraryApp(tablet.session.memberId!!, "Blue\u202ebird", "Example", "bluebird://record/{namespace}/{kind}/{id}")
             suspend fun offer(app: LibraryApp) = tablet.session.propose(DomainCommand.libraryApp(app), tablet.session.observedRevision)
+            // What a row can't put in words is never signed from here.
+            suggest(tablet, "future", mapOf("id" to "x"), namespace = "notes")
+            test.sync(tablet, phone)
+            val unknown = rows(phone).single()
+            assertFalse(unknown.canAccept || unknown.copy(namespace = "library", line = "A title").canAccept, "$unknown")
+            phone.flow.accept(unknown)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.CouldNotFinish, phone.flow.notice.value)
+            phone.flow.decline(unknown)
+            test.sync(phone, tablet)
             offer(mine)
             tablet.session.propose(DomainCommand.libraryDefault("listening.podcasts", mine.id), tablet.session.observedRevision)
             test.sync(tablet, phone)
             val both = rows(phone).single()
-            assertEquals("Add this app and open podcasts with Bluebird by Example", both.line)
+            assertEquals("Add this app and open podcasts with Blue bird by Example", both.line)
             assertEquals("Taupe on Tablet", both.from)
 
             // The details are answered elsewhere while the question shows, and offered anew: not what the person saw.
@@ -156,7 +169,7 @@ class SuggestionsTest {
             offer(mine.copy(link = "elsewhere://record/{namespace}/{kind}/{id}"))
             test.sync(tablet, phone)
             val moved = rows(phone).single()
-            assertEquals("Bluebird by Example changed how it opens items", moved.line)
+            assertEquals("Blue bird by Example changed how it opens items", moved.line)
             phone.flow.decline(moved)
             assertNull(phone.flow.notice.value)
             assertEquals(mine, phone.session.defaultApp("listening.podcasts"))

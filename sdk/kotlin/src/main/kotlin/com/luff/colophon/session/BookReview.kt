@@ -146,7 +146,8 @@ internal class BookReview(private val suggestion: Suggestion, private val sessio
         private val PLANS = mapOf<Any?, String>("unplanned" to "No reading plan", "wantToRead" to "Want to read", "reading" to "Reading",
             "paused" to "Paused", "finished" to "Finished", "doneEnough" to "Read enough", "abandoned" to "Abandoned")
 
-        /** A value as itself, in quotes and on one line: it can't pass for one of the review's own lines. */
+        /** A value as itself, in quotes and on one line: it can't pass for one of the review's own lines, and what
+         * doesn't show or turns the writing direction is written out. */
         fun quoted(value: String): String {
             if (value.isEmpty()) return "Empty"
             val out = StringBuilder("\"")
@@ -157,7 +158,7 @@ internal class BookReview(private val suggestion: Suggestion, private val sessio
                 '\r'.code -> out.append("\\r")
                 '\t'.code -> out.append("\\t")
                 else -> when (Character.getType(c).toByte()) {
-                    Character.CONTROL, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> out.append("\\u{${c.toString(16)}}")
+                    Character.CONTROL, Character.FORMAT, Character.LINE_SEPARATOR, Character.PARAGRAPH_SEPARATOR -> out.append("\\u{${c.toString(16)}}")
                     else -> out.appendCodePoint(c)
                 }
             }
