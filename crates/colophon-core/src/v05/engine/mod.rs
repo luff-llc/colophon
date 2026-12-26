@@ -1909,7 +1909,7 @@ impl<S: RecordSource> Engine<S> {
                 "an earlier change still waits for the library's home to record it: sync first".into(),
             ));
         }
-        if let Some(home) = self.home_behind(&action) {
+        if let Some(home) = self.homes_behind(&action).first() {
             return Err(Failure::Unavailable(format!(
                 "homeNeedsUpdate: {} can't read this change until it is updated",
                 home.label

@@ -1647,16 +1647,17 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func historyJson(namespace: String, offset: UInt64, limit: UInt64) throws  -> String
     
     /**
-     * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
-     * an action that only takes access away: `left_behind_json` names the home for that.
-     */
-    func homeBehind(action: AccountAction) throws  -> String?
-    
-    /**
      * The homes the account names.
      */
     func homes() throws  -> [Home]
+    
+    /**
+     * The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+     * `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+     * takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+     * have the same name.
+     */
+    func homesBehind(action: AccountAction) throws  -> [Home]
     
     /**
      * The account ID (64 hex).
@@ -3352,21 +3353,6 @@ open func historyJson(namespace: String, offset: UInt64, limit: UInt64)throws  -
 }
     
     /**
-     * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
-     * an action that only takes access away: `left_behind_json` names the home for that.
-     */
-open func homeBehind(action: AccountAction)throws  -> String?  {
-    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_home_behind(
-            self.uniffiCloneHandle(),
-        FfiConverterTypeAccountAction_lower(action),uniffiCallStatus
-    )
-})
-}
-    
-    /**
      * The homes the account names.
      */
 open func homes()throws  -> [Home]  {
@@ -3374,6 +3360,22 @@ open func homes()throws  -> [Home]  {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_homes(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+     * `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+     * takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+     * have the same name.
+     */
+open func homesBehind(action: AccountAction)throws  -> [Home]  {
+    return try  FfiConverterSequenceTypeHome.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_homes_behind(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeAccountAction_lower(action),uniffiCallStatus
     )
 })
 }
@@ -25464,10 +25466,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_history_json() != 24206) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_home_behind() != 20177) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_homes() != 60073) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_homes() != 60073) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_homes_behind() != 63268) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_id() != 63972) {

@@ -364,7 +364,7 @@ impl LeftBehind {
 }
 
 /// What each entry of the verified history asks, and when it was issued, in order.
-struct Asked(Vec<(u32, i64)>);
+struct Asked(Vec<(u32, Option<i64>)>);
 impl Asked {
     fn of(account: &Account) -> Self {
         let held: BTreeMap<_, _> = account
@@ -372,13 +372,13 @@ impl Asked {
             .entries
             .iter()
             .filter_map(|b| parse_entry(b).ok())
-            .map(|e| (e.env.digest.clone(), (needs(&e.env.value), e.issued)))
+            .map(|e| (e.env.digest.clone(), (needs(&e.env.value), Some(e.issued))))
             .collect();
         Self(
             account
                 .branch_digests()
                 .iter()
-                .map(|d| held.get(d).copied().unwrap_or((0, 0)))
+                .map(|d| held.get(d).copied().unwrap_or((0, None)))
                 .collect(),
         )
     }
@@ -401,7 +401,7 @@ impl Asked {
     }
     fn issued(&self, seq: u64) -> Option<i64> {
         let i = usize::try_from(seq.checked_sub(1)?).ok()?;
-        self.0.get(i).map(|(_, ms)| *ms)
+        self.0.get(i).and_then(|(_, ms)| *ms)
     }
 }
 
@@ -441,8 +441,15 @@ fn current(account: &Account) -> Vec<MemberInfo> {
         .collect()
 }
 
-/// Whether a member let in after `since_ms` has no row since then. An older row is of an earlier
-/// time in the library: it was removed, and let in again.
+/// Whether a call `at` is from after its member was let in, at `joined`. No history lets one key in
+/// twice, so an earlier one is a home's mistake, or its clock's. When it was let in isn't known, no call
+/// counts. Two clocks are compared here, the home's and that of the device that let it in: where the
+/// home's is behind, a member stays unlisted until a call that much later.
+fn since_joined(joined: Option<i64>, at: i64) -> bool {
+    joined.is_some_and(|joined| at >= joined)
+}
+
+/// Whether a member let in after `since_ms` has no row since then ([`since_joined`]).
 pub(crate) fn unlisted_since(account: &Account, rows: &[Row], since_ms: i64) -> bool {
     let mut others = current(account);
     others.retain(|m| m.member.id != account.identity().id());
@@ -450,11 +457,14 @@ pub(crate) fn unlisted_since(account: &Account, rows: &[Row], since_ms: i64) -> 
         return false;
     }
     let asked = Asked::of(account);
-    let listed = |id: &str, joined: i64| {
-        rows.iter().any(|r| r.signer.strip_prefix("member:") == Some(id) && r.at >= joined)
+    let listed = |id: &str, joined: Option<i64>| {
+        rows.iter().any(|r| r.signer.strip_prefix("member:") == Some(id) && since_joined(joined, r.at))
     };
     let joined = |m: &MemberInfo| asked.issued(m.member.since);
-    others.iter().any(|m| joined(m).is_some_and(|at| at > since_ms && !listed(&m.member.id, at)))
+    others.iter().any(|m| {
+        let joined = joined(m);
+        joined.unwrap_or(i64::MAX) > since_ms && !listed(&m.member.id, joined)
+    })
 }
 
 /// The keys that call for themselves (never a passkey), by ID with their label.
@@ -565,7 +575,7 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
                 follows: false,
                 home: false,
                 // A key has no such time: long ago.
-                joined_ms: at.is_none().then(|| joined.and_then(|seq| asked.issued(seq)).unwrap_or(0)),
+                joined_ms: joined.map_or(Some(0), |seq| asked.issued(seq)).filter(|_| at.is_none()),
             });
         }
     };
@@ -608,8 +618,8 @@ pub fn any_in_use(left: &[LeftBehind], listed: Option<&Listed>, now: i64) -> boo
 
 /// Whether every version in use by the library's members and keys says it reads at least `level`:
 /// false while a home has kept readers for less than [`IN_USE_MS`], since one it hasn't met may be
-/// there, and while a current member, device or agent, hasn't called since it was let in: the row
-/// of one that was removed and let in again is of the app it had before. `listed` is a list no
+/// there, and while a current member, device or agent, hasn't called since it was let in. That compares
+/// the home's clock with the one of the device that let the member in ([`since_joined`]). `listed` is a list no
 /// older than [`LIST_FRESH_MS`]: a member let in since may be missing here too.
 pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
     let now = account.now_ms();
@@ -621,13 +631,13 @@ pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
         listed.readers.iter().filter_map(|r| Some((r, noted_at(r, now)?))).collect();
     let asked = Asked::of(account);
     let members = current(account).into_iter().map(|m| {
-        (format!("member:{}", m.member.id), Some(asked.issued(m.member.since).unwrap_or(0)))
+        (format!("member:{}", m.member.id), Some(asked.issued(m.member.since)))
     });
     // A device that founded a library may call with its key, and no key has to.
     let keys = keys(account).into_iter().map(|(id, _)| (format!("controller:{id}"), None));
     members.chain(keys).all(|(signer, joined)| {
         let mut mine = calls.iter().filter(|(r, _)| r.signer == signer);
-        joined.is_none_or(|joined| mine.clone().any(|(_, at)| *at >= joined))
+        joined.is_none_or(|joined| mine.clone().any(|(_, at)| since_joined(joined, *at)))
             && mine.all(|(r, at)| until.saturating_sub(*at) >= IN_USE_MS || r.reads >= level)
     })
 }
@@ -677,6 +687,14 @@ mod tests {
         for junk in ["", "x", "-1", "; a/b", "99999999999"] {
             assert_eq!(parse_header(junk).0, 0, "{junk}");
         }
+    }
+
+    #[test]
+    fn no_call_counts_for_a_member_let_in_at_an_unknown_time() {
+        let asked = Asked(vec![(0, Some(5)), (0, None)]);
+        assert_eq!((asked.issued(1), asked.issued(2), asked.issued(3)), (Some(5), None, None));
+        assert!(since_joined(asked.issued(1), 5) && !since_joined(asked.issued(1), 4));
+        assert!(!since_joined(asked.issued(2), i64::MAX));
     }
 
     #[test]

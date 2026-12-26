@@ -162,16 +162,12 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
     private suspend fun judge(action: AccountAction) {
         val own = follower
         val judge = own?.takeIf { !it.isLocked } ?: this
-        // The device's own engine may still count a home this engine's change has just removed.
-        judge.run { it.homeBehind(action) }?.let { home ->
-            if (judge === this || run { e -> e.homes().any { it.status == HomeStatus.HOME && it.label == home } }) throw SessionError.HomeNeedsUpdate(home)
-        }
-        if (judge !== this) run { it.homeBehind(action) }?.let { throw SessionError.HomeNeedsUpdate(it) }
-        val left = LibraryLeftBehind.list(judge.run { it.leftBehindJson(action) }).let { all ->
-            if (judge === this || all.none { it.isHome }) return@let all
-            val homes = run { e -> e.homes().filter { it.status == HomeStatus.HOME }.map { it.id } }
-            all.filter { !it.isHome || it.id in homes }
-        }
+        // The device's own engine may still count a home this engine's change has just removed. By ID: two homes may have one name.
+        val still = if (judge === this) null else run { e -> e.homes().filter { it.status == HomeStatus.HOME }.map { it.id }.toSet() }
+        val home = judge.run { it.homesBehind(action) }.firstOrNull { still == null || it.id in still }
+            ?: if (judge === this) null else run { it.homesBehind(action) }.firstOrNull()
+        if (home != null) throw SessionError.HomeNeedsUpdate(home.label)
+        val left = LibraryLeftBehind.list(judge.run { it.leftBehindJson(action) }).filter { !it.isHome || still == null || it.id in still }
         val chosen = currentCoroutineContext()[LeavingBehindChosen]?.ids.orEmpty()
         if (left.any { it.id !in chosen }) throw SessionError.LeavesBehind(left)
         // With nobody left behind, this only answers for an owner engine, which has no home's word and would refuse.

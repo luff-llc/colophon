@@ -852,14 +852,14 @@ uint64_t uniffi_colophon_ffi_fn_method_accountengine_head_seq(uint64_t ptr, Rust
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_history_json(uint64_t ptr, RustBuffer namespace, uint64_t offset, uint64_t limit, RustCallStatus *_Nonnull out_status
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOME_BEHIND
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOME_BEHIND
-RustBuffer uniffi_colophon_ffi_fn_method_accountengine_home_behind(uint64_t ptr, uint64_t action, RustCallStatus *_Nonnull out_status
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_homes(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES_BEHIND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES_BEHIND
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_homes_behind(uint64_t ptr, uint64_t action, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_ID
@@ -3694,15 +3694,15 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_history_json(void
     
 );
 #endif
-#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOME_BEHIND
-#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOME_BEHIND
-uint16_t uniffi_colophon_ffi_checksum_method_accountengine_home_behind(void
-    
-);
-#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_homes(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES_BEHIND
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES_BEHIND
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_homes_behind(void
     
 );
 #endif

@@ -1097,9 +1097,9 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_history_json(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_home_behind(
-    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_homes(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_homes_behind(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_id(
     ): Int
@@ -1846,9 +1846,9 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_history_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`offset`: Long,`limit`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_accountengine_home_behind(`ptr`: Long,`action`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_homes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_homes_behind(`ptr`: Long,`action`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -3081,10 +3081,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_history_json() and 0xFFFF) != 24206) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_home_behind() and 0xFFFF) != 20177) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_homes() and 0xFFFF) != 60073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_homes() and 0xFFFF) != 60073) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_homes_behind() and 0xFFFF) != 63268) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_id() and 0xFFFF) != 63972) {
@@ -5867,16 +5867,17 @@ public interface AccountEngineInterface {
     fun `historyJson`(`namespace`: kotlin.String, `offset`: kotlin.ULong, `limit`: kotlin.ULong): kotlin.String
     
     /**
-     * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
-     * an action that only takes access away: `left_behind_json` names the home for that.
-     */
-    fun `homeBehind`(`action`: AccountAction): kotlin.String?
-    
-    /**
      * The homes the account names.
      */
     fun `homes`(): List<Home>
+    
+    /**
+     * The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+     * `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+     * takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+     * have the same name.
+     */
+    fun `homesBehind`(`action`: AccountAction): List<Home>
     
     /**
      * The account ID (64 hex).
@@ -7933,26 +7934,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
-     * an action that only takes access away: `left_behind_json` names the home for that.
-     */
-    @Throws(AccountException::class)override fun `homeBehind`(`action`: AccountAction): kotlin.String? {
-            return FfiConverterOptionalString.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_home_behind(
-        it,
-        
-        FfiConverterTypeAccountAction.lower(`action`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
      * The homes the account names.
      */
     @Throws(AccountException::class)override fun `homes`(): List<Home> {
@@ -7962,6 +7943,27 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_homes(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+     * `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+     * takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+     * have the same name.
+     */
+    @Throws(AccountException::class)override fun `homesBehind`(`action`: AccountAction): List<Home> {
+            return FfiConverterSequenceTypeHome.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_homes_behind(
+        it,
+        
+        FfiConverterTypeAccountAction.lower(`action`),_status)
 }
     }
     )

@@ -8,6 +8,7 @@
 //! server never goes ahead: nobody is there to choose.
 use crate::error::{CliError, CliResult};
 use crate::host::Confirm;
+use colophon_core::v05::account::HomeInfo;
 use colophon_core::v05::readers::{LeftBehind, Row};
 use serde_json::{json, Value};
 use std::cell::RefCell;
@@ -158,6 +159,14 @@ pub(crate) fn rows(left: &[LeftBehind]) -> Value {
             row
         })
         .collect()
+}
+
+/// Refuse a change that a home of the library can't read: `behind` has each.
+pub(crate) fn homes_read(behind: &[HomeInfo]) -> CliResult<()> {
+    match behind.first() {
+        Some(home) => Err(home_needs_update(home.endpoints.first().unwrap_or(&home.label))),
+        None => Ok(()),
+    }
 }
 
 /// A home, named by its address, that can't read what a change or a whole library asks of it. No

@@ -191,7 +191,7 @@ test('a change that someone couldn’t read waits for a person, and one a home c
   const reader = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: ['notes'],
     homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
   const real = glue.AccountEngine.prototype;
-  const { begin_law_enact, begin_upkeep, left_behind_json, home_behind } = real;
+  const { begin_law_enact, begin_upkeep, left_behind_json, homes_behind } = real;
   // A library made by this build leaves nobody behind, so the engine's word on these two writes is set here.
   const judged = new WeakSet<glue.AccountAction>();
   const left: LeftBehind[] = [{ id: 'a'.repeat(64), label: 'Old phone', app: 'Notes', version: '1.0', lastMs: 5 }];
@@ -211,7 +211,7 @@ test('a change that someone couldn’t read waits for a person, and one a home c
     real.begin_law_enact = function (...args) { const action = begin_law_enact.apply(this, args); judged.add(action); return action; };
     real.begin_upkeep = function (...args) { const action = begin_upkeep.apply(this, args); if (action) judged.add(action); return action; };
     real.left_behind_json = function (action) { return judged.has(action) ? JSON.stringify(who) : left_behind_json.call(this, action); };
-    real.home_behind = function (action) { return judged.has(action) ? home : home_behind.call(this, action); };
+    real.homes_behind = function (action) { return judged.has(action) ? this.homes().filter(h => h.label === home) : homes_behind.call(this, action); };
     // The owner's key is asked for nothing in the background, however often it looks.
     owner.owner.sharedSecret = (...args) => { owners++; return open(...args); };
     const entries = (): number => owner.medium.listing().filter(e => e.path.startsWith('authority/')).length;
@@ -240,7 +240,7 @@ test('a change that someone couldn’t read waits for a person, and one a home c
     await settle(owner);
     equal(owner.session.lastError, undefined, 'without an error');
   } finally {
-    Object.assign(real, { begin_law_enact, begin_upkeep, left_behind_json, home_behind });
+    Object.assign(real, { begin_law_enact, begin_upkeep, left_behind_json, homes_behind });
     owner.owner.sharedSecret = open; owner.close(); reader.close();
   }
 }, 60_000);

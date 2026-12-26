@@ -40,9 +40,9 @@ class LeavingBehindTest {
         override fun leaveBehind() { chosen = true }
     }
     /** An engine whose answer about who is left behind the test sets; it finishes only what the core would. */
-    private class Engine(var left: String, var oldHome: String? = null, var homes: List<Home> = listOf()) : AccountEngine(NoHandle) {
+    private class Engine(var left: String, var old: List<Home> = listOf(), var homes: List<Home> = listOf()) : AccountEngine(NoHandle) {
         var finished = 0
-        override fun homeBehind(action: AccountAction) = oldHome
+        override fun homesBehind(action: AccountAction) = old
         override fun homes() = homes
         override fun leftBehindJson(action: AccountAction) = left
         override fun finish(action: AccountAction, signatures: List<Signature>): Written {
@@ -52,6 +52,7 @@ class LeavingBehindTest {
                 listOf(), listOf(), listOf(), listOf(), 0u, null), null)
         }
     }
+    private fun home(id: String, label: String, status: HomeStatus = HomeStatus.HOME) = Home(id, label, status, null, listOf("https://$id.test/"), true)
     private fun lane(engine: AccountEngine): ColophonEngine {
         val made = ColophonEngine::class.java.declaredConstructors.first { it.parameterCount == 3 }.apply { isAccessible = true }
             .newInstance("library", AccountIdentity(AccountIdentityKind.MEMBER, "me"), "test") as ColophonEngine
@@ -95,9 +96,9 @@ class LeavingBehindTest {
 
     @Test
     fun aHomeThatCannotReadAChangeStopsItWhateverThePersonChose() = runBlocking<Unit> {
-        val home = Home("h", "Study", HomeStatus.HOME, null, listOf("https://study.test/"), true)
-        val owner = Engine("[]", homes = listOf(home))
-        val device = Engine("[${row("a")}]", oldHome = "Study")
+        val study = home("h", "Study")
+        val owner = Engine("[]", homes = listOf(study))
+        val device = Engine("[${row("a")}]", old = listOf(study))
         val lane = lane(owner).also { it.follower = lane(device) }
         val action = Action()
         val who = listOf(LibraryLeftBehind("a", "Name a"))
@@ -107,6 +108,21 @@ class LeavingBehindTest {
         owner.homes = listOf()
         leavingBehind(who) { lane.execute(nobody) { Action() } }
         assertEquals(1, owner.finished)
+        owner.homes = listOf(home("h", "Study", HomeStatus.REVOCATION_PENDING))
+        leavingBehind(who) { lane.execute(nobody) { Action() } }
+        // One of its name that stays is another home, and one let go hides no other that is too old.
+        owner.homes = listOf(home("i", "Study"))
+        leavingBehind(who) { lane.execute(nobody) { Action() } }
+        assertEquals(3, owner.finished)
+        val attic = home("j", "Attic")
+        owner.homes = listOf(attic)
+        device.old = listOf(study, attic)
+        assertEquals("Attic", assertFailsWith<SessionError.HomeNeedsUpdate> { leavingBehind(who) { lane.execute(nobody) { Action() } } }.home)
+        // What the owner engine heard itself counts too.
+        device.old = listOf()
+        owner.old = listOf(attic)
+        assertEquals("Attic", assertFailsWith<SessionError.HomeNeedsUpdate> { leavingBehind(who) { lane.execute(nobody) { Action() } } }.home)
+        assertEquals(3, owner.finished)
     }
 
     @Test
@@ -114,9 +130,9 @@ class LeavingBehindTest {
         val engine = Engine("[${row("a")}]")
         val lane = lane(engine)
         assertEquals(false, lane.mayMakeByItself { Action() })
-        engine.left = "[]"; engine.oldHome = "Study"
+        engine.left = "[]"; engine.old = listOf(home("h", "Study"))
         assertEquals(false, lane.mayMakeByItself { Action() })
-        engine.oldHome = null
+        engine.old = listOf()
         assertEquals(true, lane.mayMakeByItself { Action() })
         assertEquals(false, lane.mayMakeByItself { null }, "nothing to write")
         assertEquals(0, engine.finished)

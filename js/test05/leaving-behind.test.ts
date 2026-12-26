@@ -12,17 +12,23 @@ beforeAll(async () => { await init(); });
 
 const row = (id: string): LeftBehind => ({ id, label: `Name ${id}`, app: 'Taupe', version: '1.0', lastMs: 5 });
 
+interface FakeHome { id: string; label: string; status: glue.HomeStatus }
+/** Two homes may have one name: `attic` and `attic-2` both are “Name attic”. */
+const home = (id: string): FakeHome => ({ id, label: `Name ${id.split('-')[0]}`, status: glue.HomeStatus.Home });
+
 class FakeEngine {
   finished = 0;
-  /** The home that can't read the write. `late`: known only once it is finished. */
-  home: string | undefined;
+  /** The IDs of the homes that can't read the write. `late`: known only once it is finished. */
+  behind: string[] = [];
   late: string | undefined;
   constructor(public left: LeftBehind[]) {}
   left_behind_json(): string { return JSON.stringify(this.left); }
-  home_behind(): string | undefined { return this.home; }
+  homes_behind(): FakeHome[] { return this.behind.map(home); }
   /** The homes this engine still has. */
   kept: string[] = [];
-  homes(): { id: string; label: string }[] { return this.kept.map(id => ({ id, label: `Name ${id}` })); }
+  /** Those it has begun to let go. */
+  leaving: string[] = [];
+  homes(): FakeHome[] { return [...this.kept.map(home), ...this.leaving.map(id => ({ ...home(id), status: glue.HomeStatus.RevocationPending }))]; }
   finish(action: FakeAction): { stores: never[] } {
     if (this.late) throw makeFault('Unavailable', 'unavailable', this.late);
     if (this.left.length > 0 && !action.chosen) throw new Error('the core refuses this');
@@ -84,23 +90,37 @@ test('a home the owner engine already let go holds nothing up, though the device
   owner.kept = ['cellar'];
   await run(on);
   device.left = [];
-  device.home = 'Name attic';
+  device.behind = ['attic'];
   await run(on);
   expect(owner.finished).toBe(2);
   owner.kept = ['attic'];
   await expect(run(on)).rejects.toBeInstanceOf(HomeNeedsUpdateError);
+  owner.kept = [];
+  owner.leaving = ['attic'];
+  await run(on);
+  // One of its name that stays is another home, and one let go hides no other that is too old.
+  owner.kept = ['attic-2'];
+  await run(on);
+  device.behind = ['attic', 'cellar'];
+  owner.kept = ['cellar'];
+  await expect(run(on)).rejects.toMatchObject({ code: 'homeNeedsUpdate', home: 'Name cellar' });
+  // What the owner engine heard itself counts too.
+  device.behind = [];
+  owner.behind = ['cellar'];
+  await expect(run(on)).rejects.toMatchObject({ code: 'homeNeedsUpdate', home: 'Name cellar' });
+  expect(owner.finished).toBe(4);
 });
 
 test('a home that can’t read a write stops it, and no choice of the person’s passes that', async () => {
   const engine = new FakeEngine([]);
   const on = lane(engine);
-  engine.home = 'Attic';
+  engine.behind = ['attic'];
   on.chosen = [row('a')];
   const refused = await run(on).then(() => undefined, (e: unknown) => e);
   expect(refused).toBeInstanceOf(HomeNeedsUpdateError);
-  expect(refused).toMatchObject({ code: 'homeNeedsUpdate', home: 'Attic' });
-  expect((refused as Error).message).toContain('This home needs an update first: Attic');
-  engine.home = undefined;
+  expect(refused).toMatchObject({ code: 'homeNeedsUpdate', home: 'Name attic' });
+  expect((refused as Error).message).toContain('This home needs an update first: Name attic');
+  engine.behind = [];
   engine.late = "homeNeedsUpdate: Attic can't read this change until it is updated";
   await expect(run(on)).rejects.toMatchObject({ code: 'homeNeedsUpdate', home: 'Attic' });
   expect(engine.finished).toBe(0);

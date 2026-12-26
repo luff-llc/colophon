@@ -1284,18 +1284,23 @@ impl State {
     /// [`Self::says_less`] of one grant that stays.
     fn grant_says_less(&self, account: &str, was: &Grant, is: &Grant) -> Option<bool> {
         use colophon_law::modules::grants::{limited, MEMBER};
+        // `since` is never the author's: `Law::install` keeps the old one for a grant that is otherwise
+        // exactly as it was, so none begins again by it, and gives any other the new revision.
         let Grant { id, holder, acts, pass_on, expires, reach, since: _, cap, budget } = is;
-        if (holder, acts, expires) == (&was.holder, &was.acts, &was.expires) {
-            return ((pass_on, reach, cap, budget) == (&was.pass_on, &was.reach, &was.cap, &was.budget)).then_some(false);
+        if (holder, acts, expires, pass_on, reach, cap, budget)
+            == (&was.holder, &was.acts, &was.expires, &was.pass_on, &was.reach, &was.cap, &was.budget)
+        {
+            return Some(false);
         }
         let held: BTreeSet<String> = holder.keys().into_iter().collect();
-        let lost = was.holder.keys().into_iter().filter(|k| !held.contains(k)).collect();
+        let lost: BTreeSet<String> = was.holder.keys().into_iter().filter(|k| !held.contains(k)).collect();
         let ends_later = match (was.expires, *expires) {
             (Some(was), Some(is)) => is > was,
             (Some(_), None) => true,
             (None, _) => false,
         };
-        // A grant that is written anew begins its budget again, and holds again if it had ended.
+        // A grant that is written anew begins its budget again, and holds again if it had ended: also
+        // one that only lists the same acts in another order.
         if (pass_on, reach, cap) != (&was.pass_on, &was.reach, &was.cap)
             || (budget, &was.budget) != (&None, &None)
             || *holder != without_keys(&was.holder, &lost)
@@ -1318,7 +1323,10 @@ impl State {
             parse_record_act(act).and_then(|(ns, _)| had.get(ns).map(|level| level.acts(ns)))
         };
         let had_act = |act: &String| was.acts.contains(act) || in_terms(act).is_some_and(|had| had.contains(act));
-        acts.iter().all(had_act).then_some(true)
+        let set = |acts: &'_ [String]| acts.iter().cloned().collect::<BTreeSet<_>>();
+        acts.iter()
+            .all(had_act)
+            .then(|| !lost.is_empty() || *expires != was.expires || set(acts) != set(&was.acts))
     }
 
     /// What key `id` was given of each part once entry `seq` was in, `law` being the law then in

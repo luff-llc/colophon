@@ -184,7 +184,7 @@ fn a_change_a_home_could_not_read_waits_for_the_home_whoever_chose_it() {
     let mut w = world();
     w.pass(None, NOW);
     let action = w.new_home();
-    assert_eq!(w.owner.home_behind(&action).map(|h| h.id), Some(w.s.home.clone()));
+    assert_eq!(w.owner.homes_behind(&action).into_iter().map(|h| h.id).collect::<Vec<_>>(), [w.s.home.clone()]);
     let refused = w.finish(true).unwrap_err();
     assert!(matches!(&refused, Failure::Unavailable(m) if m.starts_with("homeNeedsUpdate: ")));
     // The home is updated: it says so at the next pass, and nothing else stood in the way.
@@ -294,7 +294,7 @@ fn a_removal_is_held_up_by_no_member_and_a_home_only_until_a_person_says_so() {
         let votes = w.s.f.host.vote(&evidence);
         let action = w.owner.account().begin_law(evidence, votes).unwrap();
         assert_eq!(action.needs(), 1, "{act}");
-        assert_eq!(before, (w.owner.home_behind(&action), w.owner.left_behind(&action)), "{act}");
+        assert_eq!(before, (w.owner.homes_behind(&action), w.owner.left_behind(&action)), "{act}");
         action
     };
     let finish = |w: &mut World, action| {
@@ -312,7 +312,7 @@ fn a_removal_is_held_up_by_no_member_and_a_home_only_until_a_person_says_so() {
     w.pass(Some(listed), NOW);
     let phone = w.phone.clone();
     let action = remove(&mut w, "device.remove", json!({"key": phone}));
-    assert_eq!((w.owner.home_behind(&action), w.owner.left_behind(&action)), (None, vec![]));
+    assert_eq!((w.owner.homes_behind(&action), w.owner.left_behind(&action)), (vec![], vec![]));
     // The same devices are named for a change that gives.
     let given = w.new_home();
     assert_eq!(w.owner.left_behind(&given).len(), 2);
@@ -321,10 +321,10 @@ fn a_removal_is_held_up_by_no_member_and_a_home_only_until_a_person_says_so() {
     // once a person was shown the home and went ahead.
     w.pass(None, NOW + SEC);
     let given = w.new_home();
-    assert!(w.owner.home_behind(&given).is_some());
+    assert_eq!(w.owner.homes_behind(&given).len(), 1);
     assert!(w.finish(true).is_err(), "no choice passes that for another change");
     let left = w.owner.left_behind(&action);
-    assert_eq!((w.owner.home_behind(&action), left.len()), (None, 1));
+    assert_eq!((w.owner.homes_behind(&action), left.len()), (vec![], 1));
     assert!(left[0].home && left[0].id == w.s.home);
     let refused = finish(&mut w, action).unwrap_err();
     assert!(matches!(&refused, Failure::Unavailable(m) if m.starts_with("leavesBehind: 1 ")));
@@ -339,7 +339,7 @@ fn a_removal_is_held_up_by_no_member_and_a_home_only_until_a_person_says_so() {
     let d = w.s.f.d.clone();
     let seed = w.s.f.host.fresh();
     let rekey = w.owner.account().begin_upkeep(&[d], seed).unwrap().unwrap();
-    assert_eq!((w.owner.home_behind(&rekey), w.owner.left_behind(&rekey)), (None, vec![]));
+    assert_eq!((w.owner.homes_behind(&rekey), w.owner.left_behind(&rekey)), (vec![], vec![]));
     finish(&mut w, rekey).unwrap();
 }
 
@@ -356,7 +356,7 @@ fn whom_a_change_ends_is_not_left_behind_by_it() {
     let acts = [("device.remove".to_owned(), json!({"key": phone})), ("app.add".to_owned(), app)];
     let evidence = w.owner.account().begin_acts(&acts, vec![], &[d], Some(seed)).unwrap();
     let (home, left) = w.owner.law_leaves_behind(&evidence).unwrap();
-    assert!(home.is_none());
+    assert!(home.is_empty());
     assert_eq!(left.iter().map(|l| &l.id).collect::<Vec<_>>(), [&laptop]);
 }
 
@@ -711,7 +711,7 @@ impl World {
         let evidence = self.owner.account().begin_law_evidence(LawChange::Amend(new), vec![], signers).unwrap();
         let (home, left) = self.owner.law_leaves_behind(&evidence).unwrap();
         let takes = !left.is_empty() && left.iter().all(|l| l.home);
-        assert_eq!(home.is_none(), takes, "it asks for what the home doesn't read: {left:?}");
+        assert_eq!(home.is_empty(), takes, "it asks for what the home doesn't read: {left:?}");
         takes
     }
     /// The law with the phone out and `change` made: putting the phone out asks for more than 0.7.0 reads, whatever else
@@ -847,16 +847,38 @@ fn a_home_is_not_left_behind_by_its_own_removal() {
         law.prove_new_keys = false;
         let evidence = account.begin_law_evidence(LawChange::Amend(law), vec![], std::slice::from_ref(&w.s.f.d)).unwrap();
         let (home, left) = w.owner.law_leaves_behind(&evidence).unwrap();
-        (home.map(|h| h.id), left.into_iter().filter(|l| l.home).count())
+        (home.into_iter().map(|h| h.id).collect::<Vec<_>>(), left.into_iter().filter(|l| l.home).count())
     };
-    assert_eq!(without(&new, None), (Some(old.clone()), 0), "the old home stays, and doesn't read it");
-    assert_eq!(without(&old, Some(&new)), (None, 0), "it goes, and the new one never said");
+    assert_eq!(without(&new, None), (vec![old.clone()], 0), "the old home stays, and doesn't read it");
+    assert_eq!(without(&old, Some(&new)), (vec![], 0), "it goes, and the new one never said");
 }
 
-/// A key that was in the library before and is let in again hasn't called since: its old row is of the app it had. This
-/// build asks for a new key, other writers needn't, so here a device let in today has a row from before.
+/// Two homes that are too old are both named, by ID, though they have one name: whoever let one go still hears of the other.
 #[test]
-fn a_device_let_in_again_is_unlisted_until_it_calls() {
+fn every_home_that_could_not_read_a_change_is_named() {
+    let mut w = world();
+    w.finish(true).unwrap();
+    let homes: Vec<String> = w.owner.account().homes().into_iter().map(|h| h.id).collect();
+    assert_eq!(homes.len(), 2);
+    for home in &homes {
+        if *home == w.s.home {
+            w.pass(None, NOW + SEC);
+            continue;
+        }
+        let mut wire = SimHome::of_account(w.owner.account(), home, "https://b.example", NOW + SEC);
+        sync_pass(&mut w.owner, &w.src, home, &mut wire, &w.s.f.host, NOW + 2 * SEC);
+    }
+    let account = w.owner.account();
+    let mut law = in_force(account);
+    law.prove_new_keys = false;
+    let evidence = account.begin_law_evidence(LawChange::Amend(law), vec![], std::slice::from_ref(&w.s.f.d)).unwrap();
+    let (behind, _) = w.owner.law_leaves_behind(&evidence).unwrap();
+    assert_eq!(behind.into_iter().map(|h| h.id).collect::<Vec<_>>(), homes);
+}
+
+/// A row from before its member was let in says nothing of it: a home that lists one is wrong, or its clock is.
+#[test]
+fn a_row_from_before_a_device_was_let_in_leaves_it_unlisted() {
     let mut w = world();
     let tablet = w.s.f.host.identity(33);
     w.s.f.account.advance(NOW + 2 * SEC).unwrap();
@@ -872,6 +894,57 @@ fn a_device_let_in_again_is_unlisted_until_it_calls() {
     assert!(!may(NOW - HOUR, NOW + MINUTE).1);
     assert!(!may(NOW - HOUR, NOW + 13 * MINUTE).1);
     assert_eq!(may(NOW + 20 * MINUTE, NOW + 25 * MINUTE), (1, true));
+}
+
+/// No history has one key twice: neither this build nor an entry another writer signs lets a removed key in again. The
+/// device comes back with a new one, and its old row says nothing for that.
+#[test]
+fn a_device_removed_and_let_in_again_is_unlisted_until_it_calls() {
+    let mut w = world();
+    let (phone, d) = (w.phone.clone(), w.s.f.d.clone());
+    let may = |w: &mut World, more: Option<Value>, now: i64| {
+        let mut listed = w.list(NOW - 2 * IN_USE_MS, READS, now);
+        listed["readers"].as_array_mut().unwrap().extend(more);
+        w.pass(Some(listed), now);
+        w.owner.may_pack()
+    };
+    assert!(may(&mut w, None, NOW));
+    let value = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
+    let body = |entry: &[u8]| value(&decode_base64(value(entry)["body"].as_str().unwrap(), 1 << 20).unwrap());
+    let first = w.s.f.account.objects().entries.iter().map(|e| body(e)).find(|b| b["kind"] == "grant").unwrap();
+
+    w.s.f.account.advance(NOW + MINUTE).unwrap();
+    let seed = w.s.f.host.fresh();
+    let keep = colophon_core::v05::account::RevokeKeep::Nothing;
+    let action = w.s.f.account.begin_revoke(&phone, &keep, std::slice::from_ref(&d), seed).unwrap();
+    run(&mut w.s.f.account, &w.s.f.host, action);
+    w.src.store_account(&w.s.f.account);
+    may(&mut w, None, NOW + MINUTE);
+    let removed = w.s.f.account.head();
+    assert_eq!(w.owner.account().head(), removed);
+
+    // What let it in, signed once more after its removal.
+    let mut again = first;
+    (again["seq"], again["previous"]) = (json!(removed.0 + 1), json!(removed.1));
+    again["issued"] = json!(colophon_core::v05::write::format_date(NOW + MINUTE));
+    let bytes = colophon_core::v05::encoding::canonical(&again).unwrap();
+    let signed = json!({"body": b64(&bytes), "signature": b64(&w.s.f.host.ids[&d].sign(&bytes))});
+    let entry = colophon_core::v05::encoding::canonical(&signed).unwrap();
+    let mut objects = w.s.f.account.objects().clone();
+    objects.entries.push(entry);
+    let read = Account::open(objects, vec![], None, Identity::Controller(d.clone()), NOW + 2 * MINUTE).unwrap();
+    assert_eq!(read.head(), removed);
+    assert!(read.status().detail.unwrap().contains("already used by a principal"));
+
+    w.s.f.account.advance(NOW + 2 * MINUTE).unwrap();
+    let new = w.s.f.host.identity(41);
+    let terms = || terms_for(&[(NOTES, "write")]);
+    admit(&mut w.s.f, &new, "Phone", "device", terms(), terms());
+    w.src.store_account(&w.s.f.account);
+    assert!(!may(&mut w, None, NOW + 2 * MINUTE), "only its old key ever called");
+    let head = w.s.f.account.head().0;
+    let called = row(&format!("member:{new}"), READS, head, NOW + 3 * MINUTE);
+    assert!(may(&mut w, Some(called), NOW + 22 * MINUTE));
 }
 
 /// A removal that waited comes due beside devices and a home that are too old: what puts it in force asks nothing of them.
@@ -898,7 +971,7 @@ fn a_removal_that_comes_due_asks_nothing_of_readers() {
     listed["readers"][1]["at"] = json!(due);
     w.pass(Some(listed), due);
     let enact = w.owner.account().begin_law_enact(&proposal).unwrap();
-    assert_eq!((w.owner.home_behind(&enact), w.owner.left_behind(&enact)), (None, vec![]));
+    assert_eq!((w.owner.homes_behind(&enact), w.owner.left_behind(&enact)), (vec![], vec![]));
     engine_finish(&mut w.owner, &w.s.f.host, &w.src, enact);
     assert!(w.owner.account().members().iter().all(|m| m.member.id != phone || m.member.revoked_at.is_some()));
 }

@@ -1419,7 +1419,7 @@ impl<S: RecordSource> Engine<S> {
             return Vec::new();
         }
         if asks.takes {
-            let homes = self.homes_behind(asks);
+            let homes = self.homes_by(asks);
             return homes.map(|h| readers::LeftBehind::home(h.id, h.label)).collect();
         }
         let listed = self.listed_readers().unwrap_or_default();
@@ -1428,28 +1428,28 @@ impl<S: RecordSource> Engine<S> {
         left
     }
 
-    /// The current home that can't read what `action` writes, by its last answer: it has to be
+    /// The current homes that can't read what `action` writes, by their last answers: each has to be
     /// updated first. [`Engine::finish_write`] refuses the action until then, and no choice of a
     /// person's passes that, since a home that refuses one entry takes nothing that comes after
     /// it. A home that never answered isn't named, nor is one the action removes.
     ///
     /// A home only says so itself, so it can't keep anyone in: for a change that only takes this
-    /// is none, and [`Engine::left_behind`] names the home instead.
-    pub fn home_behind(
+    /// is empty, and [`Engine::left_behind`] names the home instead.
+    pub fn homes_behind(
         &self,
         action: &crate::v05::account::PendingAction,
-    ) -> Option<crate::v05::account::HomeInfo> {
-        self.home_by(&action.asks())
+    ) -> Vec<crate::v05::account::HomeInfo> {
+        self.homes_in_the_way(&action.asks())
     }
 
-    fn home_by(&self, asks: &Asks) -> Option<crate::v05::account::HomeInfo> {
+    fn homes_in_the_way(&self, asks: &Asks) -> Vec<crate::v05::account::HomeInfo> {
         if asks.takes {
-            return None;
+            return Vec::new();
         }
-        self.homes_behind(asks).next()
+        self.homes_by(asks).collect()
     }
 
-    fn homes_behind<'a>(&'a self, asks: &'a Asks) -> impl Iterator<Item = crate::v05::account::HomeInfo> + 'a {
+    fn homes_by<'a>(&'a self, asks: &'a Asks) -> impl Iterator<Item = crate::v05::account::HomeInfo> + 'a {
         let asked = asks.need > 0 && self.account.combined_into().is_none();
         let homes = asked.then(|| self.account.homes()).into_iter().flatten();
         homes.filter(|home| !asks.ends.contains(&home.id)).filter(|home| {
@@ -1460,13 +1460,13 @@ impl<S: RecordSource> Engine<S> {
         })
     }
 
-    /// [`Engine::home_behind`] and [`Engine::left_behind`] of a change of law before anyone signs it.
+    /// [`Engine::homes_behind`] and [`Engine::left_behind`] of a change of law before anyone signs it.
     pub fn law_leaves_behind(
         &self,
         evidence: &crate::v05::account::LawEvidence,
-    ) -> Result<(Option<crate::v05::account::HomeInfo>, Vec<readers::LeftBehind>)> {
+    ) -> Result<(Vec<crate::v05::account::HomeInfo>, Vec<readers::LeftBehind>)> {
         let asks = self.account.law_change_asks(evidence)?;
-        Ok((self.home_by(&asks), self.left_by(&asks)))
+        Ok((self.homes_in_the_way(&asks), self.left_by(&asks)))
     }
 
     /// What a home or a device that meets this library now has to read ([`readers::library_needs`]).

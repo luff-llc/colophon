@@ -92,19 +92,21 @@ impl Session {
                 evidence.left_out()
             );
         }
+        // Nothing is signed for a home that can't read it.
+        let (behind, left) = self.engine.law_leaves_behind(&evidence)?;
+        crate::behind::homes_read(&behind)?;
+        let account = self.engine.account();
+        // Where owners decide together, this key's signature starts the change and another
+        // owner's completes it: nothing is stored in the library until then.
+        let together = !account.law_votes_suffice(evidence.change(), evidence.signers())?;
+        if together {
+            crate::behind::settle(&left)?;
+        }
         let signature = SignatureResult {
             signature: self.sign_raw(&evidence.statement_bytes())?,
             assertion: None,
         };
-        // Where owners decide together, this key's signature starts the change and another
-        // owner's completes it: nothing is stored in the library until then.
-        let account = self.engine.account();
-        if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
-            let (behind, left) = self.engine.law_leaves_behind(&evidence)?;
-            if let Some(home) = behind {
-                return Err(crate::behind::home_needs_update(home.endpoints.first().unwrap_or(&home.label)));
-            }
-            crate::behind::settle(&left)?;
+        if together {
             return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
         }
         let action = account.begin_law(evidence, vec![signature])?;

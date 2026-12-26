@@ -59,7 +59,8 @@ extension DeviceLibraryFlow {
                 }
             }
             // One question for all that wait for the person's word (`leavingBehind`); a yes answers those again.
-            _ = asks(SessionError.leavesBehind(left), toRun: { [weak self] in _ = await self?.answer(asking, accept: accept) })
+            let again = asking
+            _ = asks(SessionError.leavesBehind(left), toRun: { [weak self] in _ = await self?.answer(again, accept: accept) })
             guard !signed.isEmpty else { return }
             for suggestion in signed { answers[suggestion.id] = .unconfirmed }
             for (id, answer) in await confirmed(signed, accept: accept, in: session, context: context) ?? [:] {

@@ -1963,13 +1963,15 @@ impl AccountEngine {
             Ok(serde_json::json!(left).to_string())
         })
     }
-    /// The name of the home that can't read what `action` writes, or none. Finishing is refused
-    /// (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
-    /// an action that only takes access away: `left_behind_json` names the home for that.
-    pub fn home_behind(&self, action: &AccountAction) -> Result<Option<String>, AccountError> {
+    /// The homes that can't read what `action` writes. Finishing is refused (`unavailable`,
+    /// `homeNeedsUpdate: …`) until each is updated, whoever chose it. Empty for an action that only
+    /// takes access away: `left_behind_json` names the homes for that. Tell them apart by ID: two may
+    /// have the same name.
+    pub fn homes_behind(&self, action: &AccountAction) -> Result<Vec<Home>, AccountError> {
         self.run_early(|e| {
             let st = action.st.lock()?;
-            Ok(st.pending.as_ref().and_then(|p| e.home_behind(p)).map(|h| h.label))
+            let behind = st.pending.as_ref().map(|p| e.homes_behind(p)).unwrap_or_default();
+            Ok(behind.iter().map(cv::home).collect())
         })
     }
     /// What a home about to keep this library, or a device about to be let in, has to read. Compare

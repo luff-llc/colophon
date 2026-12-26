@@ -2647,7 +2647,7 @@ actor SessionWorker {
         var who = try await leftBehind(by: action, on: target)
         if try await Self.leftBehind(by: action, judge: target).isEmpty {
             // Except for a home it hasn't asked, which a change that only takes access away names here.
-            let homes = Set(try await target.run { try $0.homes() }.filter { $0.status == .home }.map(\.id))
+            let homes = try await homesKept(on: target)
             who = who.filter { $0.isHome && homes.contains($0.id) }
             guard !who.isEmpty else { return }
         }
@@ -2655,13 +2655,19 @@ actor SessionWorker {
         // Either the person agreed, or `target` counted only this app's own keys and those it had no word about.
         try action.leaveBehind()
     }
-    /// The home that can't read `action`. An owner engine has asked no home, so the session's own engine is asked too; a
+    /// The first home that can't read `action`. An owner engine has asked no home, so the session's own engine is asked too; a
     /// home the change on `target` already let go doesn't count.
     private func homeBehind(_ action: AccountAction, on target: ColophonEngine) async throws -> String? {
-        if let home = try await target.run({ try $0.homeBehind(action: action) }) { return home }
-        guard let engine, engine !== target, let home = try await engine.run({ try $0.homeBehind(action: action) }),
-              try await target.run({ try $0.homes() }).contains(where: { $0.status == .home && $0.label == home }) else { return nil }
-        return home
+        if let home = try await target.run({ try $0.homesBehind(action: action) }).first { return home.label }
+        guard let engine, engine !== target else { return nil }
+        let behind = try await engine.run { try $0.homesBehind(action: action) }
+        guard !behind.isEmpty else { return nil }
+        let kept = try await homesKept(on: target)
+        return behind.first { kept.contains($0.id) }?.label
+    }
+    /// The IDs of the homes `target` still has: two may have the same name.
+    private func homesKept(on target: ColophonEngine) async throws -> Set<String> {
+        Set(try await target.run { try $0.homes() }.filter { $0.status == .home }.map(\.id))
     }
     /// Who `action` leaves behind, by what the homes told this device. An owner engine is opened for one change and has
     /// asked no home, so it would name every device; the session's own engine holds what they noted.

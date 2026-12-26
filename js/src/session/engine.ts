@@ -155,19 +155,21 @@ export class ColophonEngine {
   private judge(action: AccountAction): void {
     const own = this.follower;
     const judge = own && !own.isLocked ? own : this;
-    // The device's own engine may not have heard yet that this one let a home go.
-    const kept = (is: (home: Home) => boolean): boolean => judge === this || plain<Home[]>(this.run(e => e.homes())).some(is);
-    const home = judge.homeBehind(action);
-    if (home !== undefined && kept(h => h.label === home)) throw new HomeNeedsUpdateError(home);
-    const left = judge.leftBehind(action).filter(l => !l.home || kept(h => h.id === l.id));
+    // The device's own engine may not have heard yet that this one let a home go. By ID: two homes may have one name.
+    const still = judge === this ? undefined
+      : new Set(plain<Home[]>(this.run(e => e.homes())).filter(h => h.status === glue.HomeStatus.Home).map(h => h.id));
+    const kept = (id: string): boolean => still?.has(id) ?? true;
+    const home = judge.homesBehind(action).find(h => kept(h.id)) ?? (judge === this ? undefined : this.homesBehind(action)[0]);
+    if (home) throw new HomeNeedsUpdateError(home.label);
+    const left = judge.leftBehind(action).filter(l => !l.home || kept(l.id));
     if (left.some(l => !this.chosen.some(c => c.id === l.id))) throw new LeavesBehindError(left);
     // With nobody left behind, this only answers for an owner engine, which has no home's word and would refuse.
     if (left.length > 0 || judge !== this) action.leave_behind();
   }
-  private homeBehind(action: AccountAction): string | undefined { return this.run(e => e.home_behind(action)) ?? undefined; }
+  private homesBehind(action: AccountAction): Home[] { return plain<Home[]>(this.run(e => e.homes_behind(action))); }
   private leftBehind(action: AccountAction): LeftBehind[] { return JSON.parse(this.run(e => e.left_behind_json(action))) as LeftBehind[]; }
   /** Whether a write of the app's own waits: a home, or someone who reads the library now, couldn't read it. */
-  waits(action: AccountAction): boolean { return this.homeBehind(action) !== undefined || this.leftBehind(action).length > 0; }
+  waits(action: AccountAction): boolean { return this.homesBehind(action).length > 0 || this.leftBehind(action).length > 0; }
 }
 
 /**

@@ -421,8 +421,10 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
   else beside, or leaves a decision to fewer people (one of two owners who decide together goes), waits like any other.
 * Anything else an app writes by itself is left out when somebody would be left behind, and so is a waiting change that came due: it stays
   in `notices.waiting` for `enactChange`, and the next sync looks again. Never call `leaveBehind()` for it.
-* `homeBehind(action)`: the name of a home that can't read what an action writes. Finishing is refused with `unavailable` and
-  `homeNeedsUpdate: …`, and nobody's choice passes that. It never names one for a change that only takes access away. Say that this home needs an update first, name it, and write nothing.
+* `homesBehind(action)`: every home that can't read what an action writes. Finishing is refused with `unavailable` and
+  `homeNeedsUpdate: …` while there is one, and nobody's choice passes that. It is empty for a change that only takes access away.
+  An owner engine has asked no home, so ask the device's own engine too, and match its homes by `id` with those the owner
+  engine still has as `home`: that one may have let a home go already. Say that this home needs an update first, name it, and write nothing.
 * `libraryNeeds()`: the number a home about to hold the library, or a device about to be let in, has to read.
 * `readersJson()`: each device, key and app a home has noted, with its version, its last call and how it stands. `current` has read
   everything. These rows are what each app said of itself, unsigned, as its home passes them on: good for asking a person, never
@@ -433,7 +435,8 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
   hour (the reason `cannotFollow`): everything on the device still works, and a newer version helps. A home that can't be
   reached, or that hands over nothing or something broken, never sets it, however long that lasts.
 * `mayPack()`: whether every member, device or agent, reads the packed storage format by lists its homes gave in the last 24
-  hours. False while a current member is on no list. Write that format only when it is true. Packs
+  hours. False while a current member is on no list. A call counts only from when its member was let in, which compares the
+  home's clock with that of the device that let it in: where the home's is behind, this stays false until a call that much later. Write that format only when it is true. Packs
   a folder already holds may be merged either way. The Swift session doesn't write packs yet, whatever this says.
 
 The reason `appAccessEnded` is for an app that may no longer use its own part of a library that is still open on the device:
