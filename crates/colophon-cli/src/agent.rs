@@ -367,7 +367,7 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
         match go_on(env, s, brief, &r) {
             // One request that the library refuses keeps no other waiting.
             Err(CliError::Refused { detail, .. }) => {
-                eprintln!("colophon agent: {}: {detail}", text(&r, "id"));
+                eprintln!("colophon agent: {}", crate::words::plain(&format!("{}: {detail}", text(&r, "id"))));
                 forget(s, &text(&r, "id"))?;
             }
             done => done?,
@@ -646,7 +646,7 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
                         made.push((fields, c));
                     }
                     Err(e) => {
-                        eprintln!("colophon agent: {}: {e}", text(c, "label"));
+                        eprintln!("colophon agent: {}: {}", one_line(&text(c, "label")), crate::words::plain(&e.to_string()));
                         take_back(s, brief, &known, &made)?;
                         for (n, _) in &parts {
                             changes[n]["form"] = json!("refused");
@@ -1391,7 +1391,7 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
             // An undo that stops goes on when it is asked for again: the first part is put back last.
             if verb == "take" {
                 if let Err(e) = take_back(s, brief, &known, &made) {
-                    eprintln!("colophon agent: a part that was made could not be taken back: {e}");
+                    eprintln!("colophon agent: a part that was made could not be taken back: {}", crate::words::plain(&e.to_string()));
                 }
             }
             return Err(e);

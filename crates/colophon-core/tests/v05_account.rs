@@ -15,7 +15,7 @@ use base64::{
 };
 use colophon_core::v05::account::*;
 use colophon_core::v05::encoding::{canonical, digest};
-use colophon_core::v05::history::{Objects, Persisted};
+use colophon_core::v05::history::{verify_history, Objects, Persisted};
 
 /// The host's device-held key for stored verifier state.
 const KEY: [u8; 32] = [0x5a; 32];
@@ -3864,7 +3864,6 @@ fn malformed_next_header_allows_revoke() {
 // ---------------------------------------------------------------------------------------------
 // Namespaces after creation, declared with kind documents (0.6 design, items 3 and 4).
 
-use colophon_core::v05::history::verify_history;
 use colophon_core::v05::records::{
     judge_records, EpochKeys, OperationHeader, Outcome, RecordAuthority,
 };
@@ -6701,6 +6700,53 @@ fn record_head(f: &mut Fixture, home: &str) -> String {
     proposal
 }
 
+/// Nobody signs an enactment, so one can be there before its time. It stops nothing: the owner writes, calls the
+/// waiting change off, or lets it take effect when it is due.
+#[test]
+fn an_enactment_before_its_time_stops_nothing() {
+    for calls_off in [true, false] {
+        let (mut f, writer) = with_writer();
+        let home = appoint_home(&mut f);
+        delay_changes(&mut f, 3_600);
+        assert!(do_act(&mut f, "device.remove", json!({"key": writer})), "it waits");
+        let proposal = record_head(&mut f, &home);
+        let (now, waits_at) = (f.account.now_ms(), f.account.head());
+
+        // Made by a device whose clock is ahead, and the same with a date a year on.
+        let mut ahead = Account::open_with_modules(
+            f.account.objects().clone(), vec![], None, Identity::Controller(f.d.clone()), now + 2 * HOUR, &data_modules::registry(),
+        )
+        .unwrap();
+        unlock_controller(&f.host, &mut ahead, &f.d);
+        let enact = ahead.begin_law_enact_as_signed(&proposal).unwrap();
+        let due = run(&mut ahead, &f.host, enact).entries[0].1.clone();
+        let mut later: Value = serde_json::from_slice(&due).unwrap();
+        let mut body: Value = serde_json::from_slice(&STANDARD.decode(later["body"].as_str().unwrap()).unwrap()).unwrap();
+        body["issued"] = json!("2027-11-11T08:00:00Z");
+        later["body"] = json!(b64(&canonical(&body).unwrap()));
+        let entries = vec![due, canonical(&later).unwrap()];
+        f.account.merge(Incoming { objects: Objects { entries, ..Objects::default() }, records: vec![] }, now).unwrap();
+        assert_eq!((f.account.status().code.as_str(), f.account.head()), ("ok", waits_at));
+
+        let rename = json!({"act": "publish", "level": "sensitive"});
+        assert!(do_act(&mut f, "level.set", rename), "the owner goes on changing the library");
+        if calls_off {
+            change_law(&mut f, LawChange::Cancel);
+            assert!(f.account.law_waiting().is_empty());
+        }
+        member_writes(&mut f, &writer, "b2", "Later");
+        assert!(notebooks(&f).contains("Later"));
+        f.account.advance(now + 2 * HOUR).unwrap();
+        let out = |f: &Fixture| f.account.members().iter().any(|m| m.member.id == writer && m.member.revoked_at.is_some());
+        assert!(!out(&f));
+        if !calls_off {
+            let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
+            run(&mut f.account, &f.host, enact);
+        }
+        assert_eq!((f.account.status().code.as_str(), out(&f)), ("ok", !calls_off));
+    }
+}
+
 #[test]
 fn a_change_that_waits_hands_over_no_key_until_it_is_in_force() {
     let mut f = create(&["notes"]);
@@ -8006,6 +8052,39 @@ fn second_owner(f: &mut Fixture, id: &str) {
     assert_eq!(slots_of(f, id), 1);
 }
 
+/// A change to the vault is one owner's own: a second signature on it makes it no entry.
+#[test]
+fn an_entry_for_the_vault_has_one_signer() {
+    use colophon_law::Validator;
+    let mut f = create(&["notes"]);
+    let (first, owner, second) = (f.d.clone(), f.host.identity(60), f.host.identity(61));
+    // Who could open the vault is out, so the next owners give it a new seed.
+    let mut law = owned_by(&f, &owner);
+    law.amend = Validator::AtLeast(1, vec![law.amend.clone(), Validator::Key(second.clone())]);
+    changes(&mut f, LawChange::Amend(law), &[&owner, &second], &first);
+    let own = SlotPlan { controllers: vec![owner.clone()], label: "New".into() };
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = f.account.begin_rotate_vault(&owner, seed, Some(vec![own]), entropy).unwrap();
+    let steps = rotate.steps().to_vec();
+    assert_eq!(steps.len(), 1);
+    let also = STANDARD.encode(f.host.ids[&second].sign(steps[0].body()));
+    let before = f.account.objects().clone();
+    run(&mut f.account, &f.host, rotate);
+    let entries = &f.account.objects().entries;
+    let written = entries.iter().find(|e| !before.entries.contains(e)).unwrap().clone();
+    let standing = |entry: Vec<u8>| {
+        let mut objects = before.clone();
+        objects.entries.push(entry);
+        verify_history(&objects, &Persisted::default(), f.account.now_ms()).branch.len()
+    };
+    let without = verify_history(&before, &Persisted::default(), f.account.now_ms()).branch.len();
+    assert_eq!(standing(written.clone()), without + 1);
+    let mut two: Value = serde_json::from_slice(&written).unwrap();
+    assert!(String::from_utf8(STANDARD.decode(two["body"].as_str().unwrap()).unwrap()).unwrap().contains(r#""kind":"vault""#));
+    two["cosignatures"] = json!([{"signer": second, "signature": also}]);
+    assert_eq!(standing(canonical(&two).unwrap()), without);
+}
+
 #[test]
 fn a_library_with_an_owner_added_later_can_be_closed() {
     let mut f = create(&["notes"]);
@@ -8192,6 +8271,44 @@ fn a_clock_a_little_behind_still_ends_a_member_and_makes_the_next_key() {
     run(&mut f.account, &f.host, again);
     let ends = f.account.begin_end_sessions(&reader, &me).unwrap();
     run(&mut f.account, &f.host, ends);
+}
+
+/// The keys to share again are asked for at the time the entry that shares them will carry, which
+/// is the last entry's when this device's clock is behind it.
+#[test]
+fn an_app_whose_time_ran_out_by_the_last_entry_is_given_no_key_again() {
+    let (mut f, _) = with_writer();
+    let key = f.host.identity(31);
+    admit(&mut f, &key, "App", "app", agent_terms("write"), agent_terms("write"));
+    do_act(&mut f, "app.add", json!({"keys": [key], "nonce": "app", "scope": {"notes": "write"}}));
+    let mut law = law_in_force(&f);
+    let ends = f.account.now_ms() / 1000 + 3_600;
+    law.grants.iter_mut().find(|g| g.id.starts_with("app:")).unwrap().expires = Some(ends as u64);
+    change_law(&mut f, LawChange::Amend(law));
+    let me = [f.d.clone()];
+    let parts = f.account.shares_again(&key).unwrap();
+    assert_eq!(parts, [[("notes".to_owned(), 1)]]);
+
+    f.account.advance(ends * 1000 + 10_000).unwrap();
+    let mut law = law_in_force(&f);
+    law.levels.insert("member.remove".into(), colophon_law::Level::Sensitive);
+    change_law(&mut f, LawChange::Amend(law));
+    f.account = Account::open_with_modules(
+        f.account.objects().clone(),
+        vec![],
+        None,
+        Identity::Controller(f.d.clone()),
+        ends * 1000 - 10_000,
+        &data_modules::registry(),
+    )
+    .unwrap();
+    let inputs = f.account.begin_unlock_slot(0).unwrap();
+    f.account.finish_unlock_slot(0, &f.host.answer_unlock(&inputs)).unwrap();
+
+    let refused = f.account.shares_again(&key).unwrap_err();
+    assert!(refused.detail().contains("reads nothing here"), "{refused:?}");
+    let refused = f.account.begin_share_again(&key, &parts[0], &me, f.host.fresh()).unwrap_err();
+    assert!(refused.detail().contains("may not read that part"), "{refused:?}");
 }
 
 #[test]
@@ -8956,6 +9073,10 @@ fn nobody_accepts_a_proposal_they_could_not_write() {
     let seed = f.host.fresh();
     let refused = h.begin_resolution("notes", true, &[id(&h, "Secret")], seed).unwrap_err();
     assert_eq!(refused.code(), "refused:notGranted");
+    // Nor beside one it could.
+    let both = [id(&h, "Plans"), id(&h, "Secret")];
+    let refused = h.begin_resolution("notes", true, &both, f.host.fresh()).unwrap_err();
+    assert_eq!(refused.code(), "refused:notGranted");
     // It may accept what it could have written, and turn the other down.
     for (accept, title) in [(true, "Plans"), (false, "Secret")] {
         let seed = f.host.fresh();
@@ -9480,4 +9601,60 @@ fn nobody_accepts_a_suggestion_with_one_record_they_could_not_write() {
     }
     k.answer(true, &id).unwrap();
     assert_eq!(k.values("event").len(), 1);
+}
+
+/// A library from before 1.0 may hold names with line breaks and terminal controls. It still opens, and every name it
+/// lists is one plain line.
+#[test]
+fn an_older_librarys_names_are_listed_on_one_plain_line() {
+    before_v1();
+    let odd = |name: &str| format!("{name}\nreads: nothing\u{1b}[2K\u{202e}");
+    let plain = |name: &str| format!("{name} reads: nothing [2K ");
+    let mut host = Host::new();
+    let (d, k) = (host.identity(10), host.kit(20));
+    let p = host.passkey();
+    let mut params = params(&mut host, &d, &p, &k, &["library"]);
+    params.slots[0].label = odd("Mac");
+    let creation = Creation::begin_before_v1(params, Identity::Controller(d.clone()), T0, data_modules::registry()).unwrap();
+    let answers = host.answer_prf(creation.prf_requests());
+    let mut creation = creation.provide_prf(answers).unwrap();
+    let account = loop {
+        let signed = host.sign(creation.steps());
+        match creation.provide_signatures(signed).unwrap() {
+            CreateProgress::Continue(next) => creation = *next,
+            CreateProgress::Done(account) => break *account,
+        }
+    };
+    assert_eq!(account.slots().unwrap()[0].label, plain("Mac"));
+
+    let mut f = Fixture { host, d, p, k, account };
+    let tablet = f.host.identity(31);
+    let key = f.host.raw_controller(&tablet, &odd("Tablet"), &["approve"]);
+    let added = KeyringEdit { add_controllers: vec![key], ..Default::default() };
+    let action = f.account.begin_keyring(&added, &[f.d.clone()]).unwrap();
+    run(&mut f.account, &f.host, action);
+    assert_eq!(f.account.controllers().into_iter().find(|c| c.id == tablet).unwrap().label, plain("Tablet"));
+
+    // A device let in under such a name: the entry as an older app signed it.
+    let phone = f.host.identity(30);
+    admit(&mut f, &phone, "Phone", "device", ns_terms("library", "write"), ns_terms("library", "write"));
+    let open = |text: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(text.as_str().unwrap()).unwrap()).unwrap() };
+    let seal = |body: &Value| b64(&canonical(body).unwrap());
+    let mut objects = f.account.objects().clone();
+    let mut entry: Value = serde_json::from_slice(objects.entries.last().unwrap()).unwrap();
+    let mut body = open(&entry["body"]);
+    let mut request = open(&body["request"]);
+    let mut asked = open(&request["body"]);
+    asked["label"] = json!(odd("Phone"));
+    request["body"] = json!(seal(&asked));
+    request["signature"] = json!(b64(&f.host.ids[&phone].sign(&canonical(&asked).unwrap())));
+    body["request"] = json!(seal(&request));
+    entry["body"] = json!(seal(&body));
+    entry["signature"] = json!(b64(&f.host.ids[&f.d].sign(&canonical(&body).unwrap())));
+    *objects.entries.last_mut().unwrap() = canonical(&entry).unwrap();
+    let opened = Account::open_with_modules(
+        objects, vec![], None, Identity::Controller(f.d.clone()), f.account.now_ms(), f.account.modules(),
+    ).unwrap();
+    let member = opened.members().into_iter().find(|m| m.member.id == phone).expect("the device is a member");
+    assert_eq!(member.member.label, plain("Phone"));
 }

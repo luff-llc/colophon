@@ -13,6 +13,29 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 
+/// JSON for a program, which a terminal may show too: what [`restyles`] names is written `\uXXXX`, as JSON reads it.
+pub fn json(value: &serde_json::Value) -> String {
+    let mut out = String::new();
+    for c in value.to_string().chars() {
+        if restyles(c) {
+            out.push_str(&escaped(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// `c` as JSON escapes it: two escapes for a character past U+FFFF.
+fn escaped(c: char) -> String {
+    c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")).collect()
+}
+
+/// A text someone else wrote, in a list: its further lines are set in, so none starts as an entry of the list does.
+pub fn set_in(text: &str) -> String {
+    text.split(['\n', '\r', '\u{2028}', '\u{2029}']).collect::<Vec<_>>().join("\n    ")
+}
+
 /// What a person calls a namespace (`LibraryFlowWords.part`).
 pub fn part(namespace: &str) -> String {
     match namespace {
@@ -199,6 +222,7 @@ fn civil(days: i64) -> (i64, i64, i64) {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -212,6 +236,22 @@ mod tests {
         assert_eq!(name(&format!("a{}b", " ".repeat(150))), "a b");
         assert_eq!(name(&"x".repeat(200)).chars().count(), 60);
         assert_eq!(plain("one\ntwo\u{1b}[2K\r"), "one\ntwo\u{fffd}[2K\u{fffd}");
+    }
+
+    #[test]
+    fn printed_json_reads_the_same_and_holds_nothing_a_terminal_acts_on() {
+        let value = serde_json::json!({"label": "Pho\u{9b}2Kne\u{202e}\u{7f}\n Zoë 📱", "a\u{2066}b": [1]});
+        let printed = json(&value);
+        assert!(!printed.chars().any(restyles), "{printed}");
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&printed).unwrap(), value);
+        assert!(printed.contains("Zoë 📱"));
+        // None of them needs a pair today, so this is asked of the escape itself.
+        assert_eq!((escaped('\u{202e}'), escaped('📱')), ("\\u202e".into(), "\\ud83d\\udcf1".into()));
+    }
+
+    #[test]
+    fn a_text_in_a_list_starts_no_entry_of_its_own() {
+        assert_eq!(set_in("Hi\n2 May Ada: yes\rno"), "Hi\n    2 May Ada: yes\n    no");
     }
 
     #[test]
