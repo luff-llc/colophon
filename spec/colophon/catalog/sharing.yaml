@@ -56,16 +56,25 @@
         "tests": []
       },
       "kotlin": {
-        "status": "partial",
+        "status": "implemented",
         "source": [
-          "sdk/kotlin/src/main/kotlin/com/luff/colophon/colophon_ffi.kt"
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/SessionWorker.kt#editAccess"
         ],
-        "tests": []
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/AccessTest.kt#moreAccessReachesWhatWasThereBefore"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-access.ts#change",
+          "js/src/session/worker.ts#changeAccess",
+          "js/src/session/worker.ts#ensureCatalog"
+        ],
+        "tests": [
+          "js/test05/library-access.test.ts#a device is given another part: it reads what was there and writes, never more than was asked, and loses it when removed"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -81,7 +90,7 @@
       }
     ],
     "notes": [
-      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses it only for the shared catalog so far; Kotlin has the generated binding only. The approve card row and `colophon widen` are planned in the 0.6.0 train.",
+      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses `prepare_widen` only for the shared catalog so far; Kotlin has its generated binding only. In both, `DeviceLibraryFlow.changeAccess` widens a member by a change of law (`member.access`). The approve card row and `colophon widen` are planned in the 0.6.0 train.",
       "A home must run a widen-aware build before a library uses widen."
     ]
   },
@@ -648,6 +657,119 @@
         "given": "Two records the person can read",
         "when": "The person connects a highlight in one app to a book note in another",
         "then": "The connection is stored and both ends open where they live"
+      }
+    ],
+    "notes": []
+  },
+  {
+    "id": "sharing.suggestions",
+    "title": "See and answer what apps and agents suggest",
+    "summary": "The library page lists what apps and agents with propose access suggested: who, in which part, and what would change in plain lines; an app and its place as the default are one choice. Each is read again before an answer is signed, so only what was shown is accepted, and what can’t be shown whole can only be declined. After one sync the person hears when another device had decided otherwise, or the decision couldn’t be confirmed.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Library > Waiting for you > Accept or Don’t Accept",
+        "result": "The answer is signed, synced once, and the row goes; a notice says when the library holds another answer"
+      }
+    ],
+    "states": [
+      "waiting",
+      "can only be declined",
+      "incomplete",
+      "settled",
+      "differs",
+      "split",
+      "unconfirmed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "suggestions",
+        "library.app",
+        "library.default",
+        "reading.books"
+      ],
+      "writes": [
+        "suggestion answers"
+      ]
+    },
+    "copy": [
+      "Waiting for you",
+      "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept.",
+      "Your choice was saved here. The library’s decision couldn’t be confirmed."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.default-app"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#suggestions",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#accept",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#decline",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#answer"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#DeviceLibraryFlowTests"
+        ]
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#suggestions",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#accept",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#decline",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#answer",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowSuggestions.kt#DeviceLibrarySuggestions",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/BookReview.kt#BookReview"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#aBookChangeIsShownWholeAndOnlyWhatWasShownIsSigned",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#anAnswerSaysWhatTheLibraryDecided",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#anAppAndItsPlaceAsTheDefaultAreOneChoice"
+        ]
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A suggested change whose record changed after it was shown",
+        "when": "The person accepts it",
+        "then": "Nothing is signed, and the suggestion shows again as it is now"
+      },
+      {
+        "given": "Another device declined a suggestion first",
+        "when": "The person accepts it",
+        "then": "After the sync a notice says it shows as declined"
+      },
+      {
+        "given": "The home can’t be reached",
+        "when": "The person answers",
+        "then": "The answer is kept, and a notice says the decision couldn’t be confirmed"
       }
     ],
     "notes": []

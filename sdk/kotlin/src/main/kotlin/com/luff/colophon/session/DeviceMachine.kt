@@ -270,6 +270,8 @@ internal class DeviceMachine {
             is JoinError.Refused -> when {
                 error.status == 429 || error.status == 503 -> Fault.HomeBusy(null)
                 error.code == "newerFormat" -> Fault.NewerFormat
+                // A fault of the home's own: it answers later.
+                error.status >= 500 -> Fault.HomeBusy(null)
                 error.status == 404 || error.status == 410 -> Fault.HomeGone
                 else -> Fault.Unexpected("JoinError.Refused.${error.status}")
             }

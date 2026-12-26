@@ -147,20 +147,27 @@ fn dont_allow_reaches_the_asking_device_and_is_not_undone_by_a_replay() {
 }
 
 #[test]
-fn the_inbox_refuses_another_librarys_request_and_an_app_request() {
+fn the_inbox_takes_an_app_request_and_refuses_another_librarys_and_an_agents() {
     let mut l = library();
     let other = create_with(&["listening.podcasts", NS], "members", 1);
     assert_ne!(other.account.id(), l.f.account.id());
     let mut host = std::mem::replace(&mut l.f.host, Host::new());
     let id = host.identity(62);
     let foreign = request_for(&other, &host, &id, "iPhone", "device", terms_for(&[(NS, "write")]), NOW).raw;
-    let app = request_for(&l.f, &host, &id, "Agent", "agent", terms_for(&[(NS, "read")]), NOW).raw;
+    let agent = request_for(&l.f, &host, &id, "Agent", "agent", terms_for(&[(NS, "read")]), NOW).raw;
+    let app = request_for(&l.f, &host, &id, "Notes on the web", "app", terms_for(&[(NS, "write")]), NOW).raw;
     l.f.host = host;
     let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&foreign)}));
     assert_eq!((r["status"].clone(), r["result"].clone()), (json!(403), json!("otherLibrary")));
-    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&app)}));
+    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&agent)}));
     assert_eq!(r["result"], "notADevice");
     assert!(l.inbox.is_none());
+    // A browser asks as an app: its request waits, is listed, and hears a decline.
+    let r = l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&app)}));
+    assert_eq!(r["status"]["endsMs"], NOW + 7 * 24 * HOUR);
+    assert_eq!(l.inbox(json!({"action": "list", "now": NOW}))["requests"][0]["id"], json!(id));
+    l.inbox(json!({"action": "decline", "now": NOW + 5, "id": id}));
+    assert_eq!(l.inbox(json!({"action": "status", "now": NOW + 6, "id": id}))["status"]["state"], "declined");
 }
 
 #[test]

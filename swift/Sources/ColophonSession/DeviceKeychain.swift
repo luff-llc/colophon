@@ -60,7 +60,8 @@ public struct DeviceKeychain: Sendable {
     init(accessGroup: String, backend: KeychainKeys.Backend, items: any KeychainItemStore) {
         self.accessGroup = accessGroup; self.items = items; self.backend = backend
         keys = KeychainKeys(service: Self.service, account: "member", accessGroup: accessGroup, backend: backend, items: items)
-        ownerKeys = KeychainKeys(service: Self.service, account: "owner", accessGroup: accessGroup, backend: backend, items: items)
+        ownerKeys = KeychainKeys(service: Self.service, account: "owner", accessGroup: accessGroup, backend: backend,
+                                 use: .whileUnlocked, items: items)
         secrets = KeychainDeviceSecrets(service: Self.service + ".state", accessGroup: accessGroup, items: items)
     }
 
@@ -343,6 +344,7 @@ public struct DeviceKeychain: Sendable {
         let switched = Result { try items.remove(followAlongItem) }
         try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup))
+        try items.remove(KeychainItem(service: Self.service, account: KeychainKeys.publicAccount("owner"), accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
         try secrets.removeAll()
         try clearAccount()

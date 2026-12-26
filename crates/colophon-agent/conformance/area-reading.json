@@ -1,0 +1,12 @@
+{
+  "format": "colophon/area/1",
+  "section": "links",
+  "library": "reading.saved",
+  "name": "Save links",
+  "controls": {
+    "show_links": {"who": "agent", "does": "draft", "card": true, "control": "links.list", "label": "Show links to save", "inputs": [{"name": "links", "label": "Links", "type": "list", "most": 50, "of": [{"name": "url", "label": "Address", "type": "address"}, {"name": "title", "label": "Title", "type": "string", "required": false}]}]},
+    "look": {"who": "agent", "does": "look", "control": "links.list", "label": "Look at the card"},
+    "open_app": {"who": "person", "does": "open", "control": "links.open", "label": "Open in the reading app"},
+    "finish": {"who": "person", "does": "save", "control": "book.finish", "label": "Finished", "writes": [{"kind": "state", "fields": ["status"]}, {"kind": "reading", "fields": ["finished"]}]}
+  }
+}

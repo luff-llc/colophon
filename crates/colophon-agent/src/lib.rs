@@ -184,6 +184,34 @@ pub fn kinds() -> Vec<Value> {
     }
 }
 
+/// The kinds an agent may change or make, and the fields it may write of each.
+pub type Touch = BTreeMap<String, BTreeSet<String>>;
+
+/// Reads the `touch` of a brief, also where it stands alone.
+fn touches(map: &Map<String, Value>) -> Result<Touch, String> {
+    let mut touch = BTreeMap::new();
+    for (kind, fields) in map {
+        let fields: BTreeSet<String> = names(Some(fields), &format!("the fields of {kind}"))?.into_iter().collect();
+        if fields.contains("id") {
+            return Err("\"id\" names a record; it is not a field to touch".into());
+        }
+        if OWN_KINDS.contains(&kind.as_str()) {
+            return Err(format!("{kind} belongs to the agent's own rules, not to the app"));
+        }
+        touch.insert(kind.clone(), fields);
+    }
+    Ok(touch)
+}
+
+/// Whether every field a change writes, or would put back, is one of these.
+fn covered(touch: &Touch, change: &Value) -> bool {
+    let Some(fields) = change["kind"].as_str().and_then(|k| touch.get(k)) else {
+        return false;
+    };
+    let within = |v: &Value| v.as_object().is_none_or(|m| m.keys().all(|f| fields.contains(f)));
+    change["set"].as_object().is_some_and(|m| !m.is_empty()) && within(&change["set"]) && within(&change["was"])
+}
+
 /// What an app brings: how its agent is told what to do, and the most it may do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Brief {
@@ -198,7 +226,7 @@ pub struct Brief {
     /// The kinds it is shown.
     pub see: Vec<String>,
     /// The kinds it may change or make, and the fields it may write of each.
-    pub touch: BTreeMap<String, BTreeSet<String>>,
+    pub touch: Touch,
     /// The fields that put a record away when true.
     pub remove: Vec<String>,
     /// When given, the agent takes only requests about a record of these kinds. So a receipt, whose
@@ -225,17 +253,11 @@ impl Brief {
                 .ok_or(format!("a brief needs \"{k}\", a text"))
         };
         let see = names(map.get("see"), "\"see\"")?;
-        let mut touch = BTreeMap::new();
-        for (kind, fields) in map.get("touch").and_then(Value::as_object).ok_or("a brief needs \"touch\", an object")? {
-            if !see.contains(kind) {
-                return Err(format!("the agent may touch {kind} but is not shown it"));
-            }
-            let fields: BTreeSet<String> = names(Some(fields), &format!("the fields of {kind}"))?.into_iter().collect();
-            if fields.contains("id") {
-                return Err("\"id\" names a record; it is not a field to touch".into());
-            }
-            touch.insert(kind.clone(), fields);
+        let touch = map.get("touch").and_then(Value::as_object).ok_or("a brief needs \"touch\", an object")?;
+        if let Some(kind) = touch.keys().find(|k| !see.contains(k)) {
+            return Err(format!("the agent may touch {kind} but is not shown it"));
         }
+        let touch = touches(touch)?;
         if let Some(own) = see.iter().find(|k| OWN_KINDS.contains(&k.as_str())) {
             return Err(format!("{own} belongs to the agent's own rules, not to the app"));
         }
@@ -264,11 +286,7 @@ impl Brief {
     /// `label` that says something else. So this is asked again before an offer is taken or a change undone,
     /// and an app shows what `set` holds beside the `label`.
     pub fn covers(&self, change: &Value) -> bool {
-        let Some(fields) = change["kind"].as_str().and_then(|k| self.touch.get(k)) else {
-            return false;
-        };
-        let within = |v: &Value| v.as_object().is_none_or(|m| m.keys().all(|f| fields.contains(f)));
-        change["set"].as_object().is_some_and(|m| !m.is_empty()) && within(&change["set"]) && within(&change["was"])
+        covered(&self.touch, change)
     }
 
     /// The field that puts a record away, and so takes back one that was made: the first of `remove`.
@@ -838,7 +856,7 @@ pub fn item<'a>(changes: &'a Value, place: &str) -> Vec<(&'a str, &'a Value)> {
 }
 
 /// The writes that make an [`item`], each a kind and its fields: empty when all of it stands, none when a part no
-/// longer fits its record, and then nothing of it is made. A library writes them one after the other, so a
+/// longer fits its record or two of them contradict each other, and then nothing of it is made. A library writes them one after the other, so a
 /// reader may see the first before the last; doing it again makes only what is missing.
 pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, kinds: &[Value], remove: &str) -> Option<Vec<(String, Value)>> {
     let parts = item(changes, place);
@@ -850,22 +868,29 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
     if quiet.len() > 1 || quiet.iter().any(|(_, c)| c.get("was").is_some()) {
         return None;
     }
+    // Each part is held against the records as they are, so two that contradict each other would pass one by one.
+    if parts.iter().enumerate().any(|(n, (_, a))| parts[..n].iter().any(|(_, b)| card::contradict(a, b))) {
+        return None;
+    }
     let mut out = Vec::new();
-    for (_, c) in parts {
+    for (_, c) in &parts {
         let (kind, id) = (c["kind"].as_str()?, c["id"].as_str()?);
         let now = record(kind, id);
-        if !stands(c, now.as_ref(), remove) {
+        if !stands_in(&parts, c, now.as_ref(), remove) {
             // A record that was made and undone is brought back when the person says yes after all.
             let back = || {
                 let mut now = now.clone().filter(|now| c.get("was").is_none() && now[remove] == true)?;
                 now[remove] = json!(false);
                 stands(c, Some(&now), remove).then(|| named(c, Map::from_iter([(remove.to_string(), json!(false))])))?
             };
-            out.push((lasts(c, kinds, remove), (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));
+            // A record is put away after all else the item writes into it: `apply` writes nothing into one that is put away.
+            let away = c["set"][remove] == true;
+            let last = lasts(c, kinds, remove) || away && parts.iter().any(|(_, p)| card::same_record(p, c) && lasts(p, kinds, remove));
+            out.push(((last, away), (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));
         }
     }
     // What can't be undone comes last, read from the kinds whoever wrote the offer: when a library refuses a write before it, the others are taken back.
-    out.sort_by_key(|(lasting, _)| *lasting);
+    out.sort_by_key(|(order, _)| *order);
     Some(out.into_iter().map(|(_, write)| write).collect())
 }
 
@@ -874,14 +899,14 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
 /// `quiet` part stays. None too while a part that is `lasting` stands: the library would refuse it, and the rest would be
 /// taken back alone.
 pub fn put_back(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, kinds: &[Value], remove: &str) -> Option<Vec<(String, Value)>> {
-    let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands(c, Some(now), remove));
     let parts = item(changes, place);
+    let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands_in(&parts, c, Some(now), remove));
     if parts.iter().any(|(_, c)| c["quiet"] != true && lasts(c, kinds, remove) && standing(c).is_some()) {
         return None;
     }
     standing(parts.first()?.1)?;
     let mut out = Vec::new();
-    for (_, c) in parts.into_iter().rev().filter(|(_, c)| c["quiet"] != true) {
+    for (_, c) in parts.iter().rev().filter(|(_, c)| c["quiet"] != true) {
         if let Some(fields) = standing(c).and_then(|now| undo(c, &now, kinds, remove)) {
             out.push((c["kind"].as_str()?.to_string(), fields));
         }
@@ -919,6 +944,19 @@ pub fn apply(change: &Value, now: Option<&Value>, remove: &str) -> Option<Value>
 pub fn stands(change: &Value, now: Option<&Value>, remove: &str) -> bool {
     let (Some(now), Some(set)) = (now, change["set"].as_object()) else { return false };
     (now[remove] != true || set.get(remove) == Some(&json!(true))) && set.iter().all(|(f, v)| now.get(f) == Some(v))
+}
+
+/// Whether a part of an [`item`] [stands](stands): one that the item itself puts away beside it still does.
+pub fn stands_in(parts: &[(&str, &Value)], change: &Value, now: Option<&Value>, remove: &str) -> bool {
+    let away = parts.iter().any(|(_, p)| card::same_record(p, change) && p["set"][remove] == true);
+    if !away || change["set"][remove] == true {
+        return stands(change, now, remove);
+    }
+    let mut now = now.cloned();
+    if let Some(now) = now.as_mut().and_then(Value::as_object_mut) {
+        now.remove(remove);
+    }
+    stands(change, now.as_ref(), remove)
 }
 
 /// The fields to write to undo a change: none when there is nothing to undo, or when it [lasts](lasts). A field someone changed
@@ -992,7 +1030,7 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `job` | `brief`, `id`, `request`, `records`, `kinds`, `earlier`, `allows`, `now` | the job |
 /// | `judge` | `brief`, `kinds` (the app's documents), `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped`, and `language` when given |
 /// | `serves` | `agent`, `request` | whether an `agent` record says it takes such a request |
-/// | `covers` | `brief`, `change` | whether a kept change is one the agent may bring: ask before taking or undoing it |
+/// | `covers` | `brief`, or its `touch` alone, `change` | whether a kept change is one the agent may bring: ask before taking or undoing it |
 /// | `apply`, `stands` | `change`, `now`, `remove` | the fields to write or null; `stands`: whether it does |
 /// | `undo` | `change`, `now`, `kinds`, `remove` | the fields to write or null |
 /// | `take`, `putBack` | `changes`, `place`, `records`, `kinds`, `remove` | the writes that make or take back what the person ticks as one, each `{kind, fields}`, or null |
@@ -1005,17 +1043,20 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `replay` | `changes`, `answers`, `agents`, `records`, `kinds`, `area`, `remove`; or `area`, `steps` | `sample`, `from`, `frames`, and `leftOut` when something can't be shown ([`replay`], [`replay_steps`]) |
 /// | `cards` | nothing | the table of cards, `cards.json` |
 /// | `card` | `card`, `from` | `{ok, card}`, or `{ok, why, at}` ([`card`]) |
-/// | `changesCard` | `id`, `changes`, `kinds`, `remove`, `answers`, `note`, `area` | `{ok, card, leftOut}`, or `{ok, why, at}` ([`changes_card`]) |
-/// | `accept` | `card`, `changes`, `kinds`, `records`, `remove`, `answers`, `ticked` | `{ok, places, lasting}`, or `{ok, why, place}` ([`accept`]) |
+/// | `changesCard` | `id`, `changes`, `kinds`, `touch`, `remove`, `answers`, `note`, `area` | `{ok, card, leftOut}`, or `{ok, why, at}` ([`changes_card`]) |
+/// | `accept` | `card`, `changes`, `kinds`, `touch`, `records`, `remove`, `answers`, `ticked` | `{ok, places, lasting}`, or `{ok, why, place}` ([`accept`]) |
 ///
 /// `kinds` are the app's kind documents, all of them: they say what can't be undone, and without them nothing is answered.
 /// `answers` are by an item's place: `{"0": "declined"}`, or the `answer` record in place of the word. `replay` calls an
-/// answer the person's only when it can see that: give it the record with its `author` (`updated.author`), and `agents`, the member IDs of all
-/// `agent` records and of who answered the request (`by`).
+/// answer the person's only when it can see that: give it the record with its `author` (`updated.author`), and `agents`, the member IDs of
+/// everything that isn't the person: all `agent` records, who answered the request (`by`), and every member of the library that was let in as
+/// an agent or a program, whether it has an `agent` record or not. One that is missing counts as the person.
+/// `touch` is that of the agent's brief: give it, or what the agent brings beyond it is on the card.
 ///
 /// `Err` says what is wrong with the input, or why an answer is none.
 pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
     let brief = || Brief::read(&input["brief"]);
+    let touch = || input.get("touch").filter(|t| !t.is_null()).map(|t| touches(t.as_object().ok_or("\"touch\" is an object, by kind")?)).transpose();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let now = input.get("now").filter(|n| !n.is_null());
     let remove = input["remove"].as_str().unwrap_or("removed");
@@ -1024,7 +1065,10 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
     Ok(match name {
         "kinds" => Value::Array(kinds()),
         "takes" => json!(brief()?.is_for(&input["request"])),
-        "covers" => json!(brief()?.covers(&input["change"])),
+        "covers" => json!(match touch()? {
+            Some(touch) => covered(&touch, &input["change"]),
+            None => brief()?.covers(&input["change"]),
+        }),
         "serves" => json!(serves(&input["agent"], &input["request"])),
         "job" => job(
             &brief()?,
@@ -1110,12 +1154,12 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
             Ok(()) => json!({"ok": true, "card": input["card"]}),
             Err(fault) => card::refused(fault),
         },
-        "changesCard" => changes_card(&input["id"], &input["changes"], kinds_given()?, remove, &input["answers"], &input["note"], &input["area"])?,
+        "changesCard" => changes_card(&input["id"], &input["changes"], kinds_given()?, touch()?.as_ref(), remove, &input["answers"], &input["note"], &input["area"])?,
         "accept" => {
             if !input["records"].is_object() {
                 return Err("a yes needs \"records\", by kind, as they are now".into());
             }
-            accept(&input["card"], &input["changes"], kinds_given()?, &record, remove, &input["answers"], &input["ticked"])?
+            accept(&input["card"], &input["changes"], kinds_given()?, touch()?.as_ref(), &record, remove, &input["answers"], &input["ticked"])?
         }
         other => return Err(format!("there is no rule \"{other}\"")),
     })

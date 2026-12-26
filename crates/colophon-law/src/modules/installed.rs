@@ -398,7 +398,7 @@ fn is_section(s: &str) -> bool {
 }
 
 /// A namespace or an act in the section it is put into: `@` where it begins is the section.
-fn placed(name: &str, section: &str) -> Result<String, Refused> {
+pub fn placed(name: &str, section: &str) -> Result<String, Refused> {
     match name.strip_prefix('@') {
         None => Ok(name.to_owned()),
         Some(rest) if rest.is_empty() || rest.starts_with('.') => Ok(format!("{section}{rest}")),
