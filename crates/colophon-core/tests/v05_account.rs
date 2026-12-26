@@ -6700,6 +6700,53 @@ fn record_head(f: &mut Fixture, home: &str) -> String {
     proposal
 }
 
+/// Nobody signs an enactment, so one can be there before its time. It stops nothing: the owner writes, calls the
+/// waiting change off, or lets it take effect when it is due.
+#[test]
+fn an_enactment_before_its_time_stops_nothing() {
+    for calls_off in [true, false] {
+        let (mut f, writer) = with_writer();
+        let home = appoint_home(&mut f);
+        delay_changes(&mut f, 3_600);
+        assert!(do_act(&mut f, "device.remove", json!({"key": writer})), "it waits");
+        let proposal = record_head(&mut f, &home);
+        let (now, waits_at) = (f.account.now_ms(), f.account.head());
+
+        // Made by a device whose clock is ahead, and the same with a date a year on.
+        let mut ahead = Account::open_with_modules(
+            f.account.objects().clone(), vec![], None, Identity::Controller(f.d.clone()), now + 2 * HOUR, &data_modules::registry(),
+        )
+        .unwrap();
+        unlock_controller(&f.host, &mut ahead, &f.d);
+        let enact = ahead.begin_law_enact_as_signed(&proposal).unwrap();
+        let due = run(&mut ahead, &f.host, enact).entries[0].1.clone();
+        let mut later: Value = serde_json::from_slice(&due).unwrap();
+        let mut body: Value = serde_json::from_slice(&STANDARD.decode(later["body"].as_str().unwrap()).unwrap()).unwrap();
+        body["issued"] = json!("2027-11-11T08:00:00Z");
+        later["body"] = json!(b64(&canonical(&body).unwrap()));
+        let entries = vec![due, canonical(&later).unwrap()];
+        f.account.merge(Incoming { objects: Objects { entries, ..Objects::default() }, records: vec![] }, now).unwrap();
+        assert_eq!((f.account.status().code.as_str(), f.account.head()), ("ok", waits_at));
+
+        let rename = json!({"act": "publish", "level": "sensitive"});
+        assert!(do_act(&mut f, "level.set", rename), "the owner goes on changing the library");
+        if calls_off {
+            change_law(&mut f, LawChange::Cancel);
+            assert!(f.account.law_waiting().is_empty());
+        }
+        member_writes(&mut f, &writer, "b2", "Later");
+        assert!(notebooks(&f).contains("Later"));
+        f.account.advance(now + 2 * HOUR).unwrap();
+        let out = |f: &Fixture| f.account.members().iter().any(|m| m.member.id == writer && m.member.revoked_at.is_some());
+        assert!(!out(&f));
+        if !calls_off {
+            let enact = f.account.begin_law_enact_as_signed(&proposal).unwrap();
+            run(&mut f.account, &f.host, enact);
+        }
+        assert_eq!((f.account.status().code.as_str(), out(&f)), ("ok", !calls_off));
+    }
+}
+
 #[test]
 fn a_change_that_waits_hands_over_no_key_until_it_is_in_force() {
     let mut f = create(&["notes"]);
