@@ -181,6 +181,71 @@ import Testing
         #expect(try await device.session.blobData(namespace: namespace, digest: blob.digest) == content)
     }
 
+    /// Counts how often a file's chunks were all stored, and lets something happen after the first time.
+    private final class AfterStoring: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored = 0
+        private let event: @Sendable () -> Void
+        init(_ event: @escaping @Sendable () -> Void) { self.event = event }
+        var times: Int { lock.withLock { stored } }
+        func note(_ progress: BlobProgress) {
+            guard progress.stage == .storing, progress.completed == progress.total else { return }
+            if lock.withLock({ stored += 1; return stored == 1 }) { event() }
+        }
+    }
+
+    /// A device, and what another app on its folder writes there when it saves `content`. That app works on a copy of the folder,
+    /// so that its records arrive at once, at the moment a test picks.
+    private func whatAnotherAppWrites(_ content: Data) async throws -> (device: Device, file: ColophonBlob, records: [MediumWrite]) {
+        let device = Device()
+        await device.session.create()
+        let app = Device(medium: device.medium.copy(), owner: device.owner)
+        await app.session.restore()
+        try await approveByScan(joining: app.session, approving: device.session)
+        try app.medium.write(device.medium.snapshot().map { MediumWrite(path: $0.key, bytes: $0.value) })
+        await app.session.refresh()
+        try #require(app.session.phase == .ready, "\(app.session.phase) \(app.session.lastError ?? "")")
+        let before = app.medium.snapshot()
+        let file = try await app.session.putBlob(content, namespace: namespace, mediaType: "text/plain", reference: "theirs")
+        let records = app.medium.snapshot().filter { before[$0.key] == nil }.map { MediumWrite(path: $0.key, bytes: $0.value) }
+        try #require(!records.isEmpty)
+        return (device, file, records)
+    }
+
+    /// Two apps on one folder save the same file. The second one had stored its chunks when the first one's records arrived, and
+    /// its write was refused as out of date. Its second try finds the file published and adds its reference.
+    @Test func aFileAnotherAppPublishesMeanwhileIsSavedOnceMore() async throws {
+        let content = bytes(70_000, seed: 8)
+        let (device, theirs, records) = try await whatAnotherAppWrites(content)
+        let medium = device.medium
+        let storing = AfterStoring { try? medium.write(records) }
+        let mine = try await device.session.putBlob(content, namespace: namespace, mediaType: "text/markdown", reference: "mine",
+                                                    progress: { storing.note($0) })
+        #expect(mine.digest == theirs.digest)
+        #expect(mine.mediaType == "text/plain", "the second try found the other app's file")
+        #expect(storing.times == 1, "the other app's chunks are here")
+        #expect(device.session.lastError == nil)
+        // Each reference stands on its own: the file stays while one of them does.
+        try await device.session.setBlobReference(theirs, reference: "theirs", retain: false)
+        #expect(await device.session.blobAvailability(namespace: namespace, digest: mine.digest) == .available)
+        #expect(try await device.session.blobData(namespace: namespace, digest: mine.digest) == content)
+    }
+
+    /// The same when the other app saved another file: the second try stores the chunks again and publishes them.
+    @Test func aFileIsSavedOnceMoreWhenAnotherAppSavesAnotherMeanwhile() async throws {
+        let content = bytes(70_000, seed: 8), other = bytes(70_000, seed: 9)
+        let (device, theirs, records) = try await whatAnotherAppWrites(other)
+        let medium = device.medium
+        let storing = AfterStoring { try? medium.write(records) }
+        let mine = try await device.session.putBlob(content, namespace: namespace, mediaType: "text/plain", reference: "mine",
+                                                    progress: { storing.note($0) })
+        #expect(storing.times == 2, "the first write was refused")
+        #expect(device.session.lastError == nil)
+        #expect(await device.session.blobAvailability(namespace: namespace, digest: mine.digest) == .available)
+        #expect(try await device.session.blobData(namespace: namespace, digest: mine.digest) == content)
+        #expect(try await device.session.blobData(namespace: namespace, digest: theirs.digest) == other)
+    }
+
     @Test func puttingAPublishedFileAgainStoresTheChunksThatAreMissing() async throws {
         let device = Device()
         await device.session.create()

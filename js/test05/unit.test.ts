@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   HomeWords,
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
-  ColophonSession, MemoryPrivateStore, PasskeyProvider, plain, putBlob, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
+  ColophonSession, MemoryPrivateStore, PasskeyProvider, plain, putBlob, blobData, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RecordMedium, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
@@ -558,6 +558,40 @@ describe('a session without a home', () => {
     await note(device.session, 'two');
     expect(await admitted(device.session)).toBe(2);
     device.close();
+  });
+
+  test('a file is saved once more when another app wrote while its chunks were stored', async () => {
+    const mine = new Uint8Array(70_000).fill(8), another = new Uint8Array(70_000).fill(9);
+    for (const theirs of [mine, another]) {
+      const device = await Device.make();
+      await device.session.create();
+      const medium = device.medium as MemoryMedium;
+      // The other app works on a copy of the store, so that its records arrive at once, at the moment this test picks.
+      const copy = medium.copy();
+      const app = await Device.make({ medium: copy, owner: device.owner });
+      await app.session.restore();
+      await approveByScan(app.session, device.session);
+      await copy.write([...medium.snapshot()].map(([path, bytes]) => ({ path, bytes })));
+      await app.session.refresh();
+      expect(app.session.phase.kind).toBe('ready');
+      const before = copy.snapshot();
+      const file = await putBlob(app.session, theirs, { namespace: 'notes', mediaType: 'text/plain', reference: 'theirs' });
+      const records = [...copy.snapshot()].filter(([path]) => !before.has(path)).map(([path, bytes]) => ({ path, bytes }));
+      const real = medium.write.bind(medium);
+      let chunks = 0;
+      medium.write = async writes => {
+        await real(writes);
+        if (writes.some(w => w.path.startsWith('blobs/')) && ++chunks === 2) await real(records);
+      };
+      const saved = await putBlob(device.session, mine, { namespace: 'notes', mediaType: 'text/markdown', reference: 'mine' });
+      // The same file: the second try found it published. Another file: the second try stored the chunks again.
+      expect(saved.mediaType).toBe(theirs === mine ? 'text/plain' : 'text/markdown');
+      expect(chunks).toBe(theirs === mine ? 2 : 4);
+      expect(device.session.state.lastError).toBeUndefined();
+      expect(await blobData(device.session, 'notes', saved.digest)).toEqual(mine);
+      expect(await blobData(device.session, 'notes', file.digest)).toEqual(theirs);
+      app.close(); device.close();
+    }
   });
 
   test('locking while a blob is being stored ends its writer: no chunk is encrypted after lock', async () => {

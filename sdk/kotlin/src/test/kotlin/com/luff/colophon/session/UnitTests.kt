@@ -250,6 +250,45 @@ class SessionTest {
         } finally { d.close() }
     }
 
+    /** Another app wrote while the chunks were stored, the same file or another one: the save goes through on its second try. */
+    @Test fun aFileIsSavedOnceMoreWhenAnotherAppWroteMeanwhile() = runBlocking<Unit> {
+        val mine = ByteArray(70_000) { 8 }
+        for (theirs in listOf(mine, ByteArray(70_000) { 9 })) {
+            val medium = MemoryMedium()
+            var records = listOf<MediumWrite>()
+            var chunks = 0
+            val storage = object : RecordMedium by medium {
+                override fun write(writes: List<MediumWrite>) {
+                    medium.write(writes)
+                    if (writes.any { it.path.startsWith("blobs/") } && ++chunks == 2) medium.write(records)
+                }
+            }
+            val device = Device(medium = medium, storage = storage)
+            device.session.create()
+            // The other app works on a copy of the store, so that its records arrive at once, at the moment this test picks.
+            val app = Device(medium = medium.copy(), owner = device.owner)
+            try {
+                app.session.restore()
+                val scanned = device.session.scanRequest(app.session.exportRequest())
+                device.session.approve(scanned.request, scanned.pairing)
+                app.medium.write(medium.snapshot().map { MediumWrite(it.key, it.value) })
+                app.session.refresh()
+                assertEquals(SessionPhase.Ready, app.session.phase, app.describe())
+                val before = app.medium.snapshot().keys
+                val file = app.session.putBlob(theirs, "notes", "text/plain", "theirs")
+                records = app.medium.snapshot().filter { it.key !in before }.map { MediumWrite(it.key, it.value) }
+                val saved = device.session.putBlob(mine, "notes", "text/markdown", "mine")
+                // The same file: the second try found it published. Another file: the second try stored the chunks again.
+                val same = theirs === mine
+                assertEquals(if (same) "text/plain" else "text/markdown", saved.mediaType)
+                assertEquals(if (same) 2 else 4, chunks)
+                assertNull(device.session.state.value.lastError)
+                assertContentEquals(mine, device.session.blobData("notes", saved.digest))
+                assertContentEquals(theirs, device.session.blobData("notes", file.digest))
+            } finally { app.close(); device.close() }
+        }
+    }
+
     @Test fun creationNeedsAHomeOrAnOptOutAndHttps() = runBlocking<Unit> {
         val d = Device(createWithoutHome = false)
         try {
