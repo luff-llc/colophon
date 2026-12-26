@@ -149,12 +149,16 @@ pub enum Fault {
         /// The home.
         home: String,
     },
-    /// A page that moved nothing: the home is withholding, replaying or stuck.
+    /// A page that moved nothing: the home is withholding, replaying or stuck, or it serves an entry this version
+    /// can't read.
     NoProgress {
         /// The home.
         home: String,
         /// Which feed.
         feed: String,
+        /// `newerFormat` when keys of this library signed the next entry of the history the home serves and this
+        /// version refused it: an update may read it. `None` when the home gave nothing to go on.
+        code: Option<String>,
     },
     /// A listed record's bytes do not hash to the digest the home listed, or a blob chunk's
     /// name is not the hash of its bytes.
@@ -2808,6 +2812,7 @@ impl<S: RecordSource> Engine<S> {
             Fault::NoProgress {
                 home,
                 feed: "authority recording limit".into(),
+                code: None,
             }
         } else {
             staged.bodies.retain(|d, _| claims.contains(d.as_str()));
@@ -2951,13 +2956,17 @@ impl<S: RecordSource> Engine<S> {
         }
         let moved = after.0 > before.0;
         let more = v["more"].as_bool().unwrap_or(false);
-        if (!none_new || more) && !moved && self.account.objects().entries.len() == held_before {
+        let unreadable = !moved && self.account.serves_unreadable(&entries);
+        if unreadable
+            || (!none_new || more) && !moved && self.account.objects().entries.len() == held_before
+        {
             bad(
                 self,
                 report,
                 Fault::NoProgress {
                     home: home.into(),
                     feed: "authority".into(),
+                    code: unreadable.then(|| "newerFormat".into()),
                 },
             );
             return Ok(());
@@ -2985,6 +2994,7 @@ impl<S: RecordSource> Engine<S> {
                     Fault::NoProgress {
                         home: home.into(),
                         feed: "authority".into(),
+                        code: None,
                     },
                 );
             }
@@ -3406,6 +3416,7 @@ impl<S: RecordSource> Engine<S> {
                 report.faults.push(Fault::NoProgress {
                     home: home.into(),
                     feed: "pending".into(),
+                    code: None,
                 });
                 stop = true;
                 break;
@@ -3436,6 +3447,7 @@ impl<S: RecordSource> Engine<S> {
                 report.faults.push(Fault::NoProgress {
                     home: home.into(),
                     feed: "pending".into(),
+                    code: None,
                 });
             } else if capped {
                 report.faults.push(Fault::More {
@@ -3648,6 +3660,7 @@ impl<S: RecordSource> Engine<S> {
             report.faults.push(Fault::NoProgress {
                 home: home.into(),
                 feed: "changes".into(),
+                code: None,
             });
             self.halt(home);
             return Ok(());

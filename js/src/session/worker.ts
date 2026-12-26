@@ -1,5 +1,6 @@
 import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
+import type { ExchangeFault } from './records.js';
 import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
 import { withoutCatalog, type CatalogNamespace } from './library-catalog.js';
 import { withExclusiveLock } from './locks.js';
@@ -78,6 +79,11 @@ class HomeProblemError extends Error {
 /** The library before someone's writing ends: the engine, its head and the homes that keep it. */
 interface FinalReview { device: ColophonEngine; head: string; homes: Set<string> }
 interface OwnerSweep { engine: ColophonEngine; custody: KeyCustody; id: string; settled: Set<string> }
+
+/** The home's history has more, and the engine could take none of it. It sends that home nothing until it can. */
+const stopsAtHistory = (fault: ExchangeFault): boolean => fault.kind === glue.ExchangeFaultKind.NoProgress && fault.feed === 'authority';
+/** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
+export const cannotReadHistory = (fault: ExchangeFault): boolean => stopsAtHistory(fault) && fault.code === 'newerFormat';
 
 export interface ExchangeResult {
   passes: number; faults: HomeFault[]; issues: HomeIssue[]; changed: boolean; unauthorized: boolean;
@@ -2067,6 +2073,7 @@ export class SessionWorker {
               }
               result.faults.push({ home: destination === home.id ? fault.home : destination, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
+              if (stopsAtHistory(fault)) result.failed = true; // Nothing was sent, so the pass is no sync.
               if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
             if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {

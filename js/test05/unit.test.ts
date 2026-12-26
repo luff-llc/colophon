@@ -4,6 +4,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  HomeWords,
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
   ColophonSession, MemoryPrivateStore, PasskeyProvider, plain, putBlob, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RecordMedium, type RequestInfo, type UnlockInput,
@@ -926,18 +927,35 @@ describe('bounded sync', () => {
   });
 });
 
+/** The entry after the device's own last one, as the owner's key signs it on a later version. */
+async function laterEntry(device: Device): Promise<{ body: string; signature: string }> {
+  const b64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes));
+  const path = device.medium.listing().map(e => e.path).filter(p => p.startsWith('authority/')).sort().at(-1)!;
+  const last = JSON.parse(new TextDecoder().decode(device.medium.read(path)!)) as { body: string };
+  const bytes = Uint8Array.from(atob(last.body), c => c.charCodeAt(0));
+  const { protocol, account, seq } = JSON.parse(new TextDecoder().decode(bytes)) as { protocol: string; account?: string; seq: number };
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const body = new TextEncoder().encode(JSON.stringify({ ...(account === undefined ? {} : { account }), by: await keyIdOf(device.owner), issued: new Date().toISOString().slice(0, 19) + 'Z',
+    kind: 'law', operation: 'later', previous: digest, protocol, seq: seq + 1 }));
+  return { body: b64(body), signature: b64(await device.owner.sign(body)) };
+}
+
 describe('a cancelled or broken pass never leaves the engine waiting', () => {
+  type Mode = 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' | 'moreHistory';
   /** One device with the real relay as its home, and a switch on its transport. */
-  async function withHome(exchangeTimeMs?: number): Promise<{ device: Device; mode: { value: 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' }; stop: AbortController[] }> {
+  async function withHome(exchangeTimeMs?: number): Promise<{ device: Device; mode: { value: Mode }; stop: AbortController[]; served: { history: string } }> {
     const relay = await RelayHome.make(host, `https://home.test/v1/accounts/unit-${crypto.randomUUID().slice(0, 8)}`);
     const inner = relay.transport();
-    const mode = { value: 'pass' as 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' };
+    const mode = { value: 'pass' as Mode };
+    const served = { history: '' };
     const stop: AbortController[] = [];
     const transport: HomeTransport = {
       send: async (request, signal) => {
         if (mode.value === 'offline') throw new HomeTransportError('offline', 'no network');
         if (mode.value === 'hang') return new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(new HomeTransportError('offline', 'aborted'))); });
         if (mode.value === 'hangDeaf') return new Promise(() => {});
+        if (mode.value === 'moreHistory' && request.url.endsWith('/head')) return { status: 404, headers: [], body: new Uint8Array() };
+        if (mode.value === 'moreHistory' && request.url.includes('/authority?')) return { status: 200, headers: [], body: new TextEncoder().encode(served.history) };
         const answer = await inner.send(request, signal);
         // The caller is cancelled after the home answered and before the engine is given the answer.
         if (mode.value === 'abortAfter') stop.at(-1)?.abort();
@@ -948,7 +966,7 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
     const device = await Device.make({ homes, exchangeTimeMs });
     await device.session.create();
     device.session.stopSync();
-    return { device, mode, stop };
+    return { device, mode, stop, served };
   }
   const settled = async (device: Device): Promise<boolean> => {
     for (let n = 0; n < 40; n++) {
@@ -995,6 +1013,65 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
       expect([failAt, ok]).toEqual([failAt, true]);
       device.close();
     }
+  }, 120_000);
+
+  // Nothing is sent to a home whose history the engine can't take. The pass was called a complete sync before. The Swift
+  // and Kotlin sessions have the same test.
+  test('a sync that stops at history it cannot take is no sync, and only an entry of a later version asks for an update', async () => {
+    const { device, mode, served } = await withHome();
+    expect(await settled(device)).toBe(true);
+    const last = device.session.state.lastSyncedMs;
+    await sleep(5);
+    mode.value = 'moreHistory';
+    await note(device.session, 'held here');
+    for (const [entries, more, reason] of [
+      [[], true, 'A home exchange could not finish.'],
+      [[await laterEntry(device)], false, HomeWords.cannotRead],
+    ] as const) {
+      served.history = JSON.stringify({ entries, receipts: [], more });
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.homeFaults.map(f => [f.fault.kind, f.fault.feed])).toEqual([[glue.ExchangeFaultKind.NoProgress, 'authority']]);
+      expect(device.session.state.syncState).toEqual({ kind: 'error', reason });
+      expect(device.session.state.lastSyncedMs).toBe(last!);
+    }
+    mode.value = 'pass';
+    expect(await settled(device)).toBe(true);
+    expect(device.session.state.lastSyncedMs).toBeGreaterThan(last!);
+    device.close();
+  }, 60_000);
+
+  // What is written reaches only the other home, so the library is not synced and the person is told what helps.
+  test('one home of two with an entry of a later version makes the sync ask for an update', async () => {
+    const tag = crypto.randomUUID().slice(0, 8);
+    const relays = [await RelayHome.make(host, `https://first.test/v1/accounts/later-${tag}`), await RelayHome.make(host, `https://second.test/v1/accounts/later-${tag}`)];
+    let later: { at: string; page: string } | undefined;
+    const homes = relays.map((relay, index): HomeConfiguration => {
+      const inner = relay.transport();
+      return { endpoint: `${relay.base}/`, transport: { send: async (request, signal) => {
+        if (later?.at === relay.id && request.url.endsWith('/head')) return { status: 404, headers: [], body: new Uint8Array() };
+        if (later?.at === relay.id && request.url.includes('/authority?')) return { status: 200, headers: [], body: new TextEncoder().encode(later.page) };
+        return inner.send(request, signal);
+      } }, request: async account => { await relay.start(account, relays.filter((_, i) => i !== index)); return relay.memberRequest(account); } };
+    });
+    const device = await Device.make({ homes, history: 'members', headQuorum: 1 });
+    try {
+      await device.session.create();
+      device.session.stopSync();
+      expect(await settled(device)).toBe(true);
+      const page = JSON.stringify({ entries: [await laterEntry(device)], receipts: [], more: false });
+      for (const relay of relays) {
+        later = undefined;
+        expect(await settled(device)).toBe(true);
+        const last = device.session.state.lastSyncedMs;
+        await sleep(5);
+        await note(device.session, `held from ${relay.id}`);
+        later = { at: relay.id, page };
+        expect(await device.session.syncNow()).toBe(false);
+        expect(device.session.homeFaults.some(f => f.home === relay.id && f.fault.code === 'newerFormat')).toBe(true);
+        expect(device.session.state.syncState).toEqual({ kind: 'error', reason: HomeWords.cannotRead });
+        expect(device.session.state.lastSyncedMs).toBe(last!);
+      }
+    } finally { device.close(); }
   }, 120_000);
 
   // An engine that answers `Waiting` again after the one recovery: the pass cannot finish. Before the fix the loop ended on

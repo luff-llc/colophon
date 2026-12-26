@@ -4164,7 +4164,8 @@ actor SessionWorker {
         // A waiting-for-approval issue has no associated deadline. Keep its retry state separately.
         var deferred = false
         var failed: Bool {
-            issues.contains { issue in
+            // Nothing was sent, so the pass is no sync.
+            faults.contains(where: \.stopsAtHistory) || issues.contains { issue in
                 switch issue.problem {
                 case .stillWaiting, .responseTooLarge, .tooManySteps, .insecureEndpoint, .callNotBound: true
                 default: false
