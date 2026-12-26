@@ -24391,6 +24391,18 @@ public func accountShownName(name: String) -> String  {
 })
 }
 /**
+ * What a person typed as the address of a home, in the one spelling that signed calls use
+ * (lowercase host, no port 443), or nothing where no home can have that address.
+ */
+public func accountTypedAddress(typed: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_typed_address(
+        FfiConverterString.lower(typed),uniffiCallStatus
+    )
+})
+}
+/**
  * The §S7 sample of one `pong` (`rtt = max(0, (now - echo) - hold)`, `offset = t - now +
  * floor(rtt / 2)`, `error = ceil(rtt / 2)`), as the machine computes it.
  */
@@ -24896,6 +24908,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_shown_name() != 40092) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_typed_address() != 42202) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {

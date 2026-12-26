@@ -64,6 +64,17 @@ pub(crate) fn valid_address(s: &str) -> bool {
     s.starts_with("https://") && valid_audience(s)
 }
 
+/// What a person typed or pasted as the address of a home, in the one spelling a signed call can
+/// name: `https://` and the host in lowercase, and no port 443. `None` where no home can have it.
+pub fn typed_address(typed: &str) -> Option<String> {
+    let (scheme, rest) = typed.split_once("://")?;
+    let (host, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+    let host = host.to_ascii_lowercase();
+    let host = host.strip_suffix(":443").unwrap_or(&host);
+    let address = format!("{}://{host}{path}", scheme.to_ascii_lowercase());
+    valid_address(&address).then_some(address)
+}
+
 /// Record access (`write` ⊃ `propose` ⊃ `read`).
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
@@ -715,6 +726,35 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_typed_address_gets_its_one_spelling() {
+        for (typed, address) in [
+            ("https://home.example", "https://home.example"),
+            ("HTTPS://Home.Example:443/V1/Lib_a/", "https://home.example/V1/Lib_a/"),
+            ("https://home.example:8443/", "https://home.example:8443/"),
+            ("https://192.168.1.5", "https://192.168.1.5"),
+        ] {
+            assert_eq!(typed_address(typed).as_deref(), Some(address));
+        }
+        for refused in [
+            "",
+            "home.example",
+            "http://home.example",
+            "https://",
+            "https://:443",
+            "https://[::1]",
+            "https://my_home.example",
+            "https://home.example:0",
+            "https://home.example:443:443",
+            "https://a@home.example",
+            "https://home.example?x",
+            "https://home.example/a//b",
+            "https://home.example/%61",
+            "https://h\u{f6}me.example",
+        ] {
+            assert_eq!(typed_address(refused), None, "{refused}");
+        }
+    }
     #[test]
     fn grammar() {
         assert!(valid_audience(AUD));

@@ -33,7 +33,8 @@ extension DeviceLibraryFlow {
     public func addHome(address: URL, setupCode: String?) async {
         await manage { session in
             guard let account = session.libraryID else { throw SessionError.notReady }
-            guard HomeLimits.isAllowed(address, allowingLoopbackHTTP: allowsLoopbackHome), let host = address.host(), !host.isEmpty else {
+            guard HomeLimits.isAllowed(address, allowingLoopbackHTTP: allowsLoopbackHome), let typed = Self.typedHome(address.absoluteString),
+                  let host = typed.host(), !host.isEmpty else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return
             }
@@ -43,9 +44,7 @@ extension DeviceLibraryFlow {
                 return
             }
             var parts = URLComponents()
-            // An address has one spelling: a lowercase host, and no port where https already says it.
-            parts.scheme = address.scheme?.lowercased(); parts.host = host.lowercased()
-            parts.port = parts.scheme == "https" && address.port == 443 ? nil : address.port
+            parts.scheme = typed.scheme; parts.host = host; parts.port = typed.port
             guard let origin = parts.url else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return

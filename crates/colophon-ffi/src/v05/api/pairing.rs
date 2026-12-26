@@ -759,6 +759,14 @@ pub fn account_request_is_plain(request: Vec<u8>) -> bool {
     colophon_core::v05::pairing::request_is_plain(&request)
 }
 
+/// What a person typed as the address of a home, in the one spelling that signed calls use
+/// (lowercase host, no port 443), or nothing where no home can have that address.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_typed_address(typed: String) -> Option<String> {
+    colophon_core::v05::terms::typed_address(&typed)
+}
+
 /// A name someone else chose, such as a request's label, for a sentence that quotes it: one line of
 /// at most 60 characters, with double curly quotes made straight.
 #[cfg_attr(feature = "native05", uniffi::export)]

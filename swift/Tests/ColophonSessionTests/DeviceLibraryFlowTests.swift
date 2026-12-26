@@ -2136,6 +2136,12 @@ import ColophonHosts
         let kept = DeviceLibraryFlow.address(account: id, home: named)
         #expect(kept == "\(id) \(named.absoluteString)")
         #expect(DeviceLibraryFlow.parseAddress("\(id) https://home.example/?x=1") == nil)
+        // One spelling, and none for an address that no home can have.
+        let shouted = DeviceLibraryFlow.parseAddress("\(id) https://Home.Example:443")
+        #expect(shouted?.home.absoluteString == place)
+        for address in ["https://my_home.example", "https://[::1]", "https://home.example:0"] {
+            #expect(DeviceLibraryFlow.parseAddress("\(id) \(address)") == nil, "\(address)")
+        }
     }
 
     /// Passkey sign-in for a library whose only home is one the person runs: they type the home's address (or the whole

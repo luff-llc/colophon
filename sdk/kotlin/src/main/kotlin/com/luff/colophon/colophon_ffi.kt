@@ -865,6 +865,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_shown_name(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_typed_address(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_clock_sample(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_default_policy(
@@ -2430,6 +2432,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_func_account_shown_name(`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_typed_address(`typed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_clock_sample(`now`: Long,`t`: Long,`echo`: Long,`hold`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_default_policy(uniffi_out_err: UniffiRustCallStatus, 
@@ -2687,6 +2691,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_shown_name() and 0xFFFF) != 40092) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_typed_address() and 0xFFFF) != 42202) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_session_clock_sample() and 0xFFFF) != 26025) {
@@ -28786,6 +28793,21 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
         
         FfiConverterString.lower(`name`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * What a person typed as the address of a home, in the one spelling that signed calls use
+         * (lowercase host, no port 443), or nothing where no home can have that address.
+         */ fun `accountTypedAddress`(`typed`: kotlin.String): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_typed_address(
+    
+        
+        FfiConverterString.lower(`typed`),_status)
 }
     )
     }

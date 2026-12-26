@@ -15,6 +15,7 @@ import com.luff.colophon.accountRequestCheck
 import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountRequestIsPlain
 import com.luff.colophon.accountShownName
+import com.luff.colophon.accountTypedAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -1926,14 +1927,11 @@ class DeviceLibraryFlow(
     suspend fun addHome(address: String, setupCode: String?) = act {
         val session = openSession()
         val account = session.libraryId ?: throw SessionError.NotReady()
-        val uri = runCatching { URI.create(address.trim()) }.getOrNull()
-        if (uri == null || !uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrEmpty()) {
-            _notice.value = LibraryFlowNotice.HomeAddressInvalid; return@act
-        }
+        val uri = accountTypedAddress(address.trim())?.let { runCatching { URI(it) }.getOrNull() }
+        if (uri == null || uri.host.isNullOrEmpty()) { _notice.value = LibraryFlowNotice.HomeAddressInvalid; return@act }
         // With one key a lost home could never be removed.
         if (keys(session.state.value).count { it.changesKeys && !it.isWaiting } < 2) { _notice.value = LibraryFlowNotice.HomeNeedsSecondKey; return@act }
-        // An address has one spelling: a lowercase host, and no port where https already says it.
-        val origin = "https://${uri.host.lowercase()}${if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""}"
+        val origin = "https://${uri.host}${if (uri.port > 0) ":${uri.port}" else ""}"
         val endpoint = "$origin/v1/libraries/$account"
         if (homes(session.state.value).any { it.address.trimEnd('/') == endpoint }) return@act
         val transport = app.homeTransport ?: HttpHomeTransport()

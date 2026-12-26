@@ -680,6 +680,10 @@ class DeviceAppsTest {
             assertEquals(LibraryAddress(id, "https://home.example/v1/libraries/$id"), LibraryAddress.parse("${id.uppercase()}  https://home.example/"))
             assertEquals("$id https://home.example", LibraryAddress(id, "https://home.example/v1/libraries/$id").toString())
             assertEquals(null, LibraryAddress.parse("$id http://home.example"))
+            // One spelling, and none for an address that no home can have.
+            assertEquals(LibraryAddress(id, "https://home.example/v1/libraries/$id"), LibraryAddress.parse("$id https://Home.Example:443"))
+            for (address in listOf("https://my_home.example", "https://[::1]", "https://home.example:0"))
+                assertEquals(null, LibraryAddress.parse("$id $address"), address)
 
             // Existing records without a note can be opened only with their own library’s passkey.
             val now = System.currentTimeMillis()
