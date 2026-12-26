@@ -65,9 +65,9 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         return module(rest);
     }
     if verb == "brief" {
-        let o = Opts::parse(rest, &["--into"], &[])?;
-        let [path] = o.positionals.as_slice() else { return Err(usage("agent brief <module.json> [--into <part>]")) };
-        let brief = crate::module::brief_in(path, o.get("--into"))?;
+        let o = Opts::parse(rest, &["--into"], &["--installed"])?;
+        let [path] = o.positionals.as_slice() else { return Err(usage("agent brief <module.json> [--into <part>] [--installed]")) };
+        let brief = crate::module::brief_in(env, wanted, path, o.get("--into"), o.has("--installed"))?;
         return Ok(ok(brief.clone(), format!("{brief:#}")));
     }
     if verb == "mcp" {
@@ -149,24 +149,30 @@ fn module(rest: &[String]) -> CliResult<Reply> {
         "asks": [{"id": "work", "acts": ["@.read", "@.write"]}],
     });
     if let Some(path) = o.get("--brief") {
-        let known = brief(Some(path))?;
         let mut told = read_file(path)?;
+        let known = Brief::read(&told).map_err(|e| usage(format!("{path}: {e}")))?;
         told["namespace"] = json!("@");
-        out["name"] = json!(plain(&known.name));
+        match (o.get("--name"), plain(&known.name)) {
+            (None, None) => return Err(usage(format!("{:?} is no name for a module: give it one with --name, as in garden-helper", known.name))),
+            (_, name) => out["name"] = json!(name),
+        }
         out["about"] = json!(known.about);
         out["agent"] = told;
     }
     if let Some(name) = o.get("--name") {
         out["name"] = json!(name);
     }
-    crate::module::check(&out, None).map_err(|e| usage(format!("{e}. Give it a name with --name")))?;
+    let wrong = crate::module::check(&out, None).map_err(usage)?.wrong;
+    if !wrong.is_empty() {
+        return Err(usage(wrong.join("\n  ")));
+    }
     Ok(ok(out.clone(), format!("{out:#}")))
 }
 
-/// A name for people as one for a module: `Garden helper` is `garden-helper`.
-fn plain(name: &str) -> String {
-    let words = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
-    words.collect::<Vec<_>>().join("-").to_ascii_lowercase()
+/// A name for people as one for a module: `Garden helper` is `garden-helper`. None where letters would be lost.
+fn plain(name: &str) -> Option<String> {
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    (name.is_ascii() && !words.is_empty()).then(|| words.join("-").to_ascii_lowercase())
 }
 
 fn read_file(path: &str) -> CliResult<Value> {
@@ -180,29 +186,32 @@ fn brief(path: Option<&str>) -> CliResult<Brief> {
 }
 
 /// Whether a namespace has every kind and field a brief names, and the four kinds of the agent.
-fn fits(brief: &Brief, known: &Kinds) -> Result<(), String> {
+pub(crate) fn fits(brief: &Brief, known: &Kinds) -> Result<(), String> {
     let field = |kind: &str, f: &str| known.documents().iter().any(|d| d["name"] == kind && d["fields"].get(f).is_some());
     for kind in brief.see.iter().map(String::as_str).chain(colophon_agent::OWN_KINDS) {
         if known.get(kind).is_none() {
             return Err(format!("{} has no kind \"{kind}\"", brief.namespace));
         }
     }
-    // The agent's own kinds carry rules that keep it in its place (who may write `allow`): a copy
-    // without them is not the same kind. An app may add fields.
-    let known_documents = known.documents();
-    for ours in Kinds::parse(kinds()).map_err(|e| e.to_string())?.documents() {
-        let theirs = known_documents.iter().find(|d| d["name"] == ours["name"]);
-        let same = theirs.is_some_and(|d| {
-            ["merge", "required", "rules"].iter().all(|k| d[k] == ours[k])
-                && ours["fields"].as_object().is_some_and(|m| m.iter().all(|(f, t)| d["fields"].get(f) == Some(t)))
-        });
-        if !same {
-            return Err(format!("the kind {} in {} is another version of the agent's", ours["name"], brief.namespace));
-        }
-    }
+    unlike_ours(&brief.namespace, known)?;
     for (kind, fields) in &brief.touch {
         if let Some(f) = fields.iter().find(|f| !field(kind, f)) {
             return Err(format!("{kind} has no field \"{f}\""));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses kinds that have the name of one of the agent's own and are something else. Those carry rules that keep an
+/// agent in its place (who may write `allow`): a copy without them is not the same kind. An app may add fields.
+pub(crate) fn unlike_ours(namespace: &str, known: &Kinds) -> Result<(), String> {
+    let known = known.documents();
+    for ours in Kinds::parse(kinds()).map_err(|e| e.to_string())?.documents() {
+        let Some(theirs) = known.iter().find(|d| d["name"] == ours["name"]) else { continue };
+        let same = ["merge", "required", "rules"].iter().all(|k| theirs[k] == ours[k])
+            && ours["fields"].as_object().is_some_and(|m| m.iter().all(|(f, t)| theirs["fields"].get(f) == Some(t)));
+        if !same {
+            return Err(format!("the kind {} in {namespace} is another version of the agent's", ours["name"]));
         }
     }
     Ok(())

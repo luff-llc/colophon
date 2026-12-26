@@ -1050,15 +1050,21 @@ An agent can go into a part of a library as a [module](#modules). The part keeps
 ```sh
 colophon agent module --brief brief.json > garden-helper.json
 colophon --dir .owner module install garden-helper.json --into garden --for 'Garden helper'
-colophon agent brief garden-helper.json --into garden > here.json     # for whoever got only the module
+colophon --dir .garden-agent agent brief garden-helper.json --into garden --installed > here.json   # for whoever got only the module
 colophon --dir .garden-agent agent run --brief here.json --claude
 ```
 
-The module adds the agent's four kinds and lets that one key read and write the part. The brief travels with it and leaves
-the part open, so the same file fits any part with the kinds it names. Installing runs nothing, and the
-library doesn't hold the agent to its brief: `agent run` and `agent mcp` do that, so whoever has the key is trusted with
-the whole part. Without `--brief` it carries the kinds and the ask alone. In a part with a different kind called `request`,
-`answer`, `agent` or `allow`, the install is refused, or `agent run` is. `module remove garden-helper@garden` takes the key out of the library; requests and answers stay.
+- The module adds the agent's four kinds and lets that one key read and write the part. The brief travels with it and
+  leaves the part open, so the same file fits any part with the kinds it names. Without `--brief` it carries the kinds
+  and the ask alone.
+- The library doesn't hold the agent to its brief: `agent run` and `agent mcp` do that, so whoever has the key is
+  trusted with the whole part. The preview says so. It also names what the module asks for outside its part, and what
+  the agent would miss there.
+- The library keeps no copy of a module, so `agent brief` gives what the file says, and prints the file's digest.
+  `--installed` refuses where no module of that name is in; it can't tell whether the file is the one that was installed.
+- In a part with a different kind called `request`, `answer`, `agent` or `allow`, the install is refused, or `agent run` is.
+- `module remove garden-helper@garden` takes the key out of the library, also when it had access of its own before.
+  Requests and answers stay.
 
 One thing may write several records, such as a grocery that leaves the shopping list for the kitchen.
 The answer then gives each further change `with`, the place of the first, and the person sees one

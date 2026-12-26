@@ -306,8 +306,9 @@ commands:
   agent module [--brief <file>] [--name <name>]
                       the same kinds as a module, with what the agent asks to do and is told:
                       for `module install --into <part> --for <agent>`
-  agent brief <module.json> [--into <part>]
-                      the brief a module brings, for --brief
+  agent brief <module.json> [--into <part>] [--installed]
+                      the brief a module brings, for --brief. --installed refuses where the library
+                      has no such module; it can't compare the file with what was installed
   agent ask --brief <file> <text> | show | take <change> | decline <change> | undo <change>
                       the person's side, as an app does it
   agent allow --brief <file> --kind <kind> --fields a,b [--make] [--until 30d] [--off]

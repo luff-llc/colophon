@@ -89,11 +89,11 @@ impl Garden {
 }
 
 fn garden() -> Garden {
-    garden_with(colophon_agent::kinds())
+    garden_with(colophon_agent::kinds(), &["--read", "garden", "--write", "garden"])
 }
 
-/// A garden whose app has `more` kinds beside its own.
-fn garden_with(more: Vec<Value>) -> Garden {
+/// A garden whose app has `more` kinds beside its own, and an agent let in to `access`.
+fn garden_with(more: Vec<Value>, access: &[&str]) -> Garden {
     static TOKEN_SET: Once = Once::new();
     TOKEN_SET.call_once(|| std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN));
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
@@ -111,9 +111,8 @@ fn garden_with(more: Vec<Value>) -> Garden {
     g.set("plant", json!({"id": "p1", "name": "Fern", "place": "hall", "watered": false}));
     g.set("plant", json!({"id": "p2", "name": "Basil", "place": "kitchen"}));
     let home = format!("{ORIGIN}/v1/libraries/{account}");
-    let asked = g.run(&g.agent, &[
-        "request", "--account", account, "--home", &home, "--label", "Garden helper", "--read", "garden", "--write", "garden",
-    ]);
+    let ask = ["request", "--account", account, "--home", &home, "--label", "Garden helper"];
+    let asked = g.run(&g.agent, &[&ask[..], access].concat());
     g.run(&g.owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
     g
 }
@@ -125,28 +124,39 @@ fn program() -> String {
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn an_agent_goes_into_a_part_as_a_module_and_out_again() {
-    let g = garden_with(vec![]);
+    // The agent is let in, but not to the garden: what it does there comes from the module alone.
+    let g = garden_with(vec![], &["--read", "notes"]);
     let run = |brief: &str| g.try_run(&g.agent, &["agent", "run", "--brief", brief, "--once", "--command", &program()]);
-    let refused = run(&file("brief.json")).unwrap_err();
-    assert!(refused.detail().contains("garden has no kind"), "{refused:?}");
+    let refused = |r: CliResult<Value>| r.unwrap_err().reason().to_string();
+    assert_eq!(refused(run(&file("brief.json"))), "notGranted");
 
     // The brief goes in and comes out as it was, whatever part it names.
     let made = g.run(&g.owner, &["agent", "module", "--brief", &file("brief.json")]);
     assert_eq!((&made["name"], &made["agent"]["namespace"]), (&json!("garden-helper"), &json!("@")));
     let module = g.private("garden-helper.json", &made.to_string());
-    let back = g.run(&g.owner, &["agent", "brief", &module, "--into", "garden"]);
+    let brief = ["agent", "brief", &module, "--into", "garden"];
+    let back = g.run(&g.owner, &brief);
     assert_eq!(back, serde_json::from_str::<Value>(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap());
-    assert!(g.try_run(&g.owner, &["agent", "brief", &module]).is_err(), "in which part?");
-    let read = g.run(&g.owner, &["module", "read", &module, "--into", "garden"]);
-    assert_eq!(read["notChecked"], json!(["its agent needs plant, chore in garden, which the module does not bring"]));
+    assert_eq!(refused(g.try_run(&g.owner, &brief[..3])), "usage", "in which part?");
+    let installed = || g.try_run(&g.agent, &[&brief[..], &["--installed"]].concat());
+    assert_eq!(refused(installed()), "notFound");
 
-    let put = |more: &[&str]| g.run(&g.owner, &[&["module", "install", &module, "--into", "garden", "--for", "Garden helper"], more].concat());
-    let plan = put(&["--dry-run"]);
+    let put = |part: &str, more: &[&str]| g.run(&g.owner, &[&["module", "install", &module, "--into", part, "--for", "Garden helper"], more].concat());
+    let plan = put("garden", &["--dry-run"]);
     assert_eq!(plan["kinds"].as_array().unwrap().len(), 4, "{plan}");
-    assert!(run(&file("brief.json")).is_err(), "a dry run adds nothing");
-    assert_eq!(put(&["--yes"])["changed"], true);
-    let listed = g.run(&g.owner, &["module", "list"]);
-    assert_eq!((&listed["modules"][0]["name"], &listed["modules"][0]["keys"][0]["label"]), (&json!("garden-helper@garden"), &json!("Garden helper")));
+    let said = plan["cautions"].as_array().unwrap();
+    assert!(said.len() == 1 && said[0].as_str().unwrap().contains("The library does not hold it to that"), "{plan}");
+    // Where the app is not, the plan says what the agent would miss.
+    let elsewhere = put("shed", &["--dry-run"]);
+    assert!(elsewhere["cautions"][1].as_str().unwrap().contains("shed has no kind \"plant\""), "{elsewhere}");
+    assert_eq!(refused(run(&file("brief.json"))), "notGranted", "a dry run gives nothing");
+
+    assert_eq!(put("garden", &["--yes"])["changed"], true);
+    let listed = g.run(&g.owner, &["module", "list"])["modules"][0].clone();
+    assert_eq!((&listed["name"], &listed["keys"][0]["label"]), (&json!("garden-helper@garden"), &json!("Garden helper")));
+    assert_eq!(listed["grants"][0]["acts"], json!(["garden.read", "garden.write"]), "{listed}");
+    g.run(&g.agent, &["sync"]);
+    assert_eq!(installed().unwrap(), back);
 
     let id = g.ask("I watered the fern. The basil looks cramped.");
     run(&g.private("here.json", &back.to_string())).unwrap();
@@ -155,7 +165,7 @@ fn an_agent_goes_into_a_part_as_a_module_and_out_again() {
     // Out again: the agent is out with it, and what was asked and answered stays.
     let other = g.ask("And the basil?");
     g.run(&g.owner, &["module", "remove", "garden-helper@garden", "--yes"]);
-    assert!(run(&file("brief.json")).is_err());
+    assert_eq!(refused(run(&file("brief.json"))), "notGranted");
     assert_eq!((&g.request(&other)["status"], &g.request(&id)["status"]), (&json!("new"), &json!("done")));
 }
 
