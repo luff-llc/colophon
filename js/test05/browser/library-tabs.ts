@@ -37,10 +37,14 @@ export async function libraryTab(tag: string): Promise<void> {
           ...(view.request ? { request: view.request.text } : {}), ...(view.shortCode ? { shortCode: view.shortCode.text } : {}) }), view.actions);
         return nothing();
       },
-      status: nothing, page: nothing,
+      status: nothing,
+      page: view => {
+        show(() => ({ id: 'content', lines: view.confirm ? [view.confirm] : [], actions: view.actions.map(a => a.id), said: view.notice.textContent ?? '' }), view.actions);
+        return nothing();
+      },
     },
-    content: () => {
-      show(() => ({ id: 'content', lines: [], actions: [], said: '' }), []);
+    content: (_session, handle) => {
+      handle.page();
       return { root: nothing(), refresh: () => {}, dispose: () => {} };
     },
   });

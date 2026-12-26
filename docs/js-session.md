@@ -235,8 +235,12 @@ screen of its own (`gateContent`). `LibraryFlowWords.cannotOpen` has the words. 
 themselves (`triesAgain`); leaving is offered only where waiting can't help (`canLeave`). `homeGone` comes only from the read
 of the library's history: a 404 in an exchange doesn't say what was missing. `mountWebLibrary` shows them, also when the page
 opens offline before the engine is loaded (30 s, doubling to 5 min, at once when online or shown again). It says that the
-home no longer has the library only if that home answered for it before; otherwise the address may be wrong. Leaving in a
-browser deletes what it keeps, and asks first while changes wait.
+home no longer has the library only if that home answered for it before; otherwise the address may be wrong.
+
+**Leaving in a browser** deletes its key and everything it keeps, and asks first while changes wait. Nothing is signed: the
+library lists this browser until a device removes it, and the question says so. Every tab of the site goes back to the first
+screen, and a store that another tab deletes is closed at once and answers nothing from then on. While a tab doesn't close
+them, the deletion waits for it, also after a reload, and the first screen says to close the other tabs.
 
 **The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `notYet`,
 `synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `unfinished`, `updateNeeded`

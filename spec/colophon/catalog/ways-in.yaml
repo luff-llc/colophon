@@ -127,11 +127,11 @@
       },
       {
         "trigger": "Leave Library",
-        "result": "The browser gives up its access, deletes what it kept and shows the first screen"
+        "result": "The browser deletes its key and what it kept, and every tab shows the first screen; the library lists it until a device removes it"
       },
       {
         "trigger": "Leave Library in the Library section",
-        "result": "The page asks first; Leave gives up this browser's access and shows the first screen, Cancel keeps it"
+        "result": "The page asks first and says what is deleted; Leave does it and shows the first screen, which says so when another tab still holds the key; Cancel keeps it"
       }
     ],
     "states": [
@@ -217,7 +217,9 @@
         ],
         "tests": [
           "js/test05/unit.test.ts#the gate",
-          "js/test05/browser/main.ts#the web join screen shows the check of the request it shows"
+          "js/test05/browser/main.ts#the web join screen shows the check of the request it shows",
+          "js/test05/browser/main.ts#leaving in one tab deletes the key and everything kept, in every tab, and says when another tab keeps them",
+          "js/test05/browser/main.ts#a store that another tab deletes is closed, and never made again"
         ],
         "gap": "A refusal reaches the browser when the request waits at its library's home and a device answers it there; a home of an earlier version takes no app's request, and the waiting screen says so."
       },

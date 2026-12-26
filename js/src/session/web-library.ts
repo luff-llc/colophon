@@ -45,7 +45,7 @@ export interface WebLibraryHandle {
   write(command: DomainCommand, options?: LibraryWriteOptions): Promise<OutboxTicket>;
   /** The page's one library: its outbox, its scheduler, and `setPlaying` for a player. */
   readonly library: Library;
-  /** This browser leaves the library: its access is given up, what it keeps is deleted, and the first screen shows. */
+  /** This browser leaves the library: its key and what it keeps are deleted, and the first screen shows in every tab. The library lists this browser until a device removes it. */
   leave(): Promise<void>;
 }
 
@@ -140,6 +140,8 @@ interface Locator {
   /** The home answered for this library before, so a 404 from it now means that it no longer has it. */
   reached?: true;
 }
+/** How long the first screen waits for the other tabs to close a library that was left. */
+const TABS_CLOSE_WITHIN_MS = 2000;
 /** How long the first screen waits before it tries again by itself, doubling up to the last. */
 const FIRST_RETRY_MS = 30_000, LAST_RETRY_MS = 5 * 60_000;
 const stores = ['records', 'private', 'keys', 'device'] as const;
@@ -235,14 +237,15 @@ export function webLibraryWords(appName: string, items: string) {
     } as Record<number, string>)[kind] ?? 'Device',
     memberUntil: (ms: bigint) => `Access until ${dayWords(ms)}`,
     leave: 'Leave Library',
-    leaveConfirm: `Leave your library in this browser? ${appName} gives up this browser’s access and deletes what it kept here. Your library stays on your other devices.`,
+    leaveConfirm: 'Leave your library in this browser? This deletes its key and what it kept here, so it can’t open your library again without a new approval. Your library stays on your other devices, which list this browser until you remove it.',
     leaveYes: 'Leave',
     leaveNo: 'Cancel',
     leaving: 'Leaving…',
     changesWaiting: (count: number) => count === 1 ? 'One change waits in this browser.' : `${count} changes wait in this browser.`,
     changeNotMade: (kindCount: number) => kindCount === 1 ? 'One change wasn’t made.' : `${kindCount} changes weren’t made.`,
     seen: 'OK',
-    leaveFailed: `${appName} couldn’t leave the library. Check that this browser is online, then try again.`,
+    leaveFailed: `${appName} couldn’t leave the library in this browser. Reload the page, then try again.`,
+    closeOtherTabs: `Another tab still holds the key and what ${appName} kept here. Close ${appName}’s other tabs to delete them.`,
   };
 }
 
@@ -356,20 +359,24 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   const saveDiscarded = (ids: string[]) => {
     if (ids.length) localStorage.setItem(discardedKey, JSON.stringify(ids)); else localStorage.removeItem(discardedKey);
   };
-  /** Deletes abandoned attempts' databases before anything opens; one held open by another tab is tried next time. */
-  const removeDiscarded = async () => {
-    const ids = discardedAttempts();
-    const removed = await Promise.all(ids.map(async id => {
+  /**
+   * Deletes abandoned attempts' databases. Every tab that has one open is told and closes it; while one doesn't, the
+   * deletion waits and goes on by itself, now or at the next load. False: one couldn't be deleted.
+   */
+  const removeDiscarded = async (): Promise<boolean> => {
+    const removed = await Promise.all(discardedAttempts().map(async id => {
       const deleted = await Promise.all(stores.map(store => new Promise<boolean>(resolve => {
         const request = indexedDB.deleteDatabase(database(id, store));
         request.onsuccess = () => resolve(true);
-        request.onerror = request.onblocked = () => resolve(false);
+        request.onerror = () => resolve(false);
       })));
-      return deleted.every(Boolean) ? id : undefined;
+      if (!deleted.every(Boolean)) return false;
+      saveDiscarded(discardedAttempts().filter(other => other !== id));
+      return true;
     }));
-    saveDiscarded(discardedAttempts().filter(id => !removed.includes(id)));
+    return removed.every(Boolean);
   };
-  /** Forgets this attempt: its databases are deleted at the next load. */
+  /** Forgets this attempt: its databases are deleted at the next load, which this page and every other tab of it do now. */
   const forget = (locator: Locator) => {
     const kept = savedLocator()?.id === locator.id;
     saveDiscarded([...discardedAttempts(), locator.id]);
@@ -915,13 +922,16 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
 
   const launch = async (): Promise<void> => {
     await init(options.wasm);
-    await removeDiscarded();
-    const locator = savedLocator();
+    const removal = removeDiscarded().catch(() => false), locator = savedLocator();
     if (locator) await open(locator).catch(error => failed(locator, error));
     else {
       let said = '';
       try { said = sessionStorage.getItem(saidKey) ?? ''; sessionStorage.removeItem(saidKey); } catch { /* nothing was said */ }
+      const removed = await Promise.race([removal, new Promise<boolean>(resolve => setTimeout(() => resolve(false), TABS_CLOSE_WITHIN_MS))]);
+      if (!removed) said = [said, words.closeOtherTabs].filter(Boolean).join(' ');
       landing(said);
+      // The last of those tabs was closed: what the screen says of them is no longer so.
+      if (!removed) void removal.then(done => { if (done && notice.textContent === said) notice.textContent = said.replace(words.closeOtherTabs, '').trim(); });
     }
   };
   try { await launch(); } catch (error) {

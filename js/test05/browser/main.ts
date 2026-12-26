@@ -601,6 +601,66 @@ async function main(): Promise<void> {
     } finally { await one.close(); await two?.close(); await flow.close(); owner.close(); localStorage.removeItem(`${prefix}.library`); }
   });
 
+  await run('leaving in one tab deletes the key and everything kept, in every tab, and says when another tab keeps them', async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `leave-${crypto.randomUUID().slice(0, 8)}`, flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
+    const databases = async () => (await indexedDB.databases()).flatMap(d => d.name?.startsWith(`${prefix}-`) ? [d.name] : []);
+    const one = await LibraryTab.open(control, prefix, 'one');
+    let two: LibraryTab | undefined, held: IDBDatabase | undefined;
+    try {
+      await one.at('join.landing');
+      one.press('join.anotherDevice');
+      const { shortCode } = await one.at('join.code', view => view.shortCode !== undefined);
+      const asking = await flow.letIn.enterCode(shortCode!);
+      assert(asking, () => JSON.stringify(flow.state));
+      // They Match here first, before the other device lets this browser in: it opens by itself then.
+      await one.at('join.waiting', view => view.actions.includes('join.check.matches'));
+      one.press('join.check.matches');
+      await one.at('join.waiting', view => !view.actions.includes('join.check.matches'));
+      const compared = await flow.letIn.confirm(asking);
+      assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
+      assert(await settle(owner), () => owner.describe());
+      one.press('join.check');
+      await one.at('content');
+      assert(!one.shown.includes('join.compare'), 'it is asked once');
+      two = await LibraryTab.open(control, prefix, 'two');
+      await two.at('content');
+      equal((await databases()).length, 4, 'both use one set');
+
+      // This page has the keys open and closes them for nobody, as a tab that stopped running does.
+      const keys = (await databases()).find(name => name.endsWith('-keys'))!;
+      held = await new Promise<IDBDatabase>((resolve, reject) => { const open = indexedDB.open(keys); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
+      one.press('library.leave');
+      const { lines: [question] } = await one.at('content', view => view.lines.length > 0);
+      assert(question!.includes('can’t open your library again without a new approval') && question!.endsWith('which list this browser until you remove it.'), () => question!);
+      one.press('library.leave.confirm');
+      for (const tab of [one, two]) await tab.at('join.landing', view => view.said === 'Another tab still holds the key and what Sepia kept here. Close Sepia’s other tabs to delete them.');
+      equal((await databases()).join(), keys, 'the other tab closed what it had open');
+      held.close();
+      for (const tab of [one, two]) await tab.at('join.landing', view => view.said === '');
+      equal((await databases()).join(), '', 'the key is gone, and no tab made any of it again');
+      equal(localStorage.getItem(`${prefix}.discarded`), null, 'nothing is left to delete');
+    } finally { held?.close(); await one.close(); await two?.close(); await flow.close(); owner.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a store that another tab deletes is closed, and never made again', async () => {
+    const name = `colophon-deleted-${crypto.randomUUID()}`, account = 'ab'.repeat(32);
+    const keys = new WebCryptoKeyStore(`${name}-keys`), files = new IndexedDBPrivateStore(`${name}-files`), secrets = new WebCryptoDeviceSecrets(`${name}-device`);
+    await WebCryptoKeyProvider.openOrCreate('member', keys);
+    await files.write('a', text('kept'));
+    (await secrets.key(account)).close();
+    for (const store of ['keys', 'files', 'device']) await IndexedDBMedium.destroy(`${name}-${store}`);
+    await rejects(keys.read('member'), () => true, 'the keys');
+    await rejects(files.write('b', text('late')), () => true, 'the files');
+    await rejects(secrets.key(account), () => true, 'the device key');
+    assert(!(await indexedDB.databases()).some(d => d.name?.startsWith(name)), 'nothing was made again');
+  });
+
   await run('a code that was cancelled asks no library, also when it is answered while the home is being asked', async () => {
     const prefix = `cancel-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], real = globalThis.fetch;
     let answered: (() => void) | undefined, asked = 0;
