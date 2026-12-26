@@ -3228,3 +3228,65 @@ fn an_agent_searches_and_reads_saved_articles() {
         assert_eq!(ask("other", tool, input).unwrap_err().reason(), "outOfScope");
     }
 }
+
+/// A record's size for its text is its writer's word. A page of a search counts what it reads, so records that say
+/// one byte and point at a large copy end it as soon as as many bytes were read, and the next page goes on.
+#[test]
+fn a_page_of_a_search_counts_the_text_it_reads() {
+    use colophon_core::v05::records::Level;
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "reading.saved"]);
+    let library = made["account"].as_str().unwrap();
+    let env = rig.env(&rig.owner_root);
+    let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, library, "device").unwrap();
+    let mut s = colophon_cli::host::Session::open(&env, dir).unwrap();
+    let fresh = || colophon_cli::host::fresh().unwrap();
+    let filler = "tide ".repeat(1_200_000);
+    let article = json!({"format": "tawny.article", "version": 1, "finalURL": "https://example.com/a", "metadata": {"title": "Tides"},
+        "body": {"passages": [{"id": "p", "text": filler}]}}).to_string();
+    let mut act = |kind: &str, payload: Value| {
+        let action = s.engine.account().begin_write("reading.saved", kind, payload, Level::Write, fresh()).unwrap().unwrap();
+        s.act(action).unwrap();
+    };
+    let items = 6;
+    for i in 0..items {
+        act("capture", json!({"id": format!("i{i}"), "url": format!("https://example.com/{i}"), "title": "An article"}));
+    }
+    let colophon_core::model::Outcome::Success { value: mut writer, .. } =
+        s.engine.begin_blob("reading.saved", "application/json".into(), fresh()).unwrap() else { panic!("no blob") };
+    for part in article.as_bytes().chunks(colophon_core::blobs::CHUNK_BYTES) {
+        let chunk = writer.push(part).unwrap();
+        s.store_chunks(&[chunk]).unwrap();
+    }
+    let blob = writer.finish().unwrap();
+    let mut act = |kind: &str, payload: Value| {
+        let action = s.engine.account().begin_write("reading.saved", kind, payload, Level::Write, fresh()).unwrap().unwrap();
+        s.act(action).unwrap();
+    };
+    act("colophon.blobPublish", json!({"manifest": blob, "reference": "text", "required": true}));
+    let mut said = json!(blob.descriptor);
+    said["size"] = json!(1);
+    for i in 0..items {
+        let mut original = said.clone();
+        original["digest"] = json!(format!("{i:064x}"));
+        let id = colophon_saved::source_id(&json!({"original": original, "metadata": said})).unwrap();
+        let manifest = json!({"id": id, "original": original, "metadata": said, "mediaType": "text/html", "origin": {"kind": "web"},
+            "capturedAt": "2026-03-14T12:00:00Z", "extractionVersion": 1, "coverage": "complete"});
+        act("retainSource", json!({"id": id, "item": format!("i{i}"), "manifest": manifest, "select": true, "expect": null}));
+    }
+    let page = |cursor: &Value| {
+        let mut args = json!({"query": {"search": "tide"}});
+        if !cursor.is_null() {
+            args["cursor"] = cursor.clone();
+        }
+        match colophon_saved::host::answer(&s.engine, "items", &args).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value["value"].clone(),
+            colophon_core::model::Outcome::Failure { detail, .. } => panic!("{detail:?}"),
+        }
+    };
+    let first = page(&Value::Null);
+    // 6 MB each, and 16 MiB a page.
+    assert_eq!(first["searched"], json!({"items": 3, "withText": 3, "textNotOnThisDevice": 0, "textUnreadable": 0}));
+    let second = page(&first["next"]);
+    assert_eq!((&second["total"], &second["next"]), (&json!(items), &Value::Null), "{}", second["searched"]);
+}

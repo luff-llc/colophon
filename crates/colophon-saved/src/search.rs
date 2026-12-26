@@ -1,7 +1,7 @@
 //! `items` with `query.search`, `query.source` or `query.availability`: a scan of the shelf the rest of the
 //! query names, in its order, over each item's details and its saved text on this device.
 //!
-//! A page stops at its `limit`, before it would read more than [`SCAN_BYTES`] of saved text, or after
+//! A page stops at its `limit`, once it has read [`SCAN_BYTES`] of saved text or would read more, or after
 //! [`SCAN_ITEMS`] items, and `next` goes on from there, so paging through every match reads each article once
 //! whatever the library's size. A page can have no match and still have a `next`.
 use crate::host::{answered, copy, decoded, encoded, manifest, refused, Article, NoText, NAMESPACE};
@@ -41,24 +41,33 @@ struct Scan {
 
 /// What one page may still look at.
 struct Budget {
-    bytes: u64,
+    /// Below zero once copies turned out larger than they were said to be.
+    bytes: i64,
     items: u32,
 }
 
 impl Budget {
     fn page() -> Self {
-        Self { bytes: SCAN_BYTES, items: SCAN_ITEMS }
+        Self { bytes: SCAN_BYTES.cast_signed(), items: SCAN_ITEMS }
     }
 
     /// Whether one more item fits, with `size` bytes of text to read. The first item of a page always does, so
     /// every page goes on.
     fn takes(&mut self, size: u64) -> bool {
+        let size = i64::try_from(size).unwrap_or(i64::MAX);
         if self.items < SCAN_ITEMS && (self.items == 0 || size > self.bytes) {
             return false;
         }
         self.items -= 1;
         self.bytes = self.bytes.saturating_sub(size);
         true
+    }
+
+    /// `bytes` of text were read where `size` was expected: a record's word for its size is its writer's, so what was
+    /// read beyond it counts too.
+    fn read(&mut self, size: u64, bytes: usize) {
+        let more = (bytes as u64).saturating_sub(size);
+        self.bytes = self.bytes.saturating_sub(i64::try_from(more).unwrap_or(i64::MAX));
     }
 }
 
@@ -110,7 +119,9 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
                 None => None,
                 Some(source) => Some(answered!(manifest(engine, strv(row, "id"), source)?)),
             };
-            if !budget.takes(source.as_ref().map_or(0, |m| m["metadata"]["size"].as_u64().unwrap_or(0))) {
+            // A copy that doesn't say its size may be as large as any.
+            let size = source.as_ref().map_or(0, |m| m["metadata"]["size"].as_u64().unwrap_or(SCAN_BYTES));
+            if !budget.takes(size) {
                 break 'scan true;
             }
             scan.at += 1;
@@ -118,6 +129,7 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
                 None => Err(NoText::NotSaved),
                 Some(source) => copy(engine, source)?,
             };
+            budget.read(size, bytes.as_ref().map_or(0, Vec::len));
             let article = bytes.as_ref().map_err(|why| *why).and_then(|b| Article::read(b).ok_or(NoText::Unreadable));
             match &article {
                 Ok(_) => scan.text += 1,
@@ -337,6 +349,14 @@ mod tests {
         assert!(!page.takes(1));
         let mut page = Budget::page();
         assert_eq!((0..SCAN_ITEMS + 5).filter(|_| page.takes(0)).count(), SCAN_ITEMS as usize);
+        // What is read counts, whatever its record says.
+        let mut page = Budget::page();
+        let half = SCAN_BYTES as usize / 2 + 1;
+        for _ in 0..2 {
+            assert!(page.takes(1));
+            page.read(1, half);
+        }
+        assert!(!page.takes(0) && !page.takes(1));
     }
 
     #[test]
