@@ -408,6 +408,8 @@ colophon --dir .owner module remove scribe
   modules and apps ask for and no more.
 - `--set <rule>.<field>=<value>` changes a setting the document suggests. `upgrade` keeps the
   settings and the key it finds.
+  Records written before a rule leaves less time stay as they were. That goes for what this computer
+  has seen, so sync the agent first.
 - `--dry-run` signs and sends nothing. Without it the command asks first; `--yes` skips that.
 - New kinds of record go in before the grants. This computer's device does not use a new part
   until `colophon namespace add <part>`.

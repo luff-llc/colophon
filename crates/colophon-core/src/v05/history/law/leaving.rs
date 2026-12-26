@@ -373,15 +373,16 @@ impl State {
     }
 
     /// What ends with one grant: the members, and the writing permissions continuing members
-    /// lose, as [`State::writing_lost`] gives them.
+    /// lose, as [`State::writing_lost`] gives them, and the library after it.
     pub(crate) fn ends_with(
         &self,
         s: &LeaveStatement,
         at_ms: i64,
-    ) -> Result<(Vec<String>, Vec<Scope>)> {
+    ) -> Result<(Vec<String>, Vec<Scope>, Self)> {
         let grant = (s.target.clone(), s.grant.clone(), s.since);
         let (next, ended) = self.without([grant], self.seq() + 1)?;
-        Ok((ended, self.writing_lost_in(&next, Brought::default(), at_ms)))
+        let lost = self.writing_lost_in(&next, Brought::default(), at_ms);
+        Ok((ended, lost, next))
     }
 
     /// End these grants, each named by its account, id and `since`, and with them the members

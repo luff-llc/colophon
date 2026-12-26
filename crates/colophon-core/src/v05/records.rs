@@ -2027,6 +2027,7 @@ fn judge_candidate(
     // Only the chain of durable records is walked: a live copy is kept by its own digest.
     let interval = match interval {
         Some(Retained::Unavailable) if hd.live.is_some() => Some(Retained::Lost),
+        Some(Retained::MaybeKept) if hd.live.is_some() => None,
         other => other,
     };
     if interval == Some(Retained::Unavailable) {
@@ -2040,7 +2041,7 @@ fn judge_candidate(
     let state = auth.state();
     let allowed = if interval == Some(Retained::Lost) {
         Answer::No
-    } else if member.revoked_seq.is_some() || interval.is_some() {
+    } else if member.revoked_seq.is_some() || interval.is_some_and(|said| said != Retained::MaybeKept) {
         Answer::Yes
     } else {
         state.member_answers_records_at(&hd.author, &hd.namespace, needed, hd.created.1)
@@ -2048,6 +2049,7 @@ fn judge_candidate(
     if allowed != Answer::Yes {
         // A record that turns on a rule this version cannot run is held alone.
         j.outcome = match allowed {
+            _ if interval == Some(Retained::MaybeKept) => Outcome::Held("unavailable"),
             Answer::Unknown => Outcome::NewerFormat,
             _ => Outcome::Refused("notGranted"),
         };
