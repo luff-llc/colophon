@@ -129,7 +129,7 @@
   interactions:
     - trigger: Run a command that shows something
       result: The library's history and records are the same before and after
-  states: []
+  states: [nothing written]
   settings: []
   data: {reads: [library], writes: []}
   copy: []
