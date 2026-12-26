@@ -674,7 +674,7 @@ pub fn run<S: Surface>(
             Line::Text(bytes) => server.handle(&bytes),
         };
         if let Some(v) = reply {
-            let mut line = v.to_string();
+            let mut line = crate::words::json(&v);
             line.push('\n');
             output.write_all(line.as_bytes())?;
             output.flush()?;
