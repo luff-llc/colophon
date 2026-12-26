@@ -100,10 +100,25 @@
 //! Any member that may write in the section can write an `agent` record, also another's: it says who seems to stand
 //! ready, and gives nobody any access. The person who writes an `allow` names the agent by its ID.
 //!
+//! What an agent may touch on the screen is an [`Area`]: named actions, each with the control the app lights up. What
+//! an agent shows is a [`card`], as data that the app draws. A showcase ([`play`]) and what really happened
+//! ([`replay`]) give the same frames.
+//!
 //! This crate has no network, clock or storage: hosts bring those. `conformance/agent.json` holds
-//! the same rules as cases, for an implementation in another language.
+//! the same rules as cases, for an implementation in another language, and `conformance/area.json` those of areas,
+//! cards and showcases.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
+
+mod area;
+mod card;
+mod show;
+mod text;
+
+pub use area::{is_page, Area, AREA_FORMAT, MAX_CONTROLS};
+pub use card::{accept, card, changes_card, Fault, CARD_FORMAT};
+pub use show::{play, replay, replay_steps, MAX_SHOW, MAX_STEPS, SHOWCASE_FORMAT};
+pub use text::cards;
 
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -848,7 +863,7 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 }
 
 /// Every rule by name, JSON in and JSON out: for an app in another language that calls this one copy.
-/// The names and inputs are those of `conformance/agent.json`:
+/// The names and inputs are those of `conformance/agent.json` and `conformance/area.json`:
 ///
 /// | `name` | `input` | answer |
 /// | --- | --- | --- |
@@ -862,6 +877,17 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `take`, `putBack` | `changes`, `place`, `records`, `remove` | the writes that make or take back what the person ticks as one, each `{kind, fields}`, or null |
 /// | `outcome` | `changes` | `done`, `offered` or `nothing` |
 /// | `standing` | `status`, `waitedMs`, `looks` | how the request stands |
+/// | `area` | `area` | the document, when it is a good one |
+/// | `areaTools` | `area`, `page` when there is one | its MCP tools |
+/// | `press` | `area`, `by`, `action`, `input` | `{ok, step}`, or `{ok, why, field}` ([`Area::press`]) |
+/// | `play` | `area`, `showcase`, `remove` | `sample`, `name`, `frames` ([`play`]) |
+/// | `replay` | `changes`, `answers`, `records`, `area`, `remove`; or `area`, `steps` | `sample`, `frames`, and `leftOut` when something can't be shown ([`replay`], [`replay_steps`]) |
+/// | `cards` | nothing | the table of cards, `cards.json` |
+/// | `card` | `card`, `from` | `{ok, card}`, or `{ok, why, at}` ([`card`]) |
+/// | `changesCard` | `id`, `changes`, `answers`, `note`, `area` | `{ok, card, leftOut}`, or `{ok, why, at}` ([`changes_card`]) |
+/// | `accept` | `card`, `changes`, `answers`, `ticked` | `{ok, places}`, or `{ok, why, place}` ([`accept`]) |
+///
+/// `answers` are by an item's place: `{"0": "declined"}`, or the `answer` record in place of the word.
 ///
 /// `Err` says what is wrong with the input, or why an answer is none.
 pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
@@ -925,6 +951,38 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
         }
         "outcome" => json!(outcome(&input["changes"])),
         "standing" => json!(standing(input["status"].as_str(), input["waitedMs"].as_i64(), input["looks"].as_i64())),
+        "area" => {
+            Area::read(&input["area"])?;
+            input["area"].clone()
+        }
+        "areaTools" => {
+            let page = input.get("page").filter(|p| !p.is_null());
+            let page = page.map(|p| p.as_str().ok_or("\"page\" is an address")).transpose()?;
+            Area::read(&input["area"])?.tools(page)?
+        }
+        "press" => Area::read(&input["area"])?.press(&input["by"], &input["action"], &input["input"]),
+        "play" => play(&Area::read(&input["area"])?, &input["showcase"], remove)?,
+        "replay" => {
+            let area = input.get("area").filter(|a| !a.is_null()).map(Area::read).transpose()?;
+            match (input.get("steps"), input.get("changes")) {
+                (Some(steps), None) => replay_steps(&area.ok_or("\"steps\" needs the \"area\"")?, steps)?,
+                (None, Some(changes)) => {
+                    if !input["records"].is_object() {
+                        return Err("a replay needs \"records\", by kind".into());
+                    }
+                    let record = |kind: &str, id: &str| input["records"][kind].get(id).filter(|r| r.is_object()).cloned();
+                    replay(changes, &input["answers"], &record, area.as_ref(), remove)?
+                }
+                _ => return Err("a replay needs \"changes\" or \"steps\", not both".into()),
+            }
+        }
+        "cards" => cards().clone(),
+        "card" => match card(&input["card"], &input["from"]) {
+            Ok(()) => json!({"ok": true, "card": input["card"]}),
+            Err(fault) => card::refused(fault),
+        },
+        "changesCard" => changes_card(&input["id"], &input["changes"], &input["answers"], &input["note"], &input["area"])?,
+        "accept" => accept(&input["card"], &input["changes"], &input["answers"], &input["ticked"])?,
         other => return Err(format!("there is no rule \"{other}\"")),
     })
 }

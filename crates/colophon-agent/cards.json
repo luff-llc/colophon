@@ -1,0 +1,13 @@
+{
+  "format": "colophon/cards/1",
+  "limits": {"line": 200, "short": 600, "long": 2000, "longLines": 40, "bytes": 16384, "items": 200, "facts": 8, "marks": 8},
+  "cards": {
+    "update": {"is": "Something the agent wants the person to know.", "says": {"text": {"text": "long"}}},
+    "try": {"is": "Something to try.", "says": {"text": {"text": "short"}, "lookAt": {"text": "short", "optional": true}}},
+    "choice": {"is": "A question with answers to pick from.", "says": {"question": {"text": "long"}, "options": {"list": "line", "min": 2, "max": 16, "distinct": true}, "suggest": {"placeIn": "options", "optional": true}, "why": {"text": "short", "optional": true, "with": "suggest"}}},
+    "comparison": {"is": "Before and after.", "says": {"text": {"text": "short"}, "before": {"list": "line", "min": 1, "max": 20}, "after": {"list": "line", "min": 1, "max": 20}}},
+    "request": {"is": "Something only the person can allow, elsewhere.", "says": {"why": {"text": "short"}}},
+    "hand-in": {"is": "Work that is done.", "says": {"summary": {"text": "long"}}},
+    "changes": {"is": "Changes to tick, made or drafted by an agent.", "says": {"note": {"text": "short", "optional": true}}, "items": true}
+  }
+}

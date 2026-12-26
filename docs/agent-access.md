@@ -366,7 +366,33 @@ There `ColophonSession.suggestions` gives the name and the title fit to be shown
 change has the kind `colophon.suggest` too, with one child: an app that reads suggestions by their kind looks inside (`Suggestion.alone`). A list is answered once it is
 stored on that device, with no `published`: it goes to the homes with the next sync.
 
-### 5.2 Through a five-verb door
+### 5.2 The agent area, cards and showcases
+
+An app can say which of its controls an agent may use. That is its **agent area**: a document with named actions, each
+with the control the app lights up. The agent calls an action by name and never clicks. What saves, sends, approves, pays,
+shares or removes is the person's to press. What an agent shows is a **card**, as data: the app draws it.
+
+The rules, the limits and the refusals are in the crate `colophon-agent`, and `conformance/area.json` there holds them as cases, with
+two areas and two showcases beside it. `cards.json` is the table of cards. Colophon owns all of these. An app brings its area and its showcase, and calls
+the rules through `agentRule` (Swift, Kotlin, JavaScript); it keeps no second copy. `colophon agent area`, `play` and `replay` check and
+show the documents. This section says only what no check can.
+
+- **Wire every control through `press`**, the agent's calls and the person's own presses alike. On `ok` do what the control does, with
+  the `input` of the answer. Do nothing on any other answer. `by` is `person` only for a press the app itself saw. What a tool call says of itself never counts.
+- **Light up the control** whose identifier is `control` while the action runs, and say in words that the agent did it. The identifier is
+  the one the app gives its accessibility tools. Use it for that control only, and keep it when the label changes.
+- **`visibility: ["app"]` is the chat app's word.** It asks the chat app to keep a tool from its model. Colophon can't see whether it
+  does. So a press that a chat app reports needs the permission the pairing has for it, as in §5.1, and `press` alone is no permission.
+- **`does` is the app's word.** Colophon checks that an agent gets no action that says `save`. It can't check that a `draft` saves nothing.
+- **A player shows "Sample"** all the time a showcase is on the screen (`sample` is true), and never beside real records without it. A showcase
+  is played from its frames: the app calls no control of its own for it, and writes nothing.
+- **Showing a replay**: `state` says what became of a change now. `control` is where the app shows such a change, not something the agent pressed.
+- **A card of changes** shows every part of an item, with what was there before, or at least how many parts there are. It shows a
+  `condition` apart from the quote. It says so when `leftOut` isn't empty. A part marked `quiet` gets no line of its own.
+- **After `accept`** nothing is written yet. For each place ask `covers` for every part, then `take`, and write an `answer`. What wasn't
+  ticked waits: it isn't declined.
+
+### 5.3 Through a five-verb door
 
 Some agent connections offer a small fixed set of verbs for every source (`sources`, `find`,
 `read`, `add`, `ask`), where a source contributes nouns and never new verbs. A Colophon account

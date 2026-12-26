@@ -1,0 +1,10 @@
+{
+  "format": "colophon/area/1",
+  "section": "kitchen",
+  "name": "Shopping list",
+  "controls": {
+    "look_at_list": {"who": "agent", "does": "look", "control": "list", "label": "Look at the list"},
+    "suggest_item": {"who": "agent", "does": "suggest", "control": "list.offers", "label": "Suggest an item", "inputs": [{"name": "name", "label": "Item", "type": "string"}, {"name": "count", "label": "How many", "type": "integer", "required": false}]},
+    "accept_ticked": {"who": "person", "does": "approve", "control": "list.accept", "label": "Add the ticked ones", "writes": {"kind": "item", "fields": ["name", "count", "removed"]}}
+  }
+}

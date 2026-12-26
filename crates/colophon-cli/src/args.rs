@@ -292,6 +292,12 @@ commands:
                       the person's side, as an app does it
   agent allow --brief <file> --kind <kind> --fields a,b [--make] [--until 30d] [--off]
                       let the agent change these unasked (an owner's own device only)
+  agent area <area.json> [--page <ui://section/name>]
+                      check an app's agent area, and print the tools it makes
+  agent play <showcase.json> --area <area.json>
+                      check a showcase and tell its steps; it needs no library and stores nothing
+  agent replay <request id> --brief <file> [--area <area.json>]
+                      what an agent did for a request, step by step; it only reads
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)

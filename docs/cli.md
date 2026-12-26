@@ -992,6 +992,18 @@ A person can also ask the agent in a chat outside the app. The agent then answer
 that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Pressing a button
 on a card that shows one change is a yes to that change (`agent_take`), under the same permission.
 
+An app can also say which of its controls an agent may use, and show how that goes ([agent access](agent-access.md) §5.2;
+examples: `crates/colophon-agent/conformance/area-list.json` and `showcase-list.json`):
+
+```sh
+colophon agent area area.json --page ui://kitchen/list.html   # checks it and prints its tools
+colophon agent play showcase.json --area area.json            # the steps of a sample; --json gives the frames
+colophon --dir .owner agent replay <request id> --brief brief.json --area area.json
+```
+
+`area` and `play` need no library. `replay` tells what an agent did for a request and what became of it, as this computer has the
+library; it writes nothing.
+
 ### Ligature relay
 
 Keep the read-only agent key running on an always-on computer. Relay mode opens one outbound

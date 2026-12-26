@@ -155,6 +155,14 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     assert_eq!(g.record("plant", "p1")["watered"], false);
     g.person("undo", &[&repot]);
     assert_eq!(g.record("chore", &repot)["removed"], true);
+    // What became of it is read from the records, and reading it writes nothing.
+    let before = g.request(&id);
+    let replay = g.person("replay", &[&id]);
+    let states: Vec<_> = replay["frames"].as_array().unwrap().iter().map(|f| (f["form"].clone(), f["state"].clone())).collect();
+    assert_eq!(states, [(json!("done"), json!("gone")), (json!("offer"), json!("gone"))], "{replay}");
+    assert_eq!((&replay["sample"], &replay["frames"][0]["parts"][0]["before"]), (&json!(false), &json!({"watered": false})));
+    assert_eq!(g.request(&id), before);
+    assert_eq!(g.on(&g.owner, "replay", &["nobody"]).unwrap_err().reason(), "notFound");
 
     // A request about a record needs no words, and what comes of it is offered. An agent that is not
     // shown that kind leaves it alone.
