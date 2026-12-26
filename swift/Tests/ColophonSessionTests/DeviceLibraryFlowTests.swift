@@ -2575,7 +2575,8 @@ import ColophonHosts
         let decisions = await flow.suggestions().rows
         try #require(decisions.count == 1)
         let title = try #require(decisions[0].line)
-        #expect(title.contains(choice.name) && title.localizedCaseInsensitiveContains("podcasts"))
+        #expect(title.hasPrefix("Add an app that calls itself “Bluebird” by “Example”, and open ") && title.localizedCaseInsensitiveContains("podcasts"), "\(title)")
+        #expect(decisions[0].destination == choice && decisions[0].destinationIsClaimed)
         #expect(try await session.defaultApp(for: podcasts) == nil)
         // The registration disappears while the question is visible. Never
         // substitute a new proposal for the one the person saw.
@@ -2611,8 +2612,45 @@ import ColophonHosts
         let change = try #require(await flow.suggestions().rows.first)
         #expect(change.line == "\(choice.name) by \(choice.publisher) changed how it opens items")
         #expect(change.line?.contains(replacement.link) == false)
+        #expect(change.destination == replacement && change.destinationIsClaimed)
         await flow.decline(change)
         #expect(flow.notice == nil)
+        #expect(try await session.defaultApp(for: podcasts) == choice)
+        // Details that aren't the suggester's own, or whose link can't be followed: neither can be accepted, however the
+        // answer is given and whatever the caller's copy of the row says. Each can be declined.
+        await player.refresh()
+        let another = LibraryApp(id: "another", name: "Another", publisher: "Example", link: choice.link)
+        let script = LibraryApp(id: choice.id, name: choice.name, publisher: choice.publisher, link: "javascript://{id}")
+        for details in [another, script] { try await player.propose(.libraryApp(details), observed: player.observedRevision) }
+        await session.refresh()
+        let unshown = await flow.suggestions().rows
+        try #require(unshown.count == 2)
+        func written() throws -> Int { try app.records.resolve().listing().filter { $0.path.hasPrefix("ops/") }.count }
+        let held = try written()
+        for row in unshown {
+            #expect(!row.canAccept && row.destination == nil && row.line == "The suggested app is unavailable.", "\(row)")
+            await flow.accept(row)
+            #expect(flow.notice != nil)
+            #expect(await flow.answer([row], accept: true) == [row.id: .notAnswered(nil)])
+            var dressed = row
+            dressed.destination = choice
+            #expect(dressed.canAccept)
+            await flow.accept(dressed)
+            #expect(flow.notice != nil)
+            #expect(await flow.answer([dressed], accept: true) == [row.id: .notAnswered(nil)])
+        }
+        // A record of a kind Settings doesn't know, which nobody suggested.
+        let later = LibrarySuggestion(id: "made up", namespace: "library", from: "Bluebird", kind: "connection", line: "A title")
+        await flow.accept(later)
+        #expect(await flow.answer([later], accept: true) == [later.id: .notAnswered(nil)])
+        #expect(try written() == held, "nothing was written")
+        #expect(try await session.libraryApp(id: "another") == nil)
+        #expect(try await session.suggestions(in: "library").count == 2)
+        for row in unshown {
+            await flow.decline(row)
+            #expect(flow.notice == nil)
+        }
+        #expect(try await session.suggestions(in: "library").isEmpty)
         #expect(try await session.defaultApp(for: podcasts) == choice)
         await player.lock()
         // The owner should be able to tell a new book from an edit with the same title.

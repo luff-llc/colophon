@@ -11,6 +11,9 @@ public struct LibraryApp: Sendable, Equatable, Decodable {
     public init(id: String, name: String, publisher: String, link: String) {
         self.id = id; self.name = name; self.publisher = publisher; self.link = link
     }
+    /// Whether `link` can be followed (`recordLink`, which also makes the link of a record): it comes from the library, so
+    /// one that runs a script or names a file is refused.
+    var opens: Bool { recordLink(template: link, refJson: #"{"id":"a","kind":"note","namespace":"notes"}"#) != nil }
 }
 
 extension ColophonSession {

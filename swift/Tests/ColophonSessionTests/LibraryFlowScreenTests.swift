@@ -192,6 +192,15 @@ import Testing
         #expect(flow.waitingChanges.isEmpty)
     }
 
+    /// A yes to a record of `library` that the row can't tell of is not offered.
+    @Test(arguments: ["app", "default", "connection", "aLaterKind"]) func aRecordOfTheLibraryItselfIsShownBeforeAYes(kind: String) {
+        #expect(!LibrarySuggestion(id: "s", namespace: "library", from: "Helper", kind: kind, line: "A title").canAccept)
+        #expect(LibrarySuggestion(id: "s", namespace: "notes", from: "Helper", kind: kind, line: "A title").canAccept)
+        var named = LibrarySuggestion(id: "s", namespace: "library", from: "Helper", kind: kind, line: "A title")
+        named.destination = LibraryApp(id: "helper", name: "Helper", publisher: "Someone", link: "helper://open")
+        #expect(named.canAccept == ["app", "default"].contains(kind))
+    }
+
     // MARK: Words
 
     /// A change that does everything a change can.

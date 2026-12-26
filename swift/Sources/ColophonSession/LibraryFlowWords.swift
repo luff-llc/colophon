@@ -650,6 +650,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static func chatApp(_ name: String, through suggester: String) -> String {
             "a chat app that calls itself “\(name)”, through \(suggester)"
         }
+        /// An app the library doesn't have yet. Its name and publisher are only what it says.
+        public static func claimed(_ app: LibraryApp) -> String {
+            "an app that calls itself “\(accountShownName(name: app.name))”" + (app.publisher.isEmpty ? "" : " by “\(accountShownName(name: app.publisher))”")
+        }
         /// A row that can't be accepted, with why.
         public static let cannotAccept = "You can decline this suggestion. It can’t be accepted here."
         public static func kind(_ kind: String) -> String {

@@ -732,7 +732,12 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     // Bind the decision to the exact app and registration shown, even if another
     // proposal for the same name arrives before the person answers.
     var registrationID: String?
-    var destination: LibraryApp?
+    /// The app a yes is about, in a suggestion for `library`. Its ID is the suggester's own, or one the library knows.
+    public internal(set) var destination: LibraryApp?
+    /// The name, publisher and link of `destination` are only what the suggester says: the library doesn't have them yet.
+    public internal(set) var destinationIsClaimed = false
+    /// What the library has of `destination` now, which a yes would replace.
+    var replaces: LibraryApp?
     // The identity and component revisions are part of the decision rechecked before signing.
     var reviewContext: UUID?
     var reviewedHeads: [String] = []
@@ -742,7 +747,8 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
         // Several records at once are shown by the app whose they are, not in one line here.
         if kind == "colophon.suggest" { return false }
         if namespace == "reading.books" { return bookReviewed }
-        return destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
+        // In `library` only an app and a default say what a yes would do, and they name their app.
+        return namespace != "library" || (["app", "default"].contains(kind) && destination != nil)
     }
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
