@@ -2036,7 +2036,7 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_colophon_ffi_fn_constructor_librarygateway_new(`origin`: RustBuffer.ByValue,`app`: RustBuffer.ByValue,`entries`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
-    external fun uniffi_colophon_ffi_fn_method_librarygateway_answer(`ptr`: Long,`call`: Long,`replyJson`: RustBuffer.ByValue,`random`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_method_librarygateway_answer(`ptr`: Long,`call`: Long,`replyJson`: RustBuffer.ByValue,`nowMs`: Long,`random`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_librarygateway_ask_code(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -3334,7 +3334,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountlivewrite_step() and 0xFFFF) != 52482) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_answer() and 0xFFFF) != 28453) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_answer() and 0xFFFF) != 56517) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_librarygateway_ask_code() and 0xFFFF) != 37484) {
@@ -12441,9 +12441,9 @@ public interface LibraryGatewayInterface {
     
     /**
      * The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
-     * to send.
+     * to send. A pairing that was removed or ended while the call waited is told so instead.
      */
-    fun `answer`(`call`: kotlin.ULong, `replyJson`: kotlin.String?, `random`: kotlin.ByteArray): kotlin.String
+    fun `answer`(`call`: kotlin.ULong, `replyJson`: kotlin.String?, `nowMs`: kotlin.Long, `random`: kotlin.ByteArray): kotlin.String
     
     /**
      * Ask the relay for a new selection code.
@@ -12660,9 +12660,9 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
     
     /**
      * The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
-     * to send.
+     * to send. A pairing that was removed or ended while the call waited is told so instead.
      */
-    @Throws(AccountException::class)override fun `answer`(`call`: kotlin.ULong, `replyJson`: kotlin.String?, `random`: kotlin.ByteArray): kotlin.String {
+    @Throws(AccountException::class)override fun `answer`(`call`: kotlin.ULong, `replyJson`: kotlin.String?, `nowMs`: kotlin.Long, `random`: kotlin.ByteArray): kotlin.String {
             return FfiConverterString.lift(
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
@@ -12671,6 +12671,7 @@ open class LibraryGateway: Disposable, AutoCloseable, LibraryGatewayInterface
         
         FfiConverterULong.lower(`call`),
         FfiConverterOptionalString.lower(`replyJson`),
+        FfiConverterLong.lower(`nowMs`),
         FfiConverterByteArray.lower(`random`),_status)
 }
     }

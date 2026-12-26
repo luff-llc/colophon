@@ -4,6 +4,7 @@
  */
 export { init, glue, isAccountFault, plain, type AccountFault } from './wasm.js';
 export * from './errors.js';
+export * from './agent-rule.js';
 export { libraryAddress, parseAddress, type LibraryAddress } from './address.js';
 export * from './records.js';
 export { SecretBytes, withEntropy } from './secrets.js';
@@ -28,10 +29,24 @@ export { attachPageLifecycle, dayWords, gateContent, GateActionWords, momentWord
 export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';
+export { type JoinRequest, type JoinRequestList, type JoinRequests } from './join-requests.js';
+export { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFETIME_MS, type HomeInboxStatus } from './home-inbox.js';
+export { LibraryFlow, type LibraryFlowCause, type LibraryFlowNotice, type LibraryFlowOptions, type LibraryFlowState } from './library-flow.js';
+export { type LibrarySuggestion, type LibrarySuggestions, type SuggestionAnswer, type SuggestionList } from './library-suggestions.js';
+export { AccessWords, KeysWords, LetInWords, LibraryFlowWords, partWords, SuggestionsWords } from './library-words.js';
+export { type LibraryPasskeys, type PendingPasskey } from './library-passkeys.js';
+export { type AccessEnd, type LibraryAccess, type LibraryAppAccess, type MoreAccess, type RenewalResult } from './library-access.js';
+export { type LibraryDevice, type LibraryDevices, type MemberAccess } from './library-devices.js';
+export { type ChangeEffects, type ChangeParty, type LibraryKey, type LibraryKeys, type LibraryWaitingChange } from './library-keys.js';
+export { servicesLeftOut, type AskedOperations, type CodeSource, type DeviceAsking, type LetIn, type LetInProblem } from './let-in.js';
+export { meetingId, MeetingPlace, newShortCode, ShortCode, type Meeting, type ShortCodeState } from './short-code.js';
 export { signRequest, type RequestToSign } from './request.js';
 export { mountWebLibrary, requestCheck, requestText, webLibraryWords, type WebButtonVariant, type WebLibraryAction, type WebLibraryContent, type WebLibraryHandle, type WebLibraryMember, type WebLibraryOptions, type WebLibraryPage, type WebLibraryRenderer, type WebLibraryScreen, type WebLibraryStatus, type WebLibraryTone } from './web-library.js';
+export { findHostedLibrary, locateLibrary, type HostedLookup, type LocatedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 export { LibraryOutbox, type OutboxChange, type OutboxFate, type OutboxItem, type OutboxOptions, type OutboxTicket } from './outbox.js';
 export { closedReason, faultFor, faultReason, homeRefusalOf, reasonFor, reasonInfo, reasonWords, removedAtHome, type LibraryFault, type LibraryHomeRefusal, type LibraryReason, type LibraryReasonInfo, type LibraryReasonWords, type LibraryWayOn } from './reasons.js';
+export { type LibraryRefusal, type LibrarySyncStatus } from './sync-status.js';
+export { canLeave, libraryProblem, problemFor, triesAgain, type LibraryProblem } from './library-problem.js';
 export { attachPageEvents, LibraryJob, libraryBudgetMs, LibraryScheduler, type JobNext, type JobRun, type JobTrigger, type LibraryMode, type PageEventsOptions } from './scheduler.js';
 export { Library, LibraryUnavailable, type LibraryHandle, type LibraryOptions, type LibraryWriteOptions } from './library.js';
 export { LibraryJourney, type ApprovalRoute, type BringInPlan, type JourneyOptions, type JourneyState, type JourneyStep, type TakeOutPlan } from './journey.js';

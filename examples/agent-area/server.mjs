@@ -12,6 +12,10 @@ const rule = (name, input) =>
   JSON.parse(execFileSync(colophon, ["--json", "agent", "rule", name, "-"], { input: JSON.stringify(input), encoding: "utf8", stdio: ["pipe", "pipe", "inherit"] }));
 
 const links = JSON.parse(read(`${cases}area-links.json`));
+// In a chat the area has two more: one call opens the card with a whole list (`card`), and one looks at it.
+const { library, controls: { show_links, look } } = JSON.parse(read(`${cases}area-reading.json`));
+Object.assign(links, { library, controls: { ...links.controls, show_links, look } });
+links.controls.add_link.inputs = show_links.inputs[0].of;
 
 function page(live) {
   const flow = (short, name) => {
@@ -66,21 +70,9 @@ if (process.argv[2] === "--page") {
 
 const address = "ui://links/card.html", html = "text/html;profile=mcp-app";
 const card = page(true);
-const object = (properties, required) => ({ type: "object", properties, required, additionalProperties: false });
-const text = (maxLength) => ({ type: "string", minLength: 1, maxLength });
-const tools = [
-  // One call opens the card with the whole list. Only this tool names the page: a chat app opens it anew at each call.
-  {
-    name: "links__show_links",
-    title: "Show links to save",
-    description: "Shows the person a card with links from this chat, so that they can pick. Nothing is saved.",
-    inputSchema: object({ links: { type: "array", minItems: 1, maxItems: 50, items: object({ url: text(4000), title: text(200) }, ["url", "title"]) } }, ["links"]),
-    _meta: { ui: { resourceUri: address, visibility: ["model"] } },
-  },
-  { name: "links__look", title: "Look at the card", description: "What is on the card now.", inputSchema: object({}, []), annotations: { readOnlyHint: true }, _meta: { ui: { visibility: ["model", "app"] } } },
-  // Saving is only the person's, in the reading app: an area gives no tool for it.
-  ...rule("areaTools", { area: links }),
-];
+// Saving is only the person's, in the reading app: an area gives no tool for it. The page goes only to the tool that opens
+// the card, since a chat app opens a page anew at each call of a tool that names one.
+const tools = rule("areaTools", { area: links, page: address });
 
 /** Whoever called, the model or the card: a chat app can't show which, so it is always the agent's call, never the person's. */
 const press = (action, input) => rule("press", { area: links, by: "agent", action, input });
@@ -95,19 +87,19 @@ const said = (list, words) => {
 };
 
 function use(caller, name, input) {
-  if (name === "links__show_links") {
-    if (!Array.isArray(input.links) || !input.links.length || input.links.length > 50 || !input.links.every((l) => web(l?.url) && press("add_link", l).ok)) return wrong("Give 1 to 50 links, each with a web address and a title that is plain text.");
-    const list = { links: input.links.map(({ url, title }, i) => ({ id: `l${i + 1}`, url, title, on: true })), sent: 0, last: null, n: 0 };
+  const action = name.replace("links__", "");
+  const answer = press(action, input);
+  if (!answer.ok) return wrong(answer.why === "personOnly" ? "Only the person does that, in the reading app." : `Not done: ${answer.why} ${answer.field ?? ""}`.trim());
+  if (action === "show_links") {
+    const given = answer.step.input.links;
+    if (!given.every((l) => web(l.url))) return wrong("One of these isn't a web address.");
+    const list = { links: given.map(({ url, title = url }, i) => ({ id: `l${i + 1}`, url, title, on: true })), sent: 0, last: null, n: 0 };
     lists.set(caller.pairing, list);
     return said(list, "The card is open. Let the person pick and send.");
   }
   const list = lists.get(caller.pairing);
   if (!list) return wrong("There is no card yet. Call links__show_links first.");
-  if (name === "links__look") return said(list, list.sent ? "The list is with the reading app as a suggestion." : "Not sent yet.");
-
-  const action = name.replace("links__", "");
-  const answer = press(action, input);
-  if (!answer.ok) return wrong(answer.why === "personOnly" ? "Only the person does that, in the reading app." : `Not done: ${answer.why} ${answer.field ?? ""}`.trim());
+  if (action === "look") return said(list, list.sent ? "The list is with the reading app as a suggestion." : "Not sent yet.");
   if (answer.step.does === "suggest" && !caller.allowed.propose) return wrong("This chat app may not suggest anything.");
   if (list.sent) return wrong("This list was sent. Open a new one.");
   const { step } = answer;

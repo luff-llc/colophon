@@ -12,7 +12,7 @@ export const isAudience = (a) => typeof a === "string" && a.length <= 512 && AUD
 /** The address of a home, which its signed calls name. */
 export const isAddress = (a) => isAudience(a) && a.startsWith("https://");
 const PURPOSE = /^[A-Za-z0-9.:_/-]{1,128}$/;
-const RECORD_KIND = /^(?=.{1,128}$)[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9][A-Za-z0-9_-]*)*$/;
+const RECORD_KIND = /^(?=.{1,128}$)[A-Za-z0-9_][A-Za-z0-9_-]*(\.[A-Za-z0-9_][A-Za-z0-9_-]*)*$/;
 export const isRecordKind = (name) => typeof name === "string" && RECORD_KIND.test(name);
 export const ACCESS = ["read", "propose", "write"];
 const TERMS = ["records", "services", "expires", "writes", "depth", "conditions", "serves", "import"];

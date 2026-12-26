@@ -378,7 +378,7 @@ public actor ChatGateway {
             let reply = await answer(call.body, Caller(pairing: call.pairing, name: call.name,
                                                        allowed: Allowed(propose: call.propose, save: Set(call.save))))
             let json = reply.map { String(decoding: $0, as: UTF8.self) }
-            if let seed = try? Self.random(), let frame = try? gateway.answer(call: call.call, replyJson: json, random: seed) {
+            if let seed = try? Self.random(), let frame = try? gateway.answer(call: call.call, replyJson: json, nowMs: Self.now(), random: seed) {
                 await send([frame])
             }
         }

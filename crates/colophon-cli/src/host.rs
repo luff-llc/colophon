@@ -1050,7 +1050,7 @@ impl Session {
 
     /// What the library that keeps this one's records is called, once this one names it.
     pub(crate) fn successor(&self) -> Option<String> {
-        Some(self.engine.account()).filter(|account| account.is_closing())?.combined_into().map(|into| into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned()))
+        Some(self.engine.account()).filter(|account| account.is_closing())?.combined_into().map(|into| into.label.as_deref().map(colophon_core::v05::names::shown).unwrap_or_else(|| into.into.as_str().to_owned()))
     }
 
     /// Sync a step that must finish before a multi-library operation can continue.
@@ -1461,12 +1461,16 @@ impl Session {
                         }
                         out.faults.push(describe(f));
                         if matches!(out.failure, None | Some(CliError::HeadAhead)) {
-                            // Asked because the home knows more than this member, whose time ran out: it wasn't renewed.
-                            let ended = matches!(f, Fault::Unauthorized { .. })
-                                .then(|| self.why_out(refusal.as_deref()))
-                                .flatten()
+                            // A member its home turns away is told why, in the home's word: it can't fetch the entry
+                            // that says so. One that the history here doesn't name is still waiting to be let in.
+                            let member = matches!(self.engine.me(), colophon_core::v05::account::Standing::Member(_));
+                            let out_of_it = refusal
+                                .as_deref()
+                                .and_then(|code| code.strip_prefix("refused:"))
+                                .filter(|code| matches!(*code, "revoked" | "expired"))
+                                .filter(|_| member && matches!(f, Fault::Unauthorized { .. }))
                                 .and_then(|code| Some(CliError::standing(code, crate::words::reason(code)?)));
-                            out.failure = ended.or_else(|| failure_of(f)).or(out.failure.take());
+                            out.failure = out_of_it.or_else(|| failure_of(f)).or(out.failure.take());
                         }
                     }
                     if let Some(secs) = wait {
@@ -1485,19 +1489,6 @@ impl Session {
             return Ok(PassEnd::StepLimit);
         }
         Err(CliError::local("an exchange pass did not end."))
-    }
-
-    /// Why a home that refused this member did, when its time ran out in the history held here: `expired`, or
-    /// `revoked` when the home says it was removed since. A home also says `refused:revoked` of an end that the
-    /// library's law set, so that one stays `expired`.
-    fn why_out(&self, refusal: Option<&str>) -> Option<&'static str> {
-        let account = self.engine.account();
-        let me = self.identity.id();
-        if !account.member_ran_out(&me) {
-            return None;
-        }
-        let by_law = account.member_law_end_ms(&me).is_some_and(|end| end < account.now_ms());
-        Some(if refusal == Some("refused:revoked") && !by_law { "revoked" } else { "expired" })
     }
 
     fn advance_exchange_clock(&mut self, now: i64) -> CliResult<()> {

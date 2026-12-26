@@ -100,7 +100,7 @@ class CredentialManagerPasskeys(override val rp: String, private val credentials
         if (credential != null && !raw.contentEquals(credential)) keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Unexpected credential")
         val response = obj(result, "response")
         return com.luff.colophon.session.PasskeyGet(raw, decode(required(response, "signature")),
-            decode(required(response, "authenticatorData")), decode(required(response, "clientDataJSON")))
+            decode(required(response, "authenticatorData")), decode(required(response, "clientDataJSON")), response.string("userHandle")?.let(::decode))
     }
 }
 

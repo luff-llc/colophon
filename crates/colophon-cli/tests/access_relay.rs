@@ -294,6 +294,7 @@ fn another_device_asks_to_become_a_key() {
     e.diag = Box::new(move |l| heard.borrow_mut().push(l.to_string()));
     let lines = said.clone();
     let me = phone.id();
+    let check = colophon_core::v05::pairing::request_check(&URL_SAFE_NO_PAD.decode(&request).unwrap());
     e.answer = Some(Box::new(move |_| {
         let text = lines.borrow().join("\n");
         let line = text
@@ -322,6 +323,18 @@ fn another_device_asks_to_become_a_key() {
     }));
     let preview = run(&owner, p, &["keys", "add", &request, "--dry-run"]).unwrap();
     assert_eq!(preview["dryRun"], true);
+    // On a terminal the person is asked whether the device shows the same check.
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let mut asking = env(&owner, p);
+    let question = heard.clone();
+    asking.confirm = Some(Box::new(move |q| {
+        question.borrow_mut().push_str(q);
+        false
+    }));
+    let no = colophon_cli::commands::run(&mut asking, &args::parse(&strs(&["keys", "add", &request])).unwrap());
+    drop(asking);
+    assert!(matches!(&no, Err(colophon_cli::error::CliError::Usage(why)) if why == "nothing changed"), "{no:?}");
+    assert!(heard.borrow().contains(&format!("Does the device show {check}, ")), "{}", heard.borrow());
     let added = colophon_cli::commands::run(
         &mut e,
         &args::parse(&strs(&["keys", "add", &request, "--yes"])).unwrap(),
@@ -359,9 +372,9 @@ fn access_renewed_after_its_end_comes_back() {
     let article = |id: &str| format!(r#"{{"id":"{id}","url":"https://example.com/{id}","title":"{id}"}}"#);
 
     // Long enough to set all of them up on a slow machine; the test waits for the end itself.
-    let end = std::time::SystemTime::now() + std::time::Duration::from_secs(75);
+    let end = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
     let left = || end.duration_since(std::time::SystemTime::now()).expect("set up before the end");
-    let agents: Vec<_> = ["Late", "Off", "Gone", "Short"].iter().map(|name| {
+    let agents: Vec<_> = ["Late", "Off", "Gone", "Short", "Dropped"].iter().map(|name| {
         let dir = tmp.join(name);
         let line = run(&dir, p, &["request", "--account", address[0], "--home", &home, "--label", name, "--write", "reading.saved"]).unwrap();
         let line = line["request"].as_str().unwrap_or_else(|| panic!("{line}")).to_string();
@@ -375,17 +388,25 @@ fn access_renewed_after_its_end_comes_back() {
         run(&dir, p, &["write", "reading.saved", "capture", &article(name)]).unwrap();
         (dir, member)
     }).collect();
-    let [late, off, gone, short] = agents.as_slice() else { unreachable!() };
+    let [late, off, gone, short, dropped] = agents.as_slice() else { unreachable!() };
     // In time, while its computer is off.
     run(&owner, p, &["access", &off.1, "--until", "90d", "--yes"]).unwrap();
-    std::thread::sleep(left() + std::time::Duration::from_secs(2));
-    // Removed after its end, which only its home knows.
-    run(&owner, p, &["revoke", &gone.1]).unwrap();
-    // Their home knows more than they do (the other one's renewal), but nothing of a later end for them.
+    // A change of law that drops its grant while its time still runs is a removal.
+    let mut law = run(&owner, p, &["law", "show"]).unwrap()["law"].clone();
+    law["grants"].as_array_mut().unwrap().retain(|g| g["id"] != dropped.1.as_str());
+    let file = tmp.join("dropped.json");
+    std::fs::write(&file, law.to_string()).unwrap();
+    run(&owner, p, &["law", "adopt", file.to_str().unwrap(), "--yes"]).unwrap();
     let told = |dir: &Path, command: &[&str]| match run(dir, p, command) {
         Err(e) => (e.reason().to_string(), e.detail().to_string()),
         Ok(v) => (v["reason"].as_str().unwrap_or_default().to_string(), v["detail"].as_str().unwrap_or_default().to_string()),
     };
+    let (reason, detail) = told(&dropped.0, &["sync"]);
+    assert_eq!(reason, "revoked", "{detail}");
+    std::thread::sleep(left() + std::time::Duration::from_secs(2));
+    // Removed after its end, which only its home knows.
+    run(&owner, p, &["revoke", &gone.1]).unwrap();
+    // Their home knows more than they do (the other one's renewal), but nothing of a later end for them.
     for dir in [&late.0, &short.0] {
         for command in [&["sync"][..], &["read", "reading.saved"], &["write", "reading.saved", "capture", &article("no")]] {
             let (reason, detail) = told(dir, command);
@@ -395,6 +416,13 @@ fn access_renewed_after_its_end_comes_back() {
     }
     let (reason, detail) = told(&gone.0, &["sync"]);
     assert_eq!(reason, "revoked", "{detail}");
+    assert!(detail.contains("colophon leave"), "{detail}");
+    // What it is told to do then works.
+    run(&gone.0, p, &["leave", "--yes"]).unwrap();
+    let anew = run(&gone.0, p, &["request", "--account", address[0], "--home", &home, "--label", "Gone", "--write", "reading.saved"]).unwrap();
+    run(&owner, p, &["approve", anew["request"].as_str().unwrap(), "--yes"]).unwrap();
+    run(&gone.0, p, &["sync"]).unwrap();
+    assert_eq!(run(&gone.0, p, &["write", "reading.saved", "capture", &article("anew")]).unwrap()["ok"], true);
     // Asking again is not the way back in, and the owner is told what is.
     let again = run(&late.0, p, &["request", "--account", address[0], "--home", &home, "--label", "Late", "--write", "reading.saved"]).unwrap();
     let refused = run(&owner, p, &["approve", again["request"].as_str().unwrap(), "--yes"]).unwrap_err();

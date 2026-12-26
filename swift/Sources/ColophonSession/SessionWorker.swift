@@ -3529,6 +3529,18 @@ actor SessionWorker {
                 signers: [ownerID], rekeySigners: [ownerID], expires: expires)
             let (creation, created) = try await AccountCreator.create(params: params, identity: AccountIdentity(kind: .controller, id: ownerID),
                                                                        custody: custody, nowMs: nowMs)
+            // Each home is asked before anything is written: one that doesn't answer leaves no library behind, and the
+            // next try makes one.
+            var appoint: [[String: Any]] = [], asked: [String] = []
+            for home in configuration.homes {
+                guard let makeRequest = home.request else { continue }
+                let raw = try await makeRequest(created.account)
+                if let expires, !expires.matchesRequest(raw, library: created.account) {
+                    throw LibraryExpiryFailure.home
+                }
+                appoint.append(try Self.homeAct(raw))
+                asked.append(home.endpoint.absoluteString)
+            }
             try storage().write(created.stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) })
             journal.account = created.account; accountID = created.account
             try saveJournal()
@@ -3536,7 +3548,8 @@ actor SessionWorker {
             let owner = try await ColophonEngine.openCreated(creation, label: "org.luff.colophon.owner", source: MediumSource(try storage()),
                 listing: listed(try storage().listing()), account: created.account, identity: AccountIdentity(kind: .controller, id: ownerID),
                 namespaces: configuration.libraryNamespaces, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
-            try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody, expires: expires)
+            try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody,
+                                       appoint: appoint, asked: asked)
             return try await reconcile()
         }
     }
@@ -3544,18 +3557,8 @@ actor SessionWorker {
     /// Lets in the homes and approves this device's member, with the creation's own
     /// engine (unlocked: the owner is not asked again). Every home comes in by one change of law.
     private func setUpFirstDevice(_ owner: ColophonEngine, account: String, ownerID: String, custody: KeyCustody,
-                                  expires: LibraryExpirySpec? = nil) async throws {
+                                  appoint: [[String: Any]], asked: [String]) async throws {
         do {
-            var appoint: [[String: Any]] = [], asked: [String] = []
-            for home in configuration.homes {
-                guard let makeRequest = home.request else { continue }
-                let raw = try await makeRequest(account)
-                if let expires, !expires.matchesRequest(raw, library: account) {
-                    throw LibraryExpiryFailure.home
-                }
-                appoint.append(try Self.homeAct(raw))
-                asked.append(home.endpoint.absoluteString)
-            }
             if !appoint.isEmpty { try await doActs(appoint, homes: asked, owner: owner, custody: custody, ownerID: ownerID) }
             let memberRaw = try await ownRequestBytesFor(account: account)
             // This device made the request itself, with its own member key: there is no second device to pair with,
@@ -4376,10 +4379,7 @@ actor SessionWorker {
         guard let engine = owner?.engine ?? engine else { throw SessionError.notReady }
         let homes = try await engine.run { try $0.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
-        let me = try? await engine.run { try $0.me() }
-        let awaitingApproval = me?.kind == .unknown
-        // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
-        let ranOut = me?.member.map { $0.revokedAt == nil && ($0.lastMs.map { nowMs > $0 } ?? false) } ?? false
+        let awaitingApproval = (try? await engine.run { try $0.me() }.kind) == .unknown
         for home in homes {
             guard let configured = transport(for: home) else { continue }
             // The home asked for time (`Retry-After`): it is not contacted again before then.
@@ -4537,8 +4537,7 @@ actor SessionWorker {
                             $0.name.lowercased() == "authorization" && $0.value.hasPrefix("Colophon ")
                         }
                         let problem: HomeProblem?
-                        if let said = refusal.code, said.hasPrefix("refused:") {
-                            let code = said == "refused:revoked" && ranOut ? "refused:expired" : said
+                        if let code = refusal.code, code.hasPrefix("refused:") {
                             problem = awaitingApproval && code == "refused:revoked"
                                 ? .waitingForApproval : .remoteCallRefused(code: code, retryAfterSeconds: wait)
                         } else {

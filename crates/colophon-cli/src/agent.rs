@@ -52,7 +52,7 @@ const MEMORY: &str = "agent.json";
 /// What this agent decided and has not finished doing, by request, in the member's own folder.
 const DECIDED: &str = "agent-decided.json";
 
-const HELP: &str = "agent run | mcp | leave | kinds | ask | show | take | decline | undo | allow | area | play | replay | rule (see colophon help)";
+const HELP: &str = "agent run | mcp | leave | kinds | module | brief | ask | show | take | decline | undo | allow | area | play | replay | rule (see colophon help)";
 
 /// `colophon agent <verb>`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -60,6 +60,15 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if verb == "kinds" && rest.is_empty() {
         let v = Value::Array(kinds());
         return Ok(ok(v.clone(), format!("{v:#}")));
+    }
+    if verb == "module" {
+        return module(rest);
+    }
+    if verb == "brief" {
+        let o = Opts::parse(rest, &["--into"], &["--installed"])?;
+        let [path] = o.positionals.as_slice() else { return Err(usage("agent brief <module.json> [--into <part>] [--installed]")) };
+        let brief = crate::module::brief_in(env, wanted, path, o.get("--into"), o.has("--installed"))?;
+        return Ok(ok(brief.clone(), format!("{brief:#}")));
     }
     if verb == "mcp" {
         // `--brief` is ours; the rest is what `mcp` takes.
@@ -125,6 +134,47 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     }
 }
 
+/// A module that puts this agent into any part of a library: its kinds, what it asks to do there and, from a brief,
+/// what it is told. The brief leaves the part open, as the rest of the module does.
+fn module(rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--brief", "--name"], &[])?;
+    if !o.positionals.is_empty() {
+        return Err(usage("agent module [--brief <file>] [--name <name>]"));
+    }
+    let mut out = json!({
+        "format": colophon_law::modules::installed::MODULE_FORMAT,
+        "name": "agent",
+        "about": "Lets people ask an agent for changes here, and lets the agent answer",
+        "kinds": {"@": kinds()},
+        "asks": [{"id": "work", "acts": ["@.read", "@.write"]}],
+    });
+    if let Some(path) = o.get("--brief") {
+        let mut told = read_file(path)?;
+        let known = Brief::read(&told).map_err(|e| usage(format!("{path}: {e}")))?;
+        told["namespace"] = json!("@");
+        match (o.get("--name"), plain(&known.name)) {
+            (None, None) => return Err(usage(format!("{:?} is no name for a module: give it one with --name, as in garden-helper", known.name))),
+            (_, name) => out["name"] = json!(name),
+        }
+        out["about"] = json!(known.about);
+        out["agent"] = told;
+    }
+    if let Some(name) = o.get("--name") {
+        out["name"] = json!(name);
+    }
+    let wrong = crate::module::check(&out, None).map_err(usage)?.wrong;
+    if !wrong.is_empty() {
+        return Err(usage(wrong.join("\n  ")));
+    }
+    Ok(ok(out.clone(), format!("{out:#}")))
+}
+
+/// A name for people as one for a module: `Garden helper` is `garden-helper`. None where letters would be lost.
+fn plain(name: &str) -> Option<String> {
+    let words: Vec<&str> = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    (name.is_ascii() && !words.is_empty()).then(|| words.join("-").to_ascii_lowercase())
+}
+
 fn read_file(path: &str) -> CliResult<Value> {
     let text = std::fs::read_to_string(path).map_err(|e| usage(format!("{path}: {e}")))?;
     crate::args::parse_json(&text).map_err(|e| usage(format!("{path} is not JSON: {e}")))
@@ -136,29 +186,32 @@ fn brief(path: Option<&str>) -> CliResult<Brief> {
 }
 
 /// Whether a namespace has every kind and field a brief names, and the four kinds of the agent.
-fn fits(brief: &Brief, known: &Kinds) -> Result<(), String> {
+pub(crate) fn fits(brief: &Brief, known: &Kinds) -> Result<(), String> {
     let field = |kind: &str, f: &str| known.documents().iter().any(|d| d["name"] == kind && d["fields"].get(f).is_some());
     for kind in brief.see.iter().map(String::as_str).chain(colophon_agent::OWN_KINDS) {
         if known.get(kind).is_none() {
             return Err(format!("{} has no kind \"{kind}\"", brief.namespace));
         }
     }
-    // The agent's own kinds carry rules that keep it in its place (who may write `allow`): a copy
-    // without them is not the same kind. An app may add fields.
-    let known_documents = known.documents();
-    for ours in Kinds::parse(kinds()).map_err(|e| e.to_string())?.documents() {
-        let theirs = known_documents.iter().find(|d| d["name"] == ours["name"]);
-        let same = theirs.is_some_and(|d| {
-            ["merge", "required", "rules"].iter().all(|k| d[k] == ours[k])
-                && ours["fields"].as_object().is_some_and(|m| m.iter().all(|(f, t)| d["fields"].get(f) == Some(t)))
-        });
-        if !same {
-            return Err(format!("the kind {} in {} is another version of the agent's", ours["name"], brief.namespace));
-        }
-    }
+    unlike_ours(&brief.namespace, known)?;
     for (kind, fields) in &brief.touch {
         if let Some(f) = fields.iter().find(|f| !field(kind, f)) {
             return Err(format!("{kind} has no field \"{f}\""));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses kinds that have the name of one of the agent's own and are something else. Those carry rules that keep an
+/// agent in its place (who may write `allow`): a copy without them is not the same kind. An app may add fields.
+pub(crate) fn unlike_ours(namespace: &str, known: &Kinds) -> Result<(), String> {
+    let known = known.documents();
+    for ours in Kinds::parse(kinds()).map_err(|e| e.to_string())?.documents() {
+        let Some(theirs) = known.iter().find(|d| d["name"] == ours["name"]) else { continue };
+        let same = ["merge", "required", "rules"].iter().all(|k| theirs[k] == ours[k])
+            && ours["fields"].as_object().is_some_and(|m| m.iter().all(|(f, t)| theirs["fields"].get(f) == Some(t)));
+        if !same {
+            return Err(format!("the kind {} in {namespace} is another version of the agent's", ours["name"]));
         }
     }
     Ok(())
@@ -367,7 +420,7 @@ fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value
         match go_on(env, s, brief, &r) {
             // One request that the library refuses keeps no other waiting.
             Err(CliError::Refused { detail, .. }) => {
-                eprintln!("colophon agent: {}: {detail}", text(&r, "id"));
+                eprintln!("colophon agent: {}", crate::words::plain(&format!("{}: {detail}", text(&r, "id"))));
                 forget(s, &text(&r, "id"))?;
             }
             done => done?,
@@ -617,8 +670,11 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
     let heads: Vec<String> = changes.as_object().into_iter().flatten().filter(|(_, c)| c["form"] == "done").map(|(n, _)| n.clone()).collect();
     let mut left = r["left"].as_i64().unwrap_or(0);
     for head in heads {
-        let parts: Vec<(String, Value)> =
+        let mut parts: Vec<(String, Value)> =
             colophon_agent::item(&r["changes"], &head).into_iter().map(|(n, c)| (n.to_string(), c.clone())).collect();
+        // A record is put away after all else that is written into it.
+        parts.sort_by_key(|(_, c)| c["set"][brief.put_away()] == true);
+        let whole: Vec<(&str, &Value)> = parts.iter().map(|(n, c)| (n.as_str(), c)).collect();
         let mut made: Vec<(Value, &Value)> = Vec::new();
         for (n, c) in &parts {
             // Made before this run stopped: this answer's own, and taken back with the rest.
@@ -632,7 +688,7 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
                 let made_it = match apply(c, now.as_ref(), brief.put_away()) {
                     Some(fields) => write(s, brief, &kind, fields.clone()).map(|_| Some(fields)).map_err(|e| e.detail().to_string()),
                     // It stood already, by someone else's hand: not this answer's to take back.
-                    None if colophon_agent::stands(c, now.as_ref(), brief.put_away()) => Ok(None),
+                    None if colophon_agent::stands_in(&whole, c, now.as_ref(), brief.put_away()) => Ok(None),
                     None => Err("the record was changed meanwhile".into()),
                 };
                 match made_it {
@@ -646,7 +702,7 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
                         made.push((fields, c));
                     }
                     Err(e) => {
-                        eprintln!("colophon agent: {}: {e}", text(c, "label"));
+                        eprintln!("colophon agent: {}: {}", one_line(&text(c, "label")), crate::words::plain(&e.to_string()));
                         take_back(s, brief, &known, &made)?;
                         for (n, _) in &parts {
                             changes[n]["form"] = json!("refused");
@@ -1197,7 +1253,8 @@ fn shown(verb: &str, rest: &[String]) -> CliResult<Reply> {
     if verb == "area" {
         rule("area", &json!({"area": document})).map_err(|e| usage(format!("{path}: {e}")))?;
         let tools = rule("areaTools", &json!({"area": document, "page": o.get("--page")})).map_err(usage)?;
-        let mut said = format!("{} ({})\n", one_line(&text(&document, "name")), text(&document, "section"));
+        let library = document["library"].as_str().map(|l| format!(", works in {l}")).unwrap_or_default();
+        let mut said = format!("{} ({}{library})\n", one_line(&text(&document, "name")), text(&document, "section"));
         for tool in tools.as_array().into_iter().flatten() {
             said.push_str(&format!("  {}\n    {}\n", text(tool, "name"), one_line(&text(tool, "description"))));
         }
@@ -1377,7 +1434,7 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
         ("decline", _, _) if !standing => (Vec::new(), "declined"),
         ("undo", _, Some(writes)) => (writes, "undone"),
         ("undo", _, None) if parts.iter().any(|(_, c)| {
-            lasts(c) && c["quiet"] != true && colophon_agent::stands(c, record(&text(c, "kind"), &text(c, "id")).as_ref(), brief.put_away())
+            lasts(c) && c["quiet"] != true && colophon_agent::stands_in(&parts, c, record(&text(c, "kind"), &text(c, "id")).as_ref(), brief.put_away())
         }) =>
         {
             return Err(CliError::refused("lasting", "the app's own rules know no way back from that change; it was said when it was offered"));
@@ -1391,7 +1448,7 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
             // An undo that stops goes on when it is asked for again: the first part is put back last.
             if verb == "take" {
                 if let Err(e) = take_back(s, brief, &known, &made) {
-                    eprintln!("colophon agent: a part that was made could not be taken back: {e}");
+                    eprintln!("colophon agent: a part that was made could not be taken back: {}", crate::words::plain(&e.to_string()));
                 }
             }
             return Err(e);
