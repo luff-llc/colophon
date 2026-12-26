@@ -1080,8 +1080,6 @@ fn create_params(host: &Host, ids: &[&str; 3], policy: Option<String>) -> Create
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: policy.unwrap_or_default(),
         signers: vec![d.to_string()],
         rekey_signers: vec![d.to_string()],
@@ -1110,8 +1108,6 @@ fn a_control_owner_publishes_a_slot_from_the_passkeys_possession_assertion() {
             }],
             threshold: None,
             recover_threshold: None,
-            add_threshold: None,
-            count_by_holders: false,
             policy_json: String::new(),
             signers: signers.clone(),
             rekey_signers: signers.clone(),
@@ -1553,8 +1549,6 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
@@ -1587,6 +1581,28 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
     let begin = |e: &Arc<AccountEngine>, host: &mut Host, raw: &Vec<u8>| {
         approve(e, host, raw, &terms, &d, NOW)
     };
+    // The general calls of the law let nobody in, whatever they are told. A statement signs nothing.
+    let raw64 = colophon_core::v05::encoding::encode_base64(&r.raw);
+    let args = json!({"request": raw64, "terms": terms});
+    for change in [
+        json!({"operation": "do", "act": "member.add", "args": args}),
+        json!({"operation": "do", "acts": [{"act": "member.add", "args": args}]}),
+        json!({"operation": "do", "act": "home.add", "args": args}),
+        json!({"operation": "recover", "acts": [{"act": "member.add", "args": args}]}),
+    ] {
+        let plain =
+            engine.begin_law(change.to_string(), vec![], vec![d.clone()], vec![], host.fresh(32));
+        assert_eq!(plain.err().unwrap().code(), "refused:outOfScope", "{change}");
+        let homes = vec!["https://home.example".to_owned()];
+        let by_home = engine.begin_law_with_homes(
+            change.to_string(), homes, vec![], vec![d.clone()], vec![], host.fresh(32),
+        );
+        assert_eq!(by_home.err().unwrap().code(), "malformed", "{change}");
+    }
+    let change = json!({"operation": "do", "act": "member.add", "args": args}).to_string();
+    let statement = engine.law_statement(change, vec![], vec![d.clone()]).unwrap();
+    let same = engine.approve_statement(r.raw.clone(), terms.to_string(), vec![d.clone()]).unwrap();
+    assert_eq!(statement, same);
     // Wrong entropy length is a typed bound error, before anything is built.
     assert!(matches!(
         engine.begin_approve(
@@ -1711,8 +1727,6 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
@@ -1932,8 +1946,6 @@ fn a_record_changed_under_the_engine_is_a_typed_integrity_failure() {
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
@@ -1993,4 +2005,195 @@ fn a_record_changed_under_the_engine_is_a_typed_integrity_failure() {
     let again = me.view_json("notes".into()).err().unwrap();
     assert!(matches!(again, AccountError::Integrity { .. }), "{again:?}");
     assert_eq!(again.code(), "integrity");
+}
+
+/// A library with one device key, its home at `base`, and the members `terms` lets in.
+fn library(
+    host: &mut Host,
+    n: u8,
+    base: &str,
+    terms: &Value,
+    members: &[u8],
+) -> (MemSource, SimHome, Vec<Arc<AccountEngine>>, String) {
+    let d = host.identity(n);
+    let home = host.identity(n + 1);
+    let kit = host.kit(n + 2);
+    let slot = |id: &String, label: &str| SlotPlan {
+        controllers: vec![id.clone()],
+        label: label.into(),
+    };
+    let params = CreateParams {
+        label: "Library".into(),
+        namespaces: vec!["notes".into()],
+        controllers: vec![
+            host.raw_controller(&d, "Mac", &["approve", "control", "recover"]),
+            host.raw_controller(&kit, "Kit", &["recover"]),
+        ],
+        slots: vec![slot(&d, "Mac"), slot(&kit, "Kit")],
+        threshold: None,
+        recover_threshold: None,
+        policy_json: account_default_policy().unwrap(),
+        signers: vec![d.clone()],
+        rekey_signers: vec![d.clone()],
+        expires: None,
+    };
+    let owner = format!("controller:{d}");
+    let creation = AccountCreation::begin(params, ident(&owner), T0, host.fresh(96)).unwrap();
+    drive_creation(&creation, host);
+    let created = creation.take_result().unwrap();
+    let account = created.account.clone();
+    let src = MemSource::new();
+    src.store(&created.stores);
+    let ctl = open_engine(&src, &owner, &account);
+    unlock_slot(&ctl, host, &d);
+    let serves = json!({"serves": ["home"]});
+    let kind = AccountMemberKind::Server;
+    let req = request(host, &account, &home, "Home", kind, serves.clone(), vec![format!("{base}/")]);
+    let raw = colophon_core::v05::encoding::encode_base64(&req.raw);
+    let args = json!({"request": raw, "terms": serves});
+    let a = act(&ctl, host, "home.add", args, &[&d]).unwrap();
+    src.store(&finish(&ctl, host, a).stores);
+    let ids: Vec<String> = members.iter().map(|n| host.identity(*n)).collect();
+    for id in &ids {
+        let kind = AccountMemberKind::Device;
+        // A device can't ask for import access: whoever approves gives it.
+        let asked = json!({"records": terms["records"]});
+        let req = request(host, &account, id, "Device", kind, asked, vec![]);
+        let a = approve(&ctl, host, &req.raw, terms, &d, NOW).unwrap();
+        src.store(&finish(&ctl, host, a).stores);
+    }
+    let all: Vec<Store> = src.files.lock().unwrap().iter()
+        .map(|(path, bytes)| Store { path: path.clone(), bytes: bytes.clone() })
+        .collect();
+    let sim = SimHome::new(&account, &home, base, &objects_of(&all).0, NOW);
+    let engines = ids.iter().map(|id| {
+        let engine = open_engine(&src, &format!("member:{id}"), &account);
+        unlock_member(&engine, host, id);
+        engine
+    });
+    (src.clone(), sim, engines.collect(), d)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lost {
+    Nothing,
+    Request,
+    Answer,
+}
+struct Closing {
+    host: Arc<std::sync::Mutex<Host>>,
+    sim: Arc<std::sync::Mutex<SimHome>>,
+    src: MemSource,
+    engine: Arc<AccountEngine>,
+    lost: Lost,
+}
+impl CloseAsideSessionHost for Closing {
+    fn sign(&self, steps: Vec<AccountSigningStep>) -> Result<Vec<Signature>, AccountError> {
+        Ok(self.host.lock().unwrap().sign(&steps))
+    }
+    fn sign_law(&self, signers: Vec<String>, body: Vec<u8>) -> Result<Vec<Signature>, AccountError> {
+        let signers: Vec<&str> = signers.iter().map(String::as_str).collect();
+        Ok(votes(&self.host.lock().unwrap(), &body, &signers))
+    }
+    fn store(&self, stores: Vec<Store>) -> Result<(), AccountError> {
+        self.src.store(&stores);
+        Ok(())
+    }
+    fn publish(&self) -> Result<(), AccountError> {
+        let (host, mut sim) = (self.host.lock().unwrap(), self.sim.lock().unwrap());
+        let id = sim.id.clone();
+        assert!(sync_pass(&self.engine, &self.src, &id, &mut sim, &host, NOW).is_empty());
+        self.engine.refresh(self.src.listing())?;
+        Ok(())
+    }
+    fn send_close(&self, request: HttpRequest) -> Result<HttpAnswer, AccountError> {
+        let offline = || AccountError::Host { code: "offline".into(), detail: "offline".into() };
+        if self.lost == Lost::Request {
+            return Err(offline());
+        }
+        let (status, body) = self.sim.lock().unwrap().call(&self.host.lock().unwrap(), &request, NOW);
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        if self.lost == Lost::Answer {
+            return Err(offline());
+        }
+        Ok(HttpAnswer { status: status.into(), headers: vec![], body })
+    }
+}
+
+/// The home has the freeze before the device keeps it. When the connection goes at that moment, the
+/// library stays open here, and the next try finds what another device sent in between.
+#[test]
+fn a_close_that_lost_its_home_does_not_close_over_a_later_record() {
+    let mut host = Host::new();
+    let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    let (src, sim, engines, owner) = library(&mut host, 100, "https://source.example", &terms, &[110, 111]);
+    let from = engines[0].clone();
+    let phone_src = src.copy_of();
+    let phone_id = host.identity(111);
+    let phone = open_engine(&phone_src, &format!("member:{phone_id}"), &from.id().unwrap());
+    unlock_member(&phone, &host, &phone_id);
+    let mut importing = terms.clone();
+    importing["import"] = json!(true);
+    importing["expires"] = json!(account_format_date(NOW + 24 * HOUR).unwrap());
+    let (kept_src, _, kept, _) = library(&mut host, 120, "https://kept.example", &importing, &[130]);
+    let kept = kept[0].clone();
+
+    let home = sim.id.clone();
+    let (host, sim) = (Arc::new(std::sync::Mutex::new(host)), Arc::new(std::sync::Mutex::new(sim)));
+    let close = |lost| {
+        let run = Closing { host: host.clone(), sim: sim.clone(), src: src.clone(), engine: from.clone(), lost };
+        from.close_aside_run(&kept, vec![owner.clone()], Box::new(run))
+    };
+    let closed = |engine: &AccountEngine| {
+        let keys: Value = serde_json::from_str(&engine.close_aside_keys_json(vec![]).unwrap()).unwrap();
+        keys["alreadyClosed"] == true
+    };
+    let authority = |files: Vec<String>| files.iter().filter(|p| p.starts_with("authority/")).count();
+    let here = || authority(src.listing().into_iter().map(|p| p.path).collect());
+    let at_home = || authority(sim.lock().unwrap().files.keys().cloned().collect());
+    let sync = |engine: &AccountEngine, src: &MemSource| {
+        let faults = sync_pass(engine, src, &home, &mut sim.lock().unwrap(), &host.lock().unwrap(), NOW);
+        assert!(faults.is_empty(), "{}", faults.len());
+    };
+
+    assert_eq!(close(Lost::Request).unwrap_err().code(), "offline");
+    assert!(!closed(&from), "nothing is kept here that the home does not have");
+    assert_eq!(here(), at_home());
+
+    // The phone has not heard of the close, and its record is at a home that still takes it.
+    let write = |id: &str| {
+        let payload = json!({"id": id, "title": "Later"}).to_string();
+        let fresh = host.lock().unwrap().fresh(32);
+        phone.begin_write("notes".into(), "createNotebook".into(), payload, fresh).unwrap()
+    };
+    let action = write("n");
+    let written = finish(&phone, &host.lock().unwrap(), action).stores;
+    phone_src.store(&written);
+    for s in &written {
+        sim.lock().unwrap().store(&s.path, s.bytes.clone());
+    }
+    sync(&phone, &phone_src);
+    // It has now: a change made here could reach neither library.
+    assert_eq!(write("o").denial().unwrap().unwrap().detail, "This library is closing and takes no more changes");
+
+    let refusal = close(Lost::Nothing).unwrap_err();
+    assert!(format!("{refusal:?}").contains("missing a source operation"), "{refusal:?}");
+    assert!(!closed(&from) && notes(&from).len() == 1);
+
+    let batches = from.bring_in_batches_json(&kept, vec!["notes".into()]).unwrap();
+    for (space, batch) in serde_json::from_str::<Vec<(String, Value)>>(&batches).unwrap() {
+        let fresh = host.lock().unwrap().fresh(32);
+        let a = kept.begin_import(space, batch.to_string(), fresh).unwrap();
+        kept_src.store(&finish(&kept, &host.lock().unwrap(), a).stores);
+    }
+    // The home took the freeze and its answer was lost: the next sync brings it in.
+    assert_eq!(close(Lost::Answer).unwrap_err().code(), "offline");
+    assert!(!closed(&from));
+    assert_eq!(at_home(), here() + 1);
+    sync(&from, &src);
+    assert!(closed(&from));
+    assert_eq!(at_home(), here());
+    close(Lost::Nothing).unwrap();
+    sync(&phone, &phone_src);
+    assert!(closed(&phone));
 }

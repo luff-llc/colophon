@@ -115,7 +115,7 @@
     "interactions": [
       {
         "trigger": "Paste the library address and choose Ask for Access",
-        "result": "The request is shown with where to approve it and when it was asked"
+        "result": "The request is shown with its check, where to approve it and when it was asked"
       },
       {
         "trigger": "Let a Device In or colophon approve lets the request in",
@@ -213,7 +213,8 @@
           "js/src/session/worker.ts#testLibraryEnd"
         ],
         "tests": [
-          "js/test05/unit.test.ts#the gate"
+          "js/test05/unit.test.ts#the gate",
+          "js/test05/browser/main.ts#the web join screen shows the check of the request it shows"
         ],
         "gap": "Not run in a browser against a home in this change. A refused request still looks like a waiting one: Swift's refuse only drops its pairing and publishes nothing a browser can read, so noticing a no needs a published refusal (core and home)."
       },
@@ -233,6 +234,11 @@
         "given": "A request waiting for approval",
         "when": "The page is shown",
         "then": "It names Let a Device In and colophon approve and says when it was asked"
+      },
+      {
+        "given": "A request waiting for approval",
+        "when": "The page is shown",
+        "then": "It shows the request's check, the same one the approving device shows"
       },
       {
         "given": "Any library state other than open",
@@ -478,6 +484,7 @@
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#facts",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#read",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#allow",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#confirmCheck",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#refuse",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeDevice",
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
@@ -490,7 +497,8 @@
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#notice"
         ],
         "tests": [
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#aCarriedRequestIsLetInByItsCheck"
         ],
         "gap": "No journey test yet; changes to keys and homes are signed with this device's key only (no passkey co-signing), so with another key in the library they wait out the delay; replacing a key is not offered."
       },
@@ -510,6 +518,11 @@
         "given": "An Android phone whose key changes the library's keys",
         "when": "It reads another device's request",
         "then": "The person sees who asks and what it could do, and lets it in or not"
+      },
+      {
+        "given": "A request that this phone's camera did not read from the other device's screen",
+        "when": "The person chooses Let In",
+        "then": "Nothing is signed until they say both devices show the same check"
       },
       {
         "given": "A change the library's delay holds",

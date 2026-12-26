@@ -1200,6 +1200,51 @@ fn an_authenticated_read_verifies_the_history_once_and_keeps_its_refusal_order()
     }
 }
 
+/// A home stores for a member what the library's law lets it write, which may be less than the
+/// terms it was let in under.
+#[test]
+fn a_member_held_to_reading_stores_nothing_at_the_home() {
+    let mut f = create_with(&[NS], "members", 1);
+    let writer = f.host.identity(31);
+    admit(&mut f, &writer, "Writer", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    let keys = HomeKeys::new(0x77);
+    appoint_homes(&mut f, &[(&keys, BASE_A)]);
+    let mut home = Home::new(keys, f.account.id().as_str());
+    let mut sent = 0;
+    let mut push = |f: &Fixture, home: &mut Home| {
+        let now = f.account.now_ms() + 1_000 * (sent as i64 + 1);
+        let values: Vec<Value> = entries_json(f).into_iter().skip(sent).map(|(_, e)| e).collect();
+        let r = home.authority(sent as u64 + 1, &values, now);
+        assert_eq!(r["outcome"], "ok", "{r}");
+        sent += values.len();
+        assert!(home.head(now).is_some());
+        now
+    };
+    let mut nonce = 0;
+    let mut stores = |f: &Fixture, home: &Home, now: i64| {
+        let record = format!("ops/{writer}/{NS}/000000000009-{}.json", "a".repeat(32));
+        let live = format!("state/{writer}/{NS}/{}.json", "b".repeat(64));
+        [record, live, format!("blobs/{}", digest(b"x"))].map(|rest| {
+            nonce += 1;
+            let path = format!("/records/{rest}");
+            let signed = call_as(&f.host, &f.account, "member", &writer, BASE_A, "colophon.home.write",
+                home_call_args("PUT", &path, &digest(b"x")), now, [nonce; 32]);
+            call(json!({"op": "access", "state": home.state, "now": now, "base": BASE_A, "method": "PUT",
+                "section": "records", "rest": rest, "path": path, "bodySha256": digest(b"x"),
+                "call": b(&signed), "existing": null, "replayRows": 65_536}))["allowed"] == true
+        })
+    };
+    let now = push(&f, &mut home);
+    assert_eq!(stores(&f, &home, now), [true; 3]);
+    let args = json!({"member": writer, "scope": {(NS): "read"}});
+    let ends = f.account.act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let limit = f.account.begin_act("member.limit", &args, vec![], &[f.d.clone()], None).unwrap()
+        .approve_final_sync(ends.as_array().unwrap()).unwrap();
+    run(&mut f.account, &f.host, limit);
+    let now = push(&f, &mut home);
+    assert_eq!(stores(&f, &home, now), [false; 3]);
+}
+
 /// `call`, without asserting the module answered `ok` (a refusal is still an answer).
 fn call_op(req: Value) -> Value {
     serde_json::from_slice(&handle(req.to_string().as_bytes())).unwrap()
@@ -1321,4 +1366,85 @@ fn a_record_check_does_not_trust_the_fold_a_checkpoint_carries() {
     let r = call_op(json!({"op": "check_record", "state": doctored, "now": NOW + 1_000, "path": path, "bytes": b(&bytes)}));
     assert_eq!(r, check_record_by_replay(&doctored, NOW + 1_000, &path, &bytes), "the replay's answer");
     assert_ne!(r["allowed"], true, "{r}");
+}
+
+/// A change of law that waits is told of by every home until the time the ordering home's recording
+/// gives, and not at all by a home that catches up with it after it took effect.
+#[test]
+fn a_home_that_catches_up_tells_of_a_change_only_while_it_still_waits() {
+    use colophon_core::v05::account::LawChange;
+    let change = |f: &mut Fixture, change| {
+        let evidence =
+            f.account.begin_law_evidence(change, vec![], std::slice::from_ref(&f.d)).unwrap();
+        run(&mut f.account, &f.host, evidence);
+    };
+    let entry = |f: &Fixture| entries_json(f).pop().unwrap();
+    let mut f = create_with(&[NS], "members", 1);
+    let (ka, kb) = (HomeKeys::new(0x77), HomeKeys::new(0x78));
+    appoint_homes(&mut f, &[(&ka, BASE_A), (&kb, support_relay::BASE_B)]);
+    let (me, world) = f.account.law_world();
+    let mut law = world.law(&me).unwrap().clone();
+    law.amend_delay = 20;
+    change(&mut f, LawChange::Amend(law.clone()));
+    let history: Vec<Value> = entries_json(&f).into_iter().map(|(_, e)| e).collect();
+    let recorded = f.account.now_ms() + 1_000;
+    let main = {
+        let state = verify_history(f.account.objects(), &Persisted::default(), recorded).state;
+        state.unwrap().main_home().unwrap()
+    };
+    let (first, second) = if main == ka.id { (ka, kb) } else { (kb, ka) };
+    // The law changed after both homes were let in: the second takes that once the first's head covers it.
+    let (last, appointing) = history.split_last().unwrap();
+    let open = |keys| {
+        let mut home = Home::new(keys, f.account.id().as_str());
+        assert_eq!(home.authority(1, appointing, recorded)["appointed"], true);
+        home
+    };
+    let (mut a, mut b_late) = (open(first), open(second));
+    let at = history.len() as u64;
+    assert_eq!(a.authority(at, std::slice::from_ref(last), recorded)["outcome"], "ok");
+    let head = canonical(&a.head(recorded).unwrap()).unwrap();
+    let covered = call(json!({"op": "admit_one", "state": b_late.state, "now": recorded, "bytes": b(&head)}));
+    b_late.take(&covered);
+    assert_eq!(b_late.authority(at, std::slice::from_ref(last), recorded)["outcome"], "ok");
+    let b_soon = b_late.state.clone();
+
+    law.amend_delay = 10;
+    f.account.advance(recorded).unwrap();
+    change(&mut f, LawChange::Propose(law));
+    let (seq, proposal) = entry(&f);
+    let at_a = a.authority(seq, std::slice::from_ref(&proposal), recorded);
+    let told = &at_a["notify"][0];
+    assert_eq!(told["kind"], "proposal", "{at_a}");
+    assert_eq!(told["deadline"], format_date(recorded + 20_000));
+    let receipt = a.sign_receipts(&at_a, recorded).remove(0);
+
+    let page = |home: &mut Home, entries: &[&Value], now| {
+        let body = json!({"from": seq, "entries": entries, "receipts": [receipt]}).to_string();
+        let r = call(json!({"op": "post_authority", "state": home.state, "now": now, "body": b(body.as_bytes())}));
+        assert_eq!(r["outcome"], "ok", "{r}");
+        home.take(&r);
+        r["notify"].clone()
+    };
+    // Five seconds later: the same change, and the same time.
+    b_late.state = b_soon.clone();
+    assert_eq!(page(&mut b_late, &[&proposal], recorded + 5_000), json!([told]));
+    assert_eq!(page(&mut b_late, &[&proposal], recorded + 6_000), json!([]), "told once");
+    // A minute later, with the enactment not yet here: its time is over.
+    b_late.state = b_soon;
+    assert_eq!(page(&mut b_late, &[&proposal], recorded + 60_000), json!([]));
+}
+
+/// A transition everyone signed takes effect at once: no notice says that it waits.
+#[test]
+fn only_a_transition_that_waits_has_a_notice() {
+    before_v1();
+    for (alone, told) in [(true, json!("transition")), (false, Value::Null)] {
+        let mut s = setup("members");
+        let by = if alone { vec![s.f.d.clone()] } else { vec![s.f.d.clone(), s.f.p.clone()] };
+        let (_, env) = transition(&mut s, 600, &by);
+        let r = s.home.pending(&[env], NOW);
+        assert_eq!(r["outcome"], "ok", "{r}");
+        assert_eq!(r["notify"][0]["kind"], told, "{r}");
+    }
 }

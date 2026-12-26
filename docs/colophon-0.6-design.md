@@ -69,29 +69,87 @@ tested against the owner's own library.
    - Merge rules: `replace` (one record per `id`; the latest operation holds all of it),
      an operation that carries no field still replaces what was there),
      `fields` (one record per `id`; each field holds the value of the latest operation that
-     carried it; the record is listed once it holds every required field) and `append` (every
+     carried it; the record is listed once it holds every required field; `null` for a field that
+     is not required takes its value away) and `append` (every
      operation is its own item, never merged). "Latest" is the fold order the core already
      has: clock, then author, then operation ID. `set` and `counter` are not in the format.
    - After 0.6.0, version 2 adds an optional closed `rules` object. `transitions` maps a field
      to previous values and allowed next values. The empty source supplies the initial choices
      when the prior field is absent or holds an empty string. Allowed next values are nonempty.
      `requiredWhen` maps `field=value` to fields that must exist in the resulting record.
-     `writers` maps a field to member IDs, `any`, or `controllers`. A member proves controller
+     `writers` maps a field to member IDs, `any`, `controllers`, or `maker`: the author of the
+     record's first accepted write. An accepted proposal meets the rule through its author or
+     through whoever accepted it. `maker` keeps honest writers apart and is no protection from a
+     hostile one: first means first in fold order, and a writer picks its own clock. Where a write
+     by the wrong member would do harm, use `controllers`. A member proves controller
      standing with a same-account member link. The authority cited by the operation determines
      that standing. A replace cannot clear a transition field or bypass its writer rule.
+     When the import that made a record is withdrawn, whoever wrote it next is its maker. A maker is
+     a member, so a device and not a person: what the phone wrote, the laptop cannot change.
+     `controllers` are only the owner's own devices whose link to the owner's account is signed.
+     `basis` names a declared `id` field, in a `fields` kind only. Each write to a record that
+     exists carries there the operation that last wrote it (`updated.operation` in answers), and
+     the first write of a record leaves it out. A write based on anything else is rejected, so of
+     two agents that take the same request one gets it and the other is told (`outdated`).
+     `basisFree` lists fields a write may change without naming a basis, if it changes no other, such
+     as the one that cancels a request: it always counts, and the next write by whoever had not seen
+     it is rejected. Rejected writes and withdrawn imports are no basis, and a write that sorts before
+     the one it names is rejected. Fold order is clock, author, ID, and no home changes it, so a write
+     made at the same time or offline can still arrive and sort first. Before doing what cannot be
+     undone, sync, and write to the record once more: that write is accepted only if the first one
+     stands. `once` lists fields that keep the first value they get: a write that changes or clears
+     one is rejected, whoever makes it. Like every rule it needs a kind document of `version` 2 or
+     more, so a kind that wants one starts there.
+     `basis`, `basisFree`, `once`, `maker`, a kind's `language` and a `null` that takes a field away
+     came with 1.0. An app from before it refuses the whole entry that declares such a kind, and
+     syncs nothing in the library after it, so they are written only in 1.0 libraries, as are a law
+     that asks a rule and a member link without a home's address. This keeps apps from doing it by
+     accident. It is no protection from a member with a build of its own.
    - Every reader with the namespace key checks the rules at the operation's position in fold order. An SDK
      refuses an invalid write before signing. An invalid signed payload increments `invalid`
      and leaves the record alone. Homes verify the signed kind authority without opening records.
    - `kind.update` needs the control rule and carries the namespace and complete replacement
      document. A higher version can add optional fields, widen bounds, or add allowed
      transitions and writers. The merge rule, required fields and existing conditions stay
-     fixed. From 0.7 a `kind.update` can also add a kind the namespace does not declare yet (at
+     fixed. What was accepted before must be accepted after, so a new rule can only name a field
+     added in the same version: `once`, `transitions`, `writers` (but for `any`) and `requiredWhen`
+     (by the field it tests) are refused for a field that was there. `basis` is given in the
+     kind's first version or never. `basisFree` can gain names and lose none. From 0.7 a `kind.update` can also add a kind the namespace does not declare yet (at
      most 64 per namespace); records citing authority before it find no such kind. Each operation uses the document at its cited authority. Updates in the v2 format
      can use versions 3 and higher. A v1-only reader answers `newerFormat` on the new entry kinds.
    - Queries are `read`, `kinds`, `get {kind, id}`, `list {kind, limit, cursor}` and
      `invalidOperations {}`. The last query lists each operation the kind fold rejected,
-     with its ID, record, author, kind and reason, in fold order. These results can change
+     with its ID, record, author, kind and reason, in fold order. The reason's `code` is
+     `outdated` (another write to a record with a `basis` came first), `rule`, `payload` or
+     `unknownKind`. These results can change
      when a reader learns of an earlier concurrent operation.
+   - A suggestion of several records, kind `colophon.suggest`, is one operation at level `propose`
+     in one namespace of a 1.0 library, so one accept or decline names all of it:
+     `{"from"?: {"pairing", "name"}, "list"?: {"id", "title"?}, "children": [{"kind", "payload",
+     "was"?, "ifThere"?}]}`, with 1 to 64 children and at most 1 MiB. `from` is the chat app's own
+     claim; what the library knows is the member. A reader takes `list.id` and the records' IDs as they stand and never
+     computes them again: whoever writes a list may choose others. A member may suggest only kinds it could suggest
+     alone, and none that begins with `colophon.`. Accepted, the children take effect at the place of
+     the accept, in their order, each under an ID of its own: 30 hex digits of
+     SHA-256(`colophon/suggest-child/1`, a line break, the suggestion's ID), then its place in two.
+     Where the namespace has kind documents: if one breaks a rule of its kind there, or is of a kind
+     the namespace does not declare, none takes effect, on any reader; `invalidOperations` names the
+     first such `child`.
+     `"ifThere": "skip"` leaves a record alone that is there by then, which every reader works out
+     from the same order; a record is there once any write to it counted, even while it lacks a
+     required field. Neither `ifThere` nor `was` goes with a child of an `append` kind, where every
+     item is a record of its own: readers count that as a payload that does not fit. `was` names fields and their values (`null` for a field that is not there), or is
+     `null` for no record. Only the device that accepts compares it, with what it holds at that
+     moment, and refuses to sign (`outdated`): judged by readers, a change that arrives late would
+     undo what people have acted on. Where a clash has to be settled by everyone, the kind needs
+     `basis`. Then each record can be in a suggestion once, since a second child can't name the first.
+     A module's namespace (books, notes, saved links, podcasts) has no kind documents, and there a
+     suggestion is not all or nothing for readers: each child folds by itself, as if it had been
+     suggested alone, and one that conflicts or can't be leaves the others standing. The device that
+     accepts tries them all first and refuses to sign if one would conflict or have no effect. So a
+     part can be left out only by a change this device had not seen, or by a member whose build does
+     not check. Neither `was` nor `ifThere` goes there: a module compares versions itself (`expect`
+     in books).
    - The four built-in domains are still compiled into the core and are chosen by namespace
      name when a namespace has no kind documents. Converting them is not done.
    - Examples in use: `docs/domains/board.kinds.json`, `docs/domains/typeset.kinds.json`.

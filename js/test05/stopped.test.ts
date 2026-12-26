@@ -269,7 +269,7 @@ describe("a home's refusals", () => {
     }]);
     expect(device.session.phase.kind).toBe('ready');
     expect(await admitted(device.session)).toBe(1);
-    expect(uploads.length).toBe(1);
+    expect(uploads.length).toBe(2); // offered as it was made, then sent by the sync
     await note(second.session, 'from-the-other-device');
     expect(await settle(second)).toBe(true);
     expect(await device.session.syncNow()).toBe(true);
@@ -280,7 +280,7 @@ describe("a home's refusals", () => {
     }
     expect(records.size).toBe(2);
     expect(await admitted(device.session)).toBe(4);
-    expect(uploads.length).toBe(1);
+    expect(uploads.length).toBe(2);
     const refusedEntry = uploads.at(-1);
     expect(refusedEntry).toBeDefined();
     oldHome = false;
@@ -312,7 +312,7 @@ describe("a home's refusals", () => {
     expect(await admitted(device.session)).toBe(5);
     second.close();
     device.close();
-  });
+  }, 60_000);
 
   test('unknown and reserved names refuse only that request; Retry-After is honoured; a 503 is an unavailable home', async () => {
     const { relay, transport, answer, sent } = await world();

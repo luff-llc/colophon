@@ -143,14 +143,20 @@ import XCTest
         wait(app.buttons["copyPayload"], 20)
     }
 
-    /// Step: approve the request the harness read off the joining device's screen (`colophontest://request?p=…`, debug
-    /// builds only: the harness stands in for the camera). The scan confirms a pairing for that request's key; the person
-    /// still approves it.
+    /// Step: approve the joining device's request, opened as a link (`colophontest://request?p=…`, debug builds only). A
+    /// link is not a scan: the check is compared first with `COLOPHON_CHECK`, which the harness read off the joining screen
+    /// (`testScriptJoin` prints it).
     func testScriptApprove() {
         launch(reset: false, link: env("COLOPHON_REQUEST").map { "colophontest://request?p=\($0)" })
         wait(app.buttons.matching(NSPredicate(format: "label == %@", "Devices")).firstMatch, 30)
         tapTab("Devices")
         wait(app.staticTexts["scannedRequest"], 60, "the scanned request is not shown")
+        XCTAssertFalse(app.buttons["approve"].exists, "a request by link can't be approved before its check is compared")
+        let check = app.staticTexts["requestCheck"]
+        wait(check, 10, "the request's check is not shown")
+        XCTAssertEqual(check.value as? String, env("COLOPHON_CHECK"), "the two devices show different checks")
+        app.buttons["checkMatches"].tap()
+        wait(app.buttons["approve"], 20)
         waitEnabled(app.buttons["approve"], 10)
         app.buttons["approve"].tap()
         let gone = NSPredicate(format: "exists == false")
@@ -166,6 +172,9 @@ import XCTest
         XCTAssertTrue(app.staticTexts["confirmHost"].exists || app.descendants(matching: .any)["confirmHost"].exists)
         app.buttons["confirmJoin"].tap()
         wait(app.staticTexts["waitingForApproval"], 60, "the device did not reach waiting for approval")
+        let check = app.staticTexts["requestCheck"]
+        wait(check, 20, "the joining device does not show its check")
+        print("COLOPHON_CHECK=\(check.value as? String ?? "")")
     }
 
     /// Step: write a note.

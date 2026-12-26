@@ -1,6 +1,7 @@
 //! Deterministic domain reducers and generated operation/query specifications.
 use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
+use crate::v05::suggest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
@@ -106,11 +107,24 @@ pub trait DomainModule: Send + Sync {
         Ok(())
     }
 
-    /// Point an imported payload's references to earlier operations at their imports. An
-    /// operation ID is a random 128-bit value, so a string that equals one names it, whatever
-    /// field holds it; a module overrides this only to keep a field as it was signed.
-    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
-        crate::imports::translate_revisions(payload, &[], revisions);
+    /// The payload fields that name an operation by its ID, which a move to another library
+    /// changes: paths such as `events.expect`, where a list stands for each of its entries and `*`
+    /// for every field. What is not named here moves as it was signed.
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &["expect", "resolves"]
+    }
+
+    /// Like [`Self::revision_fields`], for fields that name either a record by its own `id`, which
+    /// a move keeps, or the operation that wrote it. The record comes first, as it does in a read.
+    /// Beside each, the kind of operation that makes such a record; empty is the operation's own.
+    fn record_or_revision_fields(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// The payload fields that point at a record of any library, as `{library, namespace, artifact,
+    /// revision}`. One that points at the library a move reads follows the record.
+    fn library_references(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// The slot for an operation whose payload qualifies for replaceable live state.
@@ -397,6 +411,15 @@ pub trait ModuleState: Send + Sync {
         )
     }
 
+    /// The operations that have no effect here: invalid beside what this state holds, or waiting for
+    /// something it lacks. Takes the `read` query's `invalid` unless the module knows more.
+    fn without_effect(&self) -> std::collections::BTreeSet<String> {
+        let read = self.query("read", &Value::Object(Default::default())).unwrap_or(Value::Null);
+        read["invalid"].as_array().into_iter().flatten()
+            .filter_map(|row| Some(row.as_str().or_else(|| row["operation"].as_str())?.to_owned()))
+            .collect()
+    }
+
     /// Encode the projection for a device-local checkpoint, as JSON text written straight from the state.
     fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>>;
 
@@ -575,6 +598,10 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn publications(&self) -> impl Iterator<Item = &String> {
+        self.sidecar.publications()
+    }
+
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.sidecar.publication_digest(key)
     }
@@ -586,8 +613,41 @@ impl State {
         }
         out
     }
+
+    /// The operations a module holds without an effect (see [`ModuleState::without_effect`]).
+    pub(crate) fn without_effect(&self) -> std::collections::BTreeSet<String> {
+        match &self.projection {
+            ProjectionState::Module(state) => state.without_effect(),
+            _ => Default::default(),
+        }
+    }
+
     pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
         self.sidecar.blob_descriptor(digest)
+    }
+
+    /// The published files' manifests, by the digest of the content.
+    pub(crate) fn blobs(&self) -> &std::collections::BTreeMap<String, crate::blobs::BlobManifest> {
+        self.sidecar.blobs()
+    }
+
+    pub(crate) fn blob_references(&self, digest: &str) -> usize {
+        self.sidecar.blob_references(digest)
+    }
+
+    /// The records as JSON text, with the historical alternatives nobody resolved. Not the
+    /// manifests, nor the evidence of an import: those say what a file is and where it came
+    /// from, not that something uses it.
+    pub(crate) fn records_json(&self) -> crate::Result<String> {
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            projection: ProjectionOut<'a>,
+            alternatives: &'a std::collections::BTreeMap<String, Value>,
+        }
+        Ok(serde_json::to_string(&Shown {
+            projection: self.checkpoint_view()?.projection,
+            alternatives: self.sidecar.alternatives(),
+        })?)
     }
 
     pub(crate) fn import_evidence(&self, key: &str) -> Option<&Value> {
@@ -711,6 +771,19 @@ impl State {
         kind: crate::v05::kinds::FoldContext<'_>,
     ) {
         let Some(context) = context else { return };
+        if op.kind == suggest::KIND && kind.group.is_some() {
+            if let ProjectionState::Kinds { state, invalid_operations } = &mut self.projection {
+                let rows = state.apply_group(op, kind, false);
+                let refused = rows.iter().position(|row| !row["refused"].is_null());
+                invalid_operations.extend(refused.map(|at| suggest::refusal(op, at, &rows[at])));
+            } else {
+                for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
+                    let view = suggest::view(op, &child, at);
+                    self.apply_with_context(&view, Some(context), Default::default());
+                }
+            }
+            return;
+        }
         // Blobs are the core's own operations in every namespace: their manifests are indexed
         // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
         if matches!(

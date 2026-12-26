@@ -1753,7 +1753,7 @@ fn operation_header_round_trip_and_admission_order() {
     let account = "e".repeat(64);
     let nonce = [3u8; 12];
     let mut plain = json!({"id":"","kind":"addNote","v":1,"clock":7,"authority":2,"created":"2026-11-11T12:00:00Z","payload":{"text":"hi"}});
-    let id = operation_id("notes", &key_id(&pt(&author)), 1, &nonce, &plain).unwrap();
+    let id = operation_id(false, "notes", &key_id(&pt(&author)), 1, &nonce, &plain).unwrap();
     plain["id"] = json!(id);
     let mut header = json!({"protocol":"colophon/operation/5","account":account,"namespace":"notes","author":key_id(&pt(&author)),
         "epoch":1,"id":id,"clock":7,"authority":2,"created":"2026-11-11T12:00:00Z","level":"write","previous":null,"nonce":encode_base64(&nonce)});
@@ -1782,8 +1782,8 @@ fn operation_header_round_trip_and_admission_order() {
     ))
     .unwrap();
     assert!(h.check_path("ops/x/notes/7.json").is_err());
-    assert_eq!(h.open(&key).unwrap(), plain);
-    assert!(h.open(&[8u8; 32]).is_err());
+    assert_eq!(h.open(&key, false).unwrap(), plain);
+    assert!(h.open(&[8u8; 32], false).is_err());
     // A live stamp needs write and previous null.
     let mut live = header.clone();
     live["live"] = json!({"account":account,"slot":"s","generation":7,"operationID":id});
@@ -1926,6 +1926,7 @@ fn grants_requests_and_principals() {
     let known: BTreeSet<Vec<u8>> = BTreeSet::new();
     let ns = vec!["notes".to_string()];
     let ctx = GrantContext {
+        complete: true,
         account: &account,
         issued_ms: parse_date("2026-11-11T08:00:01Z").unwrap(),
         namespaces: &ns,
@@ -2037,7 +2038,7 @@ fn admission_lows() {
     assert_eq!(admit(&h, &av, &ns), Admission::Held("authorityBehind"));
     // L4: invalidPayload on opening; after opening, kinds and conditions.
     assert_eq!(
-        h.open(&[9u8; 32]).unwrap_err().code(),
+        h.open(&[9u8; 32], false).unwrap_err().code(),
         "refused:invalidPayload"
     );
     let t = Terms::parse(json!({"records":[{"namespace":"notes","access":"write","kinds":["addNote"]}],"conditions":[{"lte":["amount",5]}]}), TermsKind::Member).unwrap();
@@ -2054,6 +2055,16 @@ fn admission_lows() {
         admit_opened(&json!({"kind":"addNote","payload":{"amount":6}}), entry, &t),
         Admission::Refused(Reason::OutOfScope)
     );
+    // The right to import is no wider than the grant beside it, also for files listed by themselves.
+    let t = Terms::parse(json!({"records":[{"namespace":"notes","access":"write","kinds":["addNote","colophon.importBatch"]}]}), TermsKind::Member).unwrap();
+    let brings = |payload| admit_opened(&json!({"kind":"colophon.importBatch","payload":payload}), &t.records().unwrap()[0], &t);
+    assert_eq!(brings(json!({"children":[{"kind":"addNote","payload":{}}]})), Admission::Admitted);
+    for payload in [
+        json!({"children":[{"kind":"addNote","payload":{}},{"kind":"delete","payload":{}}]}),
+        json!({"children":[],"blobs":[{}]}),
+    ] {
+        assert_eq!(brings(payload), Admission::Refused(Reason::OutOfScope));
+    }
     let u = Terms::parse(
         json!({"records":[{"namespace":"notes","access":"write"}],"conditions":[{"future":1}]}),
         TermsKind::Member,

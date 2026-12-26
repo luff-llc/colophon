@@ -225,7 +225,7 @@ private struct Transport: HomeTransport {
             let request = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
             // With `grant` ({expires, conditions}): the request's services, narrowed by an expiry and conditions.
             if let grant = c["grant"] as? [String: Any] {
-                try await s.approve(request, pairing: pairing, services: ServiceGrant(expires: grant["expires"] as? String, conditionsJSON: grant["conditions"] as? String))
+                try await s.approve(request, pairing: pairing, services: ServiceGrant(services: request.services, expires: grant["expires"] as? String, conditionsJSON: grant["conditions"] as? String))
             } else {
                 try await s.approve(request, pairing: pairing)
             }

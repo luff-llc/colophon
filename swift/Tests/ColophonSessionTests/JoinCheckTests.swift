@@ -1,0 +1,513 @@
+import ColophonKeys
+import Foundation
+import Testing
+@testable import ColophonSession
+
+/// The check two devices show when a request to join did not come through the camera: the device that lets the other in
+/// approves nothing until the person has said that both show the same.
+@MainActor struct JoinCheckTests {
+    typealias Fixture = DeviceLibraryFlowTests.Fixture
+
+    /// The homes of a test with the meeting place and the list of requests a real home keeps, which a test can make
+    /// answer something else than it was given.
+    final class Meetings: HomeTransport, @unchecked Sendable {
+        private let homes: [SimHome]
+        private let lock = NSLock()
+        private var meetings: [String: [String: Any]] = [:]
+        private var requests: [String: [String: [String: Any]]] = [:] // by library place, then by device
+        private(set) var declined: [String] = []
+        /// The request handed to the answering device in place of the one that was sent.
+        var otherRequest: Data?
+        /// Nothing answers.
+        var offline = false
+        var openMeetings: Int { lock.withLock { meetings.count } }
+        init(_ homes: SimHome...) { self.homes = homes }
+
+        private func answer(_ status: UInt32, _ value: Any) -> HttpAnswer {
+            HttpAnswer(status: status, headers: [], body: (try? JSONSerialization.data(withJSONObject: value)) ?? Data())
+        }
+        func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            if offline { throw HomeTransportError.offline("test") }
+            if let handled = lock.withLock({ meeting(request) ?? inbox(request) }) { return handled }
+            if offline { throw HomeTransportError.offline("test") }
+            guard let home = homes.first(where: { request.url.hasPrefix($0.base) }) else { return answer(404, [String: Any]()) }
+            return try await home.send(request)
+        }
+        private func meeting(_ request: HttpRequest) -> HttpAnswer? {
+            guard let at = request.url.range(of: "/v1/meetings/") else { return nil }
+            let parts = request.url[at.upperBound...].split(separator: "/").map(String.init)
+            let id = parts[0], step = parts.count > 1 ? parts[1] : nil
+            let body = (try? JSONSerialization.jsonObject(with: request.body)) as? [String: Any] ?? [:]
+            switch (request.method, step) {
+            case (.put, nil):
+                meetings[id] = ["label": body["label"] ?? "", "endsMs": Date().addingTimeInterval(600).timeIntervalSince1970 * 1000]
+                return answer(201, meetings[id] ?? [:])
+            case (.get, _), (.post, "answer"):
+                guard meetings[id] != nil else { return answer(404, [String: Any]()) }
+                if step == "answer" {
+                    meetings[id]?["answer"] = body
+                }
+                return answer(200, meetings[id] ?? [:])
+            case (.post, "request"):
+                guard meetings[id] != nil else { return answer(404, [String: Any]()) }
+                meetings[id]?["request"] = (otherRequest ?? request.body).base64EncodedString()
+                return answer(200, meetings[id] ?? [:])
+            default:
+                meetings[id] = nil
+                return answer(200, [String: Any]())
+            }
+        }
+        private func inbox(_ request: HttpRequest) -> HttpAnswer? {
+            guard let at = request.url.range(of: "/requests") else { return nil }
+            let place = String(request.url[..<at.lowerBound]), rest = request.url[at.upperBound...].split(separator: "/").map(String.init)
+            if request.method == .get, rest.isEmpty { return answer(200, ["requests": requests[place].map { $0.values.filter { $0["declinedMs"] == nil } } ?? []]) }
+            if request.method == .post, rest.isEmpty {
+                guard let info = try? accountRequestInfo(raw: request.body) else { return answer(422, [String: Any]()) }
+                guard let ends = DeviceLibraryFlow.requestEnd(request.body) else { return answer(422, [String: Any]()) }
+                let endsMs = ends.timeIntervalSince1970 * 1000, askedMs = endsMs - DeviceLibraryFlow.requestLifetime * 1000
+                let row: [String: Any] = ["id": info.member, "request": request.body.base64EncodedString(), "askedMs": askedMs, "endsMs": endsMs]
+                if let held = requests[place]?[info.member], held["request"] as? String == row["request"] as? String { return answer(200, held) }
+                if let held = requests[place]?[info.member]?["askedMs"] as? Double, askedMs <= held { return answer(409, [String: Any]()) }
+                requests[place, default: [:]][info.member] = row
+                return answer(201, row)
+            }
+            if rest.last == "decline" {
+                declined.append(rest[0])
+                requests[place]?[rest[0]]?["declinedMs"] = Date().timeIntervalSince1970 * 1000
+            }
+            return requests[place]?[rest[0]].map { answer(200, $0) } ?? answer(404, [String: Any]())
+        }
+    }
+
+    /// A library with a home on one device, and another device with a library and an item of its own.
+    @MainActor struct World {
+        let fixture: Fixture
+        let home = SimHome(base: "https://home.example/v1/accounts/joined")
+        let place: Meetings
+        let owner: DeviceLibraryFlow
+        let joiner: DeviceLibraryFlow
+        let joinerApp: DeviceApp
+        let ownerApp: DeviceApp
+        let library: String
+        let own: String
+
+        init() async throws {
+            fixture = try Fixture()
+            place = Meetings(home)
+            var app = fixture.app("Owner", transport: place)
+            app.deviceLabel = "iPad"
+            ownerApp = app
+            try await fixture.createHostedLibrary(in: ownerApp, withItem: true, home: home)
+            owner = fixture.flow(ownerApp, named: "Owner")
+            await owner.start()
+            _ = try await fixture.publishedAddress(of: owner)
+            library = try #require(owner.session?.libraryID)
+            app = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: place)
+            app.deviceLabel = "iPhone"
+            joinerApp = app
+            joiner = fixture.flow(app, named: "Joiner")
+            await joiner.start()
+            let session = try #require(joiner.session)
+            own = try #require(session.libraryID)
+            _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/mine")), title: "Mine"),
+                                          observed: session.observedRevision)
+        }
+
+        /// The joining device shows a short code and the other types it: what each then shows.
+        func meet() async throws -> (asking: DeviceAsking, waiting: WaitingForDevice) {
+            await joiner.askAnotherDevice()
+            let code = try #require(joiner.anotherDevice?.code)
+            async let asked = owner.letIn(shortCode: code)
+            await joiner.watchAnotherDevice(every: .milliseconds(20))
+            let asking = try #require(await asked, "\(String(describing: owner.letInProblem))")
+            return (asking, try JoinCheckTests.waiting(joiner))
+        }
+        /// Starts They Match, then `answer` while it is under way, and returns once that answer is noted.
+        func whileConfirming(_ asking: DeviceAsking, _ answer: @escaping @MainActor () async -> Void) async
+            -> (confirming: Task<DeviceAsking?, Never>, answering: Task<Void, Never>) {
+            var finished = false
+            let confirming = Task { @MainActor in
+                let confirmed = await owner.confirmCheck(of: asking)
+                finished = true
+                return confirmed
+            }
+            while !owner.isWorking, !finished { await Task.yield() }
+            let answering = Task { @MainActor in await answer() }
+            while owner.turnedAway != asking.reviewID, owner.pendingApproval != nil { await Task.yield() }
+            return (confirming, answering)
+        }
+        func lock() async {
+            await owner.session?.lock()
+            await joiner.session?.lock()
+        }
+    }
+    static func waiting(_ flow: DeviceLibraryFlow, _ line: Int = #line) throws -> WaitingForDevice {
+        guard case .waiting(let waiting) = flow.state else {
+            Issue.record("line \(line): expected to wait, got \(flow.state), notice \(String(describing: flow.notice))")
+            throw SessionError.notReady
+        }
+        return waiting
+    }
+
+    /// By short code: allowed only after They Match, and then the library opens on the joining device.
+    @Test func aShortCodeLetsInOnceBothDevicesShowTheSame() async throws {
+        let world = try await World()
+        let (asking, waiting) = try await world.meet()
+        #expect(asking.check == waiting.check && asking.check?.count == 14 && asking.comparesCheck)
+        #expect(waiting.check == (try accountRequestCheck(request: try #require(DeviceLibraryFlow.requestEnvelope(waiting.code)))))
+        #expect(world.joiner.session == nil)
+
+        await world.owner.allow(asking)
+        #expect(world.owner.notice?.kind == .checkNotCompared(name: "iPhone"))
+        #expect(!world.owner.devices.contains { $0.id == asking.id })
+        await world.joiner.checkAgain()
+        #expect(try Self.waiting(world.joiner).check == asking.check)
+
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        #expect(world.owner.notice == nil && world.owner.devices.contains { $0.id == asking.id })
+        await world.joiner.checkAgain()
+        // It opened, and offers to bring in what this device had.
+        #expect(world.joiner.journey?.pair == LibraryPair(source: world.own, kept: world.library), "\(world.joiner.state)")
+        await world.lock()
+    }
+
+    /// The joining device still shows its check, the one of the request it stored, after its app is closed.
+    @Test func theJoiningDeviceShowsItsCheckAfterARelaunch() async throws {
+        let world = try await World()
+        let app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        guard case .waiting(let request) = try await ColophonDevice.join(app, account: world.library, home: try #require(URL(string: world.home.base)), homeLabel: "Home")
+        else { Issue.record("expected to wait"); return }
+        let flow = world.fixture.flow(app, named: "Fresh")
+        await flow.start()
+        let waiting = try Self.waiting(flow)
+        #expect(waiting.check == (try accountRequestCheck(request: request.request)))
+        let words = LibraryFlowWords(appName: "Fresh", collection: "list", items: "items", device: "iPhone")
+        #expect(words.waiting(waiting).lines.contains("This iPhone is \(try #require(waiting.check)). If your other device shows anything else, don’t allow it there."))
+        await world.lock()
+    }
+
+    /// What the screen doesn't say isn't granted, and a compared request keeps no other one waiting.
+    @Test func lettingInGivesTheRecordsShown() async throws {
+        let world = try await World()
+        func ask(_ terms: [String: Any]) async throws -> String {
+            let keys = world.fixture.app("Asking", items: MemoryKeychainItems()).keychain.keys
+            let publicKeys = try await keys.publicKeys()
+            let spec = RequestSpec(account: world.library, signing: publicKeys.signing, agreement: publicKeys.agreement, label: "Asking",
+                                   kind: .device, termsJson: try #require(SessionWorker.canonicalJSON(terms)),
+                                   created: try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000) - 1000),
+                                   custody: nil, operator: nil, endpoints: [])
+            let signed = try AccountRequest.prepare(spec: spec)
+            let signature = try await keys.sign(body: try signed.step().body)
+            return SessionWorker.base64url(try signed.finish(signature: Signature(signature: signature, authenticatorData: nil, clientData: nil)).raw)
+        }
+        let services: [[String: Any]] = [["audience": "https://door.test", "purposes": ["door.open"]]]
+        let records: [[String: Any]] = [["namespace": "reading.saved", "access": "read"]]
+        let first = try #require(await world.owner.read(code: try await ask(["records": records, "services": services, "depth": 1]), from: .relayed))
+        _ = try #require(await world.owner.confirmCheck(of: first))
+        // Closed here: nothing was let in.
+        await world.owner.session?.lock()
+        let again = world.fixture.flow(world.ownerApp, named: "Owner")
+        await again.start()
+        let asking = try #require(await again.read(code: try await ask(["records": records, "services": services, "depth": 1]), from: .relayed),
+                                  "\(String(describing: again.letInProblem))")
+        await again.allow(try #require(await again.confirmCheck(of: asking)))
+        #expect(again.notice?.kind == .letInWithLess(name: "Asking", sent: true), "\(String(describing: again.notice))")
+        #expect(again.devices.contains { $0.id == asking.id })
+        // As signed, in the library's history: the last entry that names this member's terms.
+        let medium = try world.ownerApp.records.resolve()
+        let entries = try medium.listing(prefix: "authority/").map { entry -> String in
+            let object = try JSONSerialization.jsonObject(with: try medium.read(entry.path)) as? [String: Any]
+            return String(decoding: Data(base64Encoded: object?["body"] as? String ?? "") ?? Data(), as: UTF8.self)
+        }
+        let granting = try #require(entries.last { $0.contains("\"terms\"") && $0.contains(asking.id) })
+        #expect(granting.contains("reading.saved") && granting.contains("\"read\"") && !granting.contains("\"write\""), "\(granting)")
+        #expect(!entries.contains { $0.contains("\"depth\"") || $0.contains("door.test") })
+        await again.session?.lock()
+        await world.lock()
+    }
+
+    /// The app is closed while two checks are compared. Opened again it reads the next request at once, and the one left
+    /// behind stays counted. What an extension, or this run itself, is comparing is left alone.
+    @Test func aComparisonTheAppWasClosedInKeepsNoOtherWaiting() async throws {
+        let world = try await World()
+        let asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        let request = SessionWorker.base64url(try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                                                        nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        func opened(_ program: String, isApp: Bool = true) async throws -> DeviceLibraryFlow {
+            let flow = world.fixture.flow(world.ownerApp, named: "Owner")
+            await flow.start()
+            await (try #require(flow.session)).worker.setProgramRunForTests(.init(program: program, isApp: isApp))
+            return flow
+        }
+        let closed = try await opened("app")
+        _ = try #require(await closed.read(code: request, from: .relayed))
+        let share = try await opened("share", isApp: false)
+        #expect(await share.read(code: request, from: .relayed) == nil && share.letInProblem == .comparingAnother)
+        for left in 2...5 {
+            let again = try await opened("app")
+            let asking = try #require(await again.read(code: request, from: .relayed), "\(left): \(String(describing: again.letInProblem))")
+            #expect(asking.comparesCheck)
+        }
+        let spent = try await opened("app")
+        #expect(await spent.read(code: request, from: .relayed) == nil && spent.letInProblem == .tooManyTries)
+        await world.lock()
+    }
+
+    /// What this run itself is comparing, as in another window, is left alone.
+    @Test func aComparisonOfThisRunIsLeftAlone() async throws {
+        let world = try await World()
+        let asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        let request = SessionWorker.base64url(try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                                                        nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        let run = SessionWorker.ProgramRun(program: "app", isApp: true)
+        await (try #require(world.owner.session)).worker.setProgramRunForTests(run)
+        let asking = try #require(await world.owner.read(code: request, from: .relayed))
+        let window = world.fixture.flow(world.ownerApp, named: "Owner")
+        await window.start()
+        await (try #require(window.session)).worker.setProgramRunForTests(run)
+        #expect(await window.read(code: request, from: .relayed) == nil && window.letInProblem == .comparingAnother)
+        #expect(await world.owner.confirmCheck(of: asking) != nil)
+        await window.session?.lock()
+        await world.lock()
+    }
+
+    @Test func aComparisonOfAnExtensionIsLeftAlone() async throws {
+        let world = try await World()
+        let asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        let request = SessionWorker.base64url(try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                                                        nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        let worker = try #require(world.owner.session).worker
+        await worker.setProgramRunForTests(.init(program: "share", isApp: false))
+        _ = try #require(await world.owner.read(code: request, from: .relayed))
+        let app = world.fixture.flow(world.ownerApp, named: "Owner")
+        await app.start()
+        await (try #require(app.session)).worker.setProgramRunForTests(.init(program: "app", isApp: true))
+        #expect(await app.read(code: request, from: .relayed) == nil && app.letInProblem == .comparingAnother)
+        await world.lock()
+    }
+
+    /// The home hands over a request that is not the joining device's: the checks differ, and it isn't let in.
+    @Test func anotherRequestInItsPlaceIsNotLetIn() async throws {
+        let world = try await World()
+        let stranger = world.fixture.app("Stranger", items: MemoryKeychainItems())
+        let theirs = try await OwnRequest.make(stranger.configuration(home: nil), keys: stranger.keychain.keys, account: world.library,
+                                               nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        world.place.otherRequest = theirs
+        let (asking, waiting) = try await world.meet()
+        #expect(asking.check != nil && waiting.check != nil && asking.check != waiting.check)
+        // The caller's own copy never decides.
+        var forged = asking
+        forged.comparesCheck = false
+        await world.owner.allow(forged)
+        #expect(world.owner.notice?.kind == .checkNotCompared(name: asking.name))
+        await world.owner.checkDoesNotMatch(of: asking)
+        #expect(world.owner.notice?.kind == .checkDiffered(name: asking.name, kind: .device))
+        await world.owner.allow(asking)
+        #expect(await world.owner.confirmCheck(of: asking) == nil)
+        let members = try #require(world.owner.session).members
+        #expect(!members.contains { $0.id == asking.id })
+        await world.lock()
+    }
+
+    /// A pasted code, and one from the home's list, count as relayed on the device that lets in.
+    @Test(arguments: [true, false]) func aPastedOrListedRequestIsComparedToo(pasted: Bool) async throws {
+        let world = try await World()
+        await world.joiner.useLibrary(address: try #require(world.owner.libraryAddress))
+        let waiting = try Self.waiting(world.joiner)
+        #expect(waiting.check != nil)
+        await world.owner.refreshRequests()
+        let listed = try #require(world.owner.waitingRequests.first)
+        let asking = try #require(await world.owner.read(code: pasted ? waiting.code : listed.code, from: .relayed))
+        #expect(asking.comparesCheck && asking.check == waiting.check)
+        await world.owner.allow(asking)
+        #expect(world.owner.notice?.kind == .checkNotCompared(name: "iPhone"))
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        #expect(world.owner.notice == nil)
+        await world.joiner.checkAgain()
+        #expect(world.joiner.journey?.pair.kept == world.library, "\(world.joiner.state)")
+        await world.lock()
+    }
+
+    /// The camera read it off the other screen: nothing to compare. They Don't Match turns a listed request away at the home.
+    @Test func aScanNeedsNoCheckAndAnAnswerOfDifferentIsKeptAtTheHome() async throws {
+        let world = try await World()
+        await world.joiner.useLibrary(address: try #require(world.owner.libraryAddress))
+        let waiting = try Self.waiting(world.joiner)
+        await world.owner.refreshRequests()
+        let relayed = try #require(await world.owner.read(code: waiting.code, from: .relayed))
+        await world.owner.checkDoesNotMatch(of: relayed)
+        #expect(world.place.declined == [relayed.id] && world.owner.waitingRequests.isEmpty)
+        let scanned = try #require(await world.owner.read(code: waiting.code, from: .camera))
+        #expect(!scanned.comparesCheck && scanned.check == nil)
+        await world.owner.allow(scanned)
+        #expect(world.owner.notice == nil && world.owner.devices.contains { $0.id == scanned.id })
+        await world.lock()
+    }
+
+    /// Answered while the flow is still busy: the answer counts when it is done.
+    @Test func anAnswerWhileTheFlowIsBusyIsKept() async throws {
+        let world = try await World()
+        let (asking, _) = try await world.meet()
+        world.owner.isWorking = true
+        let answer = Task { await world.owner.confirmCheck(of: asking) }
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(world.owner.pendingApproval?.asking.comparesCheck == true)
+        world.owner.isWorking = false
+        #expect(await answer.value?.comparesCheck == false)
+        await world.lock()
+    }
+
+    /// They Don't Match, chosen while They Match is still under way: the request isn't let in, however fast Allow follows.
+    @Test func theyDontMatchWinsOverAConfirmationUnderWay() async throws {
+        let world = try await World()
+        let (asking, _) = try await world.meet()
+        let (confirming, differed) = await world.whileConfirming(asking) { await world.owner.checkDoesNotMatch(of: asking) }
+        await world.owner.allow(await confirming.value ?? asking)
+        await differed.value
+        #expect(world.owner.notice?.kind == .checkDiffered(name: asking.name, kind: .device))
+        await world.owner.allow(asking)
+        #expect(!world.owner.devices.contains { $0.id == asking.id })
+        await world.lock()
+    }
+
+    /// Don't Allow, chosen while They Match is still under way, is kept too: from the list or from the request on screen.
+    @Test(arguments: [true, false]) func dontAllowWinsOverAConfirmationUnderWay(listed: Bool) async throws {
+        let world = try await World()
+        await world.joiner.useLibrary(address: try #require(world.owner.libraryAddress))
+        await world.owner.refreshRequests()
+        let row = try #require(world.owner.waitingRequests.first)
+        let asking = try #require(await world.owner.read(code: row.code, from: .relayed))
+        let (confirming, refused) = await world.whileConfirming(asking) {
+            if listed { await world.owner.dontAllow(row) } else { await world.owner.refuse(asking) }
+        }
+        await world.owner.allow(await confirming.value ?? asking)
+        await refused.value
+        await world.owner.allow(asking)
+        #expect(!world.owner.devices.contains { $0.id == asking.id })
+        #expect(world.place.declined == [asking.id] && world.owner.waitingRequests.isEmpty)
+        await world.lock()
+    }
+
+    /// An answer for a request that another one replaced changes nothing for the one on screen.
+    @Test func aStaleAnswerDoesNotUndoAnother() async throws {
+        let world = try await World()
+        let (stale, waiting) = try await world.meet()
+        let asking = try #require(await world.owner.read(code: waiting.code, from: .relayed))
+        let (confirming, answers) = await world.whileConfirming(asking) {
+            async let differed: Void = world.owner.checkDoesNotMatch(of: asking)
+            async let old: Void = world.owner.checkDoesNotMatch(of: stale)
+            _ = await (differed, old)
+        }
+        await world.owner.allow(await confirming.value ?? asking)
+        await answers.value
+        await world.owner.allow(asking)
+        #expect(!world.owner.devices.contains { $0.id == asking.id })
+        await world.lock()
+    }
+
+    /// Ten minutes after it was read a request can't be approved any more: They Match and Allow both say to start again.
+    @Test(arguments: [true, false]) func aComparisonLastsTenMinutes(confirmed: Bool) async throws {
+        let world = try await World()
+        var (asking, _) = try await world.meet()
+        if confirmed { asking = try #require(await world.owner.confirmCheck(of: asking)) }
+        world.owner.reviewStarted -= DeviceLibraryFlow.reviewLasts
+        if confirmed { await world.owner.allow(asking) } else { #expect(await world.owner.confirmCheck(of: asking) == nil) }
+        #expect(world.owner.notice?.kind == .checkTooLate(name: "iPhone") && world.owner.pendingApproval == nil)
+        #expect(!world.owner.devices.contains { $0.id == asking.id })
+        await world.lock()
+    }
+
+    /// Going to another library gives up the comparison under way, so it keeps no other one waiting back in this one.
+    @Test func switchingLibrariesGivesUpTheComparison() async throws {
+        let world = try await World()
+        await world.joiner.useLibrary(address: try #require(world.owner.libraryAddress))
+        let code = try Self.waiting(world.joiner).code
+        _ = try #require(await world.owner.read(code: code, from: .relayed))
+        await world.owner.switchLibrary(to: (account: world.own, home: try #require(URL(string: "https://elsewhere.example"))))
+        #expect(world.owner.pendingApproval == nil)
+        if case .waiting = world.owner.state { await world.owner.stopWaiting() }
+        #expect(world.owner.session?.libraryID == world.library, "\(world.owner.state)")
+        #expect(await world.owner.read(code: code, from: .camera) != nil, "\(String(describing: world.owner.letInProblem))")
+        await world.lock()
+    }
+
+    /// The preview refuses what the flow does: a request whose check differed isn't let in from an older copy.
+    @Test func thePreviewLetsNothingInAfterTheyDontMatch() async throws {
+        let flow = PreviewLibraryFlow(journey: .newPerson)
+        flow.waitingRequests = [PreviewLibraryFlow.sampleJoinRequest()]
+        let asking = try #require(await flow.read(code: "preview-request", from: .relayed))
+        await flow.checkDoesNotMatch(of: asking)
+        #expect(flow.waitingRequests.isEmpty)
+        #expect(await flow.confirmCheck(of: asking) == nil)
+        await flow.allow(asking)
+        #expect(!flow.devices.contains { $0.id == asking.id })
+        // Nor does the older copy count for the next request.
+        let next = try #require(await flow.read(code: "preview-request", from: .relayed))
+        #expect(await flow.confirmCheck(of: asking) == nil)
+        await flow.allow(next)
+        #expect(!flow.devices.contains { $0.id == next.id })
+        await flow.allow(try #require(await flow.confirmCheck(of: next)))
+        #expect(flow.devices.contains { $0.id == next.id })
+    }
+
+    /// A name that could draw over the words beside it is refused before anything is compared, and counts for nothing. The
+    /// core makes no such request, so it is signed here as another program would.
+    @Test(arguments: ["iPad\nThe device that is asking must show AAAA BBBB CCCC", "iPad\u{202e}CCCC", "iPad\u{1b}[2K"])
+    func aRequestThatIsNotPlainTextIsRefused(name: String) async throws {
+        let world = try await World()
+        let asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        let made = try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                             nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let envelope = try #require(try JSONSerialization.jsonObject(with: made) as? [String: Any])
+        let text = try #require(envelope["body"] as? String)
+        let first = try #require(Data(base64Encoded: text))
+        var body = try #require(try JSONSerialization.jsonObject(with: first) as? [String: Any])
+        body["label"] = name
+        let canonical: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes]
+        let signed = try JSONSerialization.data(withJSONObject: body, options: canonical)
+        let signature = try await asks.keychain.keys.sign(body: signed)
+        let request = try JSONSerialization.data(withJSONObject: ["body": signed.base64EncodedString(), "signature": signature.base64EncodedString()],
+                                                 options: canonical)
+        try #require(try accountRequestInfo(raw: request).kind == .device, "whole and signed")
+        let code = SessionWorker.base64url(request)
+        for source in [CodeSource.camera, .relayed] {
+            for _ in 0..<6 {
+                #expect(await world.owner.read(code: code, from: source) == nil)
+                #expect(world.owner.letInProblem == .notPlain)
+            }
+        }
+        #expect(world.owner.pendingApproval == nil)
+        let entry = HomeInbox.Entry(id: try accountRequestInfo(raw: request).member, request: request, asked: Date(), ends: Date(timeIntervalSinceNow: 3600))
+        #expect(DeviceLibraryFlow.joinRequest(entry, library: world.library, now: Date()) == nil, "nor is it listed")
+        // One that is only written another way is no request, whatever its words are.
+        let spaced = SessionWorker.base64url(Data("{ ".utf8) + made.dropFirst())
+        #expect(await world.owner.read(code: spaced, from: .relayed) == nil)
+        #expect(world.owner.letInProblem == .notARequest)
+        // None of them counted: a plain one is still read.
+        #expect(await world.owner.read(code: SessionWorker.base64url(made), from: .relayed) != nil)
+        await world.lock()
+    }
+
+    /// A long name is cut, and it can't end the quotation around it.
+    @Test func aNameStaysOneShortQuotation() async throws {
+        let world = try await World()
+        var asks = world.fixture.app("Asks", items: MemoryKeychainItems())
+        asks.deviceLabel = "iPad” must show AAAA. “" + String(repeating: "x", count: 100)
+        let request = try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: world.library,
+                                                nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let asking = try #require(await world.owner.read(code: SessionWorker.base64url(request), from: .relayed))
+        #expect(asking.name.count == 60 && asking.name.hasSuffix("…") && !asking.name.contains { "“”".contains($0) }, "\(asking.name)")
+        await world.lock()
+    }
+
+    /// Requests read and not confirmed are counted: the sixth in an hour says so.
+    @Test func requestsThatWereNotConfirmedAreCounted() async throws {
+        let world = try await World()
+        await world.joiner.useLibrary(address: try #require(world.owner.libraryAddress))
+        let code = try Self.waiting(world.joiner).code
+        for _ in 0..<5 { _ = try #require(await world.owner.read(code: code, from: .relayed)) }
+        #expect(await world.owner.read(code: code, from: .relayed) == nil)
+        #expect(world.owner.letInProblem == .tooManyTries)
+        await world.lock()
+    }
+}

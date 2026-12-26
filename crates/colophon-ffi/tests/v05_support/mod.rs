@@ -218,7 +218,7 @@ impl SimHome {
         }
         out
     }
-    fn store(&mut self, path: &str, bytes: Vec<u8>) {
+    pub fn store(&mut self, path: &str, bytes: Vec<u8>) {
         self.files.insert(path.to_string(), bytes);
         self.log.push(path.to_string());
     }
@@ -508,16 +508,32 @@ pub fn approve(
 pub fn acts(
     engine: &AccountEngine,
     host: &mut Host,
-    acts: &[(&str, Value)],
+    asked: &[(&str, Value)],
     signers: &[&str],
 ) -> Result<Arc<AccountAction>, AccountError> {
-    let acts: Vec<Value> = acts
+    let acts: Vec<Value> = asked
         .iter()
         .map(|(act, args)| json!({"act": act, "args": args}))
         .collect();
     let change = json!({"operation": "do", "acts": acts}).to_string();
     let ids: Vec<String> = signers.iter().map(|id| (*id).to_string()).collect();
     let statement = engine.law_statement(change.clone(), vec![], ids.clone())?;
+    // Where each home was asked: the address its own request names.
+    let homes: Vec<String> = asked
+        .iter()
+        .filter(|(act, args)| *act == "home.add" && args["request"].is_string())
+        .map(|(_, args)| {
+            let raw = decode_base64(args["request"].as_str().unwrap(), 1 << 20).unwrap();
+            let request: Value = serde_json::from_slice(&raw).unwrap();
+            let body = decode_base64(request["body"].as_str().unwrap(), 1 << 20).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            body["service"]["endpoints"][0].as_str().unwrap().to_owned()
+        })
+        .collect();
+    if !homes.is_empty() {
+        let votes = votes(host, &statement, signers);
+        return engine.begin_law_with_homes(change, homes, vec![], ids, votes, host.fresh(32));
+    }
     engine.begin_law(
         change,
         vec![],

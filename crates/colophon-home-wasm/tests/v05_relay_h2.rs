@@ -527,27 +527,25 @@ fn a_home_holding_a_fork_serves_it_refuses_what_depends_on_it_and_admits_a_resol
     pass_without_calls(&mut ctl_new, &src_new, &w.hb, &mut wire, &w.host, now + 1);
     assert_eq!(ctl_new.account().status().code, "ok");
     assert_eq!(ctl_new.account().head(), ctl_b.account().head(), "B now holds {:?}", kinds_at(b));
-    // The device whose entry after X lost to the resolution sees the conflict at that seq, at the
-    // primary (A), which takes immediate entries: through the head, `refused:fork` or a head
-    // naming the `activate` there, or through the push of its entry, 409 (the engine reports it;
-    // its host signs again, §8.6). The clock moves between passes, so a head due at one instant
+    // The device whose entry after X lost to the resolution takes what stands from the primary (A), and is told
+    // that its own change did not happen (§8.6). The clock moves between passes, so a head due at one instant
     // (503) is signed by the next.
-    use colophon_core::v05::engine::exchange::Fault;
     let mut seen = Vec::new();
     for i in 0..20 {
         let at = now + 2 + i * 1_000;
         w.clocks(at);
-        let faults = relay_pass(&mut ctl_x, &w.src, &w.ha, &mut wire, &w.host, at);
-        if faults.iter().any(|f| matches!(f, Fault::Fork { .. } | Fault::Conflict { .. })) {
-            seen.clear();
+        seen.push(relay_pass(&mut ctl_x, &w.src, &w.ha, &mut wire, &w.host, at));
+        if ctl_x.account().head().0 >= ctl_b.account().head().0 {
             break;
         }
-        seen.push(faults);
         for r in w.homes() {
             r.tick();
         }
     }
-    assert!(seen.is_empty(), "the device never saw the conflict: {seen:?}");
+    let through = ctl_b.account().branch_digests();
+    assert!(ctl_x.account().branch_digests().starts_with(through), "{seen:?}");
+    let told = ctl_x.notices(0, &Default::default(), &[]).came_second.expect("its change came second");
+    assert_eq!(told.changes.len(), 1, "{told:?}");
 }
 
 // ---------------------------------------------------------------------------------------------

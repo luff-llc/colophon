@@ -420,7 +420,7 @@ an account is resolved only by obtaining the history and checking the prefix.
 {"account":"<64 hex>","hints":["https://home.example/v1/accounts/<64 hex>"]}
 ```
 
-- `hints` is optional: 1–8 `https://` URLs of at most 512 bytes. Never signed, never digested.
+- `hints` is optional: 1–8 `https://` addresses in the audience grammar (§10.1). Never signed, never digested.
 - A hint is untrusted; what it returns is checked under §8, or dropped.
 - A reader fetching a hint sends no cookie, credential, call or account secret; bounds size,
   time and redirects (at most 5); and on a server refuses loopback, private, link-local,
@@ -1199,7 +1199,7 @@ with the result shown, and an entry that fails changes nothing. Every recording 
 | `terms` | Terms asked for (§10). MUST NOT contain `import`. |
 | `custody` | Optional: `hardware`, `platform`, `software` or `custodial`. Display. |
 | `operator` | Optional, 1–200 bytes: who runs the key. Required when `custody` is `custodial`. |
-| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints of at most 512 bytes. Discovery data only. |
+| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints in the audience grammar (§10.1). Discovery data only. |
 
 Signed `raw` by `member.signing`, stored at `requests/<memberID>.json`, immutable. Before
 approval, the requesting device and the approving device MUST pair under §7.3 with `E` =
@@ -1503,7 +1503,9 @@ A `propose` record is admitted like a write and not folded as one.
 
 - `colophon.accept` and `colophon.decline` have payload `{"proposals":["<operation ID>", …]}`
   (1–64). Each is a `write` record in the proposals' namespace and resolves a proposal only if
-  its author may `write` the proposal's kind and **its clock exceeds the proposal's**. A resolution
+  its author may `write` the proposal's kind (to accept, also everything in it: its `conditions` hold
+  for the payload, and each record of a batch is of a kind it may write) and **its clock exceeds the
+  proposal's**. A resolution
   is a record of its own kind, so a resolver whose grant lists `kinds` for the namespace MUST list
   the resolution's kind (`colophon.accept` to accept, `colophon.decline` to decline), or that
   resolution is refused `outOfScope`: there is no implicit right to resolve.
@@ -2119,6 +2121,9 @@ stored and MAY keep the new one too (§2.2); which envelopes it keeps never chan
 digest>.json` for pending objects; `receipts/<object digest>/<home member ID>.receipt.json`;
 `heads/<home member ID>.json`, each home's latest head; and `predecessor/authority/<seq, 8
 digits>.json` for a predecessor's entries (§15.1). A receipt is read only under `receipts/`.
+A device whose own entry at a seq lost a conflict (§8.6) keeps it where it is, and stores the entry
+that stands beside it at `authority/<seq, 8 digits>-<body digest>.json`. Every reader of a store
+reads both; the verdict, never the path, says which stands. A home serves no such path.
 
 **A home that holds nothing of the account**, or that holds a first upload not yet appointing
 it, serves nothing it holds: it answers 404 to every request but `GET {base}`, `POST
@@ -2636,6 +2641,32 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   on this device signed and the person hasn't seen, with when each home receipted it. A recovery
   key is no exception: a person whose only device was stolen learns of the thief's transitions the
   next time they use any recovery key with any host.
+- **Homes first.** Each entry goes on from the one before, so one that is kept here and that no home
+  takes stops every later one. Before a host stores a new entry it SHOULD send it to a home that has
+  all before it, and store nothing a home refused. A refusal counts only where every home it was sent
+  to gave a definite answer. Where one's answer is lost or unclear that home may have the entry, so
+  the host stores it and sends it later, as where no home answers, or where a home may take it later
+  (`early`, a full window or quota, a format it can't read yet). A home can have an entry it said it
+  refused: the host SHOULD remember the digest of each it did not store, and say so when one stands.
+  What a host makes unasked and the homes refused it SHOULD NOT make again before the history has a new
+  head or a day has passed.
+- **A change that came second.** Where an entry held here lost a conflict (§8.6), it did not happen,
+  whoever signed it. Only a history that verifies up to it counts: an envelope alone proves no
+  signer. Once the device holds the entry that stands, the host MUST say which change did not
+  happen, name the members and keys whose reading it ended and who read on, and say how many records
+  of this member the history that stands does not take. It MUST NOT write those again unasked. Asked, it
+  writes each once, sealed anew, with the date it had and with the new IDs of what it names. A file is
+  sealed under the key that lost too, so it and what names it are left out unless its chunks are sealed anew.
+- **What is written after a removal that came second.** A record cites a seq, not an entry, so where
+  the lost entry made no new epoch the history that stands admits what was written under it, and the
+  one it removed holds the key. For each namespace someone reads on in, a session MUST NOT send a home
+  any record or live value that cites the lost seq or later, whoever wrote it and whichever key the
+  session is for, nor a blob chunk of that namespace, until that reading is ended again or the person
+  answers that they may stay. What those who read on wrote themselves is not held. The host keeps the
+  answer and gives it to every session it opens; without one, all of them hold. A folder or medium
+  shared with the one removed gives them the files whatever is held.
+- **A home that refuses a change (409).** It has another history. In that pass a device MUST NOT send
+  it a record or live value that cites a seq it has not acknowledged, nor a blob chunk.
 - **Submitting.** Hosts MUST submit every transition, veto and `suspend` to every current home
   directly, and retry until each has receipted it or 300 s have passed; and publish entries to the
   primary home and then every home.

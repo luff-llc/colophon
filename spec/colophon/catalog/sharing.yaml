@@ -136,14 +136,24 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/RecordRef.kt#RecordRef"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/sharing.ts#recordRef",
+          "js/src/session/sharing.ts#recordLink",
+          "crates/colophon-wasm/src/shared_data.rs#valid_record_ref"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
       },
       "cli": {
         "status": "not-applicable",
@@ -159,7 +169,7 @@
       }
     ],
     "notes": [
-      "SDKs write refs as plain JSON through the generic record command; no typed helper yet."
+      "Swift writes refs as plain JSON through the generic record command. JavaScript (`recordRef`) and Kotlin (`RecordRef`) have a typed helper, checked by the core."
     ]
   },
   {
@@ -221,14 +231,22 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/RecordRef.kt#marks"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/sharing.ts#marks"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -310,14 +328,29 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryCatalog.kt",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/SessionWorker.kt#ensureCatalog",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#perform"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#aPasskeyOwnerIsNeverAsked",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#openingALibraryDeclaresTheSharedKinds"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-catalog.ts#LibraryCatalog",
+          "js/src/session/session.ts#ensureCatalog",
+          "js/src/session/worker.ts#ensureCatalog"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app",
+          "js/test05/shared-data.test.ts#a new library declares the catalog with its kinds, and a passkey owner is not asked for it"
+        ]
       },
       "cli": {
         "status": "partial",
@@ -336,7 +369,8 @@
     ],
     "notes": [
       "Swift: written, first compiled in the 0.6.0 train build.",
-      "An app reads library or connections only if it lists them in its session namespaces."
+      "An app reads library or connections only if it lists them in its session namespaces.",
+      "JavaScript: a session that lists a catalog namespace declares the catalog itself when it opens (with a home, after its first exchange); any other session calls `ensureCatalog`."
     ]
   },
   {
@@ -397,14 +431,22 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryDefaults.kt"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-defaults.ts"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -480,14 +522,24 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/RecordRef.kt#Connection"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/sharing.ts#connectionCommand",
+          "js/src/session/sharing.ts#connections",
+          "js/src/session/library-defaults.ts#openLink"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
       },
       "cli": {
         "status": "missing",

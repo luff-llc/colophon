@@ -367,13 +367,13 @@ extension DeviceMachine {
             return .homeGone
         case is SessionKeyFailure, is KeyCustodyError, KeyProviderError.hardwareUnavailable, KeyProviderError.presenceFailed:
             return .keysUnavailable
-        case StorageError.unavailable(let reason):
+        case StorageError.unavailable(let reason), StorageError.recorded(_, let reason):
             if DeviceLibraryFlow.isDiskFull(reason) { return .deviceFull }
             if reason.hasPrefix("Keychain") { return .keysUnavailable }
             return .storageUnavailable
         case StorageError.downloading:
             return .storageUnavailable
-        case SessionError.destinationChanged, SessionError.staleRevision:
+        case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused:
             return .libraryChanged
         case let refused as HomeProvisioning.Refused:
             switch refused.reason {

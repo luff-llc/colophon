@@ -9,6 +9,7 @@
 
 pub mod args;
 mod changes;
+mod agent;
 mod combine;
 mod conflicts;
 mod copy;
@@ -24,13 +25,16 @@ mod lookup;
 mod requests;
 pub mod mcp;
 pub mod migrate;
+pub mod module;
 pub mod owner;
+mod owners;
 mod purchases;
 pub mod relay;
 pub mod saved;
 pub mod second_key;
 pub mod sessions;
 pub mod state;
+pub mod through;
 mod tiers;
 pub mod transport;
 mod upgrade;

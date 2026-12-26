@@ -327,5 +327,98 @@
     "notes": [
       "On Apple, Typecase LibraryChatApps follows the flow (library change, device access end, removal)."
     ]
+  },
+  {
+    "id": "chat-apps.save",
+    "title": "Let a chat app save what you ask it for",
+    "summary": "Beside reading and suggesting, the person may let a chat app save in sections they name, until its end. What they asked for in that chat is then done at once, with their words, who reported them and an undo kept in the app; everything else stays a suggestion. Off unless chosen, never more than the device may change, and trust in the chat app, since the library can't hear the chat.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The person approves a chat app and picks a section it may save in",
+        "result": "The pairing carries that section; the app's answer is told"
+      },
+      {
+        "trigger": "They ask for a change in the chat, or press the button of a card that shows one",
+        "result": "It is done, shown in the app with their words, and can be undone"
+      }
+    ],
+    "states": [
+      "reads",
+      "suggests",
+      "saves"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "chat-app pairings"
+      ],
+      "writes": []
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/gateway.rs#Allowed"
+        ],
+        "tests": [
+          "crates/colophon-core/src/gateway.rs#tests"
+        ]
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/ChatGateway.swift#Allowed"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ChatGateway.kt#Allowed"
+        ],
+        "tests": []
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/mcp.rs#reach"
+        ],
+        "tests": [
+          "crates/colophon-cli/tests/agent_relay.rs"
+        ]
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A chat app that may save in kitchen",
+        "when": "The model has an idea nobody asked for",
+        "then": "It waits as a suggestion"
+      },
+      {
+        "given": "A chat app that may only suggest",
+        "when": "It calls for a request written in the app",
+        "then": "It is refused and the request stays with the app's agent"
+      }
+    ],
+    "notes": [
+      "The rules are colophon-agent's (`agentRule`); an app shows the words, `heard` and Undo from the request record."
+    ]
   }
 ]

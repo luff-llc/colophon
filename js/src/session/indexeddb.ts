@@ -3,14 +3,19 @@ import { ChangeHints, planBatch, RecordPaths, sameBytes, type MediumEntry, type 
 import type { AtomicPrivateStore, DeviceSecretStore } from './private.js';
 import { SecretBytes } from './secrets.js';
 
-function openDatabase(factory: IDBFactory | undefined, name: string, stores: readonly string[]): Promise<IDBDatabase> {
+function openDatabase(factory: IDBFactory | undefined, name: string, stores: readonly string[], version = 1, upgrade?: (transaction: IDBTransaction) => void): Promise<IDBDatabase> {
   if (!factory) return Promise.reject(StorageError.unavailable('IndexedDB is not available here'));
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const open = factory.open(name, 1);
-    open.onupgradeneeded = () => { for (const store of stores) if (!open.result.objectStoreNames.contains(store)) open.result.createObjectStore(store); };
-    open.onsuccess = () => resolve(open.result);
-    open.onerror = () => reject(StorageError.unavailable(open.error?.message ?? 'IndexedDB failed to open', open.error));
-    open.onblocked = () => reject(StorageError.unavailable('IndexedDB is blocked by another tab'));
+    const open = factory.open(name, version);
+    open.onupgradeneeded = () => {
+      for (const store of stores) if (!open.result.objectStoreNames.contains(store)) open.result.createObjectStore(store);
+      if (open.transaction) upgrade?.(open.transaction);
+    };
+    let gaveUp = false, waiting: ReturnType<typeof setTimeout> | undefined;
+    open.onsuccess = () => { clearTimeout(waiting); if (gaveUp) open.result.close(); else resolve(open.result); };
+    open.onerror = () => { clearTimeout(waiting); reject(StorageError.unavailable(open.error?.message ?? 'IndexedDB failed to open', open.error)); };
+    // A tab that still has an earlier version open closes it when it is told; the open goes on by itself then.
+    open.onblocked = () => { waiting = setTimeout(() => { gaveUp = true; reject(StorageError.unavailable('IndexedDB is blocked by another tab')); }, 3000); };
   });
 }
 
@@ -34,7 +39,8 @@ interface Row { b: Uint8Array; v: number }
  * `write` is one `readwrite` transaction with strict durability: IndexedDB commits all of it or none of it, across a
  * failure, a closed tab or a kill, and the in-memory copy changes only after the commit. Inside the transaction each
  * path is compared with what the database really holds, so a second tab cannot make this one replace an immutable
- * record. Other tabs on the same store are told through a `BroadcastChannel` and re-read what changed.
+ * record. Other tabs on the same store are told through a `BroadcastChannel` and read the rows
+ * written since they last looked, not the store again.
  *
  * Bound: the whole store is held in memory, blob chunks included. That suits a library of records and modest blobs; a
  * host with large media should fetch optional blobs on demand and not keep them (a store over OPFS synchronous handles
@@ -45,6 +51,8 @@ export class IndexedDBMedium implements RecordMedium {
   private readonly hints = new ChangeHints();
   private readonly channel: BroadcastChannel | undefined;
   private closed = false;
+  /** Every row written up to this generation is in `mirror`. */
+  private seen = 0;
 
   private constructor(private readonly db: IDBDatabase, readonly name: string) {
     if (typeof BroadcastChannel !== 'undefined') {
@@ -56,7 +64,10 @@ export class IndexedDBMedium implements RecordMedium {
 
   /** Opens (creating if needed) the store `name` and reads everything it holds. */
   static async open(name: string, factory: IDBFactory | undefined = globalThis.indexedDB): Promise<IndexedDBMedium> {
-    const medium = new IndexedDBMedium(await openDatabase(factory, name, ['records', 'meta']), name);
+    const medium = new IndexedDBMedium(await openDatabase(factory, name, ['records', 'meta'], 2, tx => {
+      const records = tx.objectStore('records');
+      if (!records.indexNames.contains('written')) records.createIndex('written', 'v');
+    }), name);
     await medium.reload(false);
     return medium;
   }
@@ -65,30 +76,34 @@ export class IndexedDBMedium implements RecordMedium {
     if (!factory) return Promise.reject(StorageError.unavailable('IndexedDB is not available here'));
     return new Promise<void>((resolve, reject) => {
       const request = factory.deleteDatabase(name);
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(StorageError.unavailable(request.error?.message ?? 'delete failed', request.error));
-      request.onblocked = () => reject(StorageError.unavailable('IndexedDB is blocked by another tab'));
+      let waiting: ReturnType<typeof setTimeout> | undefined;
+      request.onsuccess = () => { clearTimeout(waiting); resolve(); };
+      request.onerror = () => { clearTimeout(waiting); reject(StorageError.unavailable(request.error?.message ?? 'delete failed', request.error)); };
+      // A store that was just closed finishes its last read first, and the delete goes on by itself then.
+      request.onblocked = () => { waiting = setTimeout(() => reject(StorageError.unavailable('IndexedDB is blocked by another tab')), 3000); };
     });
   }
 
-  /** Reads the database again (another tab wrote). The in-memory copy is replaced in one step. */
+  /** Reads the rows written since this copy last looked (another tab wrote): rows are only ever added or replaced, each with a new generation. */
   async reload(announce = true): Promise<void> {
     if (this.closed) return;
-    const next = await new Promise<Map<string, Row>>((resolve, reject) => {
-      const tx = this.db.transaction('records', 'readonly');
-      const store = tx.objectStore('records');
-      const keys = store.getAllKeys(); const values = store.getAll();
-      tx.oncomplete = () => {
-        const map = new Map<string, Row>();
-        keys.result.forEach((key, i) => { const row = values.result[i] as Row | undefined; if (typeof key === 'string' && row) map.set(key, row); });
-        resolve(map);
-      };
+    const after = this.seen;
+    const [rows, generation] = await new Promise<[[string, Row][], number]>((resolve, reject) => {
+      const tx = this.db.transaction(['records', 'meta'], 'readonly');
+      const written = tx.objectStore('records').index('written');
+      const range = IDBKeyRange.lowerBound(after, true);
+      const keys = written.getAllKeys(range), values = written.getAll(range), last = tx.objectStore('meta').get('generation');
+      tx.oncomplete = () => resolve([keys.result.map((key, i): [string, Row] => [String(key), values.result[i] as Row]), typeof last.result === 'number' ? last.result : 0]);
       tx.onabort = () => reject(StorageError.unavailable(tx.error?.message ?? 'IndexedDB read failed', tx.error));
     });
-    let changed = next.size !== this.mirror.size;
-    if (!changed) for (const [path, row] of next) { if (this.mirror.get(path)?.v !== row.v) { changed = true; break; } }
-    this.mirror.clear();
-    for (const [path, row] of next) this.mirror.set(path, row);
+    let changed = false;
+    for (const [path, row] of rows) {
+      const held = this.mirror.get(path);
+      // A write of this copy's own may have landed since the rows were read.
+      if (held && held.v >= row.v) continue;
+      this.mirror.set(path, row); changed = true;
+    }
+    this.seen = Math.max(this.seen, generation);
     if (changed && announce) this.hints.emit();
   }
 
@@ -113,6 +128,7 @@ export class IndexedDBMedium implements RecordMedium {
     if (plan.length === 0) return;
     const applied: [string, Row][] = [];
     let conflict: string | undefined;
+    let from = 0, to = 0;
     try {
       await new Promise<void>((resolve, reject) => {
         const tx = this.db.transaction(['records', 'meta'], 'readwrite', { durability: 'strict' });
@@ -120,16 +136,18 @@ export class IndexedDBMedium implements RecordMedium {
         const current = meta.get('generation');
         current.onsuccess = () => {
           let generation = typeof current.result === 'number' ? current.result : 0;
+          from = to = generation;
           for (const write of plan) {
             const existing = records.get(write.path);
             existing.onsuccess = () => {
               if (conflict !== undefined) return;
               const row = existing.result as Row | undefined;
-              if (row && sameBytes(row.b, write.bytes)) { applied.push([write.path, row]); return; }
+              if (row && (sameBytes(row.b, write.bytes) || RecordPaths.isNewer(write.path, row.b, write.bytes))) { applied.push([write.path, row]); return; }
               if (row && !RecordPaths.isReplaceable(write.path)) { conflict = write.path; tx.abort(); return; }
               const next: Row = { b: write.bytes, v: ++generation };
               records.put(next, write.path);
               meta.put(generation, 'generation');
+              to = generation;
               applied.push([write.path, next]);
             };
           }
@@ -146,6 +164,8 @@ export class IndexedDBMedium implements RecordMedium {
       throw error;
     }
     for (const [path, row] of applied) this.mirror.set(path, row);
+    // Nobody wrote in between: these rows need not be read back.
+    if (from === this.seen) this.seen = to;
     this.hints.emit();
     this.channel?.postMessage('changed');
   }
@@ -176,6 +196,10 @@ export class IndexedDBPrivateStore implements AtomicPrivateStore {
   }
   async write(name: string, bytes: Uint8Array): Promise<void> { await transact(await this.open(), 'files', 'readwrite', s => s.put(bytes.slice(), name)); }
   async remove(name: string): Promise<void> { await transact(await this.open(), 'files', 'readwrite', s => s.delete(name)); }
+  async list(prefix: string): Promise<string[]> {
+    const keys = await transact(await this.open(), 'files', 'readonly', s => s.getAllKeys(IDBKeyRange.bound(prefix, `${prefix}\uffff`)));
+    return keys.filter((key): key is string => typeof key === 'string');
+  }
   async update(name: string, decide: (current: Uint8Array | undefined) => Uint8Array | undefined): Promise<boolean> {
     const db = await this.open();
     return new Promise<boolean>((resolve, reject) => {

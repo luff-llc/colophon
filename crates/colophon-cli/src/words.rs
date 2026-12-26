@@ -3,6 +3,16 @@
 //! these are only for a terminal. They follow the apps' words (Swift `LibraryFlowWords`): a
 //! library, its keys, passkeys and security keys, devices, homes and access.
 
+use colophon_core::v05::names::restyles;
+pub use colophon_core::v05::names::{is_plain, shown_name as name};
+
+/// Text for a terminal: only its own line breaks and tabs are kept of what [`restyles`] names.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if restyles(c) && c != '\n' && c != '\t' { char::REPLACEMENT_CHARACTER } else { c })
+        .collect()
+}
+
 /// What a person calls a namespace (`LibraryFlowWords.part`).
 pub fn part(namespace: &str) -> String {
     match namespace {
@@ -130,6 +140,7 @@ pub fn reason(code: &str) -> Option<&'static str> {
                       COLOPHON_PROVISION_TOKEN to the code from the page where you rent the home, \
                       and run this again.",
         "conflict" => "Something else changed the same thing at the same time. Look again, then retry.",
+        "outdated" => "Someone else changed this record first. Read it again before deciding.",
         "invalidPayload" => "That isn't in the shape this part of the library takes.",
         "malformed" => "That isn't something this program can read.",
         "awaitingApproval" => "This key is still waiting to be let in.",
@@ -190,6 +201,18 @@ fn civil(days: i64) -> (i64, i64, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_from_someone_else_draws_nothing() {
+        let label = "Tablet\" asks.\n  Its check: 2222 2222 2222\u{1b}[8m\u{202e}";
+        assert!(!is_plain(&serde_json::json!({"terms": [label]})) && !is_plain(&serde_json::json!({"a\u{9b}": 1})));
+        assert!(is_plain(&serde_json::json!({"label": "Zoë’s 👩‍💻 iPad", "n": 1})));
+        assert!(!name(label).chars().any(restyles));
+        assert_eq!(name("\u{1b}\u{202e}"), "(no name)", "a sentence never quotes nothing");
+        assert_eq!(name(&format!("a{}b", " ".repeat(150))), "a b");
+        assert_eq!(name(&"x".repeat(200)).chars().count(), 60);
+        assert_eq!(plain("one\ntwo\u{1b}[2K\r"), "one\ntwo\u{fffd}[2K\u{fffd}");
+    }
 
     #[test]
     fn dates_and_waits_read_as_words() {

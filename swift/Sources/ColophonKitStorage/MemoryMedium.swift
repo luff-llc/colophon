@@ -91,6 +91,18 @@ public final class MemoryMedium: RecordMedium, @unchecked Sendable {
         }
         notify()
     }
+    public func removeBlobs(_ choose: ([String]) throws -> [String]) throws -> (chunks: Int, bytes: Int) {
+        let removed = try lock.withLock { () throws -> (chunks: Int, bytes: Int) in
+            if case .throwOnListing(let why) = fault { throw StorageError.unavailable(why) }
+            let held = files.keys.sorted()
+            let chosen = try RecordPaths.chunks(try choose(held), of: held)
+            var bytes = 0
+            for path in chosen { bytes += files[path]?.count ?? 0; files[path] = nil; versions[path] = nil }
+            return (chosen.count, bytes)
+        }
+        notify()
+        return removed
+    }
     public func changes() -> AsyncStream<Void> {
         let id = UUID()
         let (stream, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))

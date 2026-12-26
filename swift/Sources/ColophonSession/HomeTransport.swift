@@ -4,6 +4,9 @@ import Foundation
 /// every decision: this only moves bytes. Implement it to test with an in-process home.
 public protocol HomeTransport: Sendable {
     func send(_ request: HttpRequest) async throws -> HttpAnswer
+    /// Sends a DELETE with no body, which the engine never asks for (`HttpMethod` has none): a session deletes this
+    /// device's own push route with it. A transport without one can register for push but not turn it off.
+    func delete(url: String, headers: [Header]) async throws -> HttpAnswer
     /// Whether this transport sends plain `http` to a loopback address (a test home on this machine). A home configured
     /// with such a transport accepts that address too, so one switch on `DeviceApp.homeTransport` covers every path.
     var allowsLoopbackHTTP: Bool { get }
@@ -11,6 +14,9 @@ public protocol HomeTransport: Sendable {
 
 extension HomeTransport {
     public var allowsLoopbackHTTP: Bool { false }
+    public func delete(url: String, headers: [Header]) async throws -> HttpAnswer {
+        throw HomeTransportError.invalidRequest("this transport sends no DELETE")
+    }
 }
 
 public enum HomeTransportError: Error, Equatable, Sendable {
@@ -42,6 +48,12 @@ public enum HomeLimits {
     public static let combinePasses = 12
     /// The longest one exchange with one home may take.
     public static let exchangeTime: Duration = .seconds(180)
+    /// The longest a change of the library waits for the homes to take it before it is kept here and sent later.
+    public static let offerTime: Duration = .seconds(15)
+    /// How long what this device does by itself is not done again after the homes refused it, if the library stays as it is.
+    public static let holdOff: TimeInterval = 86_400
+    /// How long a refusal because another device's change came first is given to settle before the person is told.
+    public static let forkSettles: TimeInterval = 3_600
 
     /// Whether `endpoint` may be a home: `https`, or `http` to a loopback address when `allowingLoopbackHTTP` (tests and a
     /// home on this machine during development): `localhost`, a literal `127.0.0.0/8` address (four decimal octets) or
@@ -83,13 +95,20 @@ public struct URLSessionHomeTransport: HomeTransport {
         self.allowingLoopbackHTTP = allowingLoopbackHTTP
     }
     public func send(_ request: HttpRequest) async throws -> HttpAnswer {
-        guard let url = URL(string: request.url) else { throw HomeTransportError.invalidRequest("not a URL") }
-        guard HomeLimits.isAllowed(url, allowingLoopbackHTTP: allowingLoopbackHTTP) else { throw HomeTransportError.insecureEndpoint(request.url) }
+        let method = switch request.method { case .get: "GET"; case .post: "POST"; case .put: "PUT" }
+        return try await send(method, request.url, headers: request.headers, body: request.method == .get ? nil : request.body)
+    }
+    public func delete(url: String, headers: [Header]) async throws -> HttpAnswer {
+        try await send("DELETE", url, headers: headers, body: nil)
+    }
+    private func send(_ method: String, _ address: String, headers: [Header], body sent: Data?) async throws -> HttpAnswer {
+        guard let url = URL(string: address) else { throw HomeTransportError.invalidRequest("not a URL") }
+        guard HomeLimits.isAllowed(url, allowingLoopbackHTTP: allowingLoopbackHTTP) else { throw HomeTransportError.insecureEndpoint(address) }
         var urlRequest = URLRequest(url: url)
-        urlRequest.httpMethod = switch request.method { case .get: "GET"; case .post: "POST"; case .put: "PUT" }
-        for header in request.headers { urlRequest.setValue(header.value, forHTTPHeaderField: header.name) }
-        if request.method != .get { urlRequest.httpBody = request.body }
-        let limit = HomeLimits.responseBytes(for: request.url)
+        urlRequest.httpMethod = method
+        for header in headers { urlRequest.setValue(header.value, forHTTPHeaderField: header.name) }
+        if let sent { urlRequest.httpBody = sent }
+        let limit = HomeLimits.responseBytes(for: address)
         do {
             let (bytes, response) = try await session.bytes(for: urlRequest)
             guard let http = response as? HTTPURLResponse else { throw HomeTransportError.offline("no HTTP response") }
@@ -224,10 +243,16 @@ public typealias RelaySyncState = HomeSyncState
 public struct HomeFault: Equatable, Sendable {
     public let home: String
     public let fault: ExchangeFault
+    /// The home's history has more, and the engine could take none of it. It sends that home nothing until it can.
+    var stopsAtHistory: Bool { fault.kind == .noProgress && fault.feed == "authority" }
+    /// It stops there because this version can't read an entry that the library's own keys signed: an update may.
+    var cannotReadHistory: Bool { stopsAtHistory && fault.code == "newerFormat" }
 }
 
 /// Words a host may show for a home's state.
 public enum HomeWords {
     /// A connection failed or the home reported that it is unavailable.
     public static let unavailable = "The home is not available right now. This app will try again."
+    /// The home has a change to the library that this version can't read, so nothing is sent.
+    public static let cannotRead = "This app can’t read the library’s latest changes, so it sends nothing. Update the app."
 }

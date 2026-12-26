@@ -14,6 +14,12 @@ import Foundation
     func veto(_ transition: String) async throws
     /// The person saw one activation. Pending transitions are not affected.
     func acknowledgeActivation(seq: UInt64) async
+    /// The person was told of these changes that came second, and lets who they would have ended stay.
+    func answerCameSecond(_ changes: [String]) async
+    /// Tries now what the homes refused of this device's own work for the library.
+    func retryHeldOff() async
+    /// Writes again what was written here after a change that came second.
+    func writeAgain() async throws
     /// Calls off every waiting change of law.
     func cancelChanges() async throws
     /// The removal follow-up's one action, and keeping what a removed key admitted (§17.5).
