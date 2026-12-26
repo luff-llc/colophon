@@ -97,6 +97,8 @@ val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read
   `LetInProblem.TurnedDown`, and its device asks anew. While the home can't be asked this phone knows only its own answers.
 - `dontAllow` answers the request on the row. When its device asked again since, nothing is answered and the list shows
   the new request (`LibraryFlowNotice.AskedAnew`).
+- Null from `read` or `letInByShortCode`: `letInProblem` says why (`LibraryFlowWords.letInProblem`): a request to become a
+  key, one for another library, this phone's own, one that ended, a code no device shows, or no request at all.
 - `refuse` and `checksDiffer` also decline the request at the home when it waits there, so the asking device hears it. A
   newer request from the same device is left waiting.
 - `facts(sessionState).devicesAsking` includes the devices waiting at the home. Build the facts again when

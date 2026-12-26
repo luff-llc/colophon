@@ -1250,8 +1250,16 @@ class DeviceLibraryFlow(
         val named = OwnRequest.account(envelope)
         if (named != null && named != session.libraryId) { _letInProblem.value = LetInProblem.OtherLibrary; return@withLock null }
         requestEnd(envelope)?.let { if (it <= settings.now()) { _letInProblem.value = LetInProblem.Ended(it); return@withLock null } }
-        // Everything that would be refused later is refused here, before the person compares anything.
+        // Everything that would be refused later is refused here, before the person compares anything: reviewing one
+        // counts toward five an hour.
         val info = try { accountRequestInfo(envelope) } catch (_: AccountException) { return@withLock null }
+        if (info.member == session.memberId) { _letInProblem.value = LetInProblem.ThisDevice; return@withLock null }
+        val kind = when (info.kind) {
+            AccountMemberKind.DEVICE -> DeviceAsking.Kind.DEVICE
+            AccountMemberKind.APP -> DeviceAsking.Kind.APP
+            AccountMemberKind.AGENT -> DeviceAsking.Kind.AGENT
+            else -> return@withLock null
+        }
         val terms = Json.obj(info.termsJson) ?: return@withLock null
         if (!accountRequestIsPlain(envelope)) {
             // One that isn't written the one way a request is has no check either: it stays "not a request".
@@ -1278,17 +1286,6 @@ class DeviceLibraryFlow(
                 "pairing:busy" -> _letInProblem.value = LetInProblem.AnotherBeingChecked
                 "pairing:limit" -> _letInProblem.value = LetInProblem.TooManyRequests
             }
-            return@withLock null
-        }
-        val kind = when (r.kind) {
-            AccountMemberKind.DEVICE -> DeviceAsking.Kind.DEVICE
-            AccountMemberKind.APP -> DeviceAsking.Kind.APP
-            AccountMemberKind.AGENT -> DeviceAsking.Kind.AGENT
-            else -> null
-        }
-        if (kind == null || r.id == session.memberId) {
-            if (r.id == session.memberId) _letInProblem.value = LetInProblem.ThisDevice
-            runCatching { session.abandonApproval(pairing) }
             return@withLock null
         }
         _letInProblem.value = null

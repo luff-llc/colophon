@@ -479,7 +479,7 @@ class LibraryFlowWords(
         LetInProblem.OnlyServices -> "That request asks only to use other services with your library, which can’t be allowed here. The computer that has your library’s key takes it with colophon."
         LetInProblem.HiddenCharacters -> "That request’s name or terms hold hidden characters or line breaks, which could show you something false. It can’t be let in here."
         LetInProblem.UnknownTerms -> "That request asks for something this version of $appName doesn’t know. Update $appName here, then read the code again."
-        LetInProblem.KeyRequest -> "That code asks to become a key of your library. The computer that has your library’s key takes it with colophon."
+        LetInProblem.KeyRequest -> "That code asks to become a key of your library. Run colophon keys add with it on the computer that made your library."
         LetInProblem.CodeNotFound -> "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
         LetInProblem.CannotReachHome -> "Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again."
         is LetInProblem.Ended -> "That request ended ${onDay(p.atMs, nowMs)}. On the other device, ask again for a new code."
