@@ -1965,8 +1965,7 @@ import ColophonHosts
         await owner.lock()
     }
 
-    /// The device holds the library's own key, so it signed nearly all of the history itself. Removed, and asking with the
-    /// passkey, it takes no less of it than its home had.
+    /// Removed, and asking with the passkey, the device takes no less of the history than its home had.
     @Test func thePasskeyTakesNoShorterHistoryThanTheDeviceHad() async throws {
         let fixture = try Fixture()
         let passkey = TestPasskey(rp: "example.org")
@@ -1978,14 +1977,15 @@ import ColophonHosts
         await flow.signInWithPasskey()
         let member = try #require(flow.session?.memberID, "\(String(describing: flow.lastFailure))")
         #expect(await flow.session?.syncNow() == true)
-        #expect(try app.keychain.hasOwnerKey())
         door.remove(member)
         _ = await flow.session?.syncNow()
         try #require(flow.session?.removedAtHome == true)
         let entries = UInt64(home.entryCount)
-        home.showsUpTo = entries - 1
-        await flow.askToBeLetInAgain(withPasskey: true)
+        // The home has all of it when it confirms the removal, and shows less once the device asks.
+        await flow.askToBeLetInAgain(withPasskey: false)
         #expect(try app.keychain.account()?.knownHead?.seq == entries, "it knows what its home had")
+        home.showsUpTo = entries - 1
+        await flow.signInWithPasskey()
         #expect(flow.session == nil, "\(flow.state)")
         #expect(UInt64(home.entryCount) == entries, "nothing was signed over the shorter history")
         home.showsUpTo = nil

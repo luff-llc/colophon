@@ -436,6 +436,8 @@ import Testing
     @Test func aDeviceThatSignedItAllKnowsWhatItsHomeHad() async throws {
         let world = try await JoinCheckTests.World()
         let owner = try #require(world.owner.session)
+        // A home gives receipts for changes such as this one.
+        try await owner.addController(SoftwareKeys(), label: "Laptop", roles: [.approve, .control])
         #expect(await owner.syncNow())
         let last = UInt64(world.home.entryCount)
         let head = try #require(try await known(world.library, by: world.ownerApp))
@@ -525,7 +527,9 @@ import Testing
         #expect(await world.owner.session?.syncNow() == true)
         world.home.showsUpTo = floor.seq - 1
         await flow.checkAgain()
-        #expect(flow.session == nil, "\(flow.state)")
+        #expect(flow.session == nil)
+        // It goes on waiting, and can still stop asking.
+        #expect(try JoinCheckTests.waiting(flow).cannotReachHome)
         #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty)
         world.home.showsUpTo = nil
         await flow.checkAgain()
