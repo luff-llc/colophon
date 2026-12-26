@@ -102,12 +102,12 @@ import Testing
         }
         serve(Data(#"{"entries":[],"receipts":[],"more":true}"#.utf8))
         #expect(!(await device.session.syncNow()), "nothing was sent, so this is no sync")
-        #expect(device.session.homeFaults.contains(where: \.stopsAtHistory), "\(device.session.homeFaults)")
+        #expect(device.session.homeFaults.contains { $0.stopsAtHistory }, "\(device.session.homeFaults)")
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .notAccepted(lastSynced: last), "a home that stalls asks for no update")
         let later = try await laterEntry(device)
         serve(Data(#"{"entries":[\#(later)],"receipts":[],"more":false}"#.utf8))
         #expect(!(await device.session.syncNow()))
-        #expect(device.session.homeFaults.contains(where: \.cannotReadHistory), "\(device.session.homeFaults)")
+        #expect(device.session.homeFaults.contains { $0.cannotReadHistory }, "\(device.session.homeFaults)")
         #expect(device.session.syncState == .error(reason: HomeWords.cannotRead))
         #expect(device.session.lastSynced == last, "the last sync stays when it was")
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .updateNeeded(lastSynced: last))
@@ -120,7 +120,8 @@ import Testing
     private func laterEntry(_ device: Device) async throws -> String {
         let path = try #require(try device.medium.listing().map(\.path).filter { $0.hasPrefix("authority/") }.max())
         let envelope = try #require(try JSONSerialization.jsonObject(with: try device.medium.read(path)) as? [String: Any])
-        let bytes = try #require(Data(base64Encoded: try #require(envelope["body"] as? String)))
+        let encoded = try #require(envelope["body"] as? String)
+        let bytes = try #require(Data(base64Encoded: encoded))
         let last = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         let seq = try #require((last["seq"] as? NSNumber)?.uint64Value)
         var next: [String: Any] = ["protocol": try #require(last["protocol"] as? String), "seq": seq + 1, "kind": "law", "operation": "later",
@@ -129,7 +130,7 @@ import Testing
                                    "issued": try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000))]
         next["account"] = last["account"]
         let body = try JSONSerialization.data(withJSONObject: next, options: [.sortedKeys, .withoutEscapingSlashes])
-        let signature = try await device.owner.sign(body: body)
+        let signature = try device.owner.sign(body: body)
         return #"{"body":"\#(body.base64EncodedString())","signature":"\#(signature.base64EncodedString())"}"#
     }
 }
