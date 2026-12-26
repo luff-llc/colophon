@@ -1,3 +1,5 @@
+import ColophonKeys
+import ColophonKit
 import Foundation
 
 /// Adding one record to a collection the app doesn't open.
@@ -10,16 +12,24 @@ extension DeviceLibraryFlow {
     public enum AddOutcome: Sendable, Equatable {
         /// Made in this device's copy of the library; a library with a home sends it at once when it can.
         case added
-        /// This device may not change that collection. `canAllow`: it holds a key of the library, so the person can let it
-        /// here (`add(_:allowing:)`). Nothing was changed.
+        /// This device may not change that collection. `canAllow`: it holds a key of the library that can let it at once, so
+        /// the person can be asked here (`add(_:allowing:)` with `allowing: true`); also when they were asked and didn't
+        /// agree, or no window could ask them. Nothing was changed.
         case needsAccess(canAllow: Bool)
-        /// The library isn't open, is being brought together with another one, or doesn't keep that collection.
+        /// The library isn't open, is being brought together with another one, or doesn't keep that collection; or the app
+        /// didn't name the collection (`DeviceApp.libraryNamespaces`), or it is one of the library's own (`library…`).
         case unavailable
         case failed
     }
 
-    /// Adds `command`'s record. `allowing`: the person just agreed that this device may change its collection, so a device
-    /// that holds a key of the library signs that first; without it, access is never widened. One at a time.
+    /// Adds `command`'s record. One at a time.
+    ///
+    /// `allowing`: where this device may not change the collection yet, ask the person. It is a request, never their answer:
+    /// the SDK shows its own question, which names the collection and what is given, in the window passkeys are asked from
+    /// (`View.webAuthnAmbientPresentation`), so the app shows none of its own. When they agree, a device that holds a key
+    /// of the library signs the change of access. That access stays after this one record: the device's key may read and
+    /// change the whole collection from then on, in every app here that uses the key. Without `allowing`, access is never
+    /// widened.
     public func add(_ command: DomainCommand, allowing: Bool = false) async -> AddOutcome {
         let before = adding
         let work = Task { () -> (AddOutcome, ColophonSession?) in
@@ -35,10 +45,29 @@ extension DeviceLibraryFlow {
         return await work.value.0
     }
 
+    /// Waits until no record is being added, before the app stops writing to its library. A question still on screen goes
+    /// away unanswered. The caller holds the writes in the same turn, so no later one starts in between.
+    func finishAdding() async {
+        finishesAdding = true
+        defer { finishesAdding = false }
+        while let last = adding {
+            askingPerson?.cancel()
+            await last.value
+            if adding == last { return }
+        }
+    }
+
+    /// Collections an app may add to: the ones it declares for its library, never the library's own records (devices,
+    /// app settings, names, purchases).
+    nonisolated static func canAdd(to space: String, declared: [String]) -> Bool {
+        declared.contains(space) && !["library", "colophon"].contains { space == $0 || space.hasPrefix($0 + ".") }
+    }
+
     private func addNow(_ command: DomainCommand, allowing: Bool) async -> (AddOutcome, ColophonSession?) {
         let space = command.namespace
         guard allowsDeviceLibraryActions, let open = session, open.hasUsableContent, !open.holdsWrites,
-              let library = open.libraryID, !app.namespaces.contains(space) else { return (.unavailable, nil) }
+              let library = open.libraryID, !app.namespaces.contains(space),
+              Self.canAdd(to: space, declared: ownApp.libraryNamespaces), !command.kind.hasPrefix("colophon.") else { return (.unavailable, nil) }
         var part = app
         part.namespaces = [space]
         part.privateContainer = ownApp.privateContainer.appendingPathComponent("Adding", isDirectory: true)
@@ -47,20 +76,25 @@ extension DeviceLibraryFlow {
         guard (try? part.keychain.selected())?.account == library else { return (.unavailable, nil) }
         // The open session's background work is not this one's.
         part.scheduler = LibraryScheduler()
-        let isKey = (try? part.keychain.hasOwnerKey()) == true
         var opened: ColophonSession?
         do {
-            // The key is there only for a change of access the person agreed to.
-            let owner: any AsyncKeyProvider = allowing && isKey ? part.keychain.ownerKeys : NoOwnerHere()
-            guard case .opened(let side) = try await ColophonDevice.open(part, owner: owner) else { return (.unavailable, nil) }
+            // Opened without the library's key: it is there only after the person agreed.
+            guard case .opened(let side) = try await ColophonDevice.open(part, owner: NoOwnerHere()) else { return (.unavailable, nil) }
             opened = side
             guard side.libraryID == library, session === open else { return (.unavailable, side) }
             if !Self.writes(space, in: side) {
                 guard try await side.declaredNamespaces().contains(space) else { return (.unavailable, side) }
-                guard allowing, isKey else { return (.needsAccess(canAllow: isKey), side) }
+                let canAllow = try await Self.canWiden(to: space, in: side, keychain: part.keychain)
+                guard allowing, canAllow else { return (.needsAccess(canAllow: canAllow), side) }
+                guard await personAllows(space) else { return (.needsAccess(canAllow: true), side) }
+                // The library can have changed while the question was there.
+                guard session === open, !open.holdsWrites, side.libraryID == library,
+                      (try? part.keychain.selected())?.account == library else { return (.unavailable, side) }
+                await side.worker.useLibraryOwner(part.keychain.ownerKeys)
                 // Already declared, so this only widens what this device may change.
                 try await side.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")])
-                guard Self.writes(space, in: side) else { return (.needsAccess(canAllow: false), side) }
+                await side.worker.useLibraryOwner(NoOwnerHere())
+                guard Self.writes(space, in: side) else { return (.failed, side) }
             }
             // Another app's change, or a sync, can land between the read and the write.
             for attempt in 1...3 {
@@ -77,8 +111,39 @@ extension DeviceLibraryFlow {
         }
     }
 
+    /// The SDK's question, and the person's answer. No window, a cancelled question or a failure is a no.
+    private func personAllows(_ space: String) async -> Bool {
+        guard !finishesAdding else { return false }
+        let question = Self.question(space, app: settings.appName, device: settings.deviceKind ?? Self.platformDeviceKind)
+        let ask = asksPerson
+        let asking = Task { try await ask(question) }
+        askingPerson = asking
+        defer { askingPerson = nil }
+        return (try? await asking.value) == true
+    }
+
+    nonisolated static func question(_ space: String, app: String, device: String) -> PersonQuestion {
+        let part = LibraryFlowWords.part(space)
+        return PersonQuestion(title: "Let This \(device) Change Your \(part.capitalized)?",
+                              message: "\(app) wants to add to your \(part). This \(device) will be able to read and change all of them, in every app here that uses your library, and that stays after this.",
+                              yes: "Allow", no: "Don’t Allow")
+    }
+
     private static func writes(_ space: String, in session: ColophonSession) -> Bool {
-        session.members.first { $0.id == session.memberID && $0.revokedAt == nil && !$0.provisional }?
-            .grant?.writable.contains(space) == true
+        grant(in: session)?.writable.contains(space) == true
+    }
+
+    private static func grant(in session: ColophonSession) -> AccountGrant? {
+        session.members.first { $0.id == session.memberID && $0.revokedAt == nil && !$0.provisional }?.grant
+    }
+
+    /// Whether this device's own key can give it `space` at once: it is one of the library's keys, nobody set limits on
+    /// this device's access, and the library's rules make no change wait.
+    private static func canWiden(to space: String, in session: ColophonSession, keychain: DeviceKeychain) async throws -> Bool {
+        guard try keychain.hasOwnerKey(), let grant = grant(in: session), !grant.limited, !grant.import, grant.writeBudget == nil,
+              !grant.namespaces.contains(space) else { return false }
+        let id = try await KeyCustody.keyID(of: keychain.ownerKeys)
+        guard session.libraryKeys.contains(where: { $0.id == id && $0.roles.contains(.control) && !$0.provisional && !$0.suspended }) else { return false }
+        return try await session.worker.lawDelay() == 0
     }
 }

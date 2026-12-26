@@ -157,6 +157,96 @@ import ColophonHosts
         #expect(absent == .unavailable)
     }
 
+    /// The questions the SDK asked in a test, and the answer the person gives.
+    @MainActor private final class Asked {
+        var questions: [PersonQuestion] = []
+        var answer = false
+    }
+
+    /// `allowing` is the app's request, never the person's answer: the SDK asks, and only their yes changes what the device
+    /// may do. What the app didn't declare, and the library's own records, are refused without a question.
+    @Test func onlyThePersonLetsAnAppAddWhereItHasNoAccess() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Asker")
+        app.libraryNamespaces = ["reading.saved", "reading.books", "notes", "library.names"]
+        let flow = fixture.flow(app, named: "Reader")
+        let asked = Asked()
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            return asked.answer
+        }
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        await flow.keepEverydayUse(session)
+        func book(_ id: String) throws -> DomainCommand {
+            try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": id, "title": "Middlemarch", "creator": "George Eliot"])
+        }
+        func written() async throws -> Int {
+            await flow.adding?.value
+            return try await session.worker.operationCounts()["reading.books"] ?? 0
+        }
+
+        let unasked = await flow.add(try book("one"))
+        #expect(unasked == .needsAccess(canAllow: true))
+        #expect(asked.questions.isEmpty)
+        let no = await flow.add(try book("one"), allowing: true)
+        #expect(no == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 1)
+        #expect(asked.questions.first?.title == "Let This iPhone Change Your Books?")
+        #expect(asked.questions.first?.message.contains("Reader wants to add to your books") == true)
+        #expect(asked.questions.first?.message.contains("stays after this") == true)
+        #expect(try await written() == 0)
+        let still = await flow.add(try book("one"))
+        #expect(still == .needsAccess(canAllow: true))
+
+        for space in ["library.names", "library", "library.devices", "listening.podcasts"] {
+            let outcome = await flow.add(try DomainCommand(namespace: space, kind: "names", payload: ["id": "names"]), allowing: true)
+            #expect(outcome == .unavailable, "\(space)")
+        }
+        #expect(asked.questions.count == 1)
+
+        asked.answer = true
+        let yes = await flow.add(try book("one"), allowing: true)
+        #expect(yes == .added)
+        #expect(asked.questions.count == 2)
+        #expect(try await written() == 1)
+        // The access stays, as the question said: nobody is asked again.
+        let later = await flow.add(try book("two"))
+        #expect(later == .added)
+        #expect(asked.questions.count == 2)
+    }
+
+    /// A bring-in doesn't wait for a question nobody answers: it goes away and nothing is added.
+    @Test func anUnansweredQuestionEndsWhenTheAppStopsWriting() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Waiter")
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        let flow = fixture.flow(app, named: "Reader")
+        flow.asksPerson = { _ in
+            try await Task.sleep(for: .seconds(600))
+            return true
+        }
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let command = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one", "title": "Emma", "creator": "Jane Austen"])
+        let adding = Task { await flow.add(command, allowing: true) }
+        while flow.askingPerson == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await flow.finishAdding()
+        let outcome = await adding.value
+        #expect(outcome == .needsAccess(canAllow: true))
+    }
+
+    @Test func anAppAddsOnlyToWhatItDeclared() {
+        let declared = ["reading.books", "library", "library.names", "colophon.x", "librarything"]
+        #expect(DeviceLibraryFlow.canAdd(to: "reading.books", declared: declared))
+        #expect(DeviceLibraryFlow.canAdd(to: "librarything", declared: declared))
+        for space in ["library", "library.names", "colophon.x", "notes"] {
+            #expect(!DeviceLibraryFlow.canAdd(to: space, declared: declared), "\(space)")
+        }
+    }
+
     @Test func everydayUseKeepsTheKeysWholeAccess() throws {
         let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [], limited: false,
                                  readable: ["listening.podcasts", "notes", "library"], writable: ["listening.podcasts", "library"],

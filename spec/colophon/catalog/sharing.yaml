@@ -88,7 +88,7 @@
   {
     "id": "sharing.add-elsewhere",
     "title": "Add one record to a collection the app doesn't open",
-    "summary": "An app opens only the collections it shows. To add something to another one, such as a book an episode suggested, it opens that collection for the one change, in a folder of its own, and closes it again. The device's access widens only when the person agrees, and only when the device holds a key of the library.",
+    "summary": "An app opens only the collections it shows. To add something to another one, such as a book an episode suggested, it opens that collection for the one change, in a folder of its own, and closes it again. The device's access widens only when the person says yes to a question the SDK shows itself, and only when the device holds a key of the library that can give it at once. That access stays: the device's key may read and change the whole collection from then on, in every app on the device that uses it.",
     "surfaces": [
       "library"
     ],
@@ -100,6 +100,14 @@
       {
         "trigger": "The device may not change that collection",
         "result": "Nothing changes, and the app is told whether the person can allow it on this device"
+      },
+      {
+        "trigger": "The app asks for access with the change",
+        "result": "The SDK's own question names the collection and says the access stays; without the person's yes nothing changes"
+      },
+      {
+        "trigger": "The app names a collection it didn't declare, or one of the library's own (`library`, `library.*`)",
+        "result": "It is refused, and the person isn't asked"
       }
     ],
     "states": [
@@ -133,10 +141,12 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow+Adding.swift"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Adding.swift",
+          "swift/Sources/ColophonKeys/PersonQuestion.swift"
         ],
         "tests": [
-          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#anAppAddsToACollectionItDoesNotOpen"
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#anAppAddsToACollectionItDoesNotOpen",
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#onlyThePersonLetsAnAppAddWhereItHasNoAccess"
         ]
       },
       "kotlin": {

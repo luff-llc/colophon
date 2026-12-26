@@ -183,6 +183,12 @@ import os
     var app: DeviceApp
     /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
     @ObservationIgnored var adding: Task<Void, Never>?
+    /// The question `add(_:allowing:)` has on screen, and how it is asked: always by the SDK, except in a test.
+    @ObservationIgnored var askingPerson: Task<Bool, any Error>?
+    @ObservationIgnored var finishesAdding = false
+    @ObservationIgnored var asksPerson: @MainActor @Sendable (PersonQuestion) async throws -> Bool = {
+        try await WebAuthnPresentationContext.ask($0)
+    }
     /// The bring-in whose kept library this app opened in place of its earlier one.
     private var continued: LibraryPair?
     /// The earlier library whose records are all in the open one, which this app opened in its place; nil otherwise. Set
@@ -1511,7 +1517,7 @@ import os
                 if let earlier { await dropApproval(in: earlier) }
                 do {
                     // A record being added to a collection the app doesn't open lands first; a later one is refused.
-                    await adding?.value
+                    await finishAdding()
                     try await earlier?.holdWrites()
                     await source.refresh()
                     // Nobody reviews the catch-up: when either library moves between its plan and its copy (the kept
