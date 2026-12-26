@@ -399,9 +399,11 @@ is the same without a flow: keep the `change` it answers with, and pass it again
 
 A browser that was only let in can change the library with a passkey that is already one of its keys: `flow.passkeys.usable`
 lists those that may sign from this page's address and open the library by themselves, and `flow.passkeys.use(id)` asks for
-one once, to know that the person has it here. From then on `canChangeKeys` is true, without a reload, and the passkey is
-asked for with every change. Only its ID is kept in this browser: after a reload it is looked up in the library's verified
-history, and forgotten once it isn't a key any more.
+one once, to know that the person has it here: the core checks its answer against the library's own record of the key. From
+then on `canChangeKeys` is true, without a reload, and the passkey is asked for with every change. Only its ID is kept in this
+browser: after a reload it is looked up in the library's verified history, and forgotten once it isn't a key any more. That
+ID is a hint about which passkey to ask for, not proof that the person is there: `canChangeKeys` says what to offer, and
+the library takes a change only with the passkey's own signature.
 
 **The browser's own stored key is never offered as a key of a library** (Swift's Make This Device a Key). A key in
 IndexedDB can't be exported, but any script that runs on the page's address can use it: one injected script, or one harmful

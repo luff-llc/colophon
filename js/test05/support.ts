@@ -56,13 +56,16 @@ export class SoftPasskey implements AsyncKeyProvider {
   }
   async sign(): Promise<Uint8Array> { throw new Error('a passkey signs no raw bytes'); }
   async sharedSecret(): Promise<SecretBytes> { throw new Error('a passkey agrees on no secret'); }
-  async assert(challenge: string, prfSalt?: Uint8Array): Promise<KeyAssertion> {
+  assert(challenge: string, prfSalt?: Uint8Array): Promise<KeyAssertion> { return this.answer(challenge, prfSalt); }
+  /** An answer that says only that someone was there, not who. */
+  assertUnverified(challenge: string): Promise<KeyAssertion> { return this.answer(challenge, undefined, 1); }
+  private async answer(challenge: string, prfSalt?: Uint8Array, flags = 5): Promise<KeyAssertion> {
     this.asked++;
     const sha = async (...parts: Uint8Array[]): Promise<Uint8Array> =>
       new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(parts.flatMap(p => [...p]))));
     const text = (value: string): Uint8Array => new TextEncoder().encode(value);
     const clientData = text(JSON.stringify({ challenge, origin: 'https://id.example.com', type: 'webauthn.get' }));
-    const authenticatorData = new Uint8Array([...await sha(text('id.example.com')), 5, 0, 0, 0, 0]);
+    const authenticatorData = new Uint8Array([...await sha(text('id.example.com')), flags, 0, 0, 0, 0]);
     const signed = new Uint8Array([...authenticatorData, ...await sha(clientData)]);
     const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.keys.privateKey, signed));
     // An authenticator answers in DER.

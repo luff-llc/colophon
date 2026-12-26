@@ -1,7 +1,7 @@
 // A passkey added from a browser, over the real relay on a clock the test moves: at once, or kept in this browser while the
 // library's rules hold it and finished after a reload, asked for once.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { glue, type HomeTransport, init, KeyCustodyError, keyIdOf, LibraryFlow, MemoryMedium, MemoryPrivateStore, type PasskeyRegistration, WebCryptoKeyProvider } from '../src/session/index.js';
+import { glue, type HomeTransport, init, type KeyAssertion, KeyCustodyError, keyIdOf, LibraryFlow, MemoryMedium, MemoryPrivateStore, type PasskeyRegistration, WebCryptoKeyProvider } from '../src/session/index.js';
 import { BunRelayHost } from './relay-bun.ts';
 import { approveByScan, Device, RelayHome, SoftPasskey } from './support.ts';
 
@@ -190,6 +190,21 @@ test('a browser that was only let in changes the library with one of its passkey
   expect(flow.state.notice).toEqual({ kind: 'passkeyCancelled' });
   expect(flow.canChangeKeys).toBe(false);
   refusing(false);
+  // An answer counts only from this passkey, for this question, with its person verified.
+  const stranger = await SoftPasskey.make(), real = passkey.assert.bind(passkey);
+  const wrong: ((challenge: string) => Promise<KeyAssertion>)[] = [
+    challenge => stranger.assert(challenge),
+    () => real('AAAA'),
+    challenge => passkey.assertUnverified(challenge),
+  ];
+  for (const assert of wrong) {
+    passkey.assert = assert;
+    expect(await flow.passkeys.use()).toBeUndefined();
+    expect(flow.state.notice).toEqual({ kind: 'passkeyCancelled' });
+    expect(flow.canChangeKeys).toBe(false);
+    expect(await privateStore.list('library-passkey')).toEqual([]);
+  }
+  passkey.assert = real;
   const asked = passkey.asked;
   expect(await flow.passkeys.use()).toBe(true);
   expect(passkey.asked).toBe(asked + 1);
