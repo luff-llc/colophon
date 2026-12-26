@@ -381,6 +381,10 @@ answer is only a place to look: ask that library with `session.requestJoin`, and
 in. `locateLibrary(origin, id)` gives the home of a library that is known by its ID. `mountWebLibrary` offers Find My
 Library when it is given `hosted`, the service and the purchase. The service has to allow the app's origin (CORS).
 
+With `hosted` or `meetingHome` the first screen of `mountWebLibrary` lists the ways in, in order: Find My Library, From
+Another Device, and By Its Address last, on a screen of its own (`join.address`). With neither it asks for the address as
+before. A browser has no passkey sign-in yet; it will come first.
+
 ### Keys and waiting changes, on your own screens
 
 `flow.keys.rows` lists the library's keys, the oldest first, each with the day it was made, and the keys that wait to become

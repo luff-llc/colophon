@@ -360,7 +360,7 @@ async function main(): Promise<void> {
     localStorage.removeItem(`${prefix}.library`);
   });
 
-  await run('Find My Library asks the app’s service with the purchase, and asks the library it names to let this browser in', async () => {
+  await run('the ways to a library come in order, and Find My Library asks the app’s service with the purchase, and asks the library it names to let this browser in', async () => {
     const prefix = `find-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], main = document.createElement('main');
     const account = 'ab'.repeat(32), home = `${location.origin}/nobody/v1/libraries/${account}`, real = globalThis.fetch, asked: string[] = [];
     let purchase: PurchaseProof | undefined, answer: Response | undefined;
@@ -372,7 +372,7 @@ async function main(): Promise<void> {
     }, { preconnect: () => {} });
     try {
       await mountWebLibrary(main, {
-        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', hosted: { origin: 'https://service.example', purchase: async () => purchase },
+        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin, hosted: { origin: 'https://service.example', purchase: async () => purchase },
         wasm: new URL('/colophon_wasm_bg.wasm', location.href),
         renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
         content: () => ({ root: document.createElement('div'), refresh: () => {}, dispose: () => {} }),
@@ -384,6 +384,11 @@ async function main(): Promise<void> {
         equal(views.at(-1)!.id, until, 'after Find My Library');
         return views.at(-1)!;
       };
+      equal(views.at(-1)!.actions.map(a => a.id).join(), 'join.findLibrary,join.anotherDevice,join.byAddress', 'the purchase first, the address last');
+      assert(!views.at(-1)!.address, 'the address has its own screen');
+      views.at(-1)!.actions.at(-1)!.run();
+      assert(views.at(-1)!.id === 'join.address' && views.at(-1)!.address, 'By Its Address asks for it');
+      views.at(-1)!.actions.at(-1)!.run();
       assert((await find('join.landing')).notice.textContent!.includes('no purchase here'), 'no purchase is said');
       equal(asked.length, 0, 'nothing is asked without one');
       purchase = { store: 'site', siteGrant: 'grant' };

@@ -696,9 +696,15 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "partial",
+        "gap": "Find My Library, From Another Device and the address come in that order; a browser has no passkey sign-in yet, which comes first.",
+        "source": [
+          "js/src/session/web-library.ts#landing",
+          "js/src/session/web-library.ts#byAddress"
+        ],
+        "tests": [
+          "js/test05/browser/main.ts#the ways to a library come in order, and Find My Library asks the app’s service with the purchase, and asks the library it names to let this browser in"
+        ]
       },
       "cli": {
         "status": "missing",

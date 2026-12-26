@@ -144,6 +144,8 @@ export function webLibraryWords(appName: string, items: string) {
   return {
     landingTitle: 'Use Your Library',
     landingMessage: `Paste your library’s address. ${appName} asks your library for access to ${items} only.`,
+    waysMessage: `${appName} asks your library for access to ${items} only. A device that has your library lets this browser in.`,
+    byAddress: 'By Its Address',
     addressLabel: 'Library address',
     addressHint: 'On a device that has your library, open a LUFF app, go to Settings › Library and copy the address. It is a long code, a space and an https address.',
     addressInvalid: 'That isn’t a whole library address. Copy the full line from Settings › Library on a device that has your library.',
@@ -719,9 +721,27 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     void readHeld();
   }
 
-  function landing() {
+  /**
+   * The first screen: the ways to the library in the order they are offered, what the person has from the app first and the
+   * address last. An app that gives no other way starts at the address.
+   */
+  function landing(said = '') {
+    const { hosted, meetingHome } = options;
+    if (!hosted && !meetingHome) return byAddress(said);
     screen({
-      id: 'join.landing', tone: 'welcome', title: words.landingTitle, lines: [words.landingMessage],
+      id: 'join.landing', tone: 'welcome', title: words.landingTitle, lines: [words.waysMessage],
+      actions: [
+        ...(hosted ? [action(words.findLibrary, () => { void findLibrary(hosted); }, 'tinted', 'join.findLibrary')] : []),
+        ...(meetingHome ? [action(words.anotherDevice, () => { void showCode(meetingHome); }, 'tinted', 'join.anotherDevice')] : []),
+        action(words.byAddress, () => byAddress(), 'plain', 'join.byAddress'),
+      ],
+    });
+    notice.textContent = said;
+  }
+  function byAddress(said = '') {
+    const others = options.hosted !== undefined || options.meetingHome !== undefined;
+    screen({
+      id: others ? 'join.address' : 'join.landing', tone: 'welcome', title: words.landingTitle, lines: [words.landingMessage],
       address: {
         label: words.addressLabel, hint: words.addressHint, inputId: `${options.storagePrefix}-library-address`, inputTestId: 'join.address',
         submit: words.ask, submitId: 'join.ask',
@@ -731,8 +751,9 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
           ask(parsed.libraryId, parsed.home);
         },
       },
-      actions: [...(options.hosted ? [action(words.findLibrary, () => { void findLibrary(options.hosted!); }, 'tinted', 'join.findLibrary')] : []), ...(options.meetingHome ? [action(words.anotherDevice, () => { void showCode(options.meetingHome!); }, 'tinted', 'join.anotherDevice')] : [])],
+      actions: others ? [action(words.cancel, () => landing(), 'plain', 'join.address.cancel')] : [],
     });
+    notice.textContent = said;
   }
 
   /** Find My Library: the app's service says where the library is that the purchase pays for, and this browser asks there. */
@@ -742,7 +763,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       actions: [action(words.cancel, () => { over = true; landing(); }, 'plain', 'join.finding.cancel')] });
     const lookup = await purchase().then(proof => findHostedLibrary(origin, proof), () => ({ kind: 'failed', why: 'unreachable' }) as const);
     if (over) return;
-    if (lookup.kind === 'failed') { landing(); notice.textContent = words.lookup(lookup.why); return; }
+    if (lookup.kind === 'failed') { landing(words.lookup(lookup.why)); return; }
     ask(lookup.library.libraryId, lookup.library.home);
   }
   /** Asks the library at `home` to let this browser in. */
@@ -774,13 +795,13 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         case 'answered': {
           end();
           const locator: Locator = { id: crypto.randomUUID(), account: state.library.libraryId, home: state.library.home, from: state.from, meeting: code.id, byCode: true };
-          try { save(locator); } catch { landing(); notice.textContent = words.savingFailed; return; }
+          try { save(locator); } catch { landing(words.savingFailed); return; }
           void open(locator).catch(error => failed(locator, error));
         }
       }
     };
     draw();
-    try { await code.open(); } catch { if (!over) { end(); landing(); notice.textContent = words.codeFailed; } return; }
+    try { await code.open(); } catch { if (!over) { end(); landing(words.codeFailed); } return; }
     if (over) return void code.stop();
     draw();
     const job = scheduler.register('shortCode', ['foreground', 'networkChange'], async () => {
