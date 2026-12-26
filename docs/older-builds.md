@@ -37,7 +37,8 @@ every language: it refuses with `notReadByAll`, before anything is signed and ag
 `Engine::every_app_reads` says yes. That is the rule of `devices_read` below, so a library with several devices waits until its
 homes have kept readers for 30 days, and a device that hasn't seen its home for a day waits for it. Where this device is the
 only member it needs no list. Another key that the same program calls with counts as this device (`Engine::set_own_keys`; the
-CLI names the keys in its folder), and a key that only brings records in shows nothing, so nobody waits for it to call. Making a suggestion waits for nobody. A move into a library where somebody is older stops at that
+CLI names the keys in its folder), and a key that only brings records in shows nothing, so nobody waits for it to call. Making a suggestion waits for nobody: an agent can't
+read who follows the library, and what waits shows nowhere as fact. An app from before the rule can still say yes to one. A move into a library where somebody is older stops at that
 record with the same reason; run again once they are updated, it goes on. `library_needs` doesn't ask a newcomer for such a
 level: an older app that joins opens the library and keeps the records, shows everything else, and holds back only the next
 record of that kind.
