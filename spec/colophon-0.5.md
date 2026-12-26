@@ -1362,8 +1362,8 @@ authority entry except its own `endSessions`, and only while it is a current pri
 
 | Field | Rule |
 | --- | --- |
-| `records` | 1–64 entries, distinct namespaces. `access` `read`, `propose` or `write`; `write` ⊃ `propose` ⊃ `read`. Optional `kinds`: 1–64 distinct kinds (1–128 bytes of `A–Z a–z 0–9 . _ -`). |
-| `services` | 1–64 entries, distinct audiences. `audience`: an `https://` URL (host by the `rp` grammar, optional path, no port, query, fragment or user information) or a `urn:` URI, 1–512 printable ASCII bytes (§2.2). `purposes`: `["*"]` or 1–64 distinct names of 1–128 bytes of `A–Z a–z 0–9 . _ : / -`. |
+| `records` | 1–64 entries, distinct namespaces. `access` `read`, `propose` or `write`; `write` ⊃ `propose` ⊃ `read`. Optional `kinds`: 1–64 distinct kinds (1–128 bytes of `A–Z a–z 0–9 . _ -`; each part between dots starts with a letter, a digit or `_`). |
+| `services` | 1–64 entries, distinct audiences. `audience`: an `https://` URL (host by the `rp` grammar, optional port, optional path, no query, fragment or user information; the port is 1–65535 with no leading zero and is never 443, which `https://` alone already says) or a `urn:` URI, 1–512 printable ASCII bytes (§2.2). `purposes`: `["*"]` or 1–64 distinct names of 1–128 bytes of `A–Z a–z 0–9 . _ : / -`. |
 | `expires` | Inclusive last moment, a §2.2 date. Absent: no expiry. |
 | `writes` | Most admitted records, counted as 0.3 §5 counts `writeBudget`. |
 | `depth` | 0–4 links may follow. Absent 0. |

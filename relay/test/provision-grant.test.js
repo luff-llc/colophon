@@ -154,7 +154,7 @@ describe('gate grant at start-up', { skip: ready ? false : 'module not built' },
   };
 
   test('an audience that is not a §10.1 audience', async () => {
-    for (const audience of ['http://home.example/v1/provision', 'https://home.example:8443/v1/provision', 'https://home.example/v1/provision?x=1', 'door']) {
+    for (const audience of ['http://home.example/v1/provision', 'https://home.example:443/v1/provision', 'https://home.example/v1/provision?x=1', 'door']) {
       await refuses(/is not an audience/, { audience });
     }
   });

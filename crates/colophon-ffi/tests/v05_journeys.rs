@@ -65,6 +65,16 @@ fn request(
     req.finish(host.sign_one(&step.body, member, false))
         .unwrap()
 }
+/// The request of a home, with another address in it.
+fn asks_from(raw: &[u8], address: &str) -> String {
+    use colophon_core::v05::encoding::{decode_base64, encode_base64};
+    let mut request: Value = serde_json::from_slice(raw).unwrap();
+    let mut body: Value =
+        serde_json::from_slice(&decode_base64(request["body"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
+    body["service"]["endpoints"] = json!([address]);
+    request["body"] = json!(encode_base64(&serde_json::to_vec(&body).unwrap()));
+    encode_base64(&serde_json::to_vec(&request).unwrap())
+}
 fn open_engine(src: &MemSource, identity: &str, account: &str) -> Arc<AccountEngine> {
     AccountEngine::open(
         Box::new(src.clone()),
@@ -1243,8 +1253,20 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         "Home",
         AccountMemberKind::Server,
         json!({"serves": ["home"]}),
-        vec!["https://home.example/".into()],
+        vec!["https://home.example:8443/".into()],
     );
+    // A home that asks from an address no library can name is refused before a key signs.
+    assert_eq!(asks_from(&home_req.raw, "https://home.example:8443/"), colophon_core::v05::encoding::encode_base64(&home_req.raw));
+    for bad in ["https://home.example:443/", "https://home.example:0/", "https://HOME.example/", "https://home.example/%2e"] {
+        let raw = asks_from(&home_req.raw, bad);
+        let args = json!({"request": raw, "terms": {"serves": ["home"]}});
+        let change = json!({"operation": "do", "acts": [{"act": "home.add", "args": args}]}).to_string();
+        let statement = ctl.law_statement(change.clone(), vec![], vec![d.clone()]);
+        assert_eq!(statement.err().unwrap().code(), "malformed", "{bad}");
+        let begun = ctl.begin_law_with_homes(change, vec![bad.into()], vec![], vec![d.clone()], vec![], host.fresh(32));
+        assert_eq!(begun.err().unwrap().code(), "malformed", "{bad}");
+        assert_eq!(ctl.homes().unwrap().len(), 0);
+    }
     let args = json!({"request": colophon_core::v05::encoding::encode_base64(&home_req.raw), "terms": {"serves": ["home"]}});
     let a = act(&ctl, &mut host, "home.add", args, &[&d]).unwrap();
     auth.store(&finish(&ctl, &host, a).stores);
@@ -1426,7 +1448,7 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
     );
     let home_id = eb.homes().unwrap()[0].id.clone();
     assert_eq!(home_id, home);
-    let mut sim = SimHome::new(&account, &home_id, "https://home.example", &o, NOW);
+    let mut sim = SimHome::new(&account, &home_id, "https://home.example:8443", &o, NOW);
     let f1 = sync_pass(&ea, &sa, &home_id, &mut sim, &host, NOW);
     assert!(
         f1.is_empty(),
