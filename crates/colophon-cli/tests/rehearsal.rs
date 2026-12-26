@@ -725,6 +725,8 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
     ]);
     let tools = replies[0]["result"]["tools"].as_array().unwrap();
     assert!(!tools.iter().any(|t| t["name"] == "combine"));
+    let steps: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).filter(|n| n.starts_with("combine")).collect();
+    assert_eq!(steps, ["combine_bring_in", "combine_take_back"]);
     let first = &replies[1]["result"]["structuredContent"];
     assert_eq!(first["operations"]["notes"]["createNotebook"], 1);
     // Records, not changes: one notebook arrives, and the kept library has none yet.
@@ -806,6 +808,15 @@ fn combine_reviews_an_existing_library_before_import_undo_and_close() {
         "{applied}"
     );
     assert!(read().contains("One"));
+    // A library is closed for good, so a person does it: an agent can't, also with the review.
+    let review = cli(&close)["review"].clone();
+    for arguments in [json!({"from": left}), json!({"from": left, "yes": true, "review": review})] {
+        let asked = mcp(&[json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":"combine_close","arguments":arguments}})]).remove(0);
+        assert!(asked["error"].is_object() || asked["result"]["isError"] == true, "{asked}");
+        assert!(asked["result"]["structuredContent"].get("review").is_none(), "{asked}");
+    }
+    assert_eq!(rig.world.borrow().sims[source_home].head_seq(), before_close);
     let combined = apply(&close, &cli(&close)).unwrap().value;
     assert_eq!(combined["combinedInto"]["into"], kept);
     let world = rig.world.borrow();
