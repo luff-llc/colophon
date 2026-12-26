@@ -413,11 +413,13 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   section a tool names stands while the server runs. It gives no access: what a chat app may read or suggest is its pairing's. A tool that never asks the library can name
   any section, so a relay that asks a person shows it as "the app says", and takes it only from the device's list of tools.
   A server that holds the program to all this says so in its `initialize` answer, `capabilities.experimental["colophon/section"]`, which the program can't write. Without it a
-  relay goes by the section in the name. The mark speaks only of tools that name a section. Any other tool may reach
+  relay goes by the section in the name. The mark is the same for every chat app as long as a connection of the device lasts. It speaks only of tools that name a section. Any other tool may reach
   everything that the pairing may, whatever the section in its name. The last `tools/list` of a chat app counts, its next page (with the `cursor` it was given) adds to it,
   a list with any other cursor begins anew, and both sides start without any at each new connection of the device. Until the chat app has listed its tools again, a page
   of a program that names sections gets nothing from the library; the page itself still opens. Chat apps often list once, so when a device connects anew a
-  relay tells them that the list changed (`notifications/tools/list_changed`) or ends their sessions. While the program gives a list of tools or pages, it gets nothing from the library either.
+  relay tells them that the list changed (`notifications/tools/list_changed`) or ends their sessions. One that keeps no session lists for the chat itself, as that chat's pairing
+  and to the last `cursor`, before it passes on the next call or page: the last list given to a pairing counts, whoever asked for it. In every case a relay passes on no tool or
+  page that isn't in that list, and no page while a list of that chat is unanswered, or the list could change between the charge and the page. While the program gives a list of tools or pages, it gets nothing from the library either.
   What a program kept from an earlier answer is its own: nothing here can take that back.
 - **A card whose server keeps nothing** is fine, for a person who has no library yet. The call that opens the card holds the whole list, and the card keeps it. When something is
   ticked, the card tells the chat app all that is ticked now (`ui/update-model-context`: the last one replaces those before). Such an area has the
