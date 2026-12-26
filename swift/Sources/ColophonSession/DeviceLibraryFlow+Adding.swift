@@ -104,7 +104,7 @@ extension DeviceLibraryFlow {
                 // app here was let in to the collection.
                 if !Self.writes(space, in: side) {
                     guard try await Self.canWiden(to: space, in: side, keychain: part.keychain) else { return (.needsAccess(canAllow: false), side) }
-                    try await Self.widen(to: space, in: side, with: part.keychain.ownerKeys)
+                    try await Self.widen(to: space, in: side, for: settings.appName, with: part.keychain.ownerKeys)
                 }
                 guard Self.writes(space, in: side) else { return (.failed, side) }
             }
@@ -123,13 +123,20 @@ extension DeviceLibraryFlow {
         }
     }
 
-    /// Lets this device change `space`, signed with the library's key. The session holds that key only for this one
-    /// change, also when it fails: what runs in it afterwards (sending, closing) has none.
-    static func widen(to space: String, in session: ColophonSession, with owner: any AsyncKeyProvider) async throws {
+    /// Lets this device change `space`, signed with the library's key. The session holds that key only for this,
+    /// also when it fails: what runs in it afterwards (sending, closing) has none.
+    ///
+    /// A key that runs apps may do what their entries in the library's rules say, and no more. So where `app` has its
+    /// entry (its everyday use), that gets `space` too, and nothing else the key was given meanwhile.
+    static func widen(to space: String, in session: ColophonSession, for app: String, with owner: any AsyncKeyProvider) async throws {
         await session.worker.useLibraryOwner(owner)
         do {
             // Already declared, so this only widens what this device may change.
             try await session.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")])
+            if let entry = try await session.worker.lawApp(nonce: app.lowercased()), entry.scope[space] != "write" {
+                let scope = entry.scope.merging([space: "write"]) { $1 }
+                try await session.performAct("app.access", arguments: everydayAccessArguments(account: entry.account, scope: scope))
+            }
         } catch {
             await session.worker.useLibraryOwner(NoOwnerHere())
             throw error

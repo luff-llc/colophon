@@ -348,7 +348,7 @@ import ColophonHosts
         await flow.keepEverydayUse(session)
         try await session.holdWrites()
         await #expect(throws: (any Error).self) {
-            try await DeviceLibraryFlow.widen(to: "reading.books", in: session, with: keys)
+            try await DeviceLibraryFlow.widen(to: "reading.books", in: session, for: "Reader", with: keys)
         }
         #expect(await session.worker.holdsLibraryOwner == false)
         // The probe looks at the key the session signs with: it sees one that stayed.
@@ -356,7 +356,7 @@ import ColophonHosts
         #expect(await session.worker.holdsLibraryOwner)
         await session.worker.useLibraryOwner(NoOwnerHere())
         await session.releaseWrites()
-        try await DeviceLibraryFlow.widen(to: "reading.books", in: session, with: keys)
+        try await DeviceLibraryFlow.widen(to: "reading.books", in: session, for: "Reader", with: keys)
         #expect(await session.worker.holdsLibraryOwner == false)
     }
 
@@ -419,9 +419,9 @@ import ColophonHosts
         try await session.ensureCatalog([kitchen])
         _ = await session.syncNow()
         let grant = try #require(session.members.first { $0.id == member }?.grant)
-        let whole = DeviceLibraryFlow.everydayScope(grant)
-        let level = try #require(whole["kitchen"], "the key was given kitchen")
-        // The key runs the app, so it acts as the app's entry: not yet in kitchen.
+        // The key was given kitchen, but it runs the app and so may do only what the app's entry says: not yet that.
+        #expect(grant.declaredWritable.contains("kitchen") && !grant.writable.contains("kitchen"))
+        let whole = before.scope.merging(["kitchen": "write"]) { $1 }
         #expect(try await session.worker.lawApp(nonce: nonce)?.scope["kitchen"] == nil)
 
         // What the next open does once the app is past its guards (an app that lists kitchen among its collections).
@@ -430,7 +430,7 @@ import ColophonHosts
         let after = try #require(try await session.worker.lawApp(nonce: nonce))
         #expect(after.account == before.account)
         #expect(after.scope == whole)
-        #expect(after.scope["kitchen"] == level)
+        #expect(session.members.first { $0.id == member }?.grant?.writable.contains("kitchen") == true)
         #expect(session.staysOpen)
 
         // In step already: nothing more is written.
@@ -438,11 +438,12 @@ import ColophonHosts
         let again = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName)
         #expect(again == true)
         #expect(try await session.acceptedAuthorityHead().sequence == head)
-        // An owner takes the section out of the app's entry on purpose: no later open puts it back.
-        let narrowed = whole.filter { $0.key != "kitchen" }
-        try await session.performAct("app.access", arguments: DeviceLibraryFlow.everydayAccessArguments(account: after.account, scope: narrowed))
-        #expect(try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName) == true)
-        #expect(try await session.worker.lawApp(nonce: nonce)?.scope == narrowed)
+        // Taking the section out again asks for a home, which this library has none of: what was written there could be lost.
+        // That an entry an owner narrowed stays narrowed is the core's (`v05_engine_app_entry`).
+        await #expect(throws: SessionError.self) {
+            try await session.performAct("app.access", arguments: DeviceLibraryFlow.everydayAccessArguments(account: after.account, scope: before.scope))
+        }
+        #expect(try await session.worker.lawApp(nonce: nonce)?.scope == whole)
         // An app with no entry on this key yet gets nil: app.add comes next.
         let none = try await flow.keepEverydayEntryInStep(session, app: "Other")
         #expect(none == nil)
