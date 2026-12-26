@@ -545,6 +545,7 @@ struct PendingChunk {
     sealed: Vec<u8>,
 }
 /// A fold part: the fold and the prefix hash of the operations it folded.
+#[derive(Deserialize)]
 struct FoldPart {
     fold: crate::v05::account::FoldSnapshot,
     prefix: String,
@@ -555,47 +556,159 @@ struct FoldPartOut<'a> {
     fold: crate::v05::account::FoldOut<'a>,
     prefix: String,
 }
-/// A [`FoldPart`] with its state's bytes unparsed.
-#[derive(Deserialize)]
-struct PartIn<'a> {
-    #[serde(borrow)]
-    fold: PartFoldIn<'a>,
-    prefix: String,
-}
-#[derive(Deserialize)]
-struct PartFoldIn<'a> {
-    namespace: String,
-    print: String,
-    #[serde(borrow)]
-    state: &'a serde_json::value::RawValue,
-    order: Vec<String>,
-    clock: u64,
-    applied: u64,
+impl FoldPartOut<'_> {
+    fn text(&self) -> Result<Vec<u8>> {
+        let mut text = serde_json::to_vec(self).map_err(|e| malformed(e.to_string()))?;
+        text.reserve_exact(1 + self.fold.state.len());
+        text.push(b'\n');
+        text.extend_from_slice(self.fold.state.as_bytes());
+        Ok(text)
+    }
 }
 impl FoldPart {
     /// The part, and its state's own bytes: those are where a late record rewinds to, copied as they are and never
-    /// serialized again.
+    /// serialized again. The part's own JSON is the first line, the state is the rest ([`FoldPartOut::text`]).
     fn parse(plain: &[u8]) -> Option<(Self, std::sync::Arc<[u8]>)> {
-        let part = serde_json::from_slice::<PartIn>(plain).ok()?;
-        let state = part.fold.state.get();
-        let fold = crate::v05::account::FoldSnapshot {
-            namespace: part.fold.namespace,
-            print: part.fold.print,
-            state: serde_json::from_str(state).ok()?,
-            order: part.fold.order,
-            clock: part.fold.clock,
-            applied: part.fold.applied,
-            admitted: Vec::new(),
-        };
-        Some((
-            Self {
-                fold,
-                prefix: part.prefix,
-            },
-            state.as_bytes().into(),
-        ))
+        let end = plain.iter().position(|b| *b == b'\n')?;
+        Some((serde_json::from_slice(&plain[..end]).ok()?, plain[end + 1..].into()))
     }
 }
+/// What a saved state held, read back before anything checks it against the folder or the history.
+struct ReadBack {
+    mode: OpenMode,
+    body: Option<checkpoint::Body>,
+    /// What this device saw of each live slot, from a header of another format: that is no fold, so a file that went
+    /// back is still noticed.
+    witnessed: BTreeMap<String, (u64, String)>,
+    folds: Vec<crate::v05::account::FoldBack>,
+    fold_parts: BTreeMap<String, SavedFold>,
+    memo_pending: Vec<PendingChunk>,
+    bad_parts: Vec<String>,
+}
+impl Default for ReadBack {
+    fn default() -> Self {
+        Self {
+            mode: OpenMode::Cold,
+            body: None,
+            witnessed: BTreeMap::new(),
+            folds: Vec::new(),
+            fold_parts: BTreeMap::new(),
+            memo_pending: Vec::new(),
+            bad_parts: Vec::new(),
+        }
+    }
+}
+impl ReadBack {
+    fn new(
+        checkpoint: &[u8],
+        mut parts: BTreeMap<String, Vec<u8>>,
+        options: &EngineOptions,
+        me: &Identity,
+        scope: &[String],
+        key: &[u8; 32],
+    ) -> Self {
+        let mut out = Self::default();
+        let b = match seal::open(checkpoint, &options.account, me, scope, key)
+            .and_then(|plain| serde_json::from_slice::<checkpoint::Body>(&plain).ok())
+        {
+            Some(b) if b.format == checkpoint::FORMAT => b,
+            Some(b) => {
+                out.mode = OpenMode::Invalidated("the checkpoint is of an unknown format".into());
+                out.witnessed = b.live_witness;
+                return out;
+            }
+            None => {
+                out.mode = OpenMode::Invalidated(
+                    "the checkpoint failed its seal or names another account or identity".into(),
+                );
+                return out;
+            }
+        };
+        out.mode = OpenMode::Resumed;
+        // Only the parts the header names, each exactly as it was sealed: a file missing, changed or left
+        // over from another saved state opens what it covered cold, once (the next save writes it again).
+        for name in b.parts.keys().filter(|n| !parts.contains_key(*n)) {
+            out.bad_parts.push(name.clone());
+        }
+        for (name, bytes) in std::mem::take(&mut parts) {
+            let Some(want) = b.parts.get(&name) else { continue };
+            if !out.part(&name, bytes, want, options, me, scope, key) {
+                out.bad_parts.push(name);
+            }
+        }
+        out.body = Some(b);
+        out
+    }
+
+    /// Reads one named part back. False when it can't be used.
+    #[allow(clippy::too_many_arguments)]
+    fn part(
+        &mut self,
+        name: &str,
+        bytes: Vec<u8>,
+        want: &str,
+        options: &EngineOptions,
+        me: &Identity,
+        scope: &[String],
+        key: &[u8; 32],
+    ) -> bool {
+        // The tag names this sealing exactly (the seal's open below checks it is genuine): no hash
+        // over the part's bytes.
+        let tag = seal::tag(&bytes);
+        if hex(&tag) != want {
+            return false;
+        }
+        let Some((ns, chunk)) = snapshot::parse_part(name) else { return false };
+        if chunk {
+            // The memo is keyed by the exact bytes and the author's key, never by a provider's token: the same bytes
+            // judge the same however a medium stores them (a record moved into a pack keeps its memo).
+            // Records are not needed for the first rows: `load` opens the seal and decodes the chunk.
+            self.memo_pending.push(PendingChunk {
+                namespace: ns.to_string(),
+                name: name.to_string(),
+                tag,
+                sealed: bytes,
+            });
+            return true;
+        }
+        let Some(plain) = seal::open(&bytes, &options.account, me, &part_scope(scope, name), key) else {
+            return false;
+        };
+        let Some((part, state)) = FoldPart::parse(&plain).filter(|(p, _)| p.fold.namespace == ns) else {
+            return false;
+        };
+        if let Some(prefix) = unhex32(&part.prefix) {
+            self.fold_parts.insert(
+                ns.to_string(),
+                SavedFold {
+                    name: name.to_string(),
+                    tag,
+                    print: part.fold.print.clone(),
+                    len: part.fold.order.len(),
+                    prefix,
+                },
+            );
+        }
+        self.folds.push(crate::v05::account::FoldBack::new(part.fold, state, &options.modules));
+        true
+    }
+}
+
+/// Runs `a` on a thread of its own while this one runs `b`, and gives both answers. One after the other where there
+/// are no threads.
+#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]
+pub(crate) fn both<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+    std::thread::scope(|scope| {
+        let a = scope.spawn(a);
+        let b = b();
+        (a.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)), b)
+    })
+}
+#[cfg(not(all(feature = "parallel", not(target_arch = "wasm32"))))]
+pub(crate) fn both<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
+    (a(), b())
+}
+
 /// The scope a saved part is sealed for: the engine's, and the part's own name.
 fn part_scope(scope: &[String], name: &str) -> Vec<String> {
     let mut ps = scope.to_vec();
@@ -661,172 +774,93 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut ix = Index::default();
         let mut stats = EngineStats::default();
-        let kinds = classify_listing(&options, &mut ix, &mut stats.ignored_paths, listing)?;
-        let mut objects = Objects::default();
-        let authority: Vec<_> = kinds.iter().filter(|(_, k)| is_authority_side(k)).collect();
-        let wanted: Vec<String> = authority.iter().map(|(p, _)| (*p).clone()).collect();
-        let read = read_sources(&source, &mut stats, &wanted, MAX_OBJECT);
-        for ((p, k), bytes) in authority.into_iter().zip(read) {
-            let Ok(bytes) = bytes else {
-                // Unreadable now; `refresh` tries again.
-                continue;
-            };
-            let version = if is_replaceable(p) {
-                source.content_version(p).unwrap_or(None)
-            } else {
-                None
-            };
-            hold_object(&mut ix, &mut objects, k, p, bytes, version);
-        }
         let key = KeyCopy(options.checkpoint_key);
         let mut scope = options.namespaces.clone();
         scope.sort();
         scope.dedup();
-        let mut mode = OpenMode::Cold;
-        let mut body = None;
-        let mut witnessed = BTreeMap::new();
-        if let Some(s) = &saved {
-            match seal::open(&s.checkpoint, &options.account, &me, &scope, &key.0)
-                .and_then(|plain| serde_json::from_slice::<checkpoint::Body>(&plain).ok())
-            {
-                Some(b) if b.format == checkpoint::FORMAT => {
-                    mode = OpenMode::Resumed;
-                    body = Some(b);
+        let (verifier, sealed) = match saved.take() {
+            Some(s) => (Some(s.verifier), Some((s.checkpoint, s.parts))),
+            None => (None, None),
+        };
+        // Reading the saved state back needs neither the folder nor the history, and is most of an open's work.
+        let (read_back, opened) = both(
+            || sealed.map(|(checkpoint, parts)| ReadBack::new(&checkpoint, parts, &options, &me, &scope, &key.0)),
+            || -> Result<_> {
+                let kinds = classify_listing(&options, &mut ix, &mut stats.ignored_paths, listing)?;
+                let mut objects = Objects::default();
+                let authority: Vec<_> = kinds.iter().filter(|(_, k)| is_authority_side(k)).collect();
+                let wanted: Vec<String> = authority.iter().map(|(p, _)| (*p).clone()).collect();
+                let read = read_sources(&source, &mut stats, &wanted, MAX_OBJECT);
+                for ((p, k), bytes) in authority.into_iter().zip(read) {
+                    let Ok(bytes) = bytes else {
+                        // Unreadable now; `refresh` tries again.
+                        continue;
+                    };
+                    let version = if is_replaceable(p) { source.content_version(p).unwrap_or(None) } else { None };
+                    hold_object(&mut ix, &mut objects, k, p, bytes, version);
                 }
-                Some(b) => {
-                    mode = OpenMode::Invalidated("the checkpoint is of an unknown format".into());
-                    // What this device saw of each live slot is no fold: a file that went back is
-                    // still noticed.
-                    witnessed = b.live_witness;
+                let mut account = Account::open_configured(
+                    objects,
+                    Vec::new(),
+                    verifier.as_ref().map(|v| (v.as_slice(), &key.0)),
+                    me.clone(),
+                    now_ms,
+                    options.waiting,
+                    &options.modules,
+                )?;
+                let held_receipts: BTreeSet<_> = account
+                    .objects()
+                    .pending
+                    .iter()
+                    .filter_map(|bytes| {
+                        let path = exchange::checked_receipt_path(bytes)?;
+                        Some((path, sha(bytes)))
+                    })
+                    .collect();
+                ix.have.retain(|path, have| {
+                    !matches!(kinds.get(path), Some(Kind::Receipt))
+                        || held_receipts.contains(&(path.clone(), have.sha))
+                });
+                require(
+                    account.id().as_str() == options.account,
+                    "the source holds another account",
+                )?;
+                if !options.namespaces.is_empty() {
+                    account.set_read_scope(options.namespaces.clone())?;
                 }
-                None => {
-                    mode = OpenMode::Invalidated(
-                        "the checkpoint failed its seal or names another account or identity"
-                            .into(),
-                    );
-                }
-            }
-        }
-        let mut account = Account::open_configured(
-            objects,
-            Vec::new(),
-            saved.as_ref().map(|s| (s.verifier.as_slice(), &key.0)),
-            me.clone(),
-            now_ms,
-            options.waiting,
-            &options.modules,
-        )?;
-        let held_receipts: BTreeSet<_> = account
-            .objects()
-            .pending
-            .iter()
-            .filter_map(|bytes| {
-                let path = exchange::checked_receipt_path(bytes)?;
-                Some((path, sha(bytes)))
-            })
-            .collect();
-        ix.have.retain(|path, have| {
-            !matches!(kinds.get(path), Some(Kind::Receipt))
-                || held_receipts.contains(&(path.clone(), have.sha))
-        });
-        require(
-            account.id().as_str() == options.account,
-            "the source holds another account",
-        )?;
-        if !options.namespaces.is_empty() {
-            account.set_read_scope(options.namespaces.clone())?;
-        }
+                let listed = verifier.is_some().then(|| op_digests(kinds.iter()));
+                Ok((account, listed.unwrap_or_default()))
+            },
+        );
+        let (mut account, listed) = opened?;
+        let ReadBack { mut mode, body, witnessed, folds, mut fold_parts, mut memo_pending, mut bad_parts } =
+            read_back.unwrap_or_default();
         let mut restored = BTreeMap::new();
         let mut restored_revisions = None;
         let mut live_witness = witnessed;
         let mut saved_exchange = BTreeMap::new();
         let mut intake_dependencies_changed = None;
-        let mut bad_parts: Vec<String> = Vec::new();
         let chunks: BTreeMap<String, Vec<SavedChunk>> = BTreeMap::new();
-        let mut fold_parts: BTreeMap<String, SavedFold> = BTreeMap::new();
-        let mut memo_pending: Vec<PendingChunk> = Vec::new();
         let mut early: BTreeSet<String> = BTreeSet::new();
         if let Some(b) = body {
             intake_dependencies_changed = b
                 .intake_pending_count
                 .map(|count| account.head() != b.head || account.objects().pending.len() > count);
-            // The memo is keyed by the exact bytes and the author's key, never by a provider's token: the same bytes
-            // judge the same however a medium stores them (a record moved into a pack keeps its memo).
-            let mut folds = Vec::new();
             restored = b.index.into_iter().map(|i| (i.path.clone(), i)).collect();
             // Saved under a history that lost to another device's entry: what it opened and folded may be of keys that
-            // are no longer the library's.
+            // are no longer the library's, so none of what was read back of it is used.
             let at = usize::try_from(b.head.0).ok().and_then(|seq| seq.checked_sub(1));
             let stands = at.and_then(|at| account.branch_digests().get(at)) == Some(&b.head.1);
-            if !stands {
+            if stands {
+                account.import_folds(folds);
+            } else {
                 mode = OpenMode::Invalidated("another device's change stands, so records open cold".into());
+                fold_parts.clear();
+                memo_pending.clear();
+                bad_parts.clear();
             }
-            if let Some(sv) = saved.take().filter(|_| stands) {
-                // Only the parts the header names, each exactly as it was sealed: a file missing, changed or left
-                // over from another saved state opens what it covered cold, once (the next save writes it again).
-                for name in b.parts.keys().filter(|n| !sv.parts.contains_key(*n)) {
-                    bad_parts.push(name.clone());
-                }
-                for (name, bytes) in sv.parts {
-                    let Some(want) = b.parts.get(&name) else {
-                        continue;
-                    };
-                    // The tag names this sealing exactly (the seal's open below checks it is genuine): no hash
-                    // over the part's bytes.
-                    let tag = seal::tag(&bytes);
-                    if hex(&tag) != *want {
-                        bad_parts.push(name.clone());
-                        continue;
-                    }
-                    let Some((ns, chunk)) = snapshot::parse_part(&name) else {
-                        bad_parts.push(name.clone());
-                        continue;
-                    };
-                    match chunk {
-                        true => {
-                            // Records are not needed for the first rows: `load` opens the seal and decodes the chunk.
-                            memo_pending.push(PendingChunk {
-                                namespace: ns.to_string(),
-                                name: name.clone(),
-                                tag,
-                                sealed: bytes,
-                            });
-                        }
-                        false => {
-                            let ps = part_scope(&scope, &name);
-                            let Some(plain) =
-                                seal::open(&bytes, &options.account, &me, &ps, &key.0)
-                            else {
-                                bad_parts.push(name.clone());
-                                continue;
-                            };
-                            let Some((part, state)) =
-                                FoldPart::parse(&plain).filter(|(p, _)| p.fold.namespace == ns)
-                            else {
-                                bad_parts.push(name.clone());
-                                continue;
-                            };
-                            if let Some(prefix) = unhex32(&part.prefix) {
-                                fold_parts.insert(
-                                    ns.to_string(),
-                                    SavedFold {
-                                        name: name.clone(),
-                                        tag,
-                                        print: part.fold.print.clone(),
-                                        len: part.fold.order.len(),
-                                        prefix,
-                                    },
-                                );
-                            }
-                            folds.push((part.fold, state));
-                        }
-                    }
-                }
-            }
-            account.import_folds(folds);
             // A saved fold answers before the load only when the listing holds exactly the operations it stood for
             // and the part is as long as the fold was: otherwise the folder holds what it never folded.
-            let listed = op_digests(kinds.iter());
             for (ns, cover) in &b.covered {
                 if listed.get(ns).cloned().unwrap_or_else(no_ops_digest) == cover.ops
                     && fold_parts.get(ns).is_some_and(|f| f.len == cover.fold_len)
@@ -2519,17 +2553,10 @@ impl<S: RecordSource> Engine<S> {
             if !(stale || ((compact || folds) && behind)) {
                 continue;
             }
-            let Some(fold) = self.account.export_fold(ns) else {
-                continue;
-            };
-            let Some(prefix) = self.account.fold_prefix(ns, *len) else {
-                continue;
-            };
-            let part = FoldPartOut {
-                fold,
-                prefix: hex(&prefix),
-            };
-            let plain = serde_json::to_vec(&part).map_err(|e| malformed(e.to_string()))?;
+            let Some(fold) = self.account.export_fold(ns) else { continue };
+            let Some(prefix) = self.account.fold_prefix(ns, *len) else { continue };
+            let part = FoldPartOut { fold, prefix: hex(&prefix) };
+            let plain = part.text()?;
             let name = snapshot::fold_part(ns, &part_id(&plain));
             let sealed = seal_part(&name, &plain)?;
             let tag = seal::tag(&sealed);

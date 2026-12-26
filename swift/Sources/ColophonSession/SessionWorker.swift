@@ -370,6 +370,10 @@ actor SessionWorker {
     /// left (`FolderMedium.pack`; cheap when there is nothing to do). Between
     /// the worker's other steps, never inside them; a failure leaves every record where it was and is tried on the next trigger.
     static let packBatch = 1_000
+    /// Whether loose records are packed. Off until every app version that can open the same folder reads packs: some
+    /// released ones don't, and with the library's own history packed they take the folder for records no passkey opens.
+    /// Packs are always read, and the small ones a folder already has are merged.
+    static let makesPacks = false
     func packRecords() async {
         looseWrites = 0
         // In short batches, off the worker: packing never changes what the engine reads (a record keeps its bytes; only
@@ -379,9 +383,11 @@ actor SessionWorker {
         guard let folder = try? storage() as? FolderMedium,
               let (all, merges) = try? await Task.detached(priority: .background, operation: {
                   (try folder.packablePaths(), folder.hasPacksToMerge())
-              }).value, all.count >= 256 || merges else { return }
+              }).value else { return }
+        let packs = Self.makesPacks && all.count >= 256
+        guard packs || merges else { return await compactIfWanted() }
         // One walk for the whole job: each run walked 40,000 loose files again, most of its time.
-        var next = all.count >= 256 ? all.startIndex : all.endIndex
+        var next = packs ? all.startIndex : all.endIndex
         var busy = 0
         while true {
             // A locked library packs on its next open: the job ends with the session's engine.
@@ -621,7 +627,8 @@ actor SessionWorker {
             try loadJournal()
             // A sibling's history joins the records before they are listed: with news in it, the listing is out of date.
             if let listing, !journal.left, !locked, try !importDeviceAuthority(into: storage()) {
-                return try await reconcile(listing: listing)
+                // Marked as read, so the look afterwards rebuilds nothing when the folder is still the same.
+                return try await reconcileMarked(listing)
             }
             return try await reconcile()
         }
@@ -636,6 +643,8 @@ actor SessionWorker {
                 await owner.lock()
             }
             try? await storeForNextOpen()
+            // A locked library shows nothing before it is opened again.
+            if let account = accountID { try? await cache.removeScreen(libraryID: account) }
             await engine?.lock(); engine = nil; memberOpened = false
             await dropCombineReader()
             return snapshot(phase: .locked, members: [], requests: [], notices: .empty)
@@ -913,21 +922,69 @@ actor SessionWorker {
 
     /// Reseals every fold the saved state left behind (an ordinary save reseals one only past a tail), so the next open
     /// answers its first rows from saved folds. When the app leaves the foreground, and before a lock.
-    func saveForNextOpen() async {
-        _ = try? await gated { try await storeForNextOpen() }
+    /// `screen`: the app's first rows, kept beside the state for the time the next open takes.
+    func saveForNextOpen(screen: OpeningScreenSource? = nil) async {
+        _ = try? await gated { try await storeForNextOpen(screen: screen) }
+    }
+    typealias OpeningScreenSource = @Sendable () async -> OpeningScreen?
+    /// Stores the state and, right after it, the app's first rows when they were read at exactly its revisions. Otherwise
+    /// the ones kept before name another state, and the next open doesn't show them.
+    ///
+    /// The app is asked for its rows before anything is stored: that takes up to half a second on a large library, and an
+    /// app ended in between was left with a new state and no rows for it. Ended there now, the state and the rows of the
+    /// save before still belong together. The state never waits long for a picture (`screenWait`): a busy main thread, or an
+    /// app about to be suspended, stores it without the rows.
+    private func store(_ state: SavedState, screen source: OpeningScreenSource?, of engine: ColophonEngine, account: String) async throws {
+        let start = ContinuousClock.now
+        let sealed = await sealedScreen(source, for: state, of: engine, account: account, since: start)
+        try await cache.save(SavedFile.stored(state), libraryID: account)
+        guard let sealed else { return }
+        do { try await cache.saveScreen(sealed, libraryID: account); OpenTiming.note("screen.keep", since: start, detail: "kept") }
+        catch { OpenTiming.note("screen.keep", since: start, detail: "failed") }
+    }
+    static let screenWait: Duration = .seconds(1)
+    /// In a task of its own: a session calls off its waiting save when a newer one is due, and the state is stored all the
+    /// same. A stream read in a task called off ends at once, and the state would be left without its rows.
+    private static func screen(from source: @escaping OpeningScreenSource) async -> OpeningScreen? {
+        await Task {
+            let (answers, answer) = AsyncStream.makeStream(of: OpeningScreen?.self)
+            Task { answer.yield(await source()); answer.finish() }
+            let timer = Task { try? await Task.sleep(for: screenWait); answer.yield(nil); answer.finish() }
+            defer { timer.cancel() }
+            for await first in answers { return first }
+            return nil
+        }.value
+    }
+    private func sealedScreen(_ source: OpeningScreenSource?, for state: SavedState, of engine: ColophonEngine, account: String,
+                              since start: ContinuousClock.Instant) async -> Data? {
+        guard let source, let member = memberID, !locked else { return nil }
+        // Logged either way: an opening without its rows is explained by the line of the save before it.
+        guard let screen = await Self.screen(from: source), !screen.revisions.isEmpty else {
+            OpenTiming.note("screen.keep", since: start, detail: ContinuousClock.now - start < Self.screenWait ? "none offered" : "late")
+            return nil
+        }
+        guard let held = try? await engine.run({ try $0.revisions() }) else { return nil }
+        let now = Dictionary(held.map { ($0.namespace, $0.revision) }, uniquingKeysWith: { _, last in last })
+        guard screen.revisions.allSatisfy({ now[$0.key] == $0.value }) else {
+            OpenTiming.note("screen.keep", since: start, detail: "behind: " + screen.revisions.map { "\($0.key) \($0.value) of \(now[$0.key] ?? 0)" }.sorted().joined(separator: ", "))
+            return nil
+        }
+        guard let key = try? configuration.deviceSecrets.key(for: account) else { return nil }
+        return try? OpeningScreenSeal.seal(screen.bytes, for: .init(library: account, member: member,
+            scope: configuration.openedNamespaces, checkpoint: state.checkpoint), key: key)
     }
     /// Inside the gate.
-    private func storeForNextOpen() async throws {
+    private func storeForNextOpen(screen: OpeningScreenSource? = nil) async throws {
         // Still deferred, nothing was loaded or written since the saved folds: they are what the next open needs.
         guard let engine, let account = accountID, phaseIsReady, !loadDeferred else { return }
         let state = try await engine.run { engine in try withEntropy(32) { try engine.saveForNextOpen(nonceSeed: $0) } }
-        try await cache.save(SavedFile.stored(state), libraryID: account)
+        try await store(state, screen: screen, of: engine, account: account)
         lastSavedMark = nil
     }
-    func saveCheckpoint() async throws {
+    func saveCheckpoint(screen: OpeningScreenSource? = nil) async throws {
         try await gated {
             guard let engine, let account = accountID, phaseIsReady || lastPhase.isStopped else { return }
-            try await persistSaved(engine, account: account)
+            try await persistSaved(engine, account: account, screen: screen)
         }
     }
     /// What the last stored saved state held: the engine, its head, its namespace revisions and the paths it holds. A
@@ -938,7 +995,8 @@ actor SessionWorker {
     /// Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a
     /// floor, so a relaunch whose store no longer holds the raise stays stopped (spec §1 "A stop"). An unchanged state is
     /// not sealed again unless `force`.
-    private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false) async throws {
+    private func persistSaved(_ engine: ColophonEngine, account: String, force: Bool = false,
+                              screen: OpeningScreenSource? = nil) async throws {
         let state: SavedState
         let previous = lastSavedMark.flatMap { $0.engine == ObjectIdentifier(engine) && $0.account == account ? $0.mark : nil }
         let mark: String
@@ -962,7 +1020,7 @@ actor SessionWorker {
             if case .integrity = error { await discard(engine) }
             throw error
         }
-        try await cache.save(SavedFile.stored(state), libraryID: account)
+        try await store(state, screen: screen, of: engine, account: account)
         lastSavedMark = (ObjectIdentifier(engine), account, mark)
     }
 
@@ -2045,7 +2103,10 @@ actor SessionWorker {
         let id = try checkImportRequest(raw, account: owner.engine.account, spaces: spaces)
         try await gated {
             // The writer whose scope we checked and the signing owner must see the same history.
-            guard try await verifiedHead(reader) == verifiedHead(owner.engine) else { throw SessionError.staleRevision }
+            guard try await verifiedHead(reader) == verifiedHead(owner.engine) else {
+                DeviceLibraryFlow.trace("approval refused: the library's history moved while it was made")
+                throw SessionError.staleRevision
+            }
             try await authorizeImporter(raw, id: id, spaces: spaces, using: owner)
         }
         try await publishCombine(as: owner)
@@ -3788,6 +3849,10 @@ actor SessionWorker {
         } else {
             current = observed == revision
         }
+        if !current {
+            let moved = (namespaces ?? [:]).filter { $0.value != lastRevisions[$0.key] }.map { "\($0.key) \($0.value) now \(lastRevisions[$0.key] ?? 0)" }
+            DeviceLibraryFlow.trace("write refused, the library moved: seen \(observed) now \(revision), \(moved.sorted())")
+        }
         guard current else { throw SessionRefusal(snapshot: try await build(), error: .staleRevision) }
         return (engine, custody)
     }
@@ -3934,9 +3999,9 @@ actor SessionWorker {
         // saved fold fits, then the full query loads the records first.
         // A saved fold answers only when the listing names exactly the operations it folded; otherwise it declines
         // (`unavailable`) and the full query answers.
-        if loadDeferred, let early = try? engine.querySavedEarly(namespace: namespace, name: name, argsJson: args),
+        if loadDeferred, let early = try? await OpenTiming.measure("query.saved", { try engine.querySavedEarly(namespace: namespace, name: name, argsJson: args) }),
            early != "null" {
-            return Self.queryResult(early)
+            return await OpenTiming.measure("query.result") { Self.queryResult(early) }
         }
         let text = try await engine.run { try $0.queryJson(namespace: namespace, name: name, argsJson: args) }
         return Self.queryResult(text)
@@ -3946,7 +4011,15 @@ actor SessionWorker {
         return Data(try await engine.run { try $0.toolsJson() }.utf8)
     }
     /// The engine's `{"ok":true,"value":X}` outcome as the bytes `DomainQueryResult` decodes.
+    ///
+    /// The engine writes a success as `ok` then `value` and nothing else (`colophon_core::model::Outcome`), so the value is
+    /// what stands between the two ends: a whole library is 28 MB at 40,000 episodes, and parsing it only to write it again
+    /// held the first rows. Any other text is parsed.
     static func queryResult(_ text: String) -> Data {
+        let bytes = text.utf8, start = "{\"ok\":true,\"value\":".utf8
+        if bytes.count > start.count + 1, bytes.starts(with: start), bytes.last == UInt8(ascii: "}") {
+            return Data(bytes.dropFirst(start.count).dropLast())
+        }
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return Data(text.utf8) }
         if object["ok"] as? Bool == true, let value = object["value"],
            let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) { return data }

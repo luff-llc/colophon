@@ -957,7 +957,7 @@ fn an_input_at_the_byte_bound_becomes_a_record_that_fits() {
         fn new_state(&self) -> Box<dyn ModuleState> {
             ReadingBooks.new_state()
         }
-        fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
+        fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
             ReadingBooks.restore_state(checkpoint)
         }
         fn fold(&self, ops: &[AdmittedOperation]) -> Value {
