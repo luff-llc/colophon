@@ -11,6 +11,7 @@ import {
 import { glue, isAccountFault } from './wasm.js';
 import type { InboxCall } from './home-inbox.js';
 import { Modules } from './modules.js';
+import { BrowserPush, type PushOptions, type PushState } from './web-push.js';
 import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
 import { fellShort } from './sync-status.js';
@@ -100,8 +101,12 @@ export class ColophonSession {
   /** In-progress blob downloads by digest. @internal */
   readonly blobDownloads = new Map<string, { completed: number; total: number }>();
 
+  /** @internal */
+  readonly push: BrowserPush;
+
   constructor(configuration: SessionConfiguration) {
     this.worker = new SessionWorker(configuration);
+    this.push = new BrowserPush(this.worker, this.life.signal, push => this.set({ push }));
     this.homesConfigured = (configuration.homes ?? []).length > 0;
     this.catalogUnchecked = configuration.ownerController !== undefined;
     this.scheduler = configuration.scheduler ?? new LibraryScheduler();
@@ -505,7 +510,10 @@ export class ColophonSession {
   }
   /** Leaves locally; does not revoke the member or delete the person's records. */
   async leave(): Promise<void> {
-    await this.restore(); await this.worker.leave(); this.stopSync(); this.invalidateContext(); this.set({ phase: { kind: 'noLibrary' } });
+    await this.restore();
+    const pushed = await this.push.forget();
+    try { await this.worker.leave(); } catch (error) { if (pushed) void this.push.restore().catch(() => { /* off until it is turned on again */ }); throw error; }
+    this.stopSync(); this.invalidateContext(); this.set({ phase: { kind: 'noLibrary' } });
   }
   /** A revoked identity needs fresh keys. */
   async rejoin(keys: AsyncKeyProvider): Promise<void> {
@@ -733,6 +741,25 @@ export class ColophonSession {
     this.set({ duties: { ...this.duties, submissions: this.sortedSubmissions() } });
   }
 
+  // Push (docs/colophon-0.6-stream.md §6)
+
+  /**
+   * The person asked to be told, also while the page is closed, of a change that waits. Call it in their click, before
+   * anything is awaited: the browser asks for its permission then and at no other time. `state.push` says how it stands.
+   * Works before the library is open, and while its home can't be reached: it is finished after the next sync.
+   */
+  turnOnPush(options: PushOptions): Promise<PushState> { return this.push.turnOn(options); }
+  /**
+   * At every open of the page, whether or not it is on: says how it stands and asks the person nothing. When it is on it
+   * registers this browser's address again, with a new subscription where the browser or the home changed theirs.
+   */
+  async keepPush(options: PushOptions): Promise<PushState> { await this.restore(); return this.push.keep(options); }
+  /**
+   * The person turned it off: every home deletes this browser's address, and the subscription ends. False when a home
+   * couldn't be asked; it is asked again after the next sync, and forgets an address its push service calls dead.
+   */
+  async turnOffPush(): Promise<boolean> { await this.restore(); return this.push.turnOff(); }
+
   // Lock
 
   /**
@@ -815,6 +842,8 @@ export class ColophonSession {
       else { try { this.apply(await this.worker.currentSnapshot()); } catch { /* the next refresh shows it */ } }
       if (ok && !more && result.faults.length === 0 && result.issues.length === 0) await this.keepUp(signal);
       if (ok) await this.openCatalog();
+      // Beside the sync, which never waits for it.
+      void this.push.afterSync().catch(() => { /* asked again after the next one */ });
       return { ok, more };
     } catch (error) {
       ended(reasonFor(error));

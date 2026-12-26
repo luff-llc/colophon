@@ -736,7 +736,9 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     const act = (gateAction: GateAction): (() => void) | undefined => {
       switch (gateAction) {
         case 'retry': case 'unlock': case 'checkAgain': return () => { void performGateAction(session, gateAction); };
-        case 'rejoin': case 'cancelPairing': return () => { asking = true; void discardAsking(locator, () => { asking = false; render(); }, () => library.close(), () => gateContent(session.state, session.hasUsableContent).kind === 'content'); };
+        case 'rejoin': case 'cancelPairing': return () => { asking = true; void discardAsking(locator, () => { asking = false; render(); }, () => library.close(), () => gateContent(session.state, session.hasUsableContent).kind === 'content',
+          // The homes and the browser forget its push address first; that never takes long, nor fails.
+          () => { void session.push.forget().then(() => discard(locator, () => library.close())); }); };
         // Making a library and choosing one are the apps' on a device; a browser only joins.
         case 'create': case 'join': return undefined;
       }

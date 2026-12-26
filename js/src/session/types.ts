@@ -6,6 +6,7 @@ import type { DeviceSecretStore, PrivateStore } from './private.js';
 import type { AccountMember, CameSecond, Controller, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
+import type { PushState } from './web-push.js';
 
 /** Where the session stands. The engine decides every verdict; the session only chooses what to show. */
 export type SessionPhase =
@@ -342,6 +343,8 @@ export interface SessionState {
    * absent for a lasting library. From the history this device verified, never from a home's word.
    */
   testLibraryEndsMs?: number;
+  /** Notifications of changes that wait, in this browser (`keepPush`, `turnOnPush`). Absent until the app asks. */
+  push?: PushState;
 }
 
 /** One grant as the law in force gives it. While its access is over, these are the rights a new end gives back. */

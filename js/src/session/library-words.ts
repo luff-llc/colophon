@@ -15,6 +15,7 @@ import type { LibrarySyncStatus } from './sync-status.js';
 import type { LibraryProblem } from './library-problem.js';
 import type { LibraryRenewal, RenewalRecord, ServiceTerms } from './types.js';
 import { glue } from './wasm.js';
+import type { PushState } from './web-push.js';
 
 const lists = new Intl.ListFormat('en', { type: 'conjunction' });
 /** @internal */
@@ -116,6 +117,8 @@ export const SuggestionsWords = {
   /** A chat app that asked through a device or agent. Its name is only what it says. */
   chatApp: (name: string, through: string): string => `a chat app that calls itself “${name}”, through ${through}`,
 } as const;
+/** The fixed words of notifications of changes that wait. */
+export const PushWords = { title: 'Notifications', turnOn: 'Turn On Notifications', turnOff: 'Turn Off Notifications' } as const;
 const SUGGESTED: Record<string, string> = {
   capture: 'A saved item', default: 'Which app opens this kind of item', app: 'An app to open items with', 'colophon.suggest': 'Several changes at once',
 };
@@ -176,6 +179,20 @@ export class LibraryFlowWords {
       case 'testLibraryEnded': return { title: `This test library ended on ${dayWords(problem.endedMs)}`,
         lines: [`It no longer syncs, and nothing more can be added to it. Leave it to use another library here. What ${here} keeps of it is deleted then.`] };
       case 'other': return { title: `${app} couldn’t open your library`, lines: [`Nothing here was changed. Try again, or leave this library to start over. What ${here} keeps of it is deleted then.`] };
+    }
+  }
+
+  /** Under `PushWords.title`: how notifications stand here (`session.state.push`), and what helps. `button` is absent where none does. */
+  push(state: PushState): { line: string; button?: string } {
+    const here = this.thisDevice, app = this.appName;
+    switch (state.kind) {
+      case 'unknown': return { line: '' };
+      case 'unsupported': return { line: state.homeScreen ? `To get notifications here, add ${app} to your Home Screen and open it from there.` : `${sentenceCase(here)} can’t get notifications from ${app}.` };
+      case 'blocked': return { line: `${sentenceCase(here)} doesn’t allow notifications from ${app}. Allow them for this site in its settings, then reload ${app}.` };
+      case 'noHome': return { line: `Your library’s home can’t send notifications to ${here}. ${app} shows a change that waits when you open it.` };
+      case 'off': return { line: `${app} can tell you when a change to your library is waiting, also while it’s closed.`, button: PushWords.turnOn };
+      case 'waiting': return { line: `Notifications start once your library’s home answers. ${app} tries again by itself.`, button: PushWords.turnOff };
+      case 'on': return { line: `${app} tells you when a change to your library is waiting, also while it’s closed.`, button: PushWords.turnOff };
     }
   }
 

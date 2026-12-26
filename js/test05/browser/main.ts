@@ -708,6 +708,22 @@ async function main(): Promise<void> {
     } finally { globalThis.fetch = real; }
   });
 
+  await run('every push shows the one notification of a change that waits', async () => {
+    const registration = await navigator.serviceWorker.register('/push-worker.js');
+    try {
+      await navigator.serviceWorker.ready;
+      equal(Notification.permission, 'granted', 'the run allows notifications');
+      const shown = async (): Promise<Notification[]> => { for (let n = 0; n < 200; n++) { const all = await registration.getNotifications(); if (all.length > 0) return all; await sleep(25); } return []; };
+      await control('push');
+      const [notice] = await shown();
+      equal([notice?.title, notice?.body].join(' / '), 'A change to your library is waiting / Open the app to see it.', 'its words');
+      await control('push');
+      await sleep(300);
+      equal((await registration.getNotifications()).length, 1, 'a second push replaces it');
+      notice?.close();
+    } finally { await registration.unregister(); }
+  });
+
   await run('a passkey without PRF is refused: there is no fallback secret', async () => {
     await control('authenticator', { prf: false });
     try {
