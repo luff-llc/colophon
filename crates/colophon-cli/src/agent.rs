@@ -52,7 +52,7 @@ const MEMORY: &str = "agent.json";
 /// What this agent decided and has not finished doing, by request, in the member's own folder.
 const DECIDED: &str = "agent-decided.json";
 
-const HELP: &str = "agent run | mcp | leave | kinds | ask | show | take | decline | undo | allow | area | play | replay (see colophon help)";
+const HELP: &str = "agent run | mcp | leave | kinds | ask | show | take | decline | undo | allow | area | play | replay | rule (see colophon help)";
 
 /// `colophon agent <verb>`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -269,6 +269,25 @@ fn kinds_of(s: &mut Session, brief: &Brief) -> CliResult<Kinds> {
     Kinds::parse(documents).map_err(|e| CliError::local(e.to_string()))
 }
 
+/// The app's kinds, once they are what the brief and the rules need: asked before a request is claimed and again before
+/// an answer is judged. No answer mends this, so it costs a request no try.
+fn known(s: &mut Session, brief: &Brief) -> CliResult<Kinds> {
+    let documents = call(s, brief, "kinds", json!({}))?.as_array().cloned().unwrap_or_default();
+    usable(brief, documents)
+}
+
+/// The documents as this version reads them, or `kinds`: what the brief needs isn't there, or can't be judged on.
+fn usable(brief: &Brief, documents: Vec<Value>) -> CliResult<Kinds> {
+    // Asked before they are parsed: what a later version wrote is no broken document, but a reason to update.
+    let there = brief.touch.keys().all(|k| documents.iter().any(|d| d["name"] == k.as_str()));
+    if there && !brief.judges(&documents) {
+        return Err(CliError::refused("kinds", "a kind the agent may touch says something this version doesn't know: update colophon"));
+    }
+    let known = Kinds::parse(documents).map_err(|e| CliError::refused("kinds", &e.to_string()))?;
+    fits(brief, &known).map_err(|e| CliError::refused("kinds", &format!("{e}: add the agent's kinds first (colophon agent kinds)")))?;
+    Ok(known)
+}
+
 /// The app's records as the agent sees them, and whether some were left out.
 fn records(s: &mut Session, brief: &Brief) -> CliResult<Map<String, Value>> {
     let mut out = Map::new();
@@ -298,8 +317,7 @@ fn the_job(env: &Env, s: &mut Session, brief: &Brief, id: &str, request: Option<
 
 /// Says that this agent stands ready, when what it says of itself has changed.
 fn stand(s: &mut Session, brief: &Brief, looks: i64) -> CliResult<()> {
-    let known = kinds_of(s, brief)?;
-    fits(brief, &known).map_err(|e| CliError::refused("kinds", &format!("{e}: add the agent's kinds first (colophon agent kinds)")))?;
+    known(s, brief)?;
     let me = s.id().to_string();
     let want = json!({"id": me, "label": brief.name, "about": brief.about, "looks": looks, "words": brief.takes.is_none(),
         "kinds": brief.takes.as_ref().unwrap_or(&brief.see), "removed": false});
@@ -312,6 +330,7 @@ fn stand(s: &mut Session, brief: &Brief, looks: i64) -> CliResult<()> {
 /// The next request for this agent, claimed: one it already holds, or the oldest that waits.
 fn next(env: &mut Env, s: &mut Session, brief: &Brief) -> CliResult<Option<Value>> {
     s.sync_required(env)?;
+    known(s, brief)?;
     let me = s.id().to_string();
     let now = env.now();
     let mut held = None;
@@ -469,7 +488,8 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     if said.is_some() && heard.is_none() {
         return Err(CliError::refused("notHeard", "words the person said to the agent go with a job from agent_look"));
     }
-    let known = kinds_of(s, brief)?;
+    let known = known(s, brief)?;
+    let documents = known.documents();
     let (allows, mut earlier) = (all(s, brief, "allow")?, changes(s, brief)?);
     earlier.retain(|c| c["request"] != id);
     let waiting = earlier.iter().filter(|c| c["heard"] == true && c["form"] == "offer" && c.get("answer").is_none()).count();
@@ -490,6 +510,7 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
             allows: &allows,
             earlier: &earlier,
             now: &now,
+            kinds: &documents,
             // A look needs nobody's leave but `allow`; only what an agent merely heard, or brings by a way
             // the person did not let save, is never more than offered.
             offers_only: !reach.saves,
@@ -499,7 +520,6 @@ fn answer(env: &mut Env, s: &mut Session, brief: &Brief, id: &str, given: &Value
     )
     .map_err(|why| CliError::refused("unclear", why))?;
     // The rules know the brief; the app's kinds say whether a value fits its field.
-    let documents = known.documents();
     let mut dropped: Vec<Value> = judged.dropped.iter().map(|(n, why)| json!({"change": n, "why": why})).collect();
     judged.changes.retain(|n, c| {
         let kind = c["kind"].as_str().unwrap_or_default();
@@ -602,10 +622,10 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
                 let now = get(s, brief, &kind, &record)?;
                 // Someone may have changed the record since, and the app's own rules may say no: then none of
                 // it is done, and the person sees that.
-                let made_it = match apply(c, now.as_ref(), put_away(brief)) {
+                let made_it = match apply(c, now.as_ref(), brief.put_away()) {
                     Some(fields) => write(s, brief, &kind, fields.clone()).map(|_| Some(fields)).map_err(|e| e.detail().to_string()),
                     // It stood already, by someone else's hand: not this answer's to take back.
-                    None if colophon_agent::stands(c, now.as_ref(), put_away(brief)) => Ok(None),
+                    None if colophon_agent::stands(c, now.as_ref(), brief.put_away()) => Ok(None),
                     None => Err("the record was changed meanwhile".into()),
                 };
                 match made_it {
@@ -642,7 +662,7 @@ fn take_back(s: &mut Session, brief: &Brief, made: &[(Value, &Value)]) -> CliRes
     for (wrote, c) in made.iter().rev() {
         let kind = text(c, "kind");
         let now = get(s, brief, &kind, &text(c, "id"))?;
-        if let Some(mut fields) = now.and_then(|now| undo(c, &now, put_away(brief))) {
+        if let Some(mut fields) = now.and_then(|now| undo(c, &now, brief.put_away())) {
             if let Some(m) = fields.as_object_mut().filter(|_| c.get("was").is_some()) {
                 m.retain(|f, _| f == "id" || wrote.get(f).is_some());
             }
@@ -654,11 +674,6 @@ fn take_back(s: &mut Session, brief: &Brief, made: &[(Value, &Value)]) -> CliRes
 
 fn text(v: &Value, field: &str) -> String {
     v[field].as_str().unwrap_or_default().to_string()
-}
-
-/// The field that puts a record away.
-fn put_away(brief: &Brief) -> &str {
-    brief.remove.first().map_or("removed", String::as_str)
 }
 
 /// The agent could not answer: the request waits for another try.
@@ -1032,6 +1047,12 @@ fn run(env: &mut Env, wanted: Option<&str>, o: &Opts, brief: &Brief) -> CliResul
     }
 }
 
+/// Whether a round that ended this way was a try at the request. An agent that wasn't reached made none, and neither did
+/// one whose answer couldn't be judged because the app's kinds have changed: the request waits as it did before.
+fn a_try(e: &CliError) -> bool {
+    !matches!(e, CliError::Transport { .. }) && e.reason() != "kinds"
+}
+
 /// A job handed to an agent that this member's owner runs: it does what a request asks, and hears nobody.
 fn handed() -> Reach<'static> {
     Reach { saves: true, hears: None }
@@ -1085,8 +1106,7 @@ fn round(
             // Called off, or another agent's by now: on to the next.
             Err(e) if matches!(e.reason(), "outdated" | "notYours") => done.push(json!({"ok": false, "job": id, "reason": e.reason()})),
             Err(e) => {
-                let away = matches!(e, CliError::Transport { .. });
-                give_up(env, s, brief, id, if e.reason() == "unclear" { "unclear" } else { "agent" }, !away)?;
+                give_up(env, s, brief, id, if e.reason() == "unclear" { "unclear" } else { "agent" }, a_try(&e))?;
                 return Err(e);
             }
         }
@@ -1143,7 +1163,10 @@ fn show(env: &mut Env, wanted: Option<&str>, brief: &Brief) -> CliResult<Reply> 
         for c in changes.iter().filter(|c| c["request"] == r["id"] && !c["with"].is_u64()) {
             let how = c["answer"].as_str().unwrap_or(if c["form"] == "done" { "done" } else { "offered" });
             // What a yes would pass over is read before it is given: the words a change hangs on, on its own line.
-            let only = |c: &Value| c["condition"].as_str().map(|w| format!(", only if: {:?}", one_line(w))).unwrap_or_default();
+            let only = |c: &Value| {
+                let on = c["condition"].as_str().map(|w| format!(", only if: {:?}", one_line(w))).unwrap_or_default();
+                if c["lasting"] == true { on + ", can't be undone" } else { on }
+            };
             said.push_str(&format!("  {how}: {}{}  ({})\n", one_line(&text(c, "label")), only(c), text(c, "ref")));
             // One yes makes every part, so every part is shown.
             for part in changes.iter().filter(|p| p["request"] == r["id"] && p["with"].as_u64().is_some_and(|h| text(c, "ref").ends_with(&format!(".{h}")))) {
@@ -1167,8 +1190,10 @@ fn shown(verb: &str, rest: &[String]) -> CliResult<Reply> {
         let tools = rule("areaTools", &json!({"area": document, "page": o.get("--page")})).map_err(usage)?;
         let mut said = format!("{} ({})\n", one_line(&text(&document, "name")), text(&document, "section"));
         for tool in tools.as_array().into_iter().flatten() {
-            let who = if tool["_meta"]["ui"]["visibility"] == json!(["app"]) { "the person" } else { "the agent" };
-            said.push_str(&format!("  {}  ({who})\n    {}\n", text(tool, "name"), one_line(&text(tool, "description"))));
+            said.push_str(&format!("  {}\n    {}\n", text(tool, "name"), one_line(&text(tool, "description"))));
+        }
+        for (action, c) in document["controls"].as_object().into_iter().flatten().filter(|(_, c)| c["who"] == "person") {
+            said.push_str(&format!("  {action}: only the person, in the app\n    {}\n", one_line(&text(c, "label"))));
         }
         return Ok(ok(json!({"ok": true, "area": document, "tools": tools}), said.trim_end().to_string()));
     }
@@ -1199,6 +1224,9 @@ fn frames(shown: &Value) -> String {
         out.push_str(&format!("{}/{} {who}: {}{at}{state}\n", f["place"], f["of"], one_line(&text(f, "label"))));
         if !say.is_empty() {
             out.push_str(&format!("    {say}\n"));
+        }
+        if f["lasting"] == true {
+            out.push_str("    This can't be undone.\n");
         }
         for part in f["parts"].as_array().into_iter().flatten() {
             let before = part.get("before").map(|b| format!("{b} -> ")).unwrap_or_default();
@@ -1242,7 +1270,7 @@ fn replay(env: &mut Env, wanted: Option<&str>, brief: &Brief, area: Option<&str>
             records[kind][id] = record;
         }
     }
-    let input = json!({"changes": changes, "answers": answers, "records": records, "area": area, "remove": put_away(brief)});
+    let input = json!({"changes": changes, "answers": answers, "records": records, "area": area, "remove": brief.put_away(), "kinds": known.documents()});
     let replayed = rule("replay", &input).map_err(|e| CliError::refused("malformed", &e))?;
     let said = Some(frames(&replayed)).filter(|f| !f.is_empty()).unwrap_or_else(|| "Nothing was changed or offered.".into());
     let mut out = with_ok(replayed);
@@ -1288,15 +1316,21 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
     if heard.is_some() && (c["form"] != "offer" || c["answer"] == "declined" || c["answer"] == "undone") {
         return Err(CliError::refused("answered", "that is not an open offer; the person can still take it in the app"));
     }
+    if verb == "take" && heard.is_some() {
+        let known = kinds_of(s, brief)?.documents();
+        if parts.iter().any(|(_, c)| colophon_agent::lasts(c, &known, brief.put_away())) {
+            return Err(CliError::refused("lasting", "that can't be undone, so the person says yes to it in the app"));
+        }
+    }
     let now = records_of(s, brief, &parts)?;
     let record = |kind: &str, id: &str| now.get(&(kind.to_string(), id.to_string())).cloned();
-    let take = colophon_agent::take(&request["changes"], place, &record, put_away(brief));
+    let take = colophon_agent::take(&request["changes"], place, &record, brief.put_away());
     let standing = take.as_ref().is_some_and(Vec::is_empty);
     // Taken before, and put away by hand since: only the person brings it back.
     if heard.is_some() && c["answer"] == "accepted" && !standing {
         return Err(CliError::refused("answered", "that was taken before and changed since; the person can take it again in the app"));
     }
-    let put_back = colophon_agent::put_back(&request["changes"], place, &record, put_away(brief));
+    let put_back = colophon_agent::put_back(&request["changes"], place, &record, brief.put_away());
     let (writes, said) = match (verb, take, put_back) {
         // Done by hand meanwhile: nothing to write, and the agent learns it was welcome.
         ("take", Some(writes), _) => (writes, "accepted"),
@@ -1305,6 +1339,12 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
         }
         ("decline", _, _) if !standing => (Vec::new(), "declined"),
         ("undo", _, Some(writes)) => (writes, "undone"),
+        ("undo", _, None) if parts.iter().any(|(_, c)| {
+            c["lasting"] == true && c["quiet"] != true && colophon_agent::stands(c, record(&text(c, "kind"), &text(c, "id")).as_ref(), brief.put_away())
+        }) =>
+        {
+            return Err(CliError::refused("lasting", "the app's own rules know no way back from that change; it was said when it was offered"));
+        }
         _ => return Err(CliError::refused("answered", "that change does not stand that way now")),
     };
     let wrote = !writes.is_empty();
@@ -1402,10 +1442,9 @@ mod tests {
             cli(&mut env, None, &argv.iter().map(|a| a.to_string()).collect::<Vec<_>>())
         };
         let r = run(&["area", &area, "--page", "ui://kitchen/list.html"]).unwrap();
-        assert_eq!(r.value["tools"][2]["name"], "kitchen__suggest_item");
-        assert_eq!(r.value["tools"][0]["_meta"]["ui"], json!({"visibility": ["app"]}));
-        assert_eq!(r.value["tools"][1]["_meta"]["ui"]["resourceUri"], "ui://kitchen/list.html");
-        assert!(r.text.unwrap().contains("kitchen__accept_ticked  (the person)"));
+        assert_eq!(r.value["tools"][0]["_meta"]["ui"]["resourceUri"], "ui://kitchen/list.html");
+        assert_eq!((&r.value["tools"][1]["name"], r.value["tools"].as_array().map(Vec::len)), (&json!("kitchen__suggest_item"), Some(2)));
+        assert!(r.text.unwrap().contains("accept_ticked: only the person, in the app"));
         let r = run(&["play", &show, "--area", &area]).unwrap();
         assert_eq!((&r.value["sample"], &r.value["frames"][5]["records"]["item"]["milk"]["count"]), (&json!(true), &json!(2)));
         let said = r.text.unwrap();
@@ -1422,6 +1461,27 @@ mod tests {
             &["replay", "r1"], &["replay", "--brief", &area]] {
             assert!(matches!(run(wrong), Err(CliError::Usage(_))), "{wrong:?}");
         }
+    }
+
+    #[test]
+    fn kinds_that_do_not_fit_say_so() {
+        let brief = Brief::read(&serde_json::from_str(include_str!("../tests/agent/brief.json")).unwrap()).unwrap();
+        let app: Vec<Value> = serde_json::from_str(include_str!("../tests/agent/app.kinds.json")).unwrap();
+        let with = |change: &dyn Fn(&mut Vec<Value>)| {
+            let mut all = app.clone();
+            all.extend(kinds());
+            change(&mut all);
+            all.sort_by_key(|k| k["name"].as_str().map(str::to_string));
+            usable(&brief, all).map(drop).map_err(|e| (e.reason().to_string(), e.detail().to_string()))
+        };
+        assert_eq!(with(&|_| ()), Ok(()));
+        let newer = |r: Result<(), (String, String)>| r.is_err_and(|(reason, why)| reason == "kinds" && why.contains("update colophon"));
+        assert!(newer(with(&|k| (k[1]["version"], k[1]["rules"]) = (json!(2), json!({"never": ["place"]})))));
+        assert!(newer(with(&|k| k[1]["language"] = json!(2))));
+        assert_eq!(with(&|k| drop(k.remove(1))).unwrap_err().0, "kinds");
+        assert!(!a_try(&usable(&brief, vec![]).unwrap_err()) && a_try(&CliError::refused("unclear", "")));
+        // Broken where the agent touches nothing.
+        assert_eq!(with(&|k| k[2]["fields"] = json!([])).unwrap_err().0, "kinds");
     }
 
     #[test]

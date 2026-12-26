@@ -52,6 +52,10 @@ fn the_example_keeps_the_persons_controls_from_the_agent() {
     for refused in [2, 5, 8] {
         assert_eq!(a[refused]["result"]["isError"], true, "{}", a[refused]);
     }
+    let names: Vec<_> = a[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["links__show_links", "links__look", "links__add_link", "links__send", "links__tick_link"], "none is the person's");
+    // A call through a chat app is never the person's press, whatever the chat app says of it.
+    assert!(a.iter().skip(3).all(|m| m["result"]["structuredContent"]["last"]["by"] != "person"));
     assert_eq!(a[6]["result"]["structuredContent"]["last"]["control"], "links.tick");
     assert_eq!(a[9]["result"]["structuredContent"]["sent"], 1);
     // A chat app that may not suggest sends nothing.
@@ -59,5 +63,13 @@ fn the_example_keeps_the_persons_controls_from_the_agent() {
     assert_eq!((&a[7]["result"]["isError"], &a[9]["result"]["structuredContent"]["sent"]), (&json!(true), &json!(0)));
 
     let alone = String::from_utf8(example().arg("--page").output().unwrap().stdout).unwrap();
-    assert!(alone.contains("\"live\":false") && alone.contains("One yes for several changes"));
+    let data = alone.split_once("const data = ").unwrap().1.split_once(";\n").unwrap().0;
+    let data: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(data["live"], false);
+    // The card says what can't be undone before the yes, and only the rest has an Undo after it.
+    let yes = &data["yes"];
+    assert_eq!((&yes["card"]["items"][2]["lasting"], &yes["card"]["items"][2]["ticked"]), (&json!(true), &json!(false)));
+    let all = &yes["ways"]["0,1,2"];
+    assert_eq!(all["answer"], json!({"ok": true, "places": ["0", "1", "2"], "lasting": ["2"]}));
+    assert_eq!((&all["after"][0]["undo"], &all["after"][2]["undo"], &all["after"][2]["state"]), (&json!(true), &Value::Null, &json!("taken")));
 }

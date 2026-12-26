@@ -5,7 +5,7 @@
 use crate::area::Area;
 use crate::card::{check_change, items, left_out, Said, Seen};
 use crate::text::{closed, size, tame, within, words};
-use crate::{apply, stands, take};
+use crate::{apply, put_back, stands, take};
 use serde_json::{json, Map, Value};
 
 /// The format of a showcase.
@@ -116,7 +116,8 @@ pub fn play(area: &Area, showcase: &Value, remove: &str) -> Result<Value, String
 }
 
 /// What was pressed in a session, as frames: `{"sample": false, "frames"}`. A step is as in a showcase, and may keep what
-/// [`Area::press`] said of it, which must then be what the area says now.
+/// [`Area::press`] said of it, which must then be what the area says now. `from` is `session`: the app that kept the steps
+/// says that they happened, no record does.
 pub fn replay_steps(area: &Area, steps: &Value) -> Result<Value, String> {
     if size(steps) > MAX_SHOW {
         return Err(format!("\"steps\" has at most {MAX_SHOW} bytes"));
@@ -129,14 +130,15 @@ pub fn replay_steps(area: &Area, steps: &Value) -> Result<Value, String> {
         frame["of"] = json!(steps.len());
         frames.push(frame);
     }
-    Ok(json!({"sample": false, "frames": frames}))
+    Ok(json!({"sample": false, "from": "session", "frames": frames}))
 }
 
-/// What an agent did for a request, as frames: `{"sample": false, "frames", "leftOut"?}`, one for each item in order.
+/// What an agent did for a request, as frames: `{"sample": false, "from": "records", "frames", "leftOut"?}`, one for each item in order.
 ///
 /// `form` is what the request says, and `state` what became of it: `stands`, `gone` (undone or changed since, or an offer
-/// that no longer fits), `offered`, `taken`, `declined` or `refused`. The records say it; an answer only where they
-/// can't. `item` is its place in `changes`, for the answer. `by` is the person for what they took or declined, else
+/// that no longer fits), `offered`, `taken` (the person said yes and it holds), `there` (it holds, and nobody said yes: someone may have
+/// done it by hand), `declined` or `refused`. The records say what holds, the person's answer who wanted it.
+/// `undo` is true where it can be taken back as a whole now, and an app shows Undo only there; `lasting` where it never can. `item` is its place in `changes`, for the answer. `by` is the person for what they took or declined, else
 /// the agent. `control` is where the app shows such a change, not something that was pressed. `quiet` changes aren't
 /// shown; `leftOut` names those that can't be, and why.
 pub fn replay(
@@ -144,11 +146,12 @@ pub fn replay(
     said: &Value,
     record: &dyn Fn(&str, &str) -> Option<Value>,
     area: Option<&Area>,
+    kinds: &[Value],
     remove: &str,
 ) -> Result<Value, String> {
     let said = Said::read(said)?;
     let (mut frames, mut left) = (vec![], vec![]);
-    for Seen { place, item } in items(changes)? {
+    for Seen { place, item } in items(changes, kinds, remove)? {
         let item = match item {
             Ok(item) => item,
             Err(fault) => {
@@ -175,8 +178,9 @@ pub fn replay(
             (Some("refused"), _) => "refused",
             (Some("done"), _) if held => "stands",
             (Some("done"), _) => "gone",
-            _ if held => "taken",
             (_, Some("declined")) => "declined",
+            (_, Some("accepted")) if held => "taken",
+            _ if held => "there",
             (_, None) if take(changes, &place, record, remove).is_some() => "offered",
             _ => "gone",
         };
@@ -199,6 +203,8 @@ pub fn replay(
         }
         if item["lasting"] == true {
             frame["lasting"] = json!(true);
+        } else if held && matches!(state, "stands" | "taken") && put_back(changes, &place, record, remove).is_some() {
+            frame["undo"] = json!(true);
         }
         let head = shown().next().and_then(|c| Some((c["kind"].as_str()?, c["set"].as_object()?)));
         if let Some((action, c)) = area.zip(head).and_then(|(area, (kind, set))| area.writer(kind, set)) {
@@ -213,7 +219,7 @@ pub fn replay(
         frame["place"] = json!(n + 1);
         frame["of"] = json!(of);
     }
-    let mut out = Map::from_iter([("sample".into(), json!(false)), ("frames".into(), json!(frames))]);
+    let mut out = Map::from_iter([("sample".into(), json!(false)), ("from".into(), json!("records")), ("frames".into(), json!(frames))]);
     if !left.is_empty() {
         out.insert("leftOut".into(), json!(left));
     }

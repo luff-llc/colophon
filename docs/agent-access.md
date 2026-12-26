@@ -294,7 +294,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   without another yes.
 - A tool can bring a page that the chat app shows (MCP Apps). The program says `"resources": {}` in the capabilities of its `initialize`
   answer, names the page in the tool's `_meta.ui.resourceUri` and answers `resources/read`. The address is `ui://<section>/<name>`: the
-  section of one of its tools, the name in letters, digits, `.`, `_` and `-`, with `/` between parts, 200 characters in all. Any
+  section of that tool, the name in letters, digits, `.`, `_` and `-`, with `/` between parts, 200 characters in all. Any
   other address is taken out of the tool, and the tool stays. Name the same page to every caller: the last list decides. A chat app
   can read a page only while it may use a tool that names it, and `resources/list` shows it no others. `mcp-approve` says which tools bring a
   page. A tool that has a yes can bring another page later without a new one. A chat app that connects before the program
@@ -390,22 +390,28 @@ the rules through `agentRule` (Swift, Kotlin, JavaScript); it keeps no second co
 show the documents, and `examples/agent-area` is a small app that uses them. This section says only what no check can.
 
 - **Wire every control through `press`**, the agent's calls and the person's own presses alike. On `ok` do what the control does, with
-  the `input` of the answer. Do nothing on any other answer. `by` is `person` only for a press the app itself saw. What a tool call says of itself never counts.
+  the `input` of the answer. Do nothing on any other answer. `by` is `person` only for a press the app itself saw on its own screen.
+- **A card in a chat app has no control that is only the person's.** A chat app can't show who pressed: a call from a card there and one
+  of its model look the same. So an area gives tools only for what an agent may do, a program behind `--through` always says `agent`, and what a card there sends is a
+  suggestion (`does: suggest`), under the pairing's permission. The person answers it in the app. A chat app that may save (`mcp-approve --save`) can
+  report a yes to one change (§5.1), but never to one that can't be undone.
 - **The page of an area** goes only to the actions that look, since a chat app may open a page anew at each call of a tool that names one. An app
   whose own tool opens the card with a whole list names the page there, and asks for the area's tools without it. The open card
   calls a look action itself to see what the agent changed.
 - **Light up the control** whose identifier is `control` while the action runs, and say in words that the agent did it. The identifier is
   the one the app gives its accessibility tools. Use it for that control only, and keep it when the label changes.
-- **`visibility: ["app"]` is the chat app's word.** It asks the chat app to keep a tool from its model. Colophon can't see whether it
-  does. So a press that a chat app reports needs the permission the pairing has for it, as in §5.1, and `press` alone is no permission.
 - **`does` is the app's word.** Colophon checks that an agent gets no action that says `save`. It can't check that a `draft` saves nothing.
 - **A player shows "Sample"** all the time a showcase is on the screen (`sample` is true), and never beside real records without it. A showcase
   is played from its frames: the app calls no control of its own for it, and writes nothing.
-- **Showing a replay**: `state` says what became of a change now. `control` is where the app shows such a change, not something the agent pressed.
-- **A card of changes** shows every part of an item, with what was there before, or at least how many parts there are. It shows a
-  `condition` apart from the quote. An item that is `lasting` can't be undone: the card says so before the yes, and no Undo is shown after it. It says so when `leftOut` isn't empty. A part marked `quiet` gets no line of its own.
-- **After `accept`** nothing is written yet. For each place ask `covers` for every part, then `take`, and write an `answer`. What wasn't
-  ticked waits: it isn't declined.
+- **Showing a replay**: `state` says what became of a change now, and `there` that it holds though nobody said yes. `control` is where the app shows
+  such a change, not something the agent pressed. With `from: session` the frames are the app's own notes, which no record confirms: say so.
+- **A card of changes** shows every field that every part writes, with what was there before. The label is the agent's words and may say something else, so it never stands
+  alone. A `condition` stands apart from the quote. A part marked `quiet` (the app's own note, always a new record) may be one line
+  such as "and a note". When `leftOut` isn't empty, the card says that there is more.
+- **What can't be undone** (`lasting`, of an item and of each part) is read from the app's kinds, not from what a change says of itself, so pass all of `kinds`. The card says
+  "can't be undone" at the item before the yes, and no Undo is shown after it: show Undo only where `replay` says `undo`.
+- **After `accept`** nothing is written yet. For each place ask `covers` for every part, then `take`, and write an `answer`. The same yes
+  again finds nothing left to write. What wasn't ticked waits: it isn't declined.
 
 ### 5.3 Through a five-verb door
 

@@ -24,9 +24,38 @@ function page(live) {
     });
     return { short, area, show, tries };
   };
-  const data = { live, flows: [flow("Save links", "links"), ...(live ? [] : [flow("Shopping list", "list")])] };
+  const data = { live, flows: [flow("Save links", "links"), ...(live ? [] : [flow("Shopping list", "list")])], ...(live ? {} : { yes: oneYes() }) };
   // `<` could end the script the data stands in.
   return read("page.html").replace("/*DATA*/ null /*END*/", () => JSON.stringify(data).replaceAll("<", "\\u003c"));
+}
+
+/** A card of changes, and for every way to tick it what `accept` says and what then became of each change. */
+function oneYes() {
+  const field = (type) => ({ type });
+  const kinds = [
+    { name: "item", version: 1, fields: { name: field("string"), count: field("integer"), removed: field("boolean") } },
+    // Once an order is picked up, that stays so: the app's own rule, so a yes to it can't be undone.
+    { name: "order", version: 1, fields: { shop: field("string"), pickedUp: field("boolean"), removed: field("boolean") }, rules: { once: ["pickedUp"] } },
+  ];
+  const records = { item: { milk: { name: "Milk", count: 1 } }, order: { o1: { shop: "Corner shop", pickedUp: false } } };
+  const changes = {
+    0: { form: "offer", kind: "item", id: "milk", label: "Milk: two instead of one", set: { count: 2 }, was: { count: 1 }, why: "Pancakes need more." },
+    1: { form: "offer", kind: "item", id: "r1.1", label: "Add flour", set: { name: "Flour" }, quote: "get flour if there is a sale", condition: "if there is a sale" },
+    2: { form: "offer", kind: "order", id: "o1", label: "Order: picked up", set: { pickedUp: true }, was: { pickedUp: false } },
+  };
+  const { card } = rule("changesCard", { id: "r1", changes, kinds });
+  const ways = {};
+  for (let way = 0; way < 8; way++) {
+    const ticked = ["0", "1", "2"].filter((place) => way & (1 << place));
+    const answer = rule("accept", { card, changes, kinds, records, ticked });
+    const now = structuredClone(records), answers = {};
+    for (const place of answer.places ?? []) {
+      for (const { kind, fields: { id, ...set } } of rule("take", { changes, place, records: now })) now[kind][id] = { ...now[kind][id], ...set };
+      answers[place] = "accepted";
+    }
+    ways[ticked.join()] = { answer, after: rule("replay", { changes, answers, records: now, kinds }).frames };
+  }
+  return { card, ways };
 }
 
 if (process.argv[2] === "--page") {
@@ -43,14 +72,17 @@ const tools = [
   {
     name: "links__show_links",
     title: "Show links to save",
-    description: "Shows the person a card with links from this chat, so that they can pick and send them. Nothing is saved.",
+    description: "Shows the person a card with links from this chat, so that they can pick. Nothing is saved.",
     inputSchema: object({ links: { type: "array", minItems: 1, maxItems: 50, items: object({ url: text(4000), title: text(200) }, ["url", "title"]) } }, ["links"]),
     _meta: { ui: { resourceUri: address, visibility: ["model"] } },
   },
   { name: "links__look", title: "Look at the card", description: "What is on the card now.", inputSchema: object({}, []), annotations: { readOnlyHint: true }, _meta: { ui: { visibility: ["model", "app"] } } },
-  // Saving is for the reading app's own screen: it isn't offered here at all.
-  ...rule("areaTools", { area: links }).filter((t) => t.name !== "links__save"),
+  // Saving is only the person's, in the reading app: an area gives no tool for it.
+  ...rule("areaTools", { area: links }),
 ];
+
+/** Whoever called, the model or the card: a chat app can't show which, so it is always the agent's call, never the person's. */
+const press = (action, input) => rule("press", { area: links, by: "agent", action, input });
 
 /** One list for each chat app, by its pairing. */
 const lists = new Map();
@@ -63,22 +95,19 @@ const said = (list, words) => {
 
 function use(caller, name, input) {
   if (name === "links__show_links") {
-    if (!Array.isArray(input.links) || !input.links.length || input.links.length > 50 || !input.links.every((l) => web(l?.url) && typeof l.title === "string")) return wrong("Give 1 to 50 links, each with a web address and a title.");
+    if (!Array.isArray(input.links) || !input.links.length || input.links.length > 50 || !input.links.every((l) => web(l?.url) && press("add_link", l).ok)) return wrong("Give 1 to 50 links, each with a web address and a title that is plain text.");
     const list = { links: input.links.map(({ url, title }, i) => ({ id: `l${i + 1}`, url, title, on: true })), sent: 0, last: null, n: 0 };
     lists.set(caller.pairing, list);
-    return said(list, "The card is open. The person sends the list; you can't.");
+    return said(list, "The card is open. Let the person pick and send.");
   }
   const list = lists.get(caller.pairing);
   if (!list) return wrong("There is no card yet. Call links__show_links first.");
-  if (name === "links__look") return said(list, list.sent ? "The person sent it." : "Not sent yet.");
+  if (name === "links__look") return said(list, list.sent ? "The list is with the reading app as a suggestion." : "Not sent yet.");
 
   const action = name.replace("links__", "");
-  if (action === "save") return wrong("The person saves in the reading app.");
-  // Whether the model or the card called is the chat app's word. So an action of the person's goes by what the pairing
-  // may do, and what it does here is no more than a suggestion that the reading app asks the person about.
-  const reported = links.controls[action]?.who === "person" && caller.allowed.propose;
-  const answer = rule("press", { area: links, by: reported ? "person" : "agent", action, input });
-  if (!answer.ok) return wrong(answer.why === "personOnly" ? "That is the person's to press." : `Not done: ${answer.why} ${answer.field ?? ""}`.trim());
+  const answer = press(action, input);
+  if (!answer.ok) return wrong(answer.why === "personOnly" ? "Only the person does that, in the reading app." : `Not done: ${answer.why} ${answer.field ?? ""}`.trim());
+  if (answer.step.does === "suggest" && !caller.allowed.propose) return wrong("This chat app may not suggest anything.");
   if (list.sent) return wrong("This list was sent. Open a new one.");
   const { step } = answer;
   let id;
@@ -98,7 +127,7 @@ function use(caller, name, input) {
     // A real app asks for `colophon/call` with `groups` here (docs/agent-access.md §5.1). This one stores nothing.
   }
   list.last = { n: ++list.n, id, ...step };
-  return said(list, action === "send" ? `Sent ${list.sent}. This is an example: they went nowhere.` : "Done on the card. Nothing is saved.");
+  return said(list, action === "send" ? `Suggested ${list.sent}. This is an example: they went nowhere.` : "Done on the card. Nothing is saved.");
 }
 
 function answer({ method, params }) {

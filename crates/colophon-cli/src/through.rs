@@ -19,7 +19,7 @@
 //!   another yes. What a tool does can change without one.
 //! - **Pages.** A tool can bring a page that the chat app shows beside its answer (MCP Apps), where the program says in
 //!   its `initialize` answer that it has `resources`. The tool names it in `_meta.ui.resourceUri`:
-//!   `ui://<section>/<name>`, the section that of one of the program's tools ([`page_address`]). The last list that has
+//!   `ui://<section>/<name>`, the section that of the tool ([`page_address`]). The last list that has
 //!   the tool decides, whoever asked for it. A chat app reads a page only while it may use a tool that names it, at
 //!   that exact address, and gets the text of the page and whether it wants a border. What else the page asks for
 //!   (other hosts, a camera, a domain) is left out, with a line in the terminal, so the chat app's default holds: no
@@ -136,8 +136,8 @@ pub fn tool_name(name: &str) -> bool {
 /// Whether a program with these tools may keep a page at this address: `ui://<section>/<name>`, the section of one of
 /// the tools, the name in parts of letters, digits, `.`, `_` and `-` between slashes. There is one way to write each address: no `%`,
 /// no empty part, no `.` or `..`.
-pub fn page_address(address: &str, tools: &[String]) -> bool {
-    tools.iter().any(|t| t.split_once("__").is_some_and(|(section, _)| colophon_agent::is_page(address, section)))
+pub fn page_address(address: &str, tool: &str) -> bool {
+    tool.split_once("__").is_some_and(|(section, _)| colophon_agent::is_page(address, section))
 }
 
 /// What passes of a page's `_meta`, and the names of what doesn't.
@@ -860,9 +860,9 @@ impl Through {
         for tool in list["tools"].as_array().into_iter().flatten() {
             let Some(name) = tool["name"].as_str().filter(|n| known.iter().any(|k| k == n)) else { continue };
             let said = tool.pointer("/_meta/ui/resourceUri").or_else(|| tool["_meta"].get(OLD_PAGE_META));
-            let page = tool.pointer("/_meta/ui/resourceUri").and_then(Value::as_str).filter(|a| page_address(a, known));
+            let page = tool.pointer("/_meta/ui/resourceUri").and_then(Value::as_str).filter(|a| page_address(a, name));
             if let (Some(said), None) = (said, page) {
-                eprintln!("colophon mcp: left out the page {} of {name}: a tool names it in _meta.ui.resourceUri, as ui://<section>/<name>, the section that of one of the program's tools, the name in letters, digits, `.`, `_` and `-`, at most {MAX_ADDRESS} characters in all", short(said.as_str().unwrap_or("?")));
+                eprintln!("colophon mcp: left out the page {} of {name}: a tool names it in _meta.ui.resourceUri, as ui://<section>/<name>, the section that of the tool, the name in letters, digits, `.`, `_` and `-`, at most {MAX_ADDRESS} characters in all", short(said.as_str().unwrap_or("?")));
             }
             self.pages.retain(|(tool, _)| tool != name);
             self.pages.extend(page.map(|a| (name.to_string(), a.to_string())));

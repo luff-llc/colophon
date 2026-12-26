@@ -118,10 +118,10 @@ impl Area {
         Ok(Area { section: section.into(), name: document["name"].as_str().unwrap_or_default().into(), controls })
     }
 
-    /// The area as MCP tools, one for each control, in the order of their names. `page` is the address of the page
-    /// that shows them. It goes to the actions that look and to no other: a chat app opens a page anew at each call of
-    /// a tool that names one. A control that is the person's says so in `_meta.ui.visibility`: that a chat app then keeps it
-    /// from its model is the chat app's word, so a press reported that way still needs the pairing's permission.
+    /// The area as MCP tools, one for each control an agent may call, in the order of their names. What only the person
+    /// presses is no tool: a chat app can't show who pressed, so there is nothing there that it could report as theirs.
+    /// `page` is the address of the page that shows the area. It goes to the actions that look and to no other: a chat app
+    /// opens a page anew at each call of a tool that names one.
     pub fn tools(&self, page: Option<&str>) -> Result<Value, String> {
         if page.is_some_and(|p| !is_page(p, &self.section)) {
             return Err(format!("\"page\" is an address like ui://{}/page.html", self.section));
@@ -131,13 +131,12 @@ impl Area {
         }
         let tool = |(action, c): (&String, &Control)| {
             let end = if c.label.ends_with(['.', '!', '?', '…']) { "" } else { "." };
-            let ui = if c.agents { json!({"visibility": ["model", "app"]}) } else { json!({"visibility": ["app"]}) };
             let mut tool = json!({
                 "name": format!("{}__{action}", self.section),
                 "title": c.label,
                 "description": format!("{}{end} {}", c.label, c.means),
                 "inputSchema": schema(&c.inputs),
-                "_meta": {"ui": ui},
+                "_meta": {"ui": {"visibility": ["model", "app"]}},
             });
             if c.does == "look" {
                 tool["annotations"] = json!({"readOnlyHint": true});
@@ -147,11 +146,12 @@ impl Area {
             }
             tool
         };
-        Ok(self.controls.iter().map(tool).collect())
+        Ok(self.controls.iter().filter(|(_, c)| c.agents).map(tool).collect())
     }
 
     /// What an action does, or why it does nothing: `{"ok": true, "step"}`, or `{"ok": false, "why", "field"?}` with
-    /// `unknown` (no such action), `personOnly` or `input`. `by` is the person only when it says exactly that.
+    /// `unknown` (no such action), `personOnly` or `input`. `by` is `person` only for a press the app saw itself. A call that
+    /// came through a chat app is the agent's, also one from a card there; so is whatever else `by` says.
     pub fn press(&self, by: &Value, action: &Value, input: &Value) -> Value {
         let no = |why: &str| json!({"ok": false, "why": why});
         let Some((action, c)) = action.as_str().and_then(|a| self.controls.get_key_value(a)) else {
@@ -217,7 +217,7 @@ impl Control {
         }
         let writes = match map.get("writes") {
             None => None,
-            Some(_) if matches!(does, "look" | "draft") => return Err(format!("\"{does}\" writes nothing")),
+            Some(_) if matches!(does, "look" | "draft" | "suggest") => return Err(format!("\"{does}\" writes nothing the app keeps")),
             Some(writes) => {
                 closed(writes, "\"writes\"", &["kind", "fields"])?;
                 crate::text::id(&writes["kind"]).map_err(|why| format!("\"writes\" needs a \"kind\" ({why})"))?;

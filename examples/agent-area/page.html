@@ -4,7 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent area showcase</title>
-<meta name="claude:search" content="A sample of an app card that an agent and a person use together. Step through two short workflows, saving links and a shopping list, watch which control the agent uses light up, and press the buttons that are the person's only. Receipt look: paper, ink and one red.">
 <style>
 :root{color-scheme:light dark;--paper:light-dark(#fafaf8,#171715);--ink:light-dark(#1a1a1a,#ecebe6);--muted:light-dark(#6b6b68,#a3a29c);--red:light-dark(#c23b22,#f07a62);--rule:light-dark(#d0d0d0,#44433f)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
@@ -23,7 +22,7 @@ nav [aria-pressed=true]{border-style:solid;color:var(--ink)}
 .stamp{border:1px dashed;padding:1px 8px;font-size:13px}
 .say{min-height:3em;margin:12px 0}
 li{display:flex;gap:10px;align-items:center;min-height:46px;padding:6px 8px;border-bottom:1px dashed var(--rule)}
-li>span,label>span{flex:1}li small{display:block;color:var(--muted);font-size:13px}
+li>span,label>span{flex:1}li small{display:block;white-space:pre-line;color:var(--muted);font-size:13px}
 li input{width:22px;height:22px;flex:none;margin:0;accent-color:var(--ink)}
 label{display:contents}
 .empty{color:var(--muted)}
@@ -48,6 +47,7 @@ li>.by{font-size:13px;flex:none}
   <div class="press" id="press"></div>
   <div class="steps" id="steps"><button id="back">Back</button><span id="place"></span><button id="play"></button><button id="next">Next</button></div>
   <div class="press" id="how"><button id="show"></button></div>
+  <section id="yes" hidden><div id="items"></div><div class="press"><button id="take"></button></div></section>
   <section id="try"><h2>Try it as the agent</h2><ul id="tries"></ul><p class="answer" id="answer" aria-live="polite"></p></section>
 </main>
 <script>
@@ -103,11 +103,12 @@ li>.by{font-size:13px;flex:none}
     $("name").textContent = show.name;
     $("say").textContent = frame.say ?? `The agent: ${frame.label}.`;
     $("card").replaceChildren(...DRAW[area.section](frame.records, lit));
-    const yours = Object.entries(area.controls).filter(([, c]) => c.who === "person");
+    const pressed = new Set(show.frames.filter((f) => f.by === "person").map((f) => f.action));
+    const yours = Object.entries(area.controls).filter(([action, c]) => c.who === "person" || pressed.has(action));
     $("press").replaceChildren(...yours.map(([action, c]) => {
       const turn = next?.by === "person" && next.action === action;
-      const pressed = frame.by === "person" && frame.action === action;
-      return el("button", { className: turn ? "turn" : pressed ? "pressed" : "", disabled: !turn && !pressed, onclick: () => turn && go(at + 1) }, turn ? `Your turn: ${c.label}` : c.label);
+      const now = frame.by === "person" && frame.action === action;
+      return el("button", { className: turn ? "turn" : now ? "pressed" : "", disabled: !turn && !now, onclick: () => turn && go(at + 1) }, turn ? `Your turn: ${c.label}` : c.label);
     }));
     $("place").textContent = `${at} of ${show.frames.length - 1}`;
     $("back").disabled = at === 0;
@@ -124,6 +125,32 @@ li>.by{font-size:13px;flex:none}
     if (!frames[at + 1] || frames[at + 1].by === "person") stop();
     draw();
   }
+  // ── A card of changes: one yes for several ──
+  let picked = null;
+  const value = (v) => (typeof v === "boolean" ? (v ? "yes" : "no") : String(v));
+  /** Every field a part writes, with what was there. A label is the agent's words; this is what a yes does. */
+  const writes = (part) => Object.entries(part.set).map(([f, v]) => `${part.kind}, ${f}: ${part.was ? `${f in part.was ? value(part.was[f]) : "nothing"} now, ${value(v)} after` : `${value(v)}, new`}`).join("; ");
+  function drawYes(done) {
+    const { card, ways } = data.yes;
+    picked ??= new Set(card.items.filter((i) => i.ticked).map((i) => i.place));
+    $("name").textContent = "One yes for several changes";
+    $("say").textContent = done ? "Only what was ticked was made." : "The agent suggests three changes. Tick what you want.";
+    const after = done && ways[[...picked].sort().join()].after;
+    $("items").replaceChildren(el("ul", {}, ...card.items.map((item) => {
+      const more = [item.parts.map(writes).join("; "), item.condition && `Hangs on: “${item.condition}”`, item.lasting && "This can't be undone."].filter(Boolean);
+      const frame = after && after.find((f) => f.item === item.place);
+      const line = row({ title: item.label, small: more.join("\n"), ...(done ? {} : { on: picked.has(item.place), tick: (on) => { on ? picked.add(item.place) : picked.delete(item.place); drawYes(); } }) });
+      if (frame) line.append(el("span", { className: "by" }, frame.state === "taken" ? "made" : "waits"));
+      // The rule says where Undo may stand (`undo` of a replayed frame): never after what can't be undone.
+      if (frame?.undo) line.append(el("button", { onclick: (e) => e.target.replaceWith("undone") }, "Undo"));
+      return line;
+    })));
+    $("take").textContent = done ? "Again" : `Yes to ${picked.size}`;
+    $("take").disabled = !done && !picked.size;
+    $("take").onclick = () => { if (done) picked = null; drawYes(!done); };
+    size();
+  }
+
   const stop = () => { clearInterval(timer); timer = 0; };
   function play() {
     if (timer) { stop(); return draw(); }
@@ -157,19 +184,24 @@ li>.by{font-size:13px;flex:none}
     $("press").replaceChildren(el("button", { disabled: !n || !!live.sent, onclick: () => call("links__send") }, `Send ${n} to the reading app`));
   }
 
+  const size = () => { if (data.live) post({ method: "ui/notifications/size-changed", params: { width: document.documentElement.scrollWidth, height: Math.ceil(document.querySelector("main").getBoundingClientRect().height) } }); };
   function draw() {
+    const yes = flow === data.flows.length;
+    for (const id of ["card", "press"]) $(id).hidden = yes;
+    $("yes").hidden = !yes;
     // Real records never stand under a sample's name, nor the other way round.
-    for (const id of ["sample", "steps", "try"]) $(id).hidden = !sample;
+    for (const id of ["sample", "steps", "try"]) $(id).hidden = !sample || (yes && id !== "sample");
     $("flows").hidden = !sample || !!data.live;
     $("how").hidden = !data.live || !live;
     $("show").textContent = sample ? "Back to your links" : "Show me how";
+    if (yes) return drawYes();
     if (sample) drawSample(); else drawLive();
-    if (data.live) post({ method: "ui/notifications/size-changed", params: { width: document.documentElement.scrollWidth, height: Math.ceil(document.querySelector("main").getBoundingClientRect().height) } });
+    size();
   }
 
-  $("flows").replaceChildren(...data.flows.map((f, i) => el("button", { ariaPressed: String(i === 0), onclick: (e) => {
+  $("flows").replaceChildren(...[...data.flows, ...(data.yes ? [{ short: "One yes" }] : [])].map((f, i) => el("button", { ariaPressed: String(i === 0), onclick: (e) => {
     for (const b of $("flows").children) b.ariaPressed = String(b === e.currentTarget);
-    stop(); flow = i; at = 0; $("answer").textContent = ""; draw();
+    stop(); flow = i; at = 0; picked = null; $("answer").textContent = ""; draw();
   } }, f.short)));
   $("back").onclick = () => { stop(); go(at - 1); };
   $("next").onclick = () => { stop(); go(at + 1); };

@@ -6,16 +6,18 @@
 
 use crate::area::{names_section, Area};
 use crate::text::{cards, id, limit, looks, size, tame, unknown, within, words};
-use crate::{condition_of, item};
+use crate::{condition_of, item, lasts, take};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 
 /// The format of a card.
 pub const CARD_FORMAT: &str = "colophon/card/1";
-/// What an agent gives of a card.
-const AGENTS: [&str; 4] = ["format", "kind", "id", "says"];
-/// What only the app adds.
-const HOSTS: [&str; 7] = ["by", "at", "facts", "marks", "request", "items", "area"];
+/// The fields of one part of the table's cards: `agent` (what an agent gives of a card), `host` (what only the app adds),
+/// `item` and `part`. A reader that doesn't know one of them refuses the card.
+fn fields(of: &str) -> Vec<&'static str> {
+    cards()["fields"][of].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+}
+
 /// The most changes one request can keep, those an app's own program added included.
 const MAX_KEPT: usize = 1000;
 
@@ -30,11 +32,12 @@ pub type Fault = (&'static str, String);
 /// `shape` (a change that is none), `area`, and those of a text: `text`, `control`, `hidden`, `empty`, `long`, `lines`.
 pub fn card(card: &Value, from: &Value) -> Result<(), Fault> {
     let host = from == "host";
+    let hosts = fields("host");
     let map = card.as_object().ok_or(("card", String::new()))?;
-    if let Some(field) = HOSTS.iter().find(|f| !host && map.contains_key(**f)) {
+    if let Some(field) = hosts.iter().find(|f| !host && map.contains_key(**f)) {
         return Err(("notAgents", field.to_string()));
     }
-    if let Some(field) = unknown(map, &[&AGENTS[..], &HOSTS[..]].concat()) {
+    if let Some(field) = unknown(map, &[fields("agent"), hosts].concat()) {
         return Err(("unknown", tame(field).unwrap_or_default().into()));
     }
     // The items are measured one by one.
@@ -153,10 +156,10 @@ fn check_items(items: &Value) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Checks one item: `{place, label, form, ticked, parts, why?, quote?, condition?, lasting?}`.
+/// Checks one item: `{place, label, form, ticked, parts, why?, quote?, condition?, lasting?}`. It is `lasting` when a part is.
 fn check_item(item: &Value) -> Result<(), Fault> {
     let map = item.as_object().ok_or(("shape", String::new()))?;
-    if unknown(map, &["place", "label", "form", "ticked", "parts", "why", "quote", "condition", "lasting"]).is_some() {
+    if unknown(map, &fields("item")).is_some() {
         return Err(("unknown", String::new()));
     }
     if !item["place"].as_str().is_some_and(is_place) {
@@ -182,15 +185,23 @@ fn check_item(item: &Value) -> Result<(), Fault> {
     let parts = item["parts"].as_array().filter(|p| !p.is_empty()).ok_or(("list", "parts".to_string()))?;
     for (n, part) in parts.iter().enumerate() {
         check_change(part, true).map_err(|why| (why, format!("parts.{n}")))?;
+        // It gets no line of its own, so it writes over nothing.
+        if part["quiet"] == true && !part["was"].is_null() {
+            return Err(("quiet", format!("parts.{n}")));
+        }
+    }
+    if parts.iter().any(|p| p["lasting"] == true) != map.contains_key("lasting") {
+        return Err(("shape", "lasting".into()));
     }
     Ok(())
 }
 
-/// Checks a change: `{kind, id, set, was?}`, and `quiet` where a kept one may have it. `was` says only what `set`
+/// Checks a change: `{kind, id, set, was?}`, and `quiet` and `lasting` where a kept one may have them. `was` says only what `set`
 /// writes over, `null` takes nothing away (only an undo does), and every text in it can be seen.
 pub(crate) fn check_change(change: &Value, kept: bool) -> Result<(), &'static str> {
     let map = change.as_object().ok_or("shape")?;
-    if unknown(map, &["kind", "id", "set", "was", "quiet"]).is_some() || map.get("quiet").is_some_and(|q| !kept || q != true) {
+    let marked = |f: &str| map.get(f).is_some_and(|q| !kept || q != true);
+    if unknown(map, &fields("part")).is_some() || marked("quiet") || marked("lasting") {
         return Err("shape");
     }
     id(&change["kind"])?;
@@ -211,8 +222,9 @@ pub(crate) struct Seen {
 }
 
 /// Every item of `changes`, in order. An item that is all `quiet` is left out. Anything that is no item, or holds
-/// something a person couldn't see, is an error under its place, so that nothing goes missing without a word.
-pub(crate) fn items(changes: &Value) -> Result<Vec<Seen>, String> {
+/// something a person couldn't see, is an error under its place, so that nothing goes missing without a word. What can't
+/// be undone is read from the app's `kinds`, whatever the change says of itself.
+pub(crate) fn items(changes: &Value, kinds: &[Value], remove: &str) -> Result<Vec<Seen>, String> {
     let map = changes.as_object().ok_or("\"changes\" is an object, by place")?;
     if map.len() > MAX_KEPT {
         return Err(format!("a request has at most {MAX_KEPT} changes"));
@@ -223,7 +235,7 @@ pub(crate) fn items(changes: &Value) -> Result<Vec<Seen>, String> {
         let parts = item(changes, place);
         found.extend(parts.iter().map(|(n, _)| *n));
         if !parts.is_empty() && !parts.iter().all(|(_, c)| c["quiet"] == true) {
-            out.push(Seen { place: place.clone(), item: whole(place, &parts) });
+            out.push(Seen { place: place.clone(), item: whole(place, &parts, kinds, remove) });
         }
     }
     // It goes with a change that isn't there, or that itself goes with another.
@@ -235,7 +247,7 @@ pub(crate) fn items(changes: &Value) -> Result<Vec<Seen>, String> {
 
 /// One item as a card shows it. A `quiet` part stays among the parts, marked: a yes makes it too, and [`accept`]
 /// has to see when it is another one.
-fn whole(place: &str, parts: &[(&str, &Value)]) -> Result<Value, Fault> {
+fn whole(place: &str, parts: &[(&str, &Value)], kinds: &[Value], remove: &str) -> Result<Value, Fault> {
     let head = parts[0].1;
     if parts.iter().any(|(n, _)| !is_place(n)) {
         return Err(("place", String::new()));
@@ -248,7 +260,8 @@ fn whole(place: &str, parts: &[(&str, &Value)]) -> Result<Value, Fault> {
     }
     let part = |c: &Value| -> Value {
         let known = ["kind", "id", "set", "was"].into_iter().filter_map(|f| Some((f.to_string(), c.get(f)?.clone())));
-        known.chain((c["quiet"] == true).then(|| ("quiet".to_string(), json!(true)))).collect::<Map<_, _>>().into()
+        let marks = [("quiet", c["quiet"] == true), ("lasting", lasts(c, kinds, remove))];
+        known.chain(marks.into_iter().filter(|(_, is)| *is).map(|(f, _)| (f.to_string(), json!(true)))).collect::<Map<_, _>>().into()
     };
     let mut out = json!({"place": place, "label": head["label"], "form": head["form"],
         "parts": parts.iter().map(|(_, c)| part(c)).collect::<Vec<_>>()});
@@ -263,7 +276,7 @@ fn whole(place: &str, parts: &[(&str, &Value)]) -> Result<Value, Fault> {
     if !on.is_empty() {
         out["condition"] = json!(on.join("\n"));
     }
-    let lasting = parts.iter().any(|(_, c)| c["lasting"] == true && c["quiet"] != true);
+    let lasting = parts.iter().any(|(_, c)| lasts(c, kinds, remove));
     if lasting {
         out["lasting"] = json!(true);
     }
@@ -297,10 +310,10 @@ pub(crate) fn left_out(place: &str, (why, at): Fault) -> Value {
 /// The card for a request's `changes`: `{"ok": true, "card", "leftOut"}`, or `{"ok": false, "why", "at"}`. What was refused,
 /// answered or is `quiet` isn't on it. `leftOut` names what can't be shown as it is, and why: an app says so, and
 /// never takes one of those by a press on this card.
-pub fn changes_card(card_id: &Value, changes: &Value, said: &Value, note: &Value, area: &Value) -> Result<Value, String> {
+pub fn changes_card(card_id: &Value, changes: &Value, kinds: &[Value], remove: &str, said: &Value, note: &Value, area: &Value) -> Result<Value, String> {
     let said = Said::read(said)?;
     let (mut shown, mut left) = (vec![], vec![]);
-    for Seen { place, item } in items(changes)? {
+    for Seen { place, item } in items(changes, kinds, remove)? {
         match item {
             _ if said.to(&place).is_some() => {}
             Ok(item) if item["form"] == "refused" => {}
@@ -327,13 +340,22 @@ pub(crate) fn refused((why, at): Fault) -> Value {
     json!({"ok": false, "why": why, "at": at})
 }
 
-/// One yes for several changes of a `changes` card: `{"ok": true, "places"}`, or `{"ok": false, "why", "place"?}` with
-/// `nothing` (nothing is ticked), `unknown` (no such offer on the card), `answered`, or `changed` (what would be made
-/// now is not what the card showed, so the yes was to something else). All or none. What isn't ticked is not declined.
+/// One yes for several changes of a `changes` card: `{"ok": true, "places", "lasting"}`, or `{"ok": false, "why", "place"?}`
+/// with `nothing` (nothing is ticked), `unknown` (no such offer on the card), `answered`, `changed` (what would be made
+/// now is not what the card showed, so the yes was to something else), or `moved` (the records were changed since, so it
+/// can't be made). All or none. What isn't ticked is not declined. `lasting` are the places that can't be undone.
 ///
-/// It says what the person agreed to, not that it can still be made: [`take`](crate::take) says that for each place,
-/// and [`Brief::covers`](crate::Brief::covers) whether the agent may bring it.
-pub fn accept(shown: &Value, changes: &Value, said: &Value, ticked: &Value) -> Result<Value, String> {
+/// It writes nothing: [`take`] gives the writes for each place, and [`Brief::covers`](crate::Brief::covers) says
+/// whether the agent may bring it.
+pub fn accept(
+    shown: &Value,
+    changes: &Value,
+    kinds: &[Value],
+    record: &dyn Fn(&str, &str) -> Option<Value>,
+    remove: &str,
+    said: &Value,
+    ticked: &Value,
+) -> Result<Value, String> {
     card(shown, &json!("host")).map_err(|(why, at)| format!("not a card: {why} {at}"))?;
     let on_card = shown["items"].as_array().ok_or("only a card of changes takes ticks")?;
     let said = Said::read(said)?;
@@ -341,7 +363,7 @@ pub fn accept(shown: &Value, changes: &Value, said: &Value, ticked: &Value) -> R
         Value::Null => &vec![],
         ticked => ticked.as_array().ok_or("\"ticked\" is a list of places")?,
     };
-    let now = items(changes)?;
+    let now = items(changes, kinds, remove)?;
     let bare = |item: &Value| {
         let mut item = item.clone();
         item.as_object_mut().map(|m| m.remove("ticked"));
@@ -366,12 +388,16 @@ pub fn accept(shown: &Value, changes: &Value, said: &Value, ticked: &Value) -> R
         if !now.iter().any(|s| s.place == place && s.item.as_ref().is_ok_and(|now| bare(now) == bare(item))) {
             return no("changed");
         }
+        if take(changes, place, record, remove).is_none() {
+            return no("moved");
+        }
         places.insert(place);
     }
     if places.is_empty() {
         return Ok(json!({"ok": false, "why": "nothing"}));
     }
     // In the order of the card.
-    let places: Vec<_> = on_card.iter().filter_map(|i| i["place"].as_str()).filter(|p| places.contains(p)).collect();
-    Ok(json!({"ok": true, "places": places}))
+    let taken = on_card.iter().filter(|i| i["place"].as_str().is_some_and(|p| places.contains(p)));
+    let lasting: Vec<_> = taken.clone().filter(|i| i["lasting"] == true).map(|i| &i["place"]).collect();
+    Ok(json!({"ok": true, "places": taken.map(|i| &i["place"]).collect::<Vec<_>>(), "lasting": lasting}))
 }

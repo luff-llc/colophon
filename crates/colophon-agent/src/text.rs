@@ -22,11 +22,19 @@ pub(crate) fn limit(name: &str) -> usize {
 /// Characters that show nothing, or turn or hide what stands beside them. U+200D stays: emoji are joined with it. So does
 /// U+200C inside a word of a script that is spelled with it ([`plain`]).
 fn hidden(c: char) -> bool {
-    matches!(c,
-        '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' |
-        '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' |
-        '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' |
-        '\u{e0000}'..='\u{e007f}')
+    static ALL: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
+    among(c, ALL.get_or_init(|| ranges("hidden")))
+}
+
+/// The characters of a list in the table, such as `202A-202E`.
+fn ranges(name: &str) -> Vec<(u32, u32)> {
+    let one = |s: &str| u32::from_str_radix(s, 16).unwrap_or_default();
+    let list = cards()["characters"][name].as_array().into_iter().flatten().filter_map(Value::as_str);
+    list.map(|r| r.split_once('-').map_or((one(r), one(r)), |(from, to)| (one(from), one(to)))).collect()
+}
+
+fn among(c: char, ranges: &[(u32, u32)]) -> bool {
+    ranges.iter().any(|(from, to)| (*from..=*to).contains(&u32::from(c)))
 }
 
 /// Whether U+200C changes how a word with this letter looks: Arabic and its relatives, and the scripts of India.
@@ -37,7 +45,8 @@ fn joins(c: Option<&char>) -> bool {
 
 /// Whether a character by itself shows nothing.
 fn blank(c: char) -> bool {
-    c.is_whitespace() || matches!(c, '\u{200d}' | '\u{2800}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+    static ALL: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
+    c.is_whitespace() || among(c, ALL.get_or_init(|| ranges("blank")))
 }
 
 /// Whether a text holds nothing that is a control or hidden. A line feed is a control where there is one line only.

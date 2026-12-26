@@ -575,6 +575,46 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     assert_eq!(g.request(&second)["tries"], 2);
 }
 
+/// Kinds that don't fit the brief are no answer's fault: an agent that keeps running asks again more and more seldom,
+/// and claims nothing meanwhile.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn kinds_that_do_not_fit_cost_a_request_nothing() {
+    let g = garden();
+    let mut other: Value = serde_json::from_str(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap();
+    other["see"].as_array_mut().unwrap().push(json!("shed"));
+    other["touch"]["shed"] = json!(["name"]);
+    let other = g.private("other.json", &other.to_string());
+    let id = g.ask("I watered the fern");
+    let before = g.request(&id);
+    let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (slept, told, root, port) = (waits.clone(), said.clone(), g.agent.clone(), g.relay.port);
+    let ended = std::thread::spawn(move || {
+        let mut e = env(&root, port);
+        e.diag = Box::new(move |line| told.lock().unwrap().push(line.to_string()));
+        // Seven pauses are enough to see: then the program is stopped, as a person would.
+        e.sleep = Box::new(move |ms| {
+            let enough = {
+                let mut slept = slept.lock().unwrap();
+                slept.push(ms / 1_000);
+                slept.len() == 7
+            };
+            if enough {
+                std::panic::resume_unwind(Box::new("stopped"));
+            }
+        });
+        let argv = strs(&["agent", "run", "--brief", &other, "--command", &program()]);
+        colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).map(|r| r.value)
+    })
+    .join();
+    assert_eq!(ended.unwrap_err().downcast_ref::<&str>(), Some(&"stopped"), "it neither ends nor goes round without a pause");
+    assert_eq!(*waits.lock().unwrap(), [40, 80, 160, 320, 600, 600, 600]);
+    let said = said.lock().unwrap();
+    assert_eq!(said.iter().filter(|l| l.contains("has no kind \"shed\"")).count(), 7, "{said:?}");
+    assert_eq!(g.request(&id), before);
+}
+
 /// Whoever may write requests, and nothing else, gets nothing from the agent's wider key.
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
@@ -615,6 +655,20 @@ fn changes_put_into_a_request_by_others_are_never_made() {
     assert!(shown.text.as_deref().unwrap().contains("with it: chore {\"title\":7}"), "the parts are shown: {:?}", shown.text);
     g.on(&g.owner, "take", &["z.0"]).unwrap_err();
     assert_eq!(g.record("plant", "p2")["place"], "kitchen", "the first part was taken back");
+
+    // What the app's rules know no way back from says so before the yes, and has no undo after it.
+    let lasts = json!({"0": {"form": "offer", "kind": "plant", "id": "p2", "label": "Basil: to the sill", "was": {"place": "kitchen"}, "set": {"place": "sill"}, "lasting": true},
+        "1": {"form": "offer", "kind": "plant", "id": "p2", "label": "", "was": {}, "set": {"watered": true}, "lasting": true, "with": 0}});
+    g.set("request", json!({"id": "l", "at": now, "status": "working", "by": agent, "since": now, "reply": "", "changes": lasts}));
+    let shown = colophon_cli::commands::run(&mut env(&g.owner, g.relay.port), &colophon_cli::args::parse(&strs(&["agent", "show", "--brief", &file("brief.json")])).unwrap()).unwrap();
+    assert!(shown.text.as_deref().unwrap().contains("offered: Basil: to the sill, can't be undone  (l.0)"), "{:?}", shown.text);
+    assert!(shown.text.as_deref().unwrap().contains("with it: plant {\"watered\":true}, can't be undone"), "{:?}", shown.text);
+    g.person("take", &["l.0"]);
+    assert_eq!(g.on(&g.owner, "undo", &["l.0"]).unwrap_err().reason(), "lasting");
+    assert_eq!(g.record("plant", "p2")["place"], "sill");
+    g.set("plant", json!({"id": "p2", "place": "kitchen", "watered": null}));
+    // Once it was changed by hand there is nothing to undo, and that is what it says.
+    assert_eq!(g.on(&g.owner, "undo", &["l.0"]).unwrap_err().reason(), "answered");
 
     // The same when an agent stopped after it decided and goes on: it takes back what it wrote, and leaves alone
     // what stood already by the person's own hand.
@@ -757,14 +811,14 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let own = ["kitchen__add".to_string(), "k9__walk".into()];
     let long = |n: usize| format!("ui://k9/{}", "a".repeat(n - 8));
     for good in ["ui://kitchen/list", "ui://k9/a/B-1_.html", "ui://kitchen/...", "ui://kitchen/.a", &long(200)] {
-        assert!(page_address(good, &own), "{good}");
+        assert!(own.iter().any(|t| page_address(good, t)), "{good}");
     }
     for bad in [
         "ui://garden/list", "ui://kitchen", "ui://kitchen/", "ui://kitchen//a", "ui://kitchen/a/", "ui:///a", "ui://kitchen/../garden/a", "ui://kitchen/./a", "ui://kitchen/a/..",
         "ui://kitchen/%2e%2e/a", "ui://kitchen/a%2Fb", "ui://kitchen/a?b", "ui://kitchen/a#b", "ui://kitchen/a b", "ui://kitchen/a\n", "ui://kitchen/é", "ui://kitchen/a\\b",
         "ui://me@kitchen/a", "ui://kitchen:1/a", "ui://Kitchen/a", "UI://kitchen/a", " ui://kitchen/a", "https://kitchen/a", "kitchen/a", "", &long(201),
     ] {
-        assert!(!page_address(bad, &own), "{bad}");
+        assert!(!own.iter().any(|t| page_address(bad, t)), "{bad}");
     }
     let g = garden();
     g.run(&g.agent, &["sync"]);
