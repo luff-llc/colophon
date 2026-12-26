@@ -1249,7 +1249,7 @@ import Observation
             let result = try await worker.exchange(checkingUnused: check != nil)
             check?.freed = result.freed
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return .failed }
-            let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable } || result.faults.contains { $0.fault.isUnavailable }
+            let offline = result.offline
             if result.unauthorized || result.failed || offline {
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
@@ -1266,8 +1266,7 @@ import Observation
                 syncState = .idle
                 // A home that refused something did not sync it: the last sync stays when it was. It is the library's last
                 // sync, so with two homes it is the last one in which neither did that.
-                let refused = result.issues.contains { if case .remoteCallRefused(_, nil) = $0.problem { true } else { false } }
-                    || result.faults.contains { $0.fault.isRefusal }
+                let refused = result.refused
                 let open = result.leftOpen
                 if !refused, open == nil { lastSynced = .now; onSynced?() }
                 outcome = refused || open != nil ? .refused(read: !result.readRefused && open ?? true) : .synced

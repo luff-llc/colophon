@@ -368,15 +368,15 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         HomeFault(home: "home", fault: ExchangeFault(kind: kind, home: "home", path: nil, feed: feed, code: code, what: nil, why: nil,
                                                      purpose: nil, audience: nil, endpoints: [], status: status))
     }
-    /// What a sync's outcome is made of: whether it failed, and whether something is still open (`leftOpen`).
-    private struct Weighed: Equatable { var failed = false; var open: Bool? }
+    /// What a sync's outcome is made of: whether it failed, whether something is still open (`leftOpen`), and what the home said.
+    private struct Weighed: Equatable { var failed = false; var open: Bool?; var refused = false; var offline = false }
     /// Every kind of fault, by what is left of the sync it stands in: whether it failed, and whether something is still open.
     @Test func everyFaultIsWeighed() {
         func weighed(_ faults: [HomeFault], standing: Bool = true) -> Weighed {
             var result = SessionWorker.ExchangeResult()
             result.faults = faults
             if standing { result.standing = faults }
-            return Weighed(failed: result.failed, open: result.leftOpen)
+            return Weighed(failed: result.failed, open: result.leftOpen, refused: result.refused, offline: result.offline)
         }
         let failing = [fault(.rollback), fault(.fork), fault(.foreignAccount), fault(.mismatch), fault(.malformed), fault(.redirect),
                        fault(.noProgress, feed: "authority"), fault(.noProgress, feed: "changes"), fault(.badObject, code: "badSignature"),
@@ -394,10 +394,11 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(weighed([fault(.race), fault(.more)]) == Weighed(open: false))
         #expect(weighed([fault(.cursorReset)]) == Weighed(), "it listed again at once")
         #expect(weighed([fault(.cursorReset), fault(.cursorReset)]).failed)
-        // Told by what the home said, not by these two.
-        for each in [fault(.unauthorized), fault(.refused, code: "refused:notGranted"), fault(.status, status: 503), fault(.status, status: 413)] {
-            #expect(weighed([each]) == Weighed())
+        #expect(weighed([fault(.unauthorized)]) == Weighed(), "the exchange says itself whether a call was accepted")
+        for each in [fault(.refused, code: "refused:notGranted"), fault(.status, status: 413), fault(.status, status: 507)] {
+            #expect(weighed([each]) == Weighed(refused: true), "\(each)")
         }
+        for status in [408, 429, 500, 503] as [UInt32] { #expect(weighed([fault(.status, status: status)]) == Weighed(offline: true), "\(status)") }
     }
 
     /// Every issue of the exchange itself, the same way.
@@ -405,7 +406,7 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         func weighed(_ problem: HomeProblem) -> Weighed {
             var result = SessionWorker.ExchangeResult()
             result.record(HomeIssue(home: "home", problem: problem))
-            return Weighed(failed: result.failed, open: result.leftOpen)
+            return Weighed(failed: result.failed, open: result.leftOpen, refused: result.refused, offline: result.offline)
         }
         for problem in [.insecureEndpoint("http://a"), .responseTooLarge(limit: 1), .tooManySteps(1), .callNotBound("a"),
                         .callRefused(code: "refused:revoked"), .stillWaiting] as [HomeProblem] {
@@ -413,9 +414,11 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         }
         #expect(weighed(.authorityDeferred(warning: "an older home")) == Weighed(open: true))
         #expect(weighed(.waitingForApproval) == Weighed(open: false))
-        for problem in [.offline, .tooSlow(seconds: 1), .homeUnavailable(retryAfterSeconds: nil), .remoteCallRefused(code: "refused:closed")] as [HomeProblem] {
-            #expect(weighed(problem) == Weighed(), "\(problem)")
+        for problem in [.offline, .tooSlow(seconds: 1), .homeUnavailable(retryAfterSeconds: nil),
+                        .remoteCallRefused(code: "refused:closed", retryAfterSeconds: 5)] as [HomeProblem] {
+            #expect(weighed(problem) == Weighed(offline: true), "\(problem)")
         }
+        #expect(weighed(.remoteCallRefused(code: "refused:closed")) == Weighed(refused: true))
     }
 
     /// A home that takes nothing but answers what it has was read: that is enough to open a library, and no sync.

@@ -4210,9 +4210,16 @@ actor SessionWorker {
         var standing: [HomeFault] = []
         /// The library names homes, and this device has a way to none of them.
         var noHomeHere = false
+        private func has(_ bearing: SyncBearing) -> Bool {
+            faults.contains { $0.bearing == bearing } || issues.contains { $0.problem.bearing == bearing }
+        }
+        /// A home refused something, so it did not sync that.
+        var refused: Bool { has(.refused) }
+        /// A home did not answer, or will answer later.
+        var offline: Bool { deferred || has(.unavailable) }
         /// No sync: something could not be read or trusted, or nothing was sent.
         var failed: Bool {
-            faults.contains { $0.bearing == .fails } || issues.contains { $0.problem.bearing == .fails }
+            has(.fails)
                 || Dictionary(grouping: standing.filter { $0.fault.kind == .cursorReset }, by: \.home).values.contains { $0.count > 1 }
         }
         /// Nothing went wrong, and something is left all the same: true when that is only of what this device sends, false
