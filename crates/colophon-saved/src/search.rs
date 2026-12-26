@@ -48,7 +48,7 @@ struct Budget {
 
 impl Budget {
     fn page() -> Self {
-        Self { bytes: SCAN_BYTES.cast_signed(), items: SCAN_ITEMS }
+        Self { bytes: i64::try_from(SCAN_BYTES).unwrap_or(i64::MAX), items: SCAN_ITEMS }
     }
 
     /// Whether one more item fits, with `size` bytes of text to read. The first item of a page always does, so
