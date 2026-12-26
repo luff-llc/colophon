@@ -85,6 +85,10 @@ struct BatchStop: Error { let receipts: [WriteReceipt]; let index: Int; let erro
 struct BatchWritten: Sendable { let receipts: [WriteReceipt]; let snapshot: Result<SessionSnapshot, any Error> }
 
 /// Small durable state in the private container: which account, whether the person left, what was shown.
+///
+/// An earlier version of the app may open this file again (a build put back, a phone restored from a backup). Versions
+/// up to 0.8 refuse a file that lacks a field they know, and then don't open the library at all: never drop a field,
+/// only stop using it. This version reads a file that lacks any.
 struct SessionJournalFile: Codable, Sendable {
     var account: String?
     var left = false
@@ -94,6 +98,8 @@ struct SessionJournalFile: Codable, Sendable {
     var seenActivations: Set<UInt64> = []
     /// Homes that hold this host's delivery routes (home ID to true), or said they offer no registration (false).
     var routes: [String: Bool] = [:]
+    /// Not used any more: the changes earlier versions signed and could sign again. Kept as found, for them.
+    var signedChanges: [String: String] = [:]
     /// Removal follow-ups the person answered (removed or kept), by activation seq.
     var answeredRemovals: Set<UInt64> = []
     /// Changes signed here that no home took, the newest: a note for telling the person when one stands after all.
@@ -107,11 +113,28 @@ struct SessionJournalFile: Codable, Sendable {
     /// before the operation is stored: whether it was is the folder's to say (`stored`).
     var queued: [UUID: QueuedNote]? = [:]
     /// The envelopes a version until December 2026 wrote, with their operations: one it had not acknowledged is not
-    /// written again after the update. Only read.
-    var ingress: [UUID: String]?
+    /// written again after the update. Kept as found: those versions need the field.
+    var ingress: [UUID: String]? = [:]
 }
 /// The path and SHA-256 of the operation signed for a queued change, and when it was signed.
 struct QueuedNote: Codable, Sendable { let path: String; let digest: String; let at: Date }
+
+extension SessionJournalFile {
+    init(from decoder: any Decoder) throws {
+        let file = try decoder.container(keyedBy: CodingKeys.self)
+        func held<Value: Decodable>(_ key: CodingKeys, _ none: Value) throws -> Value {
+            try file.decodeIfPresent(Value.self, forKey: key) ?? none
+        }
+        self.init(account: try file.decodeIfPresent(String.self, forKey: .account), left: try held(.left, false),
+                  shownSeq: try held(.shownSeq, 0), shownTransitions: try held(.shownTransitions, []),
+                  seenActivations: try held(.seenActivations, []), routes: try held(.routes, [:]),
+                  signedChanges: try held(.signedChanges, [:]), answeredRemovals: try held(.answeredRemovals, []),
+                  refused: try file.decodeIfPresent([Refused].self, forKey: .refused),
+                  heldOff: try file.decodeIfPresent([HeldOff].self, forKey: .heldOff),
+                  queued: try file.decodeIfPresent([UUID: QueuedNote].self, forKey: .queued) ?? [:],
+                  ingress: try held(.ingress, [:]))
+    }
+}
 
 /// All filesystem, FFI, signing and key ceremonies run off the main actor. The gate serialises complete
 /// operations across suspensions, including a passkey prompt and the persistence of the stores a
@@ -2006,29 +2029,58 @@ actor SessionWorker {
             return .init(member: id, code: nil, due: nil, state: .ended)
         }
         // The waiting change that lets in this exact request's key, even with other changes in flight.
-        let pending = try await engine.run { try Self.waitingChanges($0) }.first { $0.admits.contains { $0.id == id } }
+        let change = try await engine.run { try Self.waitingChanges($0) }.first { $0.admits.contains { $0.id == id } }
+        let earlier = change == nil && member == nil ? try await earlierImport(raw, on: engine) : nil
+        let pending = change != nil || earlier != nil
         let local = try await canApproveImport(on: engine)
         // A declined or interrupted local grant needs confirmation again.
-        if local && pending == nil && member == nil { return nil }
+        if local && !pending && member == nil { return nil }
         return .init(member: id, code: local ? nil : Self.base64url(raw),
-                     due: pending.map { Date(timeIntervalSince1970: Double($0.dueMs) / 1_000) },
-                     state: pending != nil ? .pending : member == nil ? .needsOwner : .finishing)
+                     due: (change?.dueMs ?? earlier?.dueMs).map { Date(timeIntervalSince1970: Double($0) / 1_000) },
+                     state: pending ? .pending : member == nil ? .needsOwner : .finishing)
+    }
+
+    /// The permission for this exact request that a version from before libraries had a law signed, while it may still take
+    /// effect. It is no change of law, so `waitingChanges` doesn't list it, and it still does when its wait ends (`recordDue`).
+    private func earlierImport(_ raw: Data, on engine: ColophonEngine) async throws -> Pending? {
+        Self.earlierImport(raw, among: try await engine.run { try $0.pending() }, nowMs: nowMs) { pendingChange($0) }
+    }
+    static func earlierImport(_ raw: Data, among pending: [Pending], nowMs: Int64, change: (String) -> [String: Any]?) -> Pending? {
+        let request = raw.base64EncodedString()
+        return pending.first {
+            guard $0.stillWaits(at: nowMs), let grant = change($0.digest)?["grant"] as? [String: Any],
+                  (grant["terms"] as? [String: Any])?["import"] as? Bool == true else { return false }
+            return grant["request"] as? String == request
+        }
+    }
+
+    /// The change a waiting transition carries, from its stored file: the engine's own list gives no permission's terms.
+    private func pendingChange(_ digest: String) -> [String: Any]? {
+        guard let bytes = try? storage().read("transitions/\(digest).json"),
+              let envelope = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+              let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+              let value = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return nil }
+        return value["change"] as? [String: Any]
     }
 
     private func authorizeImporter(_ raw: Data, id: String, spaces: [String], using owner: CombineSigningSession) async throws {
         let engine = owner.engine
+        let at = nowMs
+        try await advance(engine, to: at)
+        // A permission an earlier version signed takes effect here once its wait is over.
+        try await persistDueWrites(engine)
         let existing = try await engine.run { try $0.members().first { $0.id == id } }
         if existing == nil {
-            let at = nowMs
             if let waiting = try await engine.run({ try Self.waitingChanges($0) }).first(where: { $0.admits.contains { $0.id == id } }) {
                 guard waiting.recorded, waiting.dueMs <= at else { return }
                 try await enact(waiting.id, owner: engine, custody: owner.custody, ownerID: owner.keyID)
+            } else if try await earlierImport(raw, on: engine) != nil {
+                return
             } else {
                 let expires = try accountFormatDate(ms: at + Int64(try await lawDelay(engine) * 1_000) + 7 * 86_400_000)
                 let records = spaces.map { ["namespace": $0, "access": "write"] }
                 guard let terms = Self.canonicalJSON(["records": records, "import": true, "expires": expires])
                 else { throw CombineFailure.itemsUnavailable }
-                try await advance(engine, to: at)
                 let scanned = try AccountPairing.scanRequest(account: engine.account, request: raw,
                                                              limiter: PairingFailureLimiter.fresh(), nowMs: at)
                 try await approveByLaw(raw, terms: terms, pairing: scanned, owner: engine, custody: owner.custody, ownerID: owner.keyID)
@@ -3306,6 +3358,7 @@ actor SessionWorker {
             _ = try await reconcile()
             _ = try await dueToAppoint(homes, adding: adding?.spec, id: addedID)
             guard let account = accountID else { throw SessionError.notReady }
+            let at = nowMs
             let outcome = try await withOwner { owner, ownerCustody, ownerID -> HomesAppointment in
                 var custody = ownerCustody
                 if let adding, let addedID { custody = KeyCustody(providers: custody.providers.merging([addedID: adding.key]) { _, new in new }) }
@@ -3333,6 +3386,9 @@ actor SessionWorker {
                         // Here already, as asked.
                     } else if let waiting = mine.first(where: { $0.addsKeys.contains { $0.id == addedID } }) {
                         inFlight.append(waiting.id)
+                    } else if let earlier = try await owner.run({ try $0.pending() }).first(where: { $0.adds.contains(addedID) && $0.stillWaits(at: at) }) {
+                        // An earlier version signed it: it takes effect by itself, and isn't signed twice.
+                        inFlight.append(earlier.digest)
                     } else {
                         add = adding.spec
                     }

@@ -1368,7 +1368,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 when {
                     held != null -> {}
                     waiting != null -> inFlight.add(waiting.id)
-                    else -> add = adding.first
+                    // An earlier version signed it: it takes effect by itself, and isn't signed twice.
+                    else -> owner.run { it.pending() }.firstOrNull { addedId in it.adds && it.stillWaits(nowMs) }
+                        ?.let { inFlight.add(it.digest) } ?: run { add = adding.first }
                 }
             }
             val possessionPrf = if (add != null && addedId != null && adding != null &&

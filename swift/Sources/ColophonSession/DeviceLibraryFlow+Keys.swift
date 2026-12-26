@@ -35,6 +35,9 @@ extension DeviceLibraryFlow {
                 // Until a home recorded it, it can't be finished, whatever the clock says.
                 if removal.recorded || removal.dueMs > Int64(settings.now().timeIntervalSince1970 * 1000) { key.removingAt = Self.date(removal.dueMs) }
                 key.isRemovedWithMore = !removal.removesKeyOnly
+            } else if session.notices.dropsKey(controller.id) {
+                key.isBeingRemoved = true
+                key.removingAt = session.notices.dropsKeyDue(controller.id).map(Self.date)
             }
             return key
         }
@@ -198,9 +201,11 @@ extension DeviceLibraryFlow {
             return nil
         }
         let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
-        let until = waiting.map { Self.date($0.dueMs) }
-        return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
-                                 canFinish: waiting.map { $0.recorded && Self.date($0.dueMs) <= settings.now() } ?? true)
+        let earlier = session.notices.earlierAddition([held.id])
+        let now = settings.now()
+        return LibraryPendingKey(name: held.note.label, kind: held.kind, until: session.notices.addsKeyDue([held.id]).map(Self.date),
+                                 canFinish: waiting.map { $0.recorded && Self.date($0.dueMs) <= now }
+                                     ?? !(earlier?.stillWaits(at: Int64(now.timeIntervalSince1970 * 1000)) ?? false))
     }
 
     public var ownKeyIDs: Set<String> {
