@@ -175,6 +175,7 @@ class LibraryFlowWords(
             else "Open ${names(kind.apps)} and add a passkey to your library in Library. Then come back here."
         LibraryFlowNotice.NotAnAddress -> "That isn’t a whole library address. Copy the full line from Library on a device that has your library."
         LibraryFlowNotice.NotLetInYet -> "Not let in yet. If the request was turned down, start over to ask again."
+        LibraryFlowNotice.LeaveOneLibraryFirst -> "$appName has two libraries on $thisDevice. Leave one of them, and then ask to be let back in to the other."
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
         LibraryFlowNotice.NotSyncing -> "Done on $thisDevice. It reaches your other devices once your library’s home answers; $appName keeps trying."

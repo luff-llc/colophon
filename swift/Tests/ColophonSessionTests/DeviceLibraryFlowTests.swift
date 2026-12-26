@@ -1963,6 +1963,41 @@ import ColophonHosts
         await owner.lock()
     }
 
+    /// The device left the library, and was removed after that: only the sign-in learns it. The device goes on with a new
+    /// key, which the passkey lets in, and the library it had meanwhile opens with the key that made it.
+    @Test(arguments: [true, false]) func thePasskeyLetsInADeviceRemovedAfterItLeft(membersOnly: Bool) async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let other = fixture.flow(fixture.app("Other", items: MemoryKeychainItems(), transport: home), named: "Other",
+                                 ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await other.signInWithPasskey()
+        let owner = try #require(other.session, "\(String(describing: other.lastFailure))")
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await flow.signInWithPasskey()
+        let removed = try #require(flow.session?.memberID, "\(String(describing: flow.lastFailure))")
+        await flow.leave()
+        #expect(flow.session?.memberID == removed && flow.session?.libraryID != account, "\(flow.state)")
+        #expect(await owner.syncNow())
+        try await owner.revoke(memberID: removed, publish: true)
+        if membersOnly { door.remove(removed) }
+
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(session.libraryID == account, "\(flow.state) \(String(describing: flow.notice))")
+        let new = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(new != removed && session.memberID == new)
+        #expect(try app.keychain.earlierMembers() == [removed])
+        #expect(await owner.syncNow())
+        #expect(owner.members.contains { $0.id == new && $0.revokedAt == nil })
+        #expect(owner.members.contains { $0.id == removed && $0.revokedAt != nil })
+        await session.lock()
+        await owner.lock()
+    }
+
     @Test func cancellingThePasskeySheetKeepsThePreviousState() async throws {
         let fixture = try Fixture()
         let app = fixture.app("New")
@@ -4688,6 +4723,7 @@ private final class NoteMovesAfterHistoryRead: KeychainItemStore, @unchecked Sen
     }
     func remove(_ item: KeychainItem) throws { try inner.remove(item) }
     func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws { try inner.replace(item, with: secret) }
 }
 #endif
 

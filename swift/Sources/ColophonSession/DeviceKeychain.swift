@@ -94,6 +94,9 @@ public struct DeviceKeychain: Sendable {
     }
 
     private static let earlierKeys = service + ".earlier"
+    /// The key that takes the place of each earlier one, by that one's ID. It stays, so that two apps that make the change
+    /// at the same time, however slow one is, both put the same key there.
+    private static let laterKeys = service + ".later"
 
     /// The device key that opens the records of library `id` kept on this device: the one it was let in with, also when
     /// the device has a new one since (`finishReplacingKey`).
@@ -154,10 +157,16 @@ public struct DeviceKeychain: Sendable {
     func finishReplacingKey() async throws {
         guard let member = try readNote()?.removedKey else { return }
         let current = KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)
+        let later = KeychainItem(service: Self.laterKeys, account: member, accessGroup: accessGroup)
         if let held = try items.read(current), try await KeyCustody.keyID(of: keys) == member {
             let kept = items.add(earlierKey(member), secret: held, tag: nil)
             guard kept == errSecSuccess || kept == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(kept)") }
-            try items.remove(current)
+            // Made here unless another app did.
+            _ = try await KeychainKeys(service: Self.laterKeys, account: member, accessGroup: accessGroup, backend: backend,
+                                       items: items).publicKeys()
+            guard let next = try items.read(later) else { throw SessionError.staleRevision }
+            // Another app that is as far writes the same key, and the item is never missing meanwhile.
+            try items.replace(current, with: next)
         }
         let new = try await KeyCustody.keyID(of: keys)
         guard new != member else { throw SessionError.staleRevision }
@@ -441,6 +450,7 @@ public struct DeviceKeychain: Sendable {
         try items.remove(KeychainItem(service: Self.service, account: KeychainKeys.publicAccount("owner"), accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.earlierKeys, account: nil, accessGroup: accessGroup))
+        try items.remove(KeychainItem(service: Self.laterKeys, account: nil, accessGroup: accessGroup))
         try secrets.removeAll()
         try clearAccount()
         try items.remove(KeychainItem(service: Self.service + ".authority", account: nil, accessGroup: accessGroup))

@@ -18,6 +18,8 @@ sealed class LibraryFlowNotice {
     data object NotLetInYet : LibraryFlowNotice()
     /** The home did not answer (offline, or a network failure). */
     data object HomeNotAnswering : LibraryFlowNotice()
+    /** This app holds two libraries, and was removed from one: it can ask again once the person left one of them. */
+    data object LeaveOneLibraryFirst : LibraryFlowNotice()
     /** The home answered that it is busy; try again in a moment. */
     data object HomeBusy : LibraryFlowNotice()
     /** The change was made on this device but did not reach the home yet. */

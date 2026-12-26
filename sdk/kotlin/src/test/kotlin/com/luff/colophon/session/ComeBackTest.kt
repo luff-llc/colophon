@@ -34,18 +34,23 @@ class ComeBackTest {
         /** The person picks this one instead of the library's. */
         var picks: TestPasskey? = null
         var online = true
+        /** The home's answers are of no use, though it is there. */
+        var garbled = false
         private val transport = relay.transport()
         private val line = object : HomeTransport by transport {
             override suspend fun send(request: com.luff.colophon.HttpRequest) =
-                if (online) transport.send(request) else throw HomeTransportException.Offline("test")
+                if (garbled) throw IllegalStateException("garbled")
+                else if (online) transport.send(request) else throw HomeTransportException.Offline("test")
         }
         var flow = made(); private set
         /** The app starts again. */
         suspend fun restart() { runCatching { flow.session?.shutdown() }; flow = made(); flow.start() }
+        /** The app as a widget or a push finds it: without its screens. */
+        lateinit var device: DeviceApp; private set
         private fun made() = DeviceLibraryFlow(
             DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
                 privateDirectory = File(dir, "session"), memberKeys = keys, deviceSecrets = MemoryDeviceSecrets(),
-                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = line),
+                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = line).also { device = it },
             LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Test home",
                 homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }),
             object : LibraryPasskeys {
@@ -81,6 +86,9 @@ class ComeBackTest {
             val waiting = assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}")
             val asking = assertNotNull(owner.flow.read(waiting.code, RequestSource.RELAYED), "${owner.flow.letInProblem.value}")
             assertEquals(waiting.check, asking.check)
+            val check = assertNotNull(waiting.check, "the waiting screen has nothing to compare")
+            val shown = assertNotNull(LibraryFlowWords("Sepia", "notes").screen(waiting)).lines
+            assertTrue(shown.any { check in it }, "$shown")
             assertTrue(owner.flow.confirmCheck(asking))
             owner.flow.allow(asking)
             assertNull(owner.flow.notice.value)
@@ -261,9 +269,65 @@ class ComeBackTest {
         asker.online = false
         asker.flow.askToBeLetInAgain()
         assertEquals(LibraryFlowNotice.HomeNotAnswering, asker.flow.notice.value)
+        // Nor does an exchange that breaks off some other way repeat what the home said before.
+        asker.online = true
+        asker.garbled = true
+        asker.flow.askToBeLetInAgain()
+        assertNotNull(asker.flow.notice.value)
         assertEquals(library.libraryId, asker.open().libraryId)
         assertTrue(asker.open().hasUsableContent)
         assertEquals(removed, asker.keys.id)
+        asker.garbled = false
+        asker.flow.askToBeLetInAgain()
+        assertNotEquals(removed, asker.keys.id)
+    }
+
+    /** Whatever opens the library first after a stop, without the flow too, makes the new key before it uses one. */
+    @Test(timeout = 300_000)
+    fun everyWayInMakesTheNewKeyFirst() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.keys.stops = 1
+        asker.flow.askToBeLetInAgain()
+        assertEquals(removed, asker.keys.id)
+        assertIs<OwnOpening.NotLetIn>(ColophonDevice.openOwn(asker.device, SoftwareKeys()))
+        val new = asker.keys.id
+        assertNotEquals(removed, new)
+        asker.restart()
+        val code = assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}").code
+
+        // Stopped after it asked, before it could note that it was done: the same request stands, and so does the key.
+        val library = library.libraryId!!
+        File(asker.dir, "session/library-key-removed.json").writeText(
+            Json.write(mapOf("member" to removed, "account" to library, "home" to "$base/")))
+        asker.restart()
+        assertEquals(code, assertIs<LibraryFlowState.Waiting>(asker.flow.state.value).code)
+        assertEquals(new, asker.keys.id)
+        assertEquals(listOf(removed), asker.flow.earlierMembers)
+        letIn()
+        settled(this.library)
+        asker.flow.checkAgain()
+        assertEquals(library, asker.open().libraryId)
+    }
+
+    /** The app holds two libraries, and the other one opens with the key it has now. */
+    @Test(timeout = 300_000)
+    fun anAppWithTwoLibrariesKeepsItsKey() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        val other = FileDeviceNote(File(asker.dir, "session/Libraries/earlier.json"))
+        other.write(DeviceNote("ab".repeat(32), null, "", null))
+        asker.flow.askToBeLetInAgain()
+        assertEquals(LibraryFlowNotice.LeaveOneLibraryFirst, asker.flow.notice.value)
+        assertEquals(library.libraryId, asker.open().libraryId)
+        assertEquals(removed, asker.keys.id)
+        other.clear()
+        asker.flow.askToBeLetInAgain()
+        assertNotEquals(removed, asker.keys.id)
     }
 
     /** What the app wrote after it was removed never reaches the library, stays here, and doesn't hold up what comes next. */
@@ -300,6 +364,9 @@ class ComeBackTest {
         asker.picks = TestPasskey(credential = byteArrayOf(7, 8, 9))
         asker.flow.askToBeLetInAgain(withPasskey = true)
         assertNotNull(asker.flow.notice.value)
+        assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}")
+        settled(library)
+        assertTrue(library.state.value.members.none { it.id == asker.keys.id }, "it was let in")
         letIn()
         settled(library)
         asker.flow.checkAgain()

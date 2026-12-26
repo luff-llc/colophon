@@ -3685,7 +3685,9 @@ import os
         var attempt = 0
         var admitted: (history: PasskeyHistory, descriptor: KeyDescriptor, owner: PasskeyProvider, member: String,
                        accepted: AdmittedHistory, deviceOwns: Bool)?
-        var anchor = (seq: asked?.knownHead?.seq ?? 1, digest: asked?.knownHead?.digest ?? account)
+        // How far the history went is known of the library, wherever the address came from.
+        let known = asking.flatMap { $0.account == account ? $0.knownHead : nil }
+        var anchor = (seq: known?.seq ?? 1, digest: known?.digest ?? account)
         while admitted == nil {
             attempt += 1
             var staging = app
@@ -4115,7 +4117,8 @@ import os
     }
 
     /// Closes the open library when its home, asked again now, still says that this device was removed, and shows that.
-    /// Nil when no library was closed.
+    /// Nil when no library was closed. `.removed` needs no such question: this device shows it only for a removal it read
+    /// in the library's own signed history (`SessionPhase.denied`), or for what this just asked.
     private func closeRemoved() async -> ClosedLibrary? {
         guard case .open = state, let session, session.removedAtHome, let account = session.libraryID,
               let member = session.memberID else { return nil }
@@ -4124,9 +4127,9 @@ import os
         defer { isWorking = false }
         _ = await session.syncNow()
         guard session === self.session, case .open = state else { return nil }
-        // Without an answer the session still holds the refusal of the exchange before.
+        // After an exchange that got no answer or broke off, the session still holds the refusal of the one before.
         switch Self.syncStatus(of: session) {
-        case .removed: break
+        case .removed where session.settledSyncState == .unauthorized: break
         case .offline:
             notice = LibraryNotice(kind: .couldNotFinish, cause: .homeUnreachable)
             return nil

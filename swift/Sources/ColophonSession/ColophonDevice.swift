@@ -69,7 +69,7 @@ public struct DeviceRequest: Sendable {
             // The address may name a library that isn't the person's: its home is only asked whether this device was let
             // in. Nothing of it is stored or opened.
             guard let home = note.home else { throw SessionError.destinationChanged }
-            let join = ColophonJoin.recovery(configuration: configuration, account: note.account, home: home)
+            let join = joining(note, at: home, configuration: configuration)
             var wasLetIn = false
             if case .admitted = try await deviceHistory(join, note: note) { wasLetIn = true }
             else if try await goesOnWithNewKey(app, note: note) { return try await open(app, owner: owner, listing: listing) }
@@ -83,8 +83,7 @@ public struct DeviceRequest: Sendable {
                 return try await restore(app, note: note, configuration: configuration)
             }
             guard let home = note.home else { throw SessionError.destinationChanged }
-            let join = ColophonJoin(configuration: configuration, account: note.account, home: home,
-                                    seq: note.knownHead?.seq ?? 1, head: note.knownHead?.digest ?? note.account)
+            let join = joining(note, at: home, configuration: configuration)
             switch try await deviceHistory(join, note: note) {
             case .notAdmitted:
                 if try await goesOnWithNewKey(app, note: note) { return try await open(app, owner: owner, listing: listing) }
@@ -99,6 +98,12 @@ public struct DeviceRequest: Sendable {
             return try await restore(app, note: note, configuration: configuration)
         }
         return try await restore(app, note: note, configuration: configuration, listing: listing)
+    }
+
+    /// How this device reads the library of `note` at `home`: never less of the history than it knows the library had.
+    private static func joining(_ note: DeviceAccount, at home: URL, configuration: SessionConfiguration) -> ColophonJoin {
+        ColophonJoin(configuration: configuration, account: note.account, home: home,
+                     seq: note.knownHead?.seq ?? 1, head: note.knownHead?.digest ?? note.account)
     }
 
     /// The history the home serves this device. Where it serves everyone, the history itself says that the key this
