@@ -4342,7 +4342,7 @@ fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
                 epochs: Some(&s.epochs),
                 complete: true,
             };
-            let g = Grant::parse(fields, ctx)?;
+            let g = Grant::parse_recorded(fields, ctx, s.is_v1())?;
             unknown.0.extend(g.unknown.0.iter().cloned());
             unknown.check()?;
             if g.terms.serves_home() || g.terms.import() {

@@ -50,7 +50,8 @@ pub fn valid_audience(s: &str) -> bool {
 
 /// An address of a home in a history from before 1.0. Its host is letters, digits, `.` and `-`, so the
 /// text says which one it is; it may still be one [`valid_address`] refuses, such as a host in capitals,
-/// port 443 or a path that isn't plain, and then no call goes to it.
+/// port 443 or a path that isn't plain, and then no call goes to it. Nothing decodes a `%` in it: it is
+/// shown and compared as it stands.
 pub(crate) fn older_address(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("https://").filter(|_| s.len() <= 512) else {
         return false;
@@ -734,8 +735,13 @@ mod tests {
     #[test]
     fn older_addresses() {
         let long = |n: usize| format!("https://home.example/{}", "x".repeat(n - 21));
-        for good in ["https://home.example", "https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", &long(512)] {
+        for good in ["https://home.example", "https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", &long(512),
+            "https://h:0", "https://h:00000", "https://h:99999", "https://.h", "https://h.", "https://-h-", "https://a..b", "https://127.1/../x", "https://h/%"] {
             assert!(older_address(good), "{good}");
+        }
+        // Nothing the rule for a new address takes is lost.
+        for good in ["https://a", "https://a:1", "https://a:65535/b", "https://xn--a-0.example/B/~c_1.d-e/", "https://127.0.0.1:8443/"] {
+            assert!(valid_address(good) && older_address(good), "{good}");
         }
         for bad in ["", "https://", "https:///x", "https://:443", "http://home.example", "https://good.example@evil.example/",
             "https://h\\x", "https://h?x", "https://h#x", "https://h /x", "https://h\t", "https://h\r\n", "https://h\0", "https://h\u{202e}",

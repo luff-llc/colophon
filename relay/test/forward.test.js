@@ -318,7 +318,7 @@ test('peer requests refuse unsafe endpoints, mixed DNS answers and redirects', a
     return new Response(null, { status: 307 });
   };
   try {
-    for (const base of ['https://user@peer.example', 'https://127.0.0.1', 'https://[::1]',
+    for (const base of ['https://user@peer.example', 'https://127.0.0.1', 'https://2130706433', 'https://0x7f.1', 'https://127.1:443/x', 'https://[::1]',
       'https://peer.example:8080', 'http://peer.example']) {
       await assert.rejects(() => h.fetchPeer(base + '/pending', init), /peer endpoint/i);
     }

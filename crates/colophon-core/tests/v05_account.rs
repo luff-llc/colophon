@@ -9672,7 +9672,7 @@ fn an_older_librarys_names_are_listed_on_one_plain_line() {
     assert_eq!(member.member.label, plain("Phone"));
 }
 
-/// The library of `account` as if its last entry, a change of law that let `home` in, had been signed with `address`
+/// The library of `account` as if its last entry, which let `home` in, had been signed with `address`
 /// in that home's request.
 fn with_home_once_at(f: &Fixture, home: &str, address: &str) -> std::result::Result<Account, Failure> {
     let open = |text: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(text.as_str().unwrap()).unwrap()).unwrap() };
@@ -9681,8 +9681,9 @@ fn with_home_once_at(f: &Fixture, home: &str, address: &str) -> std::result::Res
     let at = objects.entries.iter().position(|e| open(&read(e)["body"])["seq"] == json!(f.account.head().0)).unwrap();
     let mut entry = read(&objects.entries[at]);
     let mut body = open(&entry["body"]);
-    let request = STANDARD.decode(body["members"][0]["request"].as_str().unwrap()).unwrap();
-    body["members"][0]["request"] = json!(b64(&asking_from(&f.host, home, &request, address)));
+    let member = if body["kind"] == "grant" { &mut body } else { &mut body["members"][0] };
+    let request = STANDARD.decode(member["request"].as_str().unwrap()).unwrap();
+    member["request"] = json!(b64(&asking_from(&f.host, home, &request, address)));
     entry["body"] = json!(b64(&canonical(&body).unwrap()));
     entry["signature"] = json!(b64(&f.host.ids[&f.d].sign(&canonical(&body).unwrap())));
     objects.entries[at] = canonical(&entry).unwrap();
@@ -9786,6 +9787,38 @@ fn an_older_library_opens_with_a_home_at_an_address_nobody_may_name_now() {
     }
 }
 
+/// An app that asked to be a home too got records and nothing else, by a grant that takes effect at once. Its request
+/// stays in the history with the address in it.
+#[test]
+fn an_older_library_opens_with_an_app_that_asked_to_be_a_home_at_an_address_nobody_may_name_now() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let app = f.host.identity(30);
+    let p = f.host.ids[&app].public();
+    let mut asked = agent_terms("write");
+    asked["serves"] = json!(["home"]);
+    let created = colophon_core::v05::write::format_date(f.account.now_ms());
+    let request = prepare_request(&RequestSpec {
+        account: f.account.id(), signing: &p.signing, agreement: &p.agreement, label: "Server", kind: "server",
+        terms: asked, created: &created, custody: None, operator: None,
+        endpoints: Some(vec!["https://home.example".into()]),
+    }).unwrap();
+    let signature = f.host.ids[&app].sign(request.step().body()).to_vec();
+    let request = finish_request(&request, &SignatureResult { signature, assertion: None }).unwrap().raw;
+    let (seed, paired) = (f.host.fresh(), scanned(&f, &request));
+    let grant = f.account.begin_grant(&request, agent_terms("write"), std::slice::from_ref(&f.d), seed, paired).unwrap();
+    run(&mut f.account, &f.host, grant);
+    since_v1();
+    for address in NOT_NOW {
+        f.account = with_home_once_at(&f, &app, address).unwrap();
+        unlock_controller(&f.host, &mut f.account, &f.d);
+        member_writes(&mut f, &app, "b1", "Plans");
+        assert!(notebooks(&f).contains("Plans"), "{address}");
+        assert!(f.account.homes().is_empty(), "{address}");
+    }
+    assert!(with_home_once_at(&f, &app, "https://good.example@evil.example/").is_err());
+}
+
 /// A change that waits brings a home in at such an address. A member is given more meanwhile, the change takes
 /// effect, and the library opens.
 #[test]
@@ -9837,7 +9870,8 @@ fn no_new_transition_names_a_home_nobody_may_name_now() {
     for address in NOT_NOW {
         let odd = asking_from(&f.host, &next, &good, address);
         let refused = f.account.begin_transition(&appoints(&odd), &signers, TransitionRule::Control);
-        assert_eq!(refused.err().map(|e| e.code()).as_deref(), Some("malformed"), "{address}");
+        let refused = refused.err().unwrap();
+        assert!(refused.code() == "malformed" && refused.detail().contains("endpoint"), "{address}: {}", refused.detail());
         // The same transition signed by an app that still wrote such an address.
         let mut envelope: Value = serde_json::from_slice(&signed).unwrap();
         let mut body: Value = serde_json::from_slice(&STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap()).unwrap();
