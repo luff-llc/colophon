@@ -18,7 +18,8 @@ pub fn json(value: &serde_json::Value) -> String {
     let mut out = String::new();
     for c in value.to_string().chars() {
         if restyles(c) {
-            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+            // Two of them for a character past U+FFFF.
+            out.extend(c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")));
         } else {
             out.push(c);
         }

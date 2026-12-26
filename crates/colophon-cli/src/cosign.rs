@@ -6,7 +6,6 @@
 //! answers with their signatures. `cosign <answer>` on the first computer adds its last
 //! signature and publishes. The answer names the change by its digest and carries signatures
 //! only, so what is published is what was kept here.
-use colophon_core::v05::names::shown;
 use crate::commands::{ok, Reply};
 use crate::dir::MemberDir;
 use crate::error::{usage, CliError, CliResult};
@@ -532,6 +531,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     account.keeps_what_it_lists(&evidence).map_err(|e| {
         CliError::from(e).with_detail(|d| format!("{d}. Or complete it as it is, without that, with {LATE}"))
     })?;
+    let brought = evidence.new_keys()?;
     let mut done = Done { ends: account.law_change_ends_reading(&evidence), ..Done::default() };
     let action = account.begin_law(evidence, vec![raw(&signature(&row["signature"])?), raw(&signature(&v["statement"])?)])?;
     s.install_law(env, action, &[(signer.clone(), signature(&v["body"])?)], (!held).then_some(&mut done))?;
@@ -551,8 +551,8 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
         .controllers()
         .into_iter()
         .filter(|k| {
-            let added = |d: &Value| d["label"].as_str().map(shown) == Some(k.label.clone()) && d["roles"].as_array().is_some_and(|r| r.contains(&json!("control")));
-            !k.has_slot && k.form == "raw" && row["change"]["keys"].as_array().into_iter().flatten().any(added)
+            // By the key itself: two may have names that are shown the same.
+            !k.has_slot && k.form == "raw" && k.roles.iter().any(|r| r == "control") && brought.iter().any(|(id, _)| *id == k.id)
         })
         .collect();
     for k in waiting {

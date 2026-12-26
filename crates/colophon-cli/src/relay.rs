@@ -276,7 +276,7 @@ fn app_answers(app: Option<&App>) -> String {
          sending things: what you allow here limits only your library. The relay could ask for it too. Tools: {}. A new tool \
          needs another yes, but what a tool does can change without one.",
         a.command,
-        a.tools.as_ref().map_or_else(|| "not known yet".into(), |t| t.join(", ")),
+        a.tools.as_ref().map_or_else(|| "not known yet".into(), |t| names::shown(&t.join(", "))),
     ))
 }
 
