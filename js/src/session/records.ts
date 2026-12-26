@@ -40,6 +40,8 @@ export interface AccountGrant { namespaces: string[]; declaredWritable: string[]
 export interface AccountMember {
   id: string; label: string; kind: glue.AccountMemberKind; kindRaw?: string; grant?: AccountGrant; since: bigint; revokedAt?: bigint;
   writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[]; lastMs?: bigint;
+  /** Time alone keeps it out now, and the history here holds no removal of it. */
+  ranOut: boolean;
 }
 export interface Standing { kind: glue.StandingKind; controller?: Controller; member?: AccountMember; unknownId?: string }
 export interface Home { id: string; label: string; status: glue.HomeStatus; statusRaw?: string; endpoints: string[]; primary: boolean }

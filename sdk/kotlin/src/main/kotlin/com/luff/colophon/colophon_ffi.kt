@@ -17070,6 +17070,12 @@ data class AccountMember (
      * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
      */
     val `lastMs`: kotlin.Long?
+    , 
+    /**
+     * Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
+     * Its home may know of one: it answers `refused:revoked` for a removal and for an end that the law set.
+     */
+    val `ranOut`: kotlin.Boolean
     
 ){
     
@@ -17100,6 +17106,7 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterULong.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalLong.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -17117,7 +17124,8 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterBoolean.allocationSize(value.`home`) +
             FfiConverterULong.allocationSize(value.`session`) +
             FfiConverterSequenceString.allocationSize(value.`grantedBy`) +
-            FfiConverterOptionalLong.allocationSize(value.`lastMs`)
+            FfiConverterOptionalLong.allocationSize(value.`lastMs`) +
+            FfiConverterBoolean.allocationSize(value.`ranOut`)
     )
 
     override fun write(value: AccountMember, buf: ByteBuffer) {
@@ -17135,6 +17143,7 @@ public object FfiConverterTypeAccountMember: FfiConverterRustBuffer<AccountMembe
             FfiConverterULong.write(value.`session`, buf)
             FfiConverterSequenceString.write(value.`grantedBy`, buf)
             FfiConverterOptionalLong.write(value.`lastMs`, buf)
+            FfiConverterBoolean.write(value.`ranOut`, buf)
     }
 }
 

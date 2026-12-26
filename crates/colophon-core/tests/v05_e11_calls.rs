@@ -1267,6 +1267,10 @@ fn a_member_past_its_end_asks_for_the_history_and_nothing_else() {
                                    ("PUT", &op), ("POST", "/records/batch"), ("POST", "/stream/ticket"), ("GET", "")] {
                 assert_eq!(check(&ahead, method, path, false).as_deref(), Some(refused), "{case}: {method} {path}");
             }
+            // What every host reads to tell an end from a removal.
+            f.account.advance(LATER).unwrap();
+            let row = f.account.members().into_iter().find(|m| m.member.id == a).unwrap();
+            assert_eq!(row.ran_out, holds == Holds::Nothing, "{case}");
         }
     }
 }

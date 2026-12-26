@@ -393,8 +393,10 @@ fn access_renewed_after_its_end_comes_back() {
             assert!(detail.contains("--until 30d") && detail.contains("colophon sync"), "{command:?}: {detail}");
         }
     }
+    // It can't fetch the entry that removed it, so it is told both.
     let (reason, detail) = told(&gone.0, &["sync"]);
-    assert_eq!(reason, "revoked", "{detail}");
+    assert_eq!(reason, "expired", "{detail}");
+    assert!(detail.contains("the key was removed"), "{detail}");
     // Asking again is not the way back in, and the owner is told what is.
     let again = run(&late.0, p, &["request", "--account", address[0], "--home", &home, "--label", "Late", "--write", "reading.saved"]).unwrap();
     let refused = run(&owner, p, &["approve", again["request"].as_str().unwrap(), "--yes"]).unwrap_err();

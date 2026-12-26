@@ -9398,6 +9398,11 @@ public struct AccountMember: Equatable, Hashable {
      * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
      */
     public let lastMs: Int64?
+    /**
+     * Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
+     * Its home may know of one: it answers `refused:revoked` for a removal and for an end that the law set.
+     */
+    public let ranOut: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -9407,7 +9412,11 @@ public struct AccountMember: Equatable, Hashable {
          */grantedBy: [String], 
         /**
          * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
-         */lastMs: Int64?) {
+         */lastMs: Int64?, 
+        /**
+         * Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
+         * Its home may know of one: it answers `refused:revoked` for a removal and for an end that the law set.
+         */ranOut: Bool) {
         self.id = id
         self.label = label
         self.kind = kind
@@ -9422,6 +9431,7 @@ public struct AccountMember: Equatable, Hashable {
         self.session = session
         self.grantedBy = grantedBy
         self.lastMs = lastMs
+        self.ranOut = ranOut
     }
 
     
@@ -9453,7 +9463,8 @@ public struct FfiConverterTypeAccountMember: FfiConverterRustBuffer {
                 home: FfiConverterBool.read(from: &buf), 
                 session: FfiConverterUInt64.read(from: &buf), 
                 grantedBy: FfiConverterSequenceString.read(from: &buf), 
-                lastMs: FfiConverterOptionInt64.read(from: &buf)
+                lastMs: FfiConverterOptionInt64.read(from: &buf), 
+                ranOut: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -9472,6 +9483,7 @@ public struct FfiConverterTypeAccountMember: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.session, into: &buf)
         FfiConverterSequenceString.write(value.grantedBy, into: &buf)
         FfiConverterOptionInt64.write(value.lastMs, into: &buf)
+        FfiConverterBool.write(value.ranOut, into: &buf)
     }
 }
 

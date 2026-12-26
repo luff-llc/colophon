@@ -14,8 +14,13 @@ afterAll(async () => { await host.stopAll(); });
 const T0 = Date.parse('2026-11-20T09:00:00Z');
 const iso = (ms: number): string => new Date(ms).toISOString().replace('.000Z', 'Z');
 
-for (const late of [true, false]) {
-  test(`a member renewed ${late ? 'after its end' : 'in time while it was away'} works again after a sync`, async () => {
+for (const [name, late, removed] of [
+  ['a member renewed after its end works again after a sync', true, false],
+  ['a member renewed in time while it was away works again after a sync', false, false],
+  ['a member removed after its end is told that its access ended: it cannot learn the rest', true, true],
+  ['a member removed before its end is told that it was removed', false, true],
+] as const) {
+  test(name, async () => {
     let now = T0;
     const clock = (): number => now;
     const relay = await RelayHome.make(host, `https://home.test/v1/accounts/renewed-${crypto.randomUUID().slice(0, 8)}`, clock);
@@ -47,6 +52,15 @@ for (const late of [true, false]) {
       await sync(owner, clean(owner));
       await sync(app, () => app.session.phase.kind === 'ready');
 
+      if (removed) {
+        if (late) now = end + 10_000;
+        await owner.session.revoke(app.session.memberId!);
+        await sync(owner, clean(owner));
+        await app.session.syncNow();
+        expect(app.session.state.homeIssues.map(i => i.problem)).toEqual([{ kind: 'remoteCallRefused', code: late ? 'refused:expired' : 'refused:revoked' }]);
+        equal(removedAtHome(app.session.state), !late, app.describe());
+        return;
+      }
       const renew = async (): Promise<void> => {
         await owner.session.performAct('member.access', { member: app.session.memberId, records: [], expires: iso(T0 + 90 * 86_400_000) });
         await sync(owner, clean(owner));

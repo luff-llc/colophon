@@ -128,7 +128,8 @@ pub fn reason(code: &str) -> Option<&'static str> {
                       the library to let it in again.",
         "expired" | "ended" => "This key's access to the library has ended. Ask the person who \
                       keeps the library to give it a later end (`colophon access <key> --until 30d` \
-                      on their computer), then run `colophon sync` here. It needs no new request.",
+                      on their computer), then run `colophon sync` here. If it still says so, the key was \
+                      removed: ask to be let in again (`colophon request`).",
         "notGranted" => "This key isn't allowed to do that in this library.",
         "outOfScope" => "That isn't part of the access this key was given.",
         "budgetSpent" => "This key has used all the changes it was allowed. Ask the person who \

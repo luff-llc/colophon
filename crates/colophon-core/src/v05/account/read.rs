@@ -94,6 +94,9 @@ pub struct MemberInfo {
     /// The last millisecond it is in. The law counts whole seconds and holds through the last, so where the law
     /// ends it this is up to 999 ms after `expires_ms`.
     pub last_ms: Option<i64>,
+    /// Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
+    #[serde(default)]
+    pub ran_out: bool,
     /// Added by an activation that is not final yet.
     pub provisional: bool,
     /// A home of the account.
@@ -1034,6 +1037,7 @@ impl Account {
                     // given no end after it had one: shown as none, like a member that never had one.
                     expires_ms: ends_ms.filter(|at| *at < NO_END_MS),
                     last_ms: last_ms.filter(|at| *at < NO_END_MS),
+                    ran_out: st.member_ran_out(&id, self.now_ms),
                     provisional: m.provisional.is_some(),
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,

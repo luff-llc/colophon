@@ -470,6 +470,9 @@ record! {
         pub granted_by: Vec<String>,
         /// The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
         pub last_ms: Option<i64>,
+        /// Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
+        /// Its home may know of one: it answers `refused:revoked` for a removal and for an end that the law set.
+        pub ran_out: bool,
     }
 }
 record! {
