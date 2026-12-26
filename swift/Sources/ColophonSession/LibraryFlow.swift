@@ -428,9 +428,12 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case waitingChanged
         /// The change took effect meanwhile, or was called off.
         case changeNoLongerWaits
-        /// All that still waited was stopped, but not all the person read: some of it took effect meanwhile, or was
-        /// called off.
-        case restStopped
+        /// As `changeNoLongerWaits`, and what still waits is this device's own permission to bring items in.
+        case onlyBringInWaits
+        /// What waited was stopped, and there is more to say: some of what the person read had taken effect or was called
+        /// off before, the home doesn't have the stop yet, or something else waits by now. For the last, offer
+        /// `stopAllChanges()` as after `waitingChanged`.
+        case changesStopped(StoppedChanges)
         /// This device could not finish the change; another one that can change the library's keys may.
         case changeNotFinishedHere
     }
@@ -746,9 +749,10 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// The app a yes is about, in a suggestion for `library`. Its ID is the suggester's own, or one the library knows.
     public internal(set) var destination: LibraryApp?
     /// The name, publisher and link of `destination` are only what the suggester says: the library doesn't have them yet.
+    /// Don't show or open its link before the person said yes.
     public internal(set) var destinationIsClaimed = false
     /// What the library has of `destination` now, which a yes would replace.
-    var replaces: LibraryApp?
+    public internal(set) var replaces: LibraryApp?
     // The identity and component revisions are part of the decision rechecked before signing.
     var reviewContext: UUID?
     var reviewedHeads: [String] = []
@@ -809,6 +813,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
     var pendingKey: LibraryPendingKey? { get }
     /// The changes that wait out the library's delay, each with all it does.
     var waitingChanges: [LibraryWaitingChange] { get }
+    /// Stopping the changes that wait also stops this device's own permission to bring items in, which `waitingChanges`
+    /// leaves out. Say so before (`LibraryFlowWords.StopChange.message(bringIn:)`).
+    var stopsBringIn: Bool { get }
     /// The keys this device holds or is adding, for notices to tell the person's own change from another's.
     var ownKeyIDs: Set<String> { get }
     /// The parts of the library this app can give a device, app or agent access to, for the Edit Access screen.
@@ -921,8 +928,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// asked, not as it is when they answer: when something else waits by then, nothing is stopped, with a notice, and
     /// `waitingChanges` has it to read. It has no default: an app's own flow that still has `stopChanges()` must change.
     func stopChanges(_ shown: [LibraryWaitingChange]) async
-    /// Calls off whatever waits, read or not. Offer it after the notice `.waitingChanged`, with its own words
-    /// (`LibraryFlowWords.StopAllChanges`). No default either.
+    /// Calls off whatever waits, read or not, at once: this call checks nothing and asks nothing. Call it only after the
+    /// person was told that something else waits (the notice `.waitingChanged`, or `.changesStopped` with `moreWaits`) and
+    /// then said yes to `LibraryFlowWords.StopAllChanges`, title and message. No default either.
     func stopAllChanges() async
 
     /// From Another Device, for a device with no library address: shows a short code (`anotherDevice`) that a device

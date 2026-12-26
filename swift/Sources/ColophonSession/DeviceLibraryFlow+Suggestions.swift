@@ -159,11 +159,11 @@ extension DeviceLibraryFlow {
                         row.destinationIsClaimed = existing != app
                         if let existing, existing != app, existing.name == app.name, existing.publisher == app.publisher {
                             // The same app with a new way in: say it changed, never show the link itself.
-                            row.line = "\(app.name) by \(app.publisher) changed how it opens items"
+                            row.line = "\(LibraryFlowWords.Suggestions.known(app)) changed how it opens items"
                         } else if let existing, existing != app {
-                            row.line = "\(existing.name) by \(existing.publisher) now calls itself “\(accountShownName(name: app.name))” by “\(accountShownName(name: app.publisher))”"
+                            row.line = "\(LibraryFlowWords.Suggestions.known(existing)) now calls itself \(LibraryFlowWords.Suggestions.quoted(app))"
                         } else if existing == app {
-                            row.line = "Use \(app.name) by \(app.publisher) to open items"
+                            row.line = "Use \(LibraryFlowWords.Suggestions.known(app)) to open items"
                         } else {
                             row.line = "Use \(LibraryFlowWords.Suggestions.claimed(app)) to open items"
                         }
@@ -197,7 +197,7 @@ extension DeviceLibraryFlow {
                 let subject = LibraryFlowWords.part(part)
                 if let app = row.destination {
                     row.line = row.destinationIsClaimed ? "Add \(LibraryFlowWords.Suggestions.claimed(app)), and open \(subject) with it"
-                        : "Open \(subject) with \(app.name) by \(app.publisher)"
+                        : "Open \(subject) with \(LibraryFlowWords.Suggestions.known(app))"
                 } else {
                     row.line = "The suggested app for \(subject) is unavailable."
                 }

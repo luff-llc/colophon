@@ -212,7 +212,8 @@ before calling `action.perform(on: flow)`.
 
 A change to the library's keys, homes or access can wait before it takes effect. `GateModel.notices` gives the cards that
 show it, with **Stop This Change** where this device may stop it. Pass it `offersStopAll` of your `LibraryActionModel`: after a stop
-that found something else waiting, the cards offer **Stop Everything Waiting** too. For the time the app is not in front, the sample asks for the
+that found something else waiting, the cards offer **Stop Everything Waiting** too. Ask what a control's `confirmation` says before
+`GateModel.perform`, and show the model's `error` and `news` after it. For the time the app is not in front, the sample asks for the
 permission for notifications and calls `library.backgroundRefresh()` from a background task. After that sync the library shows a
 notification for each new change this app didn't make. iOS decides when the task runs.
 

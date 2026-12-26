@@ -32,6 +32,7 @@ import Observation
     public var waitingRequests: [LibraryJoinRequest] = []
     /// The changes that wait, for a preview of Waiting Changes.
     public var waitingChanges: [LibraryWaitingChange] = []
+    public var stopsBringIn = false
     /// The short code From Another Device shows, for a preview of that screen.
     public var anotherDevice: AnotherDeviceCode?
     public private(set) var awaitingCodeFrom: String?
@@ -230,7 +231,8 @@ import Observation
         await work {
             guard !waitingChanges.isEmpty else { show(.changeNoLongerWaits); return }
             guard LibraryWaitingChange.same(shown, waitingChanges) else { show(.waitingChanged); return }
-            if shown.contains(where: { read in !waitingChanges.contains { $0.id == read.id } }) { show(.restStopped) }
+            let gone = shown.map(\.id).filter { read in !waitingChanges.contains { $0.id == read } }
+            if !gone.isEmpty { show(.changesStopped(StoppedChanges(gone: gone))) }
             waitingChanges = []
         }
     }

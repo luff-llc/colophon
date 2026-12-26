@@ -377,7 +377,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changeReadsDifferently: return "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
         case .waitingChanged: return NoticeWords.waitingChanged
         case .changeNoLongerWaits: return NoticeWords.noLongerWaits
-        case .restStopped: return NoticeWords.restStopped
+        case .onlyBringInWaits: return NoticeWords.onlyBringInWaits
+        case .changesStopped(let stopped): return NoticeWords.stopped(stopped)
         case .changeNotFinishedHere:
             return "\(capitalThisDevice) can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
@@ -654,7 +655,14 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         /// An app the library doesn't have yet. Its name and publisher are only what it says.
         public static func claimed(_ app: LibraryApp) -> String {
-            "an app that calls itself “\(accountShownName(name: app.name))”" + (app.publisher.isEmpty ? "" : " by “\(accountShownName(name: app.publisher))”")
+            "an app that calls itself " + quoted(app)
+        }
+        static func quoted(_ app: LibraryApp) -> String {
+            "“\(accountShownName(name: app.name))”" + (app.publisher.isEmpty ? "" : " by “\(accountShownName(name: app.publisher))”")
+        }
+        /// An app the library has: "Reader by Example".
+        static func known(_ app: LibraryApp) -> String {
+            accountShownName(name: app.name) + (app.publisher.isEmpty ? "" : " by " + accountShownName(name: app.publisher))
         }
         /// A row that can't be accepted, with why.
         public static let cannotAccept = "You can decline this suggestion. It can’t be accepted here."
@@ -754,13 +762,22 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// Asked before a key on this device stops a change that is waiting to take effect.
     public enum StopChange {
         public static let title = "Stop this change?"
-        public static let message = "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."
+        /// `bringIn`: `LibraryFlow.stopsBringIn`, or `SessionNotices.stopsBringIn`.
+        public static func message(bringIn: Bool) -> String {
+            "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."
+                + (bringIn ? " " + stopsBringIn : "")
+        }
+        static let stopsBringIn = "It also stops the permission you asked for here to bring your items in: you would have to ask again."
         public static let button = "Stop This Change"
     }
     /// Offered once something else waited than the person read (`LibraryNotice.Kind.waitingChanged`), and asked before it.
     public enum StopAllChanges {
         public static let title = "Stop everything that is waiting?"
-        public static let message = "Nothing that is waiting will take effect, whether you read it or not. What you or your other devices are waiting for stops too, and has to be made again."
+        /// `bringIn`: as for `StopChange.message(bringIn:)`.
+        public static func message(bringIn: Bool) -> String {
+            "Nothing that is waiting will take effect, whether you read it or not. What you or your other devices are waiting for stops too, and has to be made again."
+                + (bringIn ? " " + StopChange.stopsBringIn : "")
+        }
         public static let button = "Stop Everything Waiting"
     }
 

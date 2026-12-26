@@ -197,7 +197,7 @@ import Testing
         gone.id = "gone"
         flow.waitingChanges = [later]
         await flow.stopChanges([later, gone])
-        #expect(flow.waitingChanges.isEmpty && flow.notice?.kind == .restStopped)
+        #expect(flow.waitingChanges.isEmpty && flow.notice?.kind == .changesStopped(StoppedChanges(gone: ["gone"])))
         flow.waitingChanges = [later]
         await flow.stopAllChanges()
         #expect(flow.waitingChanges.isEmpty)
@@ -339,7 +339,8 @@ import Testing
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
                                          .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
                                          .keyRemovedWithMore(name: "Yubi"), .changeWaiting(until: nil), .changeStaysWaiting,
-                                         .changeReadsDifferently, .waitingChanged, .restStopped, .changeNoLongerWaits, .changeNotFinishedHere] {
+                                         .changeReadsDifferently, .waitingChanged, .changesStopped(StoppedChanges(gone: ["a"], isAtHome: false, moreWaits: true)),
+                                         .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere] {
             sentences.append(words.notice(kind))
         }
         for finish: LibraryWaitingChange.Finish in [.now, .later, .elsewhere] {

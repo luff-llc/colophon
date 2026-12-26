@@ -521,6 +521,21 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     }
 }
 
+/// What became of a stop of the changes that wait. The stop was signed: what it called off no longer waits on this device.
+public struct StoppedChanges: Equatable, Sendable {
+    /// Those the person read that no longer waited: each took effect, or was called off before.
+    public var gone: [String]
+    /// The library's homes have the stop, or there are none. Until then it counts on this device only, and what it called
+    /// off can still take effect.
+    public var isAtHome: Bool
+    /// Something else waits by now, which this stop did not call off: `notices.waiting` has it.
+    public var moreWaits: Bool
+    /// There is nothing more to say than that all of it was stopped.
+    public var isPlain: Bool { gone.isEmpty && isAtHome && !moreWaits }
+    public init(gone: [String] = [], isAtHome: Bool = true, moreWaits: Bool = false) {
+        self.gone = gone; self.isAtHome = isAtHome; self.moreWaits = moreWaits
+    }
+}
 /// What a person may be shown about this account that is not content (§17.5, §18).
 public struct SessionNotices: Equatable, Sendable {
     public let notices: Notices
@@ -537,12 +552,18 @@ public struct SessionNotices: Equatable, Sendable {
     /// The changes in `waiting` that this app's own session signed. One signed elsewhere with a key this device also holds
     /// (a synced passkey) is not among them.
     package let madeHere: Set<String>
-    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [LostChange] = [], heldOff: String? = nil) {
-        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeAfterAll: madeAfterAll, heldOff: heldOff, madeHere: [])
+    /// This app's own permission to bring items in waits too. It is not in `waiting`, and a stop of the changes there stops
+    /// it with them: say so before (`LibraryFlowWords.StopChange.message(bringIn:)`).
+    public let stopsBringIn: Bool
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [LostChange] = [], heldOff: String? = nil,
+                stopsBringIn: Bool = false) {
+        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeAfterAll: madeAfterAll, heldOff: heldOff,
+                  stopsBringIn: stopsBringIn, madeHere: [])
     }
-    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [LostChange] = [], heldOff: String? = nil, madeHere: Set<String>) {
+    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [LostChange] = [], heldOff: String? = nil,
+                 stopsBringIn: Bool = false, madeHere: Set<String>) {
         self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
-        self.madeAfterAll = madeAfterAll; self.heldOff = heldOff; self.madeHere = madeHere
+        self.madeAfterAll = madeAfterAll; self.heldOff = heldOff; self.stopsBringIn = stopsBringIn; self.madeHere = madeHere
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
@@ -570,7 +591,7 @@ extension SessionError: LocalizedError {
         case .ownerRequired: "This step needs the account owner's key."
         case .changeRefused("fork"): "Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it."
         case .changeRefused(let code): "The library’s home didn’t take this change (\(code.hasPrefix("refused:") ? String(code.dropFirst(8)) : code)), so this device didn’t keep it either."
-        case .waitingChanged: "The changes that wait are not the ones that were read, so none was called off. Read what waits now and try again."
+        case .waitingChanged: "What waits is not what was read, or nothing waits any more, so nothing was called off. See what waits now."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."
         }
     }

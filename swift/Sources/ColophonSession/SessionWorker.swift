@@ -109,6 +109,8 @@ struct SessionJournalFile: Codable, Sendable {
     /// The envelopes a version until December 2026 wrote, with their operations: one it had not acknowledged is not
     /// written again after the update. Only read.
     var ingress: [UUID: String]?
+    /// The keys this app made to bring items in with (`noteOwnImport`).
+    var bringIn: Set<String>?
 }
 /// The path and SHA-256 of the operation signed for a queued change, and when it was signed.
 struct QueuedNote: Codable, Sendable { let path: String; let digest: String; let at: Date }
@@ -1149,7 +1151,7 @@ actor SessionWorker {
                     dueMs: p.dueMs, vetoDeadlineMs: p.vetoDeadlineMs, fullSet: p.fullSet, components: p.components, removes: p.removes,
                     adds: p.adds, vetoes: p.vetoes, vetoable: ownerMayVeto && p.fullSet != true && !p.signers.contains { $0.id == ownerID } && (p.vetoDeadlineMs.map { now <= $0 } ?? false))
         }
-        let waiting = try await shownWaiting(engine)
+        let (waiting, bringIn) = try await waitingNow(engine)
         let refused = journal.refused ?? []
         let made = try await engine.run { account in
             try refused.compactMap { try account.refusedStands(change: RefusedChange(seq: $0.seq, digest: $0.digest)) }
@@ -1157,16 +1159,27 @@ actor SessionWorker {
         return SessionNotices(notices: Notices(pending: pending, activations: raw.activations.filter { !journal.seenActivations.contains($0.seq) }, owed: raw.owed,
                                                controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond),
                               waiting: waiting, mayCancelWaiting: ownerMayVeto, madeAfterAll: made,
-                              heldOff: try await toldHeldOff(engine), madeHere: waiting.isEmpty ? [] : changesMadeHere())
+                              heldOff: try await toldHeldOff(engine), stopsBringIn: bringIn, madeHere: waiting.isEmpty ? [] : changesMadeHere())
     }
-    /// The changes that wait, as a person is shown them. This device's own bring-in permission is the journey's news, told
-    /// in its own words (waiting, then "brought in"), and raises no notice of its own.
-    private func shownWaiting(_ engine: ColophonEngine) async throws -> [WaitingChange] {
-        let own = ownImportMembers()
-        return try await engine.run { try Self.waitingChanges($0) }.filter { change in
+    /// The changes that wait, as a person is shown them. This app's own bring-in permission is the journey's news, told
+    /// in its own words (waiting, then "brought in"), and raises no notice of its own: `bringIn` says that one waits.
+    private func waitingNow(_ engine: ColophonEngine) async throws -> (shown: [WaitingChange], bringIn: Bool) {
+        try loadJournal()
+        // Only what this app noted when it made the key. The request files are in the library's folder, where others write.
+        let own = journal.bringIn ?? []
+        let all = try await engine.run { try Self.waitingChanges($0) }
+        let shown = all.filter { change in
             change.admits.isEmpty || !change.admits.allSatisfy { own.contains($0.id) } || !change.addsKeys.isEmpty || !change.dropsKeys.isEmpty || change.homes
                 || !change.widens.isEmpty || !change.removes.isEmpty
         }
+        return (shown, shown.count < all.count)
+    }
+    /// Notes that this app holds the key `id`, made to bring items in.
+    private func noteOwnImport(_ id: String) throws {
+        try loadJournal()
+        guard journal.bringIn?.contains(id) != true else { return }
+        journal.bringIn = (journal.bringIn ?? []).union([id])
+        try saveJournal()
     }
     /// Marks one activation seen, and nothing else: a pending transition is never dismissed by it (it stays until it is
     /// vetoed, activates or is dead). `shownSeq` moves up only over activations that are all seen, so an activation the
@@ -1946,6 +1959,7 @@ actor SessionWorker {
         guard try checkImportRequest(raw, account: engine.account, spaces: spaces) == id else {
             throw SessionError.destinationChanged
         }
+        try noteOwnImport(id)
         let member = try await engine.run { try $0.members().first { $0.id == id } }
         if let member, member.revokedAt != nil || (member.expiresMs ?? 0) <= nowMs || member.grant?.import != true {
             return .init(member: id, code: nil, due: nil, state: .ended)
@@ -2085,6 +2099,7 @@ actor SessionWorker {
         guard try checkImportRequest(raw, account: engine.account, spaces: spaces) == id else {
             throw SessionError.destinationChanged
         }
+        try noteOwnImport(id)
         guard try await canApproveImport(on: engine) else { return }
         try await approveImportRequest(raw, spaces: spaces)
     }
@@ -2520,21 +2535,36 @@ actor SessionWorker {
     func signingKeyID() async -> String? { try? await KeyCustody.keyID(of: ownerController) }
     /// Calls off all that waits, in one entry that names no change: the core can't call off one alone. With `only`, the
     /// changes the person read, it refuses when they are shown another by now, and returns those of `only` that no longer
-    /// waited. This device's own bring-in permission is stopped with the rest, unnamed: they aren't shown it as a change.
-    func cancelChanges(only: [String]?) async throws -> (SessionSnapshot, gone: [String]) {
+    /// waited. This app's own bring-in permission is stopped with the rest, unnamed: they aren't shown it as a change.
+    /// `stopped`: all that the entry calls off.
+    func cancelChanges(only: [String]?) async throws -> (snapshot: SessionSnapshot, gone: [String], stopped: Set<String>) {
         try await gated {
             if engine == nil { _ = try await reconcile() }
-            let gone = try await withOwner { owner, custody, ownerID -> [String] in
+            let (gone, stopped) = try await withOwner { owner, custody, ownerID -> ([String], Set<String>) in
                 var gone: [String] = []
                 if let only {
-                    let waiting = Set(try await shownWaiting(owner).map(\.id))
+                    let waiting = Set(try await waitingNow(owner).shown.map(\.id))
                     guard !waiting.isEmpty, waiting.isSubset(of: only) else { throw SessionError.waitingChanged }
                     gone = only.filter { !waiting.contains($0) }
-                } else if try await owner.run({ try Self.waitingChanges($0) }).isEmpty { return gone }
+                }
+                let all = Set(try await owner.run { try Self.waitingChanges($0) }.map(\.id))
+                if all.isEmpty { return (gone, all) }
                 try await keep(try await byLaw(#"{"operation":"cancel"}"#, owner: owner, custody: custody, ownerID: ownerID), on: owner)
-                return gone
+                return (gone, all)
             }
-            return (try await reconcile(), gone)
+            return (try await reconcile(), gone, stopped)
+        }
+    }
+    /// The IDs of all that waits, and whether every home this app exchanges with is known to hold the library's changes up
+    /// to the last one here.
+    func afterSync() async throws -> (waiting: Set<String>, homesHoldAll: Bool) {
+        try await gated {
+            guard let engine else { throw SessionError.notReady }
+            let (waiting, head, homes, known) = try await engine.run {
+                (try Self.waitingChanges($0), try $0.headSeq(), try $0.exchangeHomes(), try $0.homesHold())
+            }
+            let holdAll = homes.filter { transport(for: $0) != nil }.allSatisfy { home in known.contains { $0.home == home.id && $0.seq >= head } }
+            return (Set(waiting.map(\.id)), holdAll)
         }
     }
     /// The next change this device's owner key signed whose delay has passed. One device does it, so two never race to
@@ -3357,12 +3387,6 @@ actor SessionWorker {
         ["act": "home.add", "args": ["request": raw.base64EncodedString(), "terms": try homeTerms(try accountRequestInfo(raw: raw).termsJson)]]
     }
 
-    /// The keys this device's own bring-in requests ask to let in (`requests/bring-in/<key>.json`).
-    private func ownImportMembers() -> Set<String> {
-        guard let medium = try? storage(), let saved = try? medium.listing(prefix: "requests/bring-in/") else { return [] }
-        return Set(saved.map { (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension })
-    }
-
     /// The account and the `service.endpoints` a request envelope's signed body names (empty when it does not parse).
     nonisolated static func requestBody(_ raw: Data) -> (account: String?, endpoints: [String]) {
         guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,
@@ -4178,6 +4202,8 @@ actor SessionWorker {
         var passes = 0; var faults: [HomeFault] = []; var issues: [HomeIssue] = []; var changed = false; var unauthorized = false
         // A waiting-for-approval issue has no associated deadline. Keep its retry state separately.
         var deferred = false
+        /// A home refused to say what it has, so the pass did not read all of it.
+        var readRefused = false
         var failed: Bool {
             // Nothing was sent, or an answer could not be read, so the pass is no sync.
             faults.contains { $0.stopsAtHistory || $0.fault.kind == .malformed || $0.fault.kind == .redirect } || issues.contains { issue in
@@ -4464,6 +4490,8 @@ actor SessionWorker {
                         let affected = destination == home.id ? fault.home : destination
                         result.faults.append(HomeFault(home: affected, fault: fault))
                         if fault.kind == .unauthorized { result.unauthorized = true }
+                        // One record that is gone is no refusal to be read.
+                        if request.method == .get, destination == home.id, fault.isRefusal, fault.status != 404 { result.readRefused = true }
                     }
                     if !report.store.isEmpty || report.changes.reorganized
                         || report.changes.authorityToSeq != report.changes.authorityFromSeq || !report.changes.namespaces.isEmpty {

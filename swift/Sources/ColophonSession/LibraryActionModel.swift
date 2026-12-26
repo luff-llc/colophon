@@ -6,13 +6,14 @@ import Observation
 @Observable @MainActor public final class LibraryActionModel {
     public private(set) var isWorking = false
     public private(set) var error: String?
+    /// What the person should know of an action that did finish. Show it where `error` is shown, not as a failure.
+    public private(set) var news: String?
     /// The last stop found other changes waiting than its card showed, and stopped nothing: `GateModel.notices` then
-    /// offers to stop everything too (`offersStopAll`).
+    /// offers to stop everything too (`offersStopAll`), until nothing waits.
     public internal(set) var offersStopAll = false
     public init() {}
     func clearError() { error = nil }
-    /// Something the person should know of an action that did finish.
-    func tell(_ words: String) { error = words }
+    func tell(_ words: String) { news = words }
     func report(_ failure: any Error) {
         let cocoa = failure as NSError
         if failure is CancellationError || (cocoa.domain == NSCocoaErrorDomain && cocoa.code == NSUserCancelledError) { return }
@@ -32,7 +33,7 @@ import Observation
     }
     @discardableResult func run(_ operation: @MainActor () async throws -> Void) async -> Bool {
         guard !isWorking else { return false }
-        isWorking = true; error = nil
+        isWorking = true; error = nil; news = nil
         defer { isWorking = false }
         do { try Task.checkCancellation(); try await operation(); return true }
         catch { report(error); return false }

@@ -506,9 +506,23 @@ struct SyncOutcome: Sendable {
     func cancelChanges(only shown: [String]) async {
         await perform("Cancel changes") {
             guard let session else { throw SessionError.notReady }
-            try await session.cancelChanges(only: shown)
-            record("cancelled the waiting changes")
+            do { told(try await session.cancelChanges(only: shown)) } catch SessionError.waitingChanged {
+                offersStopAll = !session.notices.waiting.isEmpty
+                throw SessionError.waitingChanged
+            }
         }
+    }
+    /// The last cancel found something else waiting: cancelling everything is offered then.
+    private(set) var offersStopAll = false
+    func cancelAllChanges() async {
+        await perform("Cancel everything") {
+            guard let session else { throw SessionError.notReady }
+            told(try await session.cancelAllChanges())
+        }
+    }
+    private func told(_ stopped: StoppedChanges) {
+        offersStopAll = stopped.moreWaits
+        record("cancelled the waiting changes\(stopped.isAtHome ? "" : ", not at the home yet")\(stopped.gone.isEmpty ? "" : ", \(stopped.gone.count) no longer waited")\(stopped.moreWaits ? ", something else waits" : "")")
     }
 
     // MARK: Sync

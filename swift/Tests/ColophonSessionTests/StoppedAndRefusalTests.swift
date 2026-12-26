@@ -324,7 +324,10 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         let last = try #require(device.session.lastSynced)
         let body = status == 200 ? Data("no".utf8) : result.map(refusalBody) ?? Data()
         home.answer = { _ in HttpAnswer(status: status, headers: [], body: body) }
-        #expect(await device.session.syncNow() == (expected == .homeFull || expected == .refused), "\(device.session.syncState) \(device.session.homeFaults)")
+        #expect(await device.session.syncNow() == false, "\(device.session.syncState) \(device.session.homeFaults)")
+        let refused = expected == .homeFull || expected == .refused
+        let outcome: ColophonSession.SyncOutcome = refused ? .refused(read: false) : .failed
+        #expect(await device.session.sync() == outcome)
         #expect(device.session.lastSynced == last)
         let shown = DeviceLibraryFlow.syncStatus(of: device.session)
         let words: LibrarySyncStatus = switch expected {
@@ -338,6 +341,23 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(await device.session.syncNow())
         #expect(try #require(device.session.lastSynced) > last)
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
+    }
+
+    /// A home that takes nothing but answers what it has was read: that is enough to open a library, and no sync.
+    @Test func aFullHomeThatCanBeReadIsReadAndDidNotSync() async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        let last = try #require(device.session.lastSynced)
+        home.answer = { $0.method == .get ? nil : HttpAnswer(status: 507, headers: [], body: refusalBody("refused:historyQuota")) }
+        _ = try await device.session.perform(.saveLink(url: try #require(URL(string: "https://example.org/a")), title: "A"), observed: device.session.observedRevision)
+        #expect(await device.session.sync() == .refused(read: true), "\(device.session.homeFaults)")
+        #expect(await device.session.syncNow())
+        #expect(device.session.lastSynced == last)
+        home.answer = nil
+        #expect(await device.session.sync() == .synced)
     }
 
     /// A device that asked to join and holds no grant for itself is waiting for approval, not revoked, when a home answers

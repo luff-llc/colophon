@@ -62,9 +62,9 @@ import Testing
         #expect(device.session.duties.pollInterval == .seconds(15), "faster while a change waits")
         await #expect(throws: SessionError.waitingChanged) { try await device.session.cancelChanges(only: ["another"]) }
         #expect(device.session.notices.waiting.count == 1, "nothing was called off")
-        #expect(try await device.session.cancelChanges(only: device.session.notices.waiting.map(\.id) + ["gone"]) == ["gone"], "one that was read waits no more")
+        #expect(try await device.session.cancelChanges(only: device.session.notices.waiting.map(\.id) + ["gone"]) == StoppedChanges(gone: ["gone"]), "one that was read waits no more")
         await #expect(throws: SessionError.waitingChanged) { try await device.session.cancelChanges(only: ["gone"]) }
-        try await device.session.cancelAllChanges()
+        #expect(try await device.session.cancelAllChanges().isPlain, "nothing waits: nothing to do")
         #expect(device.session.duties.pollInterval == .seconds(259_200 / 6), "\(device.session.duties.pollInterval)")
     }
 }

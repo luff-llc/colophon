@@ -2028,7 +2028,7 @@ import os
         forgetSynced()
         var recorded = false
         do {
-            if kept.homesConfigured, await !kept.syncNow() { throw SessionError.syncRequired }
+            if kept.homesConfigured, await kept.sync() != .synced { throw SessionError.syncRequired }
             try await checkAside(pair)
             // The kept record wins on reopen. If it still says "bringing", a
             // source-only save would look like a return the person never started.
@@ -3420,7 +3420,7 @@ import os
             Self.trace("appointed: \(outcome) phase \(session.phase) usable \(session.hasUsableContent) keys \(session.libraryKeys.count)")
             guard outcome == .done else { throw SessionError.notReady }
 
-            let synced = await session.syncNow()
+            let synced = await session.sync() == .synced
             Self.trace("synced \(synced): phase \(session.phase) usable \(session.hasUsableContent) keys \(session.libraryKeys.count) state \(session.settledSyncState)")
             try app.keychain.updateAccount(account) { note in
                 guard note.home == nil || note.home == address else { throw SessionError.destinationChanged }

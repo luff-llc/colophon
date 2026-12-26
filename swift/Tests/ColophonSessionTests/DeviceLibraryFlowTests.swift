@@ -3392,6 +3392,21 @@ import ColophonHosts
         }
         try #require(await kept.syncNow())
         await flow.refreshJourney()
+        guard case .waiting = flow.journey?.step else {
+            Issue.record("Expected the safety period, got \(String(describing: flow.journey?.step))"); return
+        }
+        // Stopping what waits on the Mac stops this too: the phone asks again, and doesn't wait for what won't come.
+        #expect(try await kept.cancelAllChanges().isPlain)
+        await flow.refreshJourney()
+        guard case .approval(let asked) = flow.journey?.step else {
+            Issue.record("Expected the approval step again, got \(String(describing: flow.journey?.step))"); return
+        }
+        #expect(asked.request == code)
+        await #expect(throws: CombineFailure.pendingAccess) {
+            try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
+        }
+        try #require(await kept.syncNow())
+        await flow.refreshJourney()
         guard case .waiting(let wait) = flow.journey?.step else {
             Issue.record("Expected the safety period, got \(String(describing: flow.journey?.step))"); return
         }
