@@ -237,7 +237,7 @@ export function webLibraryWords(appName: string, items: string) {
     } as Record<number, string>)[kind] ?? 'Device',
     memberUntil: (ms: bigint) => `Access until ${dayWords(ms)}`,
     leave: 'Leave Library',
-    leaveConfirm: 'Leave your library in this browser? This deletes its key and what it kept here, so it can’t open your library again without a new approval. Your library stays on your other devices, which list this browser until you remove it.',
+    leaveConfirm: 'Leave your library in this browser? This deletes its key and what it kept here, not your library. Once they are deleted, this browser can’t open your library again without a new approval. Leaving doesn’t end this browser’s access: to do that, remove it on another of your devices.',
     leaveYes: 'Leave',
     leaveNo: 'Cancel',
     leaving: 'Leaving…',
@@ -342,14 +342,17 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     save(here = { ...kept, ...more });
     return here;
   };
-  // Another tab of this site started over, asked again or compared the check: this page shows what is kept now.
-  addEventListener('storage', event => {
-    if (event.key !== locatorKey && event.key !== null || !here) return;
+  /** Shows what is kept now, after another tab of this site started over, left, asked again or compared the check. */
+  const follow = () => {
+    if (!here) return;
     const kept = savedLocator();
     if (kept?.id !== here.id) return location.reload();
     here = kept;
     changedElsewhere?.();
-  });
+  };
+  addEventListener('storage', event => { if (event.key === locatorKey || event.key === null) follow(); });
+  // A page that Back or Forward brings back as it was heard nothing meanwhile.
+  addEventListener('pageshow', event => { if (event.persisted) follow(); });
   const discardedAttempts = (): string[] => {
     try {
       const ids: unknown = JSON.parse(localStorage.getItem(discardedKey) ?? '[]');

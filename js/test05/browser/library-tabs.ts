@@ -18,8 +18,12 @@ export async function libraryTab(tag: string): Promise<void> {
   let drawn: (() => TabView) | undefined;
   let last = '';
   const show = (view: () => TabView, can: { id: string; run(): void }[]): void => { drawn = view; actions = can; };
-  channel.onmessage = ({ data }: MessageEvent<{ to?: string; press?: string }>) => {
-    if (data.to === tab) { if (data.press) actions.find(a => a.id === data.press)?.run(); else last = ''; }
+  channel.onmessage = ({ data }: MessageEvent<{ to?: string; press?: string; back?: string }>) => {
+    if (data.to === tab && data.back !== undefined) {
+      // What this document removes itself it gets no `storage` event for, as a page that was put away gets none.
+      if (data.back) localStorage.removeItem(data.back);
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    } else if (data.to === tab) { if (data.press) actions.find(a => a.id === data.press)?.run(); else last = ''; }
   };
   setInterval(() => {
     const view = drawn?.(), now = JSON.stringify(view);
@@ -82,5 +86,7 @@ export class LibraryTab {
     throw new Error('unreachable');
   }
   press(action: string): void { this.channel.postMessage({ to: this.name, press: action }); }
+  /** Back brings the page back as it was; `left`: what another tab removed from the site's storage meanwhile. */
+  back(left = ''): void { this.channel.postMessage({ to: this.name, back: left }); }
   async close(): Promise<void> { this.channel.close(); if (this.id !== undefined) await this.control('tab-close', { id: this.id }); }
 }

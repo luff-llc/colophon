@@ -219,6 +219,7 @@
           "js/test05/unit.test.ts#the gate",
           "js/test05/browser/main.ts#the web join screen shows the check of the request it shows",
           "js/test05/browser/main.ts#leaving in one tab deletes the key and everything kept, in every tab, and says when another tab keeps them",
+          "js/test05/browser/main.ts#a page that Back brings back goes on only with the library that is still kept",
           "js/test05/browser/main.ts#a store that another tab deletes is closed, and never made again"
         ],
         "gap": "A refusal reaches the browser when the request waits at its library's home and a device answers it there; a home of an earlier version takes no app's request, and the waiting screen says so."

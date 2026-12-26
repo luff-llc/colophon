@@ -238,9 +238,10 @@ opens offline before the engine is loaded (30 s, doubling to 5 min, at once when
 home no longer has the library only if that home answered for it before; otherwise the address may be wrong.
 
 **Leaving in a browser** deletes its key and everything it keeps, and asks first while changes wait. Nothing is signed: the
-library lists this browser until a device removes it, and the question says so. Every tab of the site goes back to the first
+library lists this browser until a device removes it, and the question says how to end its access. Every tab of the site goes back to the first
 screen, and a store that another tab deletes is closed at once and answers nothing from then on. While a tab doesn't close
-them, the deletion waits for it, also after a reload, and the first screen says to close the other tabs.
+them, the deletion waits for it, also after a reload, and the first screen says to close the other tabs. A page that Back or
+Forward brings back as it was looks again at what is kept, and starts over when its library was left.
 
 **The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `notYet`,
 `synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `unfinished`, `updateNeeded`

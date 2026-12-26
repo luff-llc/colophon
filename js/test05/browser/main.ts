@@ -637,7 +637,7 @@ async function main(): Promise<void> {
       held = await new Promise<IDBDatabase>((resolve, reject) => { const open = indexedDB.open(keys); open.onsuccess = () => resolve(open.result); open.onerror = () => reject(open.error); });
       one.press('library.leave');
       const { lines: [question] } = await one.at('content', view => view.lines.length > 0);
-      assert(question!.includes('can’t open your library again without a new approval') && question!.endsWith('which list this browser until you remove it.'), () => question!);
+      assert(question!.includes('Once they are deleted, this browser can’t open your library again without a new approval.') && question!.endsWith('Leaving doesn’t end this browser’s access: to do that, remove it on another of your devices.'), () => question!);
       one.press('library.leave.confirm');
       for (const tab of [one, two]) await tab.at('join.landing', view => view.said === 'Another tab still holds the key and what Sepia kept here. Close Sepia’s other tabs to delete them.');
       equal((await databases()).join(), keys, 'the other tab closed what it had open');
@@ -646,6 +646,23 @@ async function main(): Promise<void> {
       equal((await databases()).join(), '', 'the key is gone, and no tab made any of it again');
       equal(localStorage.getItem(`${prefix}.discarded`), null, 'nothing is left to delete');
     } finally { held?.close(); await one.close(); await two?.close(); await flow.close(); owner.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a page that Back brings back goes on only with the library that is still kept', async () => {
+    const prefix = `back-${crypto.randomUUID().slice(0, 8)}`, key = `${prefix}.library`;
+    localStorage.setItem(key, JSON.stringify({ id: crypto.randomUUID(), account: 'cd'.repeat(32), home: `${location.origin}/nobody` }));
+    const tab = await LibraryTab.open(control, prefix, 'one');
+    try {
+      await tab.at('join.waiting');
+      const { load } = tab;
+      tab.back();
+      await sleep(500);
+      await tab.at('join.waiting');
+      equal(tab.load, load, 'nothing changed, so it stays as it was');
+      tab.back(key);
+      await tab.at('join.landing');
+      assert(tab.load !== load, 'the library was left meanwhile: it starts again');
+    } finally { await tab.close(); localStorage.removeItem(key); }
   });
 
   await run('a store that another tab deletes is closed, and never made again', async () => {
