@@ -33,13 +33,14 @@ use super::authority::{prepare_signed, PendingBatch};
 use super::{format_date, KeptHead, Kind, SignatureResult, SigningStep};
 use crate::crypto::Entropy;
 use crate::v05::encoding::{bounds, canonical, encode_base64};
+use crate::v05::history::law::{decided, Carried};
 use crate::v05::history::Objects;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::records::{
-    admit, admit_opened, chain_heads, epoch_info, judge_core, operation_id, revocation_reach,
-    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeldRecord,
-    Judgement, Kept, Level, NamespaceView, OperationHeader, RecordAuthority,
+    admit, admit_opened, chain_heads, epoch_info, judge_core, may_settle, operation_id, plaintext_bytes, revocation_reach,
+    verified_headers, Admission, AuthorView, EpochKey, EpochKeys, HeaderInfo, HeldRecord, Judgement, Kept,
+    Level, NamespaceView, OperationHeader, RecordAuthority,
 };
 use crate::v05::terms::{Access, Terms, TermsKind};
 use crate::v05::vault::SealedBox;
@@ -57,6 +58,15 @@ fn seal_json(
     let info = epoch_info(account, key.namespace(), key.epoch(), recipient_id);
     let sealed = SealedBox::seal_public(agreement, key.expose(), &info, entropy)?;
     serde_json::to_value(&sealed).map_err(|e| malformed(e.to_string()))
+}
+
+/// The epoch object that introduces `key`. In a 1.0 library it says which key it is.
+fn epoch_json(auth: &RecordAuthority, key: &EpochKey, seals: serde_json::Map<String, Value>) -> Value {
+    let mut epoch = json!({"namespace": key.namespace(), "epoch": key.epoch(), "seals": seals});
+    if auth.state().is_v1() {
+        epoch["check"] = json!(key.check());
+    }
+    epoch
 }
 
 fn entropy_error(e: crate::Error) -> Failure {
@@ -112,7 +122,7 @@ pub fn build_epochs(
                 seal_json(auth.account(), &key, &r.id, &r.agreement, &mut entropy)?,
             );
         }
-        epochs.push(json!({"namespace": ns, "epoch": epoch, "seals": seals}));
+        epochs.push(epoch_json(auth, &key, seals));
         keys.insert(key)?;
     }
     Ok((epochs, keys))
@@ -138,6 +148,10 @@ fn shares_for(
             let key = keys.get(auth.account(), &ns, epoch).ok_or_else(|| {
                 Failure::Unavailable(format!("the epoch key for {ns} epoch {epoch} is not held"))
             })?;
+            require(
+                auth.is_epoch_key(key),
+                &format!("the key held for {ns} epoch {epoch} is not that epoch's key"),
+            )?;
             let seal = seal_json(auth.account(), key, member_id, agreement, &mut entropy)?;
             out.push(json!({"namespace": ns, "epoch": epoch, "seals": {member_id: seal}}));
         }
@@ -222,19 +236,28 @@ pub fn prepare_add_namespaces(
     let mut namespaces = Vec::new();
     let mut epochs = Vec::new();
     let mut keys = EpochKeys::new();
+    // Before 1.0 the newer forms had an entry kind of their own.
     let mut v2 = false;
+    let before_v1 = !auth.state().is_v1();
     for d in &declarations {
         let mut bytes = entropy.take::<32>().map_err(entropy_error)?;
         let key = EpochKey::from_secret(auth.account(), &d.namespace, 1, bytes);
         bytes = [0; 32];
         std::hint::black_box(&bytes);
-        let seal = seal_json(auth.account(), &key, &vault.id(), &vault.agreement, &mut entropy)?;
+        let seal = seal_json(
+            auth.account(),
+            &key,
+            &vault.id(),
+            &vault.agreement,
+            &mut entropy,
+        )?;
         // Documents go in by name, as the verifier requires.
         let mut kinds = d.kinds.clone();
         kinds.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
-        v2 |= kinds
-            .iter()
-            .any(|kind| kind["version"].as_u64().is_some_and(|v| v >= 2));
+        v2 |= before_v1
+            && kinds
+                .iter()
+                .any(|kind| kind["version"].as_u64().is_some_and(|v| v >= 2));
         let mut declaration = json!({"namespace": d.namespace, "kinds": kinds});
         let mut seals = serde_json::Map::new();
         seals.insert(vault.id(), seal);
@@ -258,7 +281,7 @@ pub fn prepare_add_namespaces(
             declaration["members"] = json!(members);
         }
         namespaces.push(declaration);
-        epochs.push(json!({"namespace": d.namespace, "epoch": 1, "seals": seals}));
+        epochs.push(epoch_json(&auth, &key, seals));
         keys.insert(key)?;
     }
     let kind = if v2 {
@@ -268,6 +291,61 @@ pub fn prepare_add_namespaces(
     };
     let batch = prepare_signed(objects, now_ms, kind, issued_ms, signers)?;
     Ok((batch, keys))
+}
+
+/// The member a grant or a `member.add` change of law admits, checked against the account as
+/// it stands: its request, the terms it is given, and the historical epochs of the granted
+/// namespaces sealed to its agreement key: the newest, as many as an entry holds, and the member
+/// is owed the rest. `seed` of `None` seals nothing (a draft to sign a
+/// statement over); the member is then owed those epochs.
+pub fn admitted_member(
+    objects: &Objects,
+    now_ms: i64,
+    request: &[u8],
+    terms: Value,
+    keys: &EpochKeys,
+    seed: Option<[u8; 32]>,
+) -> Result<(String, Terms, Value)> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let req = Request::parse(request, true)?;
+    require(
+        &req.account == auth.account(),
+        "the request names another account",
+    )?;
+    req.unknown.check()?;
+    require(
+        auth.member(&req.member_id()).is_none(),
+        "the member key is already in the account",
+    )?;
+    let parsed = Terms::parse(terms.clone(), TermsKind::Member)?;
+    parsed.unknown().check()?;
+    require(
+        parsed.covered_by(&req.terms),
+        "the granted terms are not covered by the request",
+    )?;
+    for entry in parsed.records().unwrap_or_default() {
+        require(
+            auth.namespaces().contains(&entry.namespace),
+            "a granted namespace the account does not declare",
+        )?;
+    }
+    let wanted = newest(
+        &auth,
+        parsed.records().unwrap_or_default().iter().flat_map(|entry| {
+            (1..=auth.latest_epoch(&entry.namespace)).map(|e| (entry.namespace.clone(), e))
+        }),
+        SHARES_IN_AN_ENTRY,
+    );
+    let shares = match seed {
+        Some(seed) => shares_for(&auth, keys, &req.member_id(), &req.agreement, &wanted, seed)?,
+        None => Vec::new(),
+    };
+    Ok((
+        req.member_id(),
+        parsed,
+        json!({"request": crate::v05::encoding::encode_base64(request), "terms": terms, "shares": shares}),
+    ))
 }
 
 /// `grant` (§9.2): `shares` seal every historical epoch of every granted namespace to the
@@ -328,6 +406,105 @@ pub fn prepare_grant(
     )
 }
 
+/// Most keys one entry seals to members, so that it stays within an entry's size.
+pub(crate) const SHARES_IN_AN_ENTRY: usize = 2_000;
+
+/// Most bytes one of them takes there: some 270 with everything around the name of its
+/// namespace, and that name at most 128.
+pub(crate) const SHARE_BYTES: usize = 400;
+
+/// The latest epoch of each namespace.
+fn latest_epochs(auth: &RecordAuthority) -> BTreeMap<&str, u64> {
+    auth.namespaces()
+        .iter()
+        .map(|ns| (ns.as_str(), auth.latest_epoch(ns)))
+        .collect()
+}
+
+/// The `most` epochs among `epochs` that are nearest their namespace's latest, which a member
+/// needs first. It is owed the others, and upkeep brings them.
+fn newest(
+    auth: &RecordAuthority,
+    epochs: impl IntoIterator<Item = (String, u64)>,
+    most: usize,
+) -> BTreeSet<(String, u64)> {
+    let latest = latest_epochs(auth);
+    let mut epochs: Vec<_> = epochs.into_iter().collect();
+    epochs.sort_by_cached_key(|(ns, e)| age(&latest, ns, *e));
+    epochs.truncate(most);
+    epochs.into_iter().collect()
+}
+
+/// How many epochs of its namespace came after this one.
+fn age(latest: &BTreeMap<&str, u64>, namespace: &str, epoch: u64) -> u64 {
+    latest.get(namespace).map_or(0, |last| last.saturating_sub(epoch))
+}
+
+/// Leave in a change no more shares than one entry holds, over all it lets in or gives more: the
+/// oldest epochs go first, and the members are owed them. What the entry lists of the writing it
+/// keeps, and the `rest` of it in bytes, take the place of shares.
+pub(crate) fn trim_shares(auth: &RecordAuthority, carried: &mut Carried, rest: usize) {
+    let bare = |item: &Value| item.as_object().map_or(0, |fields| {
+        fields.iter().filter(|(name, _)| *name != "shares").map(|(_, v)| v.to_string().len()).sum::<usize>()
+    });
+    let listed = json!([carried.removed, carried.retained, carried.links]).to_string().len()
+        + carried.members.iter().chain(&carried.access).map(bare).sum::<usize>();
+    let room = CARRIED_BYTES.saturating_sub(listed + rest);
+    let most = SHARES_IN_AN_ENTRY.min(room / SHARE_BYTES);
+    let latest = latest_epochs(auth);
+    let mut order = Vec::new();
+    for (i, item) in carried.members.iter().chain(&carried.access).enumerate() {
+        for (j, share) in item["shares"].as_array().into_iter().flatten().enumerate() {
+            let namespace = share["namespace"].as_str().unwrap_or_default();
+            let epoch = share["epoch"].as_u64().unwrap_or_default();
+            order.push((age(&latest, namespace, epoch), i, j));
+        }
+    }
+    if order.len() <= most {
+        return;
+    }
+    order.sort_unstable();
+    order.truncate(most);
+    let stays: BTreeSet<(usize, usize)> = order.into_iter().map(|(_, i, j)| (i, j)).collect();
+    for (i, item) in carried.members.iter_mut().chain(&mut carried.access).enumerate() {
+        if let Some(shares) = item.get_mut("shares").and_then(Value::as_array_mut) {
+            let mut at = 0..;
+            shares.retain(|_| at.next().is_some_and(|j| stays.contains(&(i, j))));
+        }
+    }
+}
+
+// Both forms of renewal share only epochs the library permits at the time of the
+// new entry. A later member.limit can narrow the original signed terms.
+fn renewal_shares(
+    auth: &RecordAuthority,
+    member: &str,
+    issued_ms: i64,
+    keys: &EpochKeys,
+    seed: [u8; 32],
+    most: usize,
+) -> Result<Vec<Value>> {
+    let m = auth
+        .member(member)
+        .ok_or_else(|| malformed("the member does not exist"))?;
+    let mut wanted = BTreeSet::new();
+    for entry in m.terms.records().unwrap_or_default() {
+        if !auth
+            .state()
+            .law_allows_records_at(member, &entry.namespace, Access::Read, issued_ms)
+        {
+            continue;
+        }
+        for e in 1..=auth.latest_epoch(&entry.namespace) {
+            if !auth.sealed_to(&entry.namespace, e).contains(member) {
+                wanted.insert((entry.namespace.clone(), e));
+            }
+        }
+    }
+    let wanted = newest(auth, wanted, most);
+    shares_for(auth, keys, member, &m.request.agreement, &wanted, seed)
+}
+
 /// `renew` (§9.4): `shares` seal every epoch in the member's `records` scope that no earlier
 /// epoch object sealed to it, including epochs introduced while it was expired.
 #[allow(clippy::too_many_arguments)]
@@ -343,19 +520,7 @@ pub fn prepare_renew(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let m = auth
-        .member(member)
-        .ok_or_else(|| malformed("the member does not exist"))?;
-    let mut wanted = BTreeSet::new();
-    for entry in m.terms.records().unwrap_or_default() {
-        for e in 1..=auth.latest_epoch(&entry.namespace) {
-            if !auth.sealed_to(&entry.namespace, e).contains(member) {
-                wanted.insert((entry.namespace.clone(), e));
-            }
-        }
-    }
-    let agreement = m.request.agreement.clone();
-    let shares = shares_for(&auth, keys, member, &agreement, &wanted, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed, usize::MAX)?;
     prepare_signed(
         objects,
         now_ms,
@@ -370,8 +535,8 @@ pub fn prepare_renew(
 }
 
 /// The shares-only `renew` (§9.4): no `expires`, so the member's expiry stays exactly as it is
-/// (none included), and `shares` seal every epoch in its `records` scope that no earlier epoch
-/// object sealed to it. The member must be current (not revoked, not expired, not provisional)
+/// (none included), and `shares` seal the epochs in its `records` scope that no earlier epoch
+/// object sealed to it: the newest, as many as an entry holds, so it is made again while any is owed. The member must be current (not revoked, not expired, not provisional)
 /// and must be owed at least one epoch; the history verifier refuses the entry otherwise.
 pub fn prepare_renew_shares(
     objects: &Objects,
@@ -382,22 +547,26 @@ pub fn prepare_renew_shares(
     keys: &EpochKeys,
     seed: [u8; 32],
 ) -> Result<PendingBatch> {
+    let most = SHARES_IN_AN_ENTRY;
+    prepare_some_shares(objects, now_ms, signers, issued_ms, member, keys, seed, most)
+}
+
+/// [`prepare_renew_shares`] with at most `most` shares.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_some_shares(
+    objects: &Objects,
+    now_ms: i64,
+    signers: &[String],
+    issued_ms: i64,
+    member: &str,
+    keys: &EpochKeys,
+    seed: [u8; 32],
+    most: usize,
+) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let m = auth
-        .member(member)
-        .ok_or_else(|| malformed("the member does not exist"))?;
-    let mut wanted = BTreeSet::new();
-    for entry in m.terms.records().unwrap_or_default() {
-        for e in 1..=auth.latest_epoch(&entry.namespace) {
-            if !auth.sealed_to(&entry.namespace, e).contains(member) {
-                wanted.insert((entry.namespace.clone(), e));
-            }
-        }
-    }
-    require(!wanted.is_empty(), "the member is owed no share")?;
-    let agreement = m.request.agreement.clone();
-    let shares = shares_for(&auth, keys, member, &agreement, &wanted, seed)?;
+    let shares = renewal_shares(&auth, member, issued_ms, keys, seed, most)?;
+    require(!shares.is_empty(), "the member is owed no share")?;
     prepare_signed(
         objects,
         now_ms,
@@ -409,6 +578,112 @@ pub fn prepare_renew_shares(
         issued_ms,
         signers,
     )
+}
+
+/// Seal `epochs` to a member once more, where the share it was given does not hold the epoch's
+/// key. It keeps the shares it has and uses whichever holds the right one.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_share_again(
+    objects: &Objects,
+    now_ms: i64,
+    signers: &[String],
+    issued_ms: i64,
+    member: &str,
+    epochs: &[(String, u64)],
+    keys: &EpochKeys,
+    seed: [u8; 32],
+) -> Result<PendingBatch> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+    let wanted: BTreeSet<_> = epochs.iter().cloned().collect();
+    require(
+        wanted.iter().all(|(ns, _)| {
+            auth.state().law_allows_records_at(member, ns, Access::Read, issued_ms)
+        }),
+        "the member may not read that part",
+    )?;
+    let shares = shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?;
+    let kind = Kind::Renew { member: member.to_string(), expires: None, shares };
+    prepare_signed(objects, now_ms, kind, issued_ms, signers)
+}
+
+/// What `member.access` gives a member already in: `{"member", "shares"}` with wider `records`,
+/// a later end (`expires`), or both. With `seed`, the epochs of the newly readable namespaces are
+/// sealed to it, and with a later end those it missed while it had ended: the newest, as many as
+/// an entry holds. It is owed the rest. Records its terms already give, as asked or more, are left
+/// out; `None` when nothing is left. `expires` comes with the end its terms have already.
+pub fn member_access(
+    objects: &Objects,
+    now_ms: i64,
+    member: &str,
+    records: &[Value],
+    expires: Option<(&str, i64)>,
+    keys: &EpochKeys,
+    seed: Option<[u8; 32]>,
+) -> Result<Option<Value>> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let mut m = auth
+        .member(member)
+        .ok_or_else(|| malformed("the member does not exist"))?
+        .clone();
+    let mut change = json!({ "member": member });
+    let mut renewed = None;
+    if let Some((expires, ends_now)) = expires {
+        let ends = crate::v05::encoding::date(expires, "expires")?;
+        require(ends > now_ms, "the later end must be after issued")?;
+        renewed = m.expires_ms.is_some_and(|_| ends > ends_now).then_some((expires, ends));
+    }
+    if let Some((expires, ends)) = renewed {
+        m.check_later_end(now_ms, ends)?;
+        m.expires_ms = Some(ends);
+        change["expires"] = json!(expires);
+    }
+    let mut wanted = BTreeSet::new();
+    let mut records = records.to_vec();
+    if !records.is_empty() {
+        let all = crate::v05::members::Widen::parse_records(json!(records))?;
+        let (parsed, asked): (Vec<_>, Vec<Value>) = all
+            .into_iter()
+            .zip(records)
+            .filter(|(entry, _)| {
+                m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
+                    // Kinds limit what is written: they say nothing of reading.
+                    entry.access > prior.access
+                        || (entry.access > Access::Read && entry.kinds != prior.kinds)
+                })
+            })
+            .unzip();
+        records = asked;
+        let opened = m
+            .check_widen(now_ms, auth.namespaces(), &parsed)?
+            .into_iter()
+            .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)));
+        wanted = newest(&auth, opened, SHARES_IN_AN_ENTRY);
+    }
+    if records.is_empty() && renewed.is_none() {
+        return Ok(None);
+    }
+    if !records.is_empty() {
+        change["records"] = json!(records);
+    }
+    let mut shares = Vec::new();
+    if let Some(seed) = seed {
+        let mut entropy = Entropy::new(seed);
+        let (missed, opened) = (
+            entropy.take::<32>().map_err(entropy_error)?,
+            entropy.take::<32>().map_err(entropy_error)?,
+        );
+        if renewed.is_some() {
+            // What the change opens comes before what an ended member missed.
+            let room = SHARES_IN_AN_ENTRY - wanted.len();
+            shares = renewal_shares(&auth, member, now_ms, keys, missed, room)?;
+        }
+        shares.extend(shares_for(&auth, keys, member, &m.request.agreement, &wanted, opened)?);
+    }
+    change["shares"] = json!(shares);
+    Ok(Some(change))
 }
 
 /// Prepare a controller-signed widen and seal every epoch of newly readable namespaces.
@@ -423,7 +698,9 @@ pub fn prepare_widen(
 ) -> Result<PendingBatch> {
     let auth = RecordAuthority::from_objects(objects, now_ms)?;
     auth.require_clean()?;
-    let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+    let m = auth
+        .member(member)
+        .ok_or_else(|| malformed("the member does not exist"))?;
     let all = crate::v05::members::Widen::parse_records(json!(records))?;
     // Entries the member already holds as asked are left out, so giving a member one more
     // namespace with its current ones listed changes only the new one. Nothing left is no change.
@@ -431,23 +708,27 @@ pub fn prepare_widen(
         .into_iter()
         .zip(records.iter().cloned())
         .filter(|(entry, _)| {
-            m.record_entry_at(&entry.namespace, u64::MAX).is_none_or(|prior| {
-                entry.access != prior.access || entry.kinds != prior.kinds
-            })
+            m.record_entry_at(&entry.namespace, u64::MAX)
+                .is_none_or(|prior| entry.access != prior.access || entry.kinds != prior.kinds)
         })
         .unzip();
     if parsed.is_empty() {
         return Err(malformed("widen: no change"));
     }
     let added = m.check_widen(now_ms, auth.namespaces(), &parsed)?;
-    let wanted = added.into_iter().flat_map(|ns| {
-        (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch))
-    }).collect();
+    let wanted = added
+        .into_iter()
+        .flat_map(|ns| (1..=auth.latest_epoch(ns)).map(move |epoch| (ns.to_string(), epoch)))
+        .collect();
     let shares = shares_for(&auth, keys, member, &m.request.agreement, &wanted, seed)?;
     prepare_signed(
         objects,
         now_ms,
-        Kind::Widen { member: member.to_string(), records, shares },
+        Kind::Widen {
+            member: member.to_string(),
+            records,
+            shares,
+        },
         now_ms,
         signers,
     )
@@ -522,7 +803,40 @@ impl PreparedRevoke {
 /// bounded at [`bounds::AUTHORITY_BODY`]; 16,384 bytes are left for the rest of the entry. That
 /// margin is a choice: a revocation that also seals epochs to very many members can need more,
 /// and the verifier's own bound on the finished entry still applies.
-pub const MAX_KEPT_DIGESTS: usize = (bounds::AUTHORITY_BODY - 16_384) / 67;
+pub const MAX_KEPT_DIGESTS: usize = (bounds::AUTHORITY_BODY - 16_384) / DIGEST_BYTES;
+/// One digest in a list: 64 hex, quotes and a comma.
+const DIGEST_BYTES: usize = 67;
+/// What a change of law may carry beside its header, statement and signatures.
+pub(crate) const CARRIED_BYTES: usize = bounds::AUTHORITY_BODY - 32_768;
+
+/// The `most` heads whose chains are longest, with how many records each chain has.
+fn longest_chains(headers: &[HeaderInfo], tips: Vec<String>, most: usize) -> Vec<(usize, String)> {
+    let by_digest: BTreeMap<&str, &HeaderInfo> =
+        headers.iter().filter(|h| !h.live).map(|h| (h.digest.as_str(), h)).collect();
+    let mut lengths: BTreeMap<&str, usize> = BTreeMap::new();
+    for tip in &tips {
+        let mut walked = Vec::new();
+        let mut at = by_digest.get(tip.as_str()).copied();
+        let mut length = 0;
+        while let Some(h) = at {
+            if let Some(known) = lengths.get(h.digest.as_str()) {
+                length = *known;
+                break;
+            }
+            walked.push(h.digest.as_str());
+            at = h.previous.as_deref().and_then(|p| by_digest.get(p).copied());
+        }
+        for digest in walked.into_iter().rev() {
+            length += 1;
+            lengths.insert(digest, length);
+        }
+    }
+    let mut chains: Vec<_> =
+        tips.iter().map(|tip| (lengths.get(tip.as_str()).copied().unwrap_or(0), tip.clone())).collect();
+    chains.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    chains.truncate(most);
+    chains
+}
 
 /// A `kept` list that cannot fit in one entry is refused at prepare, naming the bound, instead
 /// of building an entry the verifier will refuse.
@@ -534,6 +848,65 @@ fn check_kept_fits(n: usize) -> Result<()> {
             bounds::AUTHORITY_BODY
         ),
     )
+}
+
+/// What a change of law that ends `member`'s membership keeps of what it wrote: everything
+/// this device holds from it, as a keep-everything `revoke` names it (§9.5). The entry
+/// carries it as `{"member", "kept", "heads"}`. No member can make its own end impossible by
+/// what it writes. The row takes no more than `room` bytes of the entry: the longest chains are
+/// named first, up to sixteen in a namespace, the records of the others are listed one by one, and
+/// the latest that do not fit are left out. The second answer is how many were.
+pub fn removed_member(
+    objects: &Objects,
+    held: &[HeldRecord],
+    now_ms: i64,
+    member: &str,
+    room: usize,
+) -> Result<(Value, usize)> {
+    let auth = RecordAuthority::from_objects(objects, now_ms)?;
+    auth.require_clean()?;
+    let headers: Vec<_> = verified_headers(&auth, held)
+        .into_iter()
+        .filter(|h| h.author == member)
+        .collect();
+    let mut namespaces: BTreeSet<&str> = BTreeSet::new();
+    for h in &headers {
+        namespaces.insert(&h.namespace);
+    }
+    let mut chains = Vec::new();
+    for ns in namespaces {
+        let longest = longest_chains(&headers, chain_heads(&headers, member, ns), 16);
+        chains.extend(longest.into_iter().map(|(length, digest)| (length, ns.to_string(), digest)));
+    }
+    chains.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| (&a.1, &a.2).cmp(&(&b.1, &b.2))));
+    let named = |namespace: &str, digest: &str| json!({"namespace": namespace, "digest": digest});
+    let empty = json!({"member": member, "kept": [], "heads": []}).to_string().len();
+    let mut room = room.saturating_sub(empty);
+    let mut heads = Vec::new();
+    for (_, namespace, digest) in chains {
+        let size = named(&namespace, &digest).to_string().len() + 1;
+        if size <= room {
+            room -= size;
+            heads.push((namespace, digest));
+        }
+    }
+    let most = room / DIGEST_BYTES;
+    let (reached, _) = revocation_reach(&headers, member, &[], &heads, auth.state().is_v1());
+    let mut listed: Vec<&HeaderInfo> =
+        headers.iter().filter(|h| !reached.contains(&h.digest)).collect();
+    listed.sort_by(|a, b| (a.clock, &a.digest).cmp(&(b.clock, &b.digest)));
+    listed.dedup_by(|a, b| a.digest == b.digest);
+    let left_out = listed.len().saturating_sub(most);
+    listed.truncate(most);
+    let mut kept: Vec<&str> = listed.iter().map(|h| h.digest.as_str()).collect();
+    kept.sort_unstable();
+    heads.sort();
+    heads.dedup();
+    let heads: Vec<Value> = heads
+        .iter()
+        .map(|(namespace, digest)| named(namespace, digest))
+        .collect();
+    Ok((json!({"member": member, "kept": kept, "heads": heads}), left_out))
 }
 
 /// `revoke` (§9.5): the member's readable namespaces get a new epoch sealed without it, and
@@ -584,12 +957,10 @@ pub fn prepare_revoke(
                 .iter()
                 .map(|h| (h.namespace.clone(), h.digest.clone()))
                 .collect();
-            let (reached, _) = revocation_reach(&headers, member, &[], &pairs0);
+            let (reached, _) = revocation_reach(&headers, member, &[], &pairs0, auth.state().is_v1());
             let mut kept: Vec<String> = headers
                 .iter()
-                .filter(|h| {
-                    h.live && !reached.contains(&h.digest)
-                })
+                .filter(|h| h.live && !reached.contains(&h.digest))
                 .map(|h| h.digest.clone())
                 .collect();
             kept.sort();
@@ -630,7 +1001,7 @@ pub fn prepare_revoke(
         .iter()
         .map(|h| (h.namespace.clone(), h.digest.clone()))
         .collect();
-    let (_, walk_incomplete) = revocation_reach(&headers, member, &kept, &pairs);
+    let (_, walk_incomplete) = revocation_reach(&headers, member, &kept, &pairs, auth.state().is_v1());
     let readable: Vec<String> = m
         .terms
         .records()
@@ -693,6 +1064,8 @@ pub struct OperationSpec<'a> {
 #[derive(Debug)]
 pub struct PreparedOperation {
     step: SigningStep,
+    /// The exact author-chain predecessor in the prepared header.
+    pub(crate) previous: Option<String>,
     auth: RecordAuthority,
     held: Vec<HeldRecord>,
     /// A fast write: the author's signing key, for the one signature check at finish.
@@ -756,7 +1129,18 @@ pub fn prepare_operation(
     let member = auth
         .member(spec.author)
         .ok_or(Failure::Refused(Reason::NotGranted))?;
-    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+    let needed = match spec.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    if member.revoked_seq.is_none()
+        && !decided(auth.state().member_answers_records_at(
+            spec.author,
+            spec.namespace,
+            needed,
+            now_ms,
+        ))?
+    {
         return Err(Failure::Refused(Reason::NotGranted));
     }
     let signing = member.request.signing.clone();
@@ -815,13 +1199,14 @@ pub fn prepare_operation(
         "that nonce is already used under this epoch key: pass a fresh seed",
     )?;
     let created = format_date(now_ms);
+    let v1 = auth.state().is_v1();
     let mut plain = json!({
         "id": "", "kind": spec.kind, "v": 1, "clock": clock,
         "authority": authority, "created": created, "payload": spec.payload,
     });
-    let id = operation_id(spec.namespace, spec.author, epoch, &nonce, &plain)?;
+    let id = operation_id(v1, spec.namespace, spec.author, epoch, &nonce, &plain)?;
     plain["id"] = json!(id);
-    let plain_bytes = canonical(&plain)?;
+    let plain_bytes = plaintext_bytes(v1, &plain)?;
     // The AAD is the verifier's own: build the header without its ciphertext.
     let level = spec.level;
     let sketch = crate::v05::records::OperationHeader {
@@ -884,6 +1269,7 @@ pub fn prepare_operation(
     );
     Ok(PreparedOperation {
         step,
+        previous,
         auth,
         held: held.to_vec(),
         fast: None,
@@ -962,7 +1348,18 @@ pub(crate) fn prepare_operation_fast_claimed(
             ms
         }
     };
-    if member.revoked_seq.is_none() && !auth.state().member_granted_at(spec.author, false, now_ms) {
+    let needed = match spec.level {
+        Level::Write => Access::Write,
+        Level::Propose => Access::Propose,
+    };
+    if member.revoked_seq.is_none()
+        && !decided(auth.state().member_answers_records_at(
+            spec.author,
+            spec.namespace,
+            needed,
+            now_ms,
+        ))?
+    {
         return Err(Failure::Refused(Reason::NotGranted));
     }
     let signing = member.request.signing.clone();
@@ -1010,13 +1407,14 @@ pub(crate) fn prepare_operation_fast_claimed(
         "that nonce is already used under this epoch key: pass a fresh seed",
     )?;
     let created = format_date(created_ms);
+    let v1 = auth.state().is_v1();
     let mut plain = json!({
         "id": "", "kind": spec.kind, "v": 1, "clock": clock,
         "authority": authority, "created": created, "payload": spec.payload,
     });
-    let id = operation_id(spec.namespace, spec.author, epoch, &nonce, &plain)?;
+    let id = operation_id(v1, spec.namespace, spec.author, epoch, &nonce, &plain)?;
     plain["id"] = json!(id);
-    let plain_bytes = canonical(&plain)?;
+    let plain_bytes = plaintext_bytes(v1, &plain)?;
     // The AAD is the verifier's own: build the header without its ciphertext.
     let level = spec.level;
     let sketch = crate::v05::records::OperationHeader {
@@ -1095,7 +1493,7 @@ pub(crate) fn prepare_operation_fast_claimed(
         Admission::Refused(r) => return Err(Failure::Refused(r)),
         Admission::Held(w) => return Err(Failure::Unavailable(format!("held: {w}"))),
         Admission::NewerFormat => {
-            return Err(Failure::NewerFormat("unknown condition operator".into()))
+            return Err(Failure::NewerFormat("something this version does not know".into()))
         }
     }
     match entry.map(|e| admit_opened(&plain, e, &member.terms)) {
@@ -1112,6 +1510,7 @@ pub(crate) fn prepare_operation_fast_claimed(
     );
     Ok(PreparedOperation {
         step,
+        previous,
         auth,
         held: Vec::new(),
         fast: Some(member_signing),
@@ -1133,6 +1532,13 @@ fn seal_operation(key: &EpochKey, nonce: &[u8; 12], plain: &[u8], aad: &[u8]) ->
 }
 
 impl PreparedOperation {
+    pub(crate) fn chain(&self) -> (String, String) {
+        (
+            self.step.signer().to_owned(),
+            self.key.namespace().to_owned(),
+        )
+    }
+
     /// The signing step: the header body, the author as signer.
     pub fn step(&self) -> &SigningStep {
         &self.step
@@ -1228,13 +1634,16 @@ pub fn prepare_resolution(
         let may = member.terms.records().is_some_and(|rs| {
             rs.iter().any(|e| {
                 e.namespace == namespace
-                    && e.access >= Access::Write
-                    && e.kinds
-                        .as_ref()
-                        .is_none_or(|k| k.iter().any(|x| x == &p.kind))
+                    && crate::v05::records::may_resolve(p, e, &member.terms, accept)
             })
         });
         require_ok(may, Failure::Refused(Reason::NotGranted))?;
+        let seq = auth.authority_seq();
+        require_ok(
+            (!accept && p.proposer == author)
+                || may_settle(&auth, p, author, accept, seq, auth.state().member_is_controller_at(author, seq)),
+            Failure::Rule("writers: this member may not answer a proposal for what others write".into()),
+        )?;
         highest_named = highest_named.max(p.clock);
     }
     if let Some(c) = clock {

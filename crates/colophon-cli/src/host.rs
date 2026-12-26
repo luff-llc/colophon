@@ -11,20 +11,49 @@ use crate::transport::{home_result, retry_after, HttpRequest, Transport};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
-    CallResult, EpochSecret, Identity, PendingAction, Standing, ToolCall, ToolLedgerState,
+    CallResult, Changes, EpochSecret, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{Fault, Step};
-use colophon_core::v05::engine::{Engine, EngineOptions};
+use colophon_core::v05::engine::exchange::{verified_pending_path, Fault, Method, Step};
+use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
+use colophon_core::v05::engine::offer::OfferEnd;
+use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
+use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::slots::answer_with_identity;
+use colophon_core::v05::account::ListGroup;
+use colophon_core::v05::suggest::ChatApp;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::{SignatureResult, SigningStep};
+use colophon_core::v05::Failure;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+
+/// Files an action makes: the path and the bytes of each.
+type Stores = Vec<(String, Vec<u8>)>;
 
 /// Steps one exchange pass may take with a home.
 const MAX_STEPS: usize = 20_000;
+/// How long a change that this key makes by itself is not made again after a home refused it, if the library stays as it is.
+const HOLD_OFF_MS: i64 = 86_400_000;
 /// Passes in one sync: repeated while a pass moves something.
 const MAX_PASSES: usize = 4;
+/// Times one sync starts over with the earlier homes because a later one brought records.
+const MAX_ROUNDS: usize = 4;
+/// Passes in one sync that each stopped at `MAX_STEPS` while still moving records: a large
+/// library's first publish (40,000 podcasts are about 119,000 records, six passes). They don't
+/// count toward `MAX_PASSES`; this bounds them.
+const MAX_LONG_PASSES: usize = 64;
+
+/// How one exchange pass ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PassEnd {
+    /// Nothing moved: the home and this computer agree.
+    Settled,
+    /// Something moved; another pass may move more.
+    Moved,
+    /// The pass took `MAX_STEPS` steps and was still moving: the next one carries on.
+    StepLimit,
+}
 
 /// Fill `buf` from the system's entropy.
 pub fn fill_random(buf: &mut [u8]) -> CliResult<()> {
@@ -73,19 +102,32 @@ impl Env {
         use std::io::IsTerminal;
         let loopback = std::env::var("COLOPHON_ALLOW_LOOPBACK_HTTP").is_ok_and(|v| v == "1");
         let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+        // A test home on this machine with its own certificate authority: its root, trusted for
+        // this machine's homes only. A root that can't be read stops the command rather than
+        // falling back to the platform's store unseen.
+        let transport = match std::env::var_os("COLOPHON_LOOPBACK_ROOT_PEM") {
+            Some(path) => std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|pem| crate::transport::HttpTransport::with_loopback_roots(loopback, &pem))
+                .unwrap_or_else(|e| {
+                    eprintln!("COLOPHON_LOOPBACK_ROOT_PEM: {e}");
+                    std::process::exit(2)
+                }),
+            None => crate::transport::HttpTransport::new(loopback),
+        };
         Self {
             root,
-            transport: Box::new(crate::transport::HttpTransport::new(loopback)),
+            transport: Box::new(transport),
             clock: Box::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_millis() as i64)
             }),
             sleep: Box::new(|ms| std::thread::sleep(std::time::Duration::from_millis(ms))),
-            diag: Box::new(|line| eprintln!("{line}")),
+            diag: Box::new(|line| eprintln!("{}", crate::words::plain(line))),
             confirm: (interactive && terminal).then(|| -> Confirm {
                 Box::new(|question| {
-                    eprint!("{question}");
+                    eprint!("{}", crate::words::plain(question));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).is_ok()
                         && matches!(line.trim(), "y" | "Y" | "yes" | "Yes")
@@ -93,7 +135,7 @@ impl Env {
             }),
             answer: terminal.then(|| -> Answer {
                 Box::new(|prompt| {
-                    eprint!("{prompt}");
+                    eprint!("{}", crate::words::plain(prompt));
                     let mut line = String::new();
                     std::io::stdin().read_line(&mut line).ok()?;
                     let line = line.trim().to_string();
@@ -108,7 +150,7 @@ impl Env {
     }
     /// Say something on standard error.
     pub fn say(&mut self, line: &str) {
-        (self.diag)(line)
+        (self.diag)(&crate::words::plain(line))
     }
     /// Send a request; a transport failure is [`CliError::Transport`].
     pub fn send(
@@ -137,7 +179,7 @@ pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec
         .map(|s| {
             if s.signer() != me || s.challenge().is_some() {
                 return Err(CliError::local(
-                    "the core asked for a signature this member's key cannot give",
+                    "the library asked for a signature this key cannot give",
                 ));
             }
             Ok(SignatureResult {
@@ -153,12 +195,16 @@ pub fn sign_steps(id: &SoftwareIdentity, steps: &[SigningStep]) -> CliResult<Vec
 pub struct Synced {
     /// Objects stored from the home.
     pub stored: usize,
+    /// How many times records from a home changed a namespace.
+    records: usize,
     /// Namespaces whose folds changed.
     pub changed: Vec<String>,
     /// What the homes did that was not followed, in words.
     pub faults: Vec<String>,
-    /// Deferred authority uploads, which leave the rest of the pass available.
+    /// Deferred authority uploads, which leave the rest of the pass available, and what waits on an update.
     pub warnings: Vec<String>,
+    /// Whether a home left one of our uploads for a later sync.
+    pub deferred: bool,
     /// The local stop's update message, when this account cannot run an exchange.
     pub stopped: Option<String>,
     /// The first of those that means the sync did not do its work: a sync with one fails.
@@ -178,7 +224,148 @@ pub struct Session {
     replica: Replica,
     identity: SoftwareIdentity,
     seal_nonce: [u8; 32],
-    _lock: MemberLock,
+    /// None in a trial, which the session it was made from outlives.
+    lock: Option<MemberLock>,
+    /// What opening it found, for the next sync to say.
+    unsaid: Vec<String>,
+}
+
+/// What one key of a library on this computer has of its changes holds for the others here at once: a device writes
+/// nothing for someone the person has just removed, and the library's key learns of a close, which a home tells
+/// members alone. An entry is taken only where it goes on from one this folder has, since the other can be behind, or
+/// on a change that came second, and where it stands ([`standing_here`]). The answer is what to say of a folder that
+/// can't be read, which holds up no other.
+fn take_changes_here(dir: &MemberDir, member: &MemberFile, replica: &Replica, now: i64) -> CliResult<Vec<String>> {
+    let mut said = Vec::new();
+    for other in crate::dir::list_members(&dir.root)? {
+        if other.account != dir.account || other.name == dir.name || !MemberFile::load(&other).is_ok_and(|m| m.joined) {
+            continue;
+        }
+        match newer_in(&other, replica).and_then(|newer| standing_here(member, replica, newer, now)) {
+            Ok(stores) if stores.is_empty() => {}
+            Ok(stores) => replica.store_together(&stores)?,
+            Err(error) => said.push(format!(
+                "Skipping what \"{}\" on this computer has of the library's changes: {}",
+                other.name,
+                error.detail()
+            )),
+        }
+    }
+    Ok(said)
+}
+
+fn authority_seq(path: &str) -> Option<u64> {
+    match paths::classify(path) {
+        Some(paths::Kind::Authority(seq)) => Some(seq),
+        _ => None,
+    }
+}
+
+/// The entries in the folder `other` that say they go on from the newest here, and what waits beside them. Nothing in
+/// them is checked yet.
+fn newer_in(other: &MemberDir, replica: &Replica) -> CliResult<Stores> {
+    let entry = |bytes: &[u8]| {
+        let envelope = AuthEnvelope::parse(bytes, AUTHORITY_BODY, 2 * AUTHORITY_BODY, false).ok()?;
+        Some((envelope.digest, envelope.value["previous"].as_str().map(String::from)))
+    };
+    let read = |from: &Replica, path: &str| from.read(path).map_err(|e| CliError::local(e.0));
+    let here = replica.listing()?;
+    let last = here.iter().filter_map(|p| authority_seq(p)).max().unwrap_or(0);
+    let theirs = Replica::snapshot(other)?;
+    let listing = theirs.listing()?;
+    let mut newer: Vec<(u64, &String)> = listing.iter().filter_map(|p| Some((authority_seq(p)?, p))).collect();
+    newer.retain(|(at, _)| *at > last);
+    newer.sort();
+    let mut stores = Vec::new();
+    if newer.is_empty() {
+        return Ok(stores);
+    }
+    let mut joins = BTreeSet::new();
+    for path in here.iter().filter(|p| authority_seq(p) == Some(last)) {
+        joins.extend(entry(&read(replica, path)?).map(|(digest, _)| digest));
+    }
+    for (_, path) in newer {
+        let bytes = read(&theirs, path)?;
+        if let Some((digest, Some(previous))) = entry(&bytes) {
+            if joins.contains(&previous) {
+                joins.insert(digest);
+                stores.push((path.clone(), bytes));
+            }
+        }
+    }
+    if !stores.is_empty() {
+        // What a change waited on, and which homes recorded it, are files beside it.
+        let beside = |p: &&String| matches!(paths::classify(p), Some(paths::Kind::Pending | paths::Kind::Receipt));
+        for path in listing.iter().filter(beside).filter(|p| here.binary_search(p).is_err()) {
+            stores.push((path.clone(), read(&theirs, path)?));
+        }
+    }
+    Ok(stores)
+}
+
+/// Of `stores`, what stands in the library as this folder has it, judged as what a home sends is: the engine reads
+/// them beside this folder's own files, and nothing is stored before. An entry that isn't signed right, or that lost to
+/// another, is left out, and so is a file beside them that doesn't verify.
+fn standing_here(member: &MemberFile, replica: &Replica, stores: Stores, now: i64) -> CliResult<Stores> {
+    if stores.is_empty() {
+        return Ok(stores);
+    }
+    let trial = replica.trial();
+    trial.store(&stores)?;
+    let mut listing = trial.listing()?;
+    listing.retain(|path| {
+        use paths::Kind::{Authority, Head, Pending, Receipt};
+        matches!(paths::classify(path), Some(Authority(_) | Head | Pending | Receipt))
+    });
+    // Nothing of this engine is kept, so the key that would seal its state is one nobody has.
+    let mut options = EngineOptions::new(&member.account, fresh()?);
+    options.modules = crate::modules();
+    let mut engine = Engine::open_owned(trial, listing, member.identity(), options, None, now)?;
+    engine.load()?;
+    let account = engine.account();
+    let stands = |path: &str, bytes: &Vec<u8>| match authority_seq(path) {
+        Some(_) => AuthEnvelope::parse(bytes, AUTHORITY_BODY, 2 * AUTHORITY_BODY, false)
+            .is_ok_and(|entry| account.branch_digests().contains(&entry.digest)),
+        None => {
+            account.objects().pending.binary_search(bytes).is_ok()
+                && verified_pending_path(bytes).as_deref() == Some(path)
+        }
+    };
+    Ok(stores.into_iter().filter(|(path, bytes)| stands(path, bytes)).collect())
+}
+
+/// The engine over a member's replica, unlocked for the parts its file names.
+fn open_engine(
+    replica: &Replica,
+    member: &MemberFile,
+    identity: &SoftwareIdentity,
+    seal: [u8; 32],
+    state: &StateFile,
+    now: i64,
+) -> CliResult<Engine<Replica>> {
+    let mut options = EngineOptions::new(&member.account, seal);
+    options.modules = crate::modules();
+    options.namespaces = member.namespaces.clone();
+    let saved = state.saved.as_ref().and_then(SavedState::to_saved);
+    let mut engine =
+        Engine::open_owned(replica.clone(), replica.listing()?, member.identity(), options, saved, now)?;
+    engine.answer_came_second(state.answered_second.iter().cloned());
+    if member.controller {
+        // A limited approver lets others in and opens nothing itself. A key that another device removed opens nothing
+        // any more: what is asked of it says so, and what only reads goes through this computer's device.
+        let account = engine.account();
+        if crate::second_key::approver_grant(account, &member.member).is_some()
+            || !account.controllers().iter().any(|c| c.id == member.member)
+        {
+            engine.load()?;
+        } else {
+            unlock_own_slot(&mut engine, identity)?;
+        }
+    } else if unlock_member_epochs(&mut engine, identity)?.is_none() {
+        engine.load()?;
+    }
+    engine.advance(now)?;
+    Ok(engine)
 }
 
 impl Session {
@@ -203,13 +390,13 @@ impl Session {
         if !member.joined {
             return Err(CliError::standing(
                 "awaitingApproval",
-                "this member has asked to join and is not approved yet: run `colophon join` again",
+                "this key has asked to be let in and is still waiting: `colophon status` says where to approve it",
             ));
         }
         let key = KeyFile::load(&dir)?;
         let identity = identity_of(&key)?;
         if identity.id() != member.member {
-            return Err(CliError::local("the key file is not this member's"));
+            return Err(CliError::local("the key file here belongs to another key"));
         }
         let state = state::load(&dir)?;
         let replica = if persist {
@@ -217,36 +404,8 @@ impl Session {
         } else {
             Replica::snapshot(&dir)?
         };
-        let listing = replica.listing()?;
-        let mut options = EngineOptions::new(&member.account, *key.seal);
-        options.modules = crate::modules();
-        options.namespaces = member.namespaces.clone();
-        let saved = state.saved.as_ref().and_then(SavedState::to_saved);
-        let now = env.now();
-        let me = if member.controller {
-            Identity::Controller(member.member.clone())
-        } else {
-            Identity::Member(member.member.clone())
-        };
-        let mut engine = Engine::open(replica.clone(), listing, me, options, saved.as_ref(), now)?;
-        if member.controller {
-            unlock_own_slot(&mut engine, &identity)?;
-        } else {
-            let steps = engine.begin_unlock_epochs();
-            if steps.is_empty() {
-                engine.load()?;
-            } else {
-                let mut answers = Vec::with_capacity(steps.len());
-                for s in steps {
-                    let shared = identity.agree(&s.peer).map_err(|_| {
-                        CliError::local("a share could not be opened with this key")
-                    })?;
-                    answers.push(EpochSecret { step: s, shared });
-                }
-                engine.finish_unlock_epochs(answers)?;
-            }
-        }
-        engine.advance(now)?;
+        let unsaid = if persist { take_changes_here(&dir, &member, &replica, env.now())? } else { Vec::new() };
+        let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, env.now())?;
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
         let settled = engine.restore_tool_ledger(state.ledger.clone())?;
@@ -258,12 +417,32 @@ impl Session {
             replica,
             identity,
             seal_nonce: fresh()?,
-            _lock: held,
+            lock: Some(held),
+            unsaid,
         };
         if persist && !settled.is_empty() {
             s.commit_ledger()?;
         }
         Ok(s)
+    }
+
+    /// This member once more, to see what a change would do: nothing it writes is kept or sent.
+    pub(crate) fn trial(&self, env: &Env) -> CliResult<Self> {
+        let key = KeyFile::load(&self.dir)?;
+        let replica = self.replica.trial();
+        let identity = identity_of(&key)?;
+        let engine = open_engine(&replica, &self.member, &identity, *key.seal, &self.state, env.now())?;
+        Ok(Self {
+            dir: self.dir.clone(),
+            member: self.member.clone(),
+            state: self.state.clone(),
+            engine,
+            replica,
+            identity,
+            seal_nonce: fresh()?,
+            lock: None,
+            unsaid: Vec::new(),
+        })
     }
 
     /// This member's ID.
@@ -274,14 +453,26 @@ impl Session {
     /// Commit the engine's sealed state, the request ledger and the standing together.
     /// Receipts older than the retention are pruned first.
     pub fn persist(&mut self) -> CliResult<()> {
+        if self.lock.is_none() {
+            return Ok(());
+        }
         self.seal_nonce = fresh()?;
         let saved = self.engine.save(self.seal_nonce)?;
+        // One state file holds every part: the parts this save keeps come from the one before it.
+        let saved = match self.state.saved.as_ref().and_then(SavedState::to_saved) {
+            Some(previous) => saved.over(&previous),
+            None => saved,
+        };
         self.state.saved = Some(SavedState::of(&saved));
         let keep_ms = i64::from(receipt_days()) * 86_400_000;
         let now = self.engine.account().now_ms();
         self.engine.prune_tool_receipts(now.saturating_sub(keep_ms));
         self.state.ledger = self.engine.account().tool_ledger();
-        self.state.standing = standing_json(&self.engine.me());
+        let mut standing = self.engine.me();
+        if let Standing::Member(info) = &mut standing {
+            apply_law_end(self.engine.account(), info);
+        }
+        self.state.standing = standing_json(&standing);
         state::commit(&self.dir, &self.state)
     }
 
@@ -289,6 +480,9 @@ impl Session {
     /// before a reserved call is signed.
     pub fn commit_ledger(&mut self) -> CliResult<()> {
         self.state.ledger = self.engine.account().tool_ledger();
+        if self.lock.is_none() {
+            return Ok(());
+        }
         state::commit(&self.dir, &self.state)
     }
 
@@ -301,13 +495,62 @@ impl Session {
     /// write or proposal is reserved and the ledger committed, then signed, then its record
     /// stored in the replica and the ledger committed again, all under the member's lock;
     /// publishing it to the home is the caller's next sync.
+    /// An authenticated chat pairing can only suggest changes. Its request IDs
+    /// are independent of other pairings and of the member's own commands.
     pub fn call(
         &mut self,
         tool: &str,
         input: Value,
         request_id: Option<&str>,
+        from: Option<&ChatApp<'_>>,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, &mut |_| Ok(()))
+        self.call_steps(tool, input, request_id, from, &mut |_| Ok(()))
+    }
+
+    /// Suggests what is missing of a list ([`colophon_core::v05::account::Account::plan_list`]) and gives the answer.
+    /// Each group is kept whole before the next is signed, and `go_on` is asked before each. One that stops halfway
+    /// says so (`ok` false) with the groups that are there: the same request again makes the others. With the answer
+    /// comes whether there is something to publish, which is the caller's.
+    pub fn suggest_list(
+        &mut self,
+        from: &ChatApp<'_>,
+        asked: &Value,
+        offered: &[Spec],
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> CliResult<(Value, bool)> {
+        let mut list = match self.engine.plan_list(from, asked, offered)? {
+            Ok(list) => list,
+            Err(refused) => return Ok((refused, false)),
+        };
+        let mut stopped = None;
+        for group in list.groups.iter_mut().filter(|g| g.proposal.is_none()) {
+            if !go_on() {
+                stopped = Some(CliError::refused("unfinished", "the time for this request is over"));
+                break;
+            }
+            match self.suggest_group(group) {
+                Ok(id) => group.proposal = Some(id),
+                Err(e) => {
+                    stopped = Some(e);
+                    break;
+                }
+            }
+        }
+        let why = stopped.as_ref().map(|why| (why.reason(), why.detail()));
+        match (list.said(why), stopped) {
+            (Some(answer), _) => Ok((answer, list.groups.iter().any(|g| g.proposal.is_some()))),
+            (None, Some(why)) => Err(why),
+            (None, None) => Err(CliError::local("a finished list has no answer")),
+        }
+    }
+
+    fn suggest_group(&mut self, group: &ListGroup) -> CliResult<String> {
+        let (id, action) = self.engine.begin_group(group, fresh()?)?.map_err(|d| CliError::refused(&d.reason, &d.detail))?;
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        self.replica.store(&written.stores)?;
+        self.persist()?;
+        Ok(id)
     }
 
     /// [`Session::call`], stopping at `at` as a crash there would: for tests of what a restart
@@ -320,7 +563,7 @@ impl Session {
         request_id: Option<&str>,
         at: Interrupt,
     ) -> CliResult<CallResult> {
-        self.call_steps(tool, input, request_id, &mut |step| match (at, step) {
+        self.call_steps(tool, input, request_id, None, &mut |step| match (at, step) {
             (Interrupt::AfterReserve, CallStep::Reserved) => {
                 Err(CliError::local("interrupted after the reservation"))
             }
@@ -339,10 +582,15 @@ impl Session {
         tool: &str,
         input: Value,
         request_id: Option<&str>,
+        from: Option<&ChatApp<'_>>,
         at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
         let seed = fresh()?;
-        let pending = match self.engine.begin_tool_call(tool, input, request_id, seed)? {
+        let call = match from {
+            Some(from) => self.engine.begin_chat_proposal(tool, input, request_id, from, seed)?,
+            None => self.engine.begin_tool_call(tool, input, request_id, seed)?,
+        };
+        let pending = match call {
             Outcome::Failure { reason, detail, .. } => {
                 return Err(CliError::refused(&reason, &detail))
             }
@@ -392,21 +640,115 @@ impl Session {
         Ok(stores)
     }
 
-    fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
-        let signatures = sign_steps(&self.identity, action.steps())?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        let mut stores = written.stores;
-        for w in self.engine.record_due()? {
-            self.replica.store(&w.stores)?;
-            stores.extend(w.stores);
-        }
+    pub(crate) fn act_stored(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let stores = self.stage_action(action)?;
+        self.replica.store(&stores)?;
         Ok(stores)
+    }
+
+    pub(crate) fn commit_actions(&mut self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
+        self.replica.store_together(stores)?;
+        self.persist()
+    }
+
+    /// [`Self::act`] for a change of the library: its homes take it before it is kept here ([`Self::offer`]).
+    pub(crate) fn change(&mut self, env: &mut Env, action: PendingAction) -> CliResult<()> {
+        let stores = self.stage_action(action)?;
+        self.commit_change(env, stores)
+    }
+
+    /// Store what an action made, once the library's homes were offered the changes in it. Where they refuse,
+    /// nothing here keeps what they refused, and the answer is why.
+    pub(crate) fn commit_change(&mut self, env: &mut Env, stores: Stores) -> CliResult<()> {
+        self.offer_change(env, stores, true)
+    }
+
+    /// `asked`: a person asked for the change, so they are told if it was made after all.
+    fn offer_change(&mut self, env: &mut Env, stores: Stores, asked: bool) -> CliResult<()> {
+        let mut offer = self.engine.offer(stores)?;
+        while let Some(r) = offer.next() {
+            let req = HttpRequest { method: r.method, url: r.url, headers: r.headers, body: r.body };
+            offer.answered(env.send(&req).ok().as_ref());
+        }
+        let (code, keep, dropped) = match offer.end() {
+            OfferEnd::Keep(stores) => return self.commit_actions(&stores),
+            OfferEnd::Refused { code, keep, dropped } => (code, keep, dropped),
+        };
+        if asked {
+            // Noted before anything else: only this tells what to say if one of them comes back.
+            let mut noted = state::refused_changes(&self.dir)?;
+            noted.extend(dropped);
+            state::keep_refused_changes(&self.dir, &noted)?;
+        }
+        if !keep.is_empty() {
+            self.replica.store_together(&keep)?;
+        }
+        self.reopen(env)?;
+        let words = if code == "fork" {
+            "Another device changed the library at the same moment, so the library's home didn't take this change. \
+             Look at the library and do it again if you still want it."
+                .into()
+        } else {
+            let why = crate::words::home_refused("this change of the library", &code);
+            format!("{why} This computer didn't keep it either.")
+        };
+        Err(CliError::refused(code.strip_prefix("refused:").unwrap_or(&code), &words))
+    }
+
+    /// Say it where a change that a home had refused to any key or device here stands after all: that home, or
+    /// another, had it.
+    fn refused_that_stand(&self, env: &mut Env) -> CliResult<()> {
+        let mut told: Vec<String> = Vec::new();
+        for dir in crate::dir::list_members(&env.root)?.into_iter().filter(|dir| dir.account == self.dir.account) {
+            let mut noted = state::refused_changes(&dir)?;
+            let before = noted.len();
+            let mut made = Vec::new();
+            noted.retain(|c| match self.engine.refused_stands(c) {
+                Some(change) => {
+                    made.push(change.text);
+                    false
+                }
+                None => true,
+            });
+            if noted.len() == before {
+                continue;
+            }
+            made.retain(|text| !told.contains(text));
+            if !made.is_empty() {
+                env.say(&format!(
+                    "A change of the library that its home had refused was made after all, so don't make it again: {} \
+                     `colophon log` and `colophon members` show the library as it is now.",
+                    made.join(" ")
+                ));
+            }
+            told.extend(made);
+            state::keep_refused_changes(&dir, &noted)?;
+        }
+        Ok(())
+    }
+
+    /// Open the engine again over what this computer has, without what was not kept.
+    fn reopen(&mut self, env: &Env) -> CliResult<()> {
+        let key = KeyFile::load(&self.dir)?;
+        self.engine = open_engine(&self.replica, &self.member, &self.identity, *key.seal, &self.state, env.now())?;
+        self.engine.restore_tool_ledger(self.state.ledger.clone())?;
+        Ok(())
     }
 
     /// Like [`Session::act`], with signatures another device gave for the steps this key does
     /// not sign (a new key's possession proof): `(signer, r ‖ s over the step's body)`.
     pub fn act_with(
+        &mut self,
+        action: PendingAction,
+        others: &[(String, Vec<u8>)],
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let stores = self.stage_action_with(action, others)?;
+        self.commit_actions(&stores)?;
+        Ok(stores)
+    }
+
+    /// [`Session::stage_action`] with signatures other keys gave.
+    pub(crate) fn stage_action_with(
         &mut self,
         action: PendingAction,
         others: &[(String, Vec<u8>)],
@@ -437,29 +779,26 @@ impl Session {
                     .ok_or_else(|| CliError::local("a signature from another key is missing"))
             })
             .collect::<CliResult<Vec<_>>>()?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        let mut stores = written.stores;
-        for w in self.engine.record_due()? {
-            self.replica.store(&w.stores)?;
-            stores.extend(w.stores);
-        }
-        self.persist()?;
-        Ok(stores)
+        self.finish_action(action, signatures)
     }
 
-    /// Sign and record an amendment under the law currently in force.
-    pub(crate) fn adopt(
+    /// Prepare signed stores in this session without making a partial change durable.
+    /// Drop the session on any failure before committing the batch.
+    pub(crate) fn stage_action(&mut self, action: PendingAction) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        self.finish_action(action, signatures)
+    }
+
+    fn finish_action(
         &mut self,
-        evidence: colophon_core::v05::account::LawEvidence,
-    ) -> CliResult<()> {
-        let signature = SignatureResult {
-            signature: self.sign_raw(&evidence.statement_bytes()),
-            assertion: None,
-        };
-        let action = self.engine.account().begin_law(evidence, vec![signature])?;
-        self.act(action)?;
-        Ok(())
+        action: PendingAction,
+        signatures: Vec<SignatureResult>,
+    ) -> CliResult<Vec<(String, Vec<u8>)>> {
+        let mut stores = self.engine.finish_write(action, signatures)?.stores;
+        for written in self.engine.record_due()? {
+            stores.extend(written.stores);
+        }
+        Ok(stores)
     }
 
     pub(crate) fn publish_imports(
@@ -487,6 +826,12 @@ impl Session {
                 let manifest = match self.engine.blob_manifest(namespace, &descriptor.digest)? {
                     Outcome::Success { value, .. } if value.descriptor == descriptor
                         && self.engine.blob_availability(namespace, &descriptor.digest)? == BlobAvailability::Complete => value,
+                    // The library keeps the manifest it has, so its bytes are what is missing here.
+                    Outcome::Success { value, .. } if value.descriptor == descriptor => {
+                        let data = zeroize::Zeroizing::new(read_blob(namespace, &descriptor.digest)?);
+                        self.store_chunks(&self.engine.restore_blob(namespace, &value, &data)?)?;
+                        value
+                    }
                     _ => {
                         let data = zeroize::Zeroizing::new(read_blob(namespace, &descriptor.digest)?);
                         let mut writer = match self.engine.begin_blob(
@@ -531,8 +876,7 @@ impl Session {
         self.identity.sign(bytes).to_vec()
     }
 
-    /// Sign an action whose result is an envelope for someone else (a member-link proof), not a
-    /// write to this account: the envelope's bytes.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
@@ -561,14 +905,20 @@ impl Session {
 
     /// Sign an empty, generation-bound request to release this test copy's home slot.
     pub fn sign_copy_release(&mut self, path: &str, now: i64) -> CliResult<Vec<u8>> {
+        self.sign_home_call("POST", path, b"", now)
+    }
+
+    /// A call for `method path` at this member's home with exactly `body`, signed by this
+    /// member's key and judged by the home's own rule before it is sent (§14).
+    pub fn sign_home_call(&mut self, method: &str, path: &str, body: &[u8], now: i64) -> CliResult<Vec<u8>> {
         use colophon_core::v05::account::HomeCall;
         use colophon_core::v05::encoding::digest;
         self.engine.advance(now)?;
         let call = HomeCall {
             audience: self.member.home.trim_end_matches('/').to_owned(),
-            method: "POST".into(),
+            method: method.into(),
             path: path.into(),
-            body_sha256: digest(b""),
+            body_sha256: digest(body),
             as_of: None,
         };
         let action = self.engine.account().begin_home_call(
@@ -594,13 +944,7 @@ impl Session {
             fresh()?,
             target,
         )?;
-        let signatures = sign_steps(&self.identity, action.steps())?;
-        let written = self.engine.finish_write(action, signatures)?;
-        self.replica.store(&written.stores)?;
-        self.persist()?;
-        written
-            .artifact
-            .ok_or_else(|| CliError::local("the call returned no envelope"))
+        self.sign_artifact(action)
     }
 
     /// Settle reservations whose records the replica now holds, and release those whose
@@ -640,24 +984,70 @@ impl Session {
         namespace: &str,
         digest: &str,
     ) -> CliResult<Vec<u8>> {
+        self.fetch_blob(env, namespace, digest)?
+            .ok_or_else(|| CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
+    }
+
+    /// The same, or none when every home of the library answers that it doesn't have the file. No
+    /// answer is an error.
+    pub(crate) fn fetch_blob(
+        &mut self,
+        env: &mut Env,
+        namespace: &str,
+        digest: &str,
+    ) -> CliResult<Option<Vec<u8>>> {
         use colophon_core::blobs::BlobRead;
         match self.engine.read_blob(namespace, digest)? {
-            BlobRead::Available(bytes) => return Ok(bytes),
+            BlobRead::Available(bytes) => return Ok(Some(bytes)),
             BlobRead::Missing => {}
             BlobRead::Inaccessible(detail) | BlobRead::Invalid(detail) =>
                 return Err(CliError::refused("unavailable", &detail)),
         }
         self.sync_import(env)?;
         let homes = self.engine.exchange_homes();
+        let mut lacking = !homes.is_empty();
         for home in homes {
             if self.engine.exchange_want_blob(&home.id, namespace, digest)? != 0 {
                 self.sync_import(env)?;
-                if let BlobRead::Available(bytes) = self.engine.read_blob(namespace, digest)? {
-                    return Ok(bytes);
-                }
             }
+            // The sync above may have brought a file that every device fetches.
+            if let BlobRead::Available(bytes) = self.engine.read_blob(namespace, digest)? {
+                return Ok(Some(bytes));
+            }
+            lacking &= self.engine.exchange_lacks_blob(&home.id, namespace, digest)?;
+        }
+        if lacking {
+            return Ok(None);
         }
         Err(CliError::refused("unavailable", &format!("cannot read blob {namespace}/{digest}")))
+    }
+
+    /// A stopped replica can still serve local reads, but cannot confirm publication.
+    /// A warning about one deferred entry does not stop the rest of the exchange.
+    pub(crate) fn sync_active(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let synced = self.sync(env)?;
+        if let Some(detail) = &synced.stopped {
+            return Err(CliError::refused("newerFormat", detail));
+        }
+        Ok(synced)
+    }
+
+    /// Sync after a write here, and say so when it can't go: a closing library takes no more changes.
+    pub(crate) fn publish(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let synced = self.sync_active(env)?;
+        self.require_open()?;
+        Ok(synced)
+    }
+
+    pub(crate) fn require_open(&self) -> CliResult<()> {
+        self.successor().map_or(Ok(()), |into| Err(CliError::refused("notGranted", &format!(
+            "This library is closing into {into} and takes no more changes. What this device had not sent before stays on this computer only."
+        ))))
+    }
+
+    /// What the library that keeps this one's records is called, once this one names it.
+    pub(crate) fn successor(&self) -> Option<String> {
+        Some(self.engine.account()).filter(|account| account.is_closing())?.combined_into().map(|into| into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned()))
     }
 
     /// Sync a step that must finish before a multi-library operation can continue.
@@ -686,8 +1076,194 @@ impl Session {
     }
 
     /// Catch up with every current home of the account and publish what this member holds
-    /// that the home does not. Honours a home's `Retry-After`.
+    /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
+    /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
+    ///
+    /// A change made here that counts only once the home has recorded it is an error when that did
+    /// not happen, for nothing keeps it after this.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
+        for line in std::mem::take(&mut self.unsaid) {
+            env.say(&line);
+        }
+        let change = self.engine.awaits_recording();
+        let synced = self.sync_all(env);
+        if change.is_none_or(|change| self.engine.account().branch_digests().contains(&change)) {
+            return synced;
+        }
+        let why = match &synced {
+            Ok(synced) => synced.faults.first().map_or("", String::as_str),
+            Err(e) => e.detail(),
+        };
+        Err(CliError::refused("unavailable", &format!(
+            "Nothing changed. This change counts only once the library's home has recorded it, and it has not. {why}"
+        )))
+    }
+
+    fn sync_all(&mut self, env: &mut Env) -> CliResult<Synced> {
+        let before = self.came_second();
+        let caught_up = self.exchange(env);
+        self.refused_that_stand(env)?;
+        let mut out = caught_up?;
+        // Access given since this member joined: open those parts too, and read them.
+        if out.stopped.is_none() && self.open_new_parts(env)? {
+            out = self.exchange(env)?;
+        }
+        if self.member.controller && out.stopped.is_none() && out.faults.is_empty() && self.upkeep(env)? {
+            let after = self.exchange(env)?;
+            out.stopped = after.stopped;
+            out.faults.extend(after.faults);
+            out.warnings.extend(after.warnings);
+            out.deferred |= after.deferred;
+        }
+        if self.member.controller && self.engine.account().upkeep_waits_on_rule(&[self.id().to_owned()]) {
+            let update = "new keys or shares are due, and whether this key may make them turns on an installed rule this \
+                          version cannot run: update colophon, or sync another owner's device";
+            env.say(&format!("Warning: {update}"));
+            out.warnings.push(update.into());
+        }
+        // Said on the sync that took the other device's change. `colophon changes` tells it until it is seen.
+        let second = self.came_second();
+        if second != before {
+            if let Some(words) = crate::changes::second_words(self, &second) {
+                env.say(&words);
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn came_second(&self) -> colophon_core::v05::account::CameSecond {
+        let told = self.engine.notices(0, &Default::default(), &[]);
+        told.came_second.unwrap_or_default()
+    }
+
+    /// Whether anything was done. What the library refuses for now, as past the day's limit,
+    /// waits for a later sync and does not fail this one. What a home refuses waits for another head, or [`HOLD_OFF_MS`].
+    fn upkeep(&mut self, env: &mut Env) -> CliResult<bool> {
+        let me = [self.id().to_owned()];
+        let account = self.engine.account();
+        if let Some(held) = state::held_off(&self.dir)? {
+            if held.head == account.head().1 && (1..=HOLD_OFF_MS).contains(&(held.until_ms - account.now_ms())) {
+                return Ok(false);
+            }
+        }
+        // The owners' devices take turns, so that two never record the same thing at once.
+        let turn = account.upkeep_turn_ms(&me[0]);
+        if turn != Some(account.now_ms()) {
+            if matches!(account.begin_upkeep(&me, fresh()?), Ok(Some(_))) {
+                let own = turn.map_or(String::new(), |at| {
+                    format!(" This computer's next turn starts at {}.", colophon_core::v05::write::format_date(at))
+                });
+                env.say(&format!(
+                    "The library still owes new keys. Its owners' devices take turns to make them after they sync.{own}"
+                ));
+            }
+            return Ok(false);
+        }
+        let mut done = false;
+        while let Some(action) = self.engine.account().begin_upkeep(&me, fresh()?).transpose() {
+            if let Some(refused) = self.act_or_later(env, action)? {
+                env.say(&format!(
+                    "Some of the library's new keys wait for a later sync. {}",
+                    refused.detail()
+                ));
+                break;
+            }
+            done = true;
+        }
+        Ok(done)
+    }
+
+    /// Do an action that may as well be done later. The answer is why the library refused it,
+    /// and then nothing changed. Any other error, as a failed write, is an error here too.
+    fn act_or_later(&mut self, env: &mut Env, action: Result<PendingAction, Failure>) -> CliResult<Option<CliError>> {
+        match self.stage_or_later(action)? {
+            Ok(stores) => match self.offer_change(env, stores, false) {
+                Err(refused @ CliError::Refused { .. }) => {
+                    let account = self.engine.account();
+                    let held = state::HeldOff { head: account.head().1, until_ms: account.now_ms() + HOLD_OFF_MS };
+                    state::hold_off(&self.dir, &held)?;
+                    Ok(Some(refused))
+                }
+                kept => kept.map(|()| None),
+            },
+            Err(refused) => Ok(Some(refused)),
+        }
+    }
+
+    /// [`Session::stage_action`], or why the library refused it for now, and then nothing changed.
+    pub(crate) fn stage_or_later(
+        &mut self,
+        action: Result<PendingAction, Failure>,
+    ) -> CliResult<Result<Stores, CliError>> {
+        let action = match action {
+            Ok(action) => action,
+            Err(refused) => return Ok(Err(refused.into())),
+        };
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let mut stores = match self.engine.finish_write(action, signatures) {
+            Ok(written) => written.stores,
+            Err(refused) => return Ok(Err(refused.into())),
+        };
+        for written in self.engine.record_due()? {
+            stores.extend(written.stores);
+        }
+        Ok(Ok(stores))
+    }
+
+    /// Open the parts of the library this key may use that it did not open yet: a member's from
+    /// its grant as it now stands, an owner's every declared part.
+    fn open_new_parts(&mut self, env: &Env) -> CliResult<bool> {
+        let account = self.engine.account();
+        let may: Vec<String> = if self.member.controller {
+            if crate::second_key::approver_grant(account, self.id()).is_some() {
+                return Ok(false);
+            }
+            account
+                .declared_namespaces()
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|d| d["namespace"].as_str().map(str::to_owned))
+                .collect()
+        } else {
+            self.engine
+                .members()
+                .iter()
+                .rev()
+                .find(|m| m.member.id == self.member.member && m.member.revoked_at.is_none())
+                .map(|m| crate::owner::effective_scope(m).into_keys().collect())
+                .unwrap_or_default()
+        };
+        let new: Vec<String> =
+            may.into_iter().filter(|ns| !self.member.namespaces.contains(ns)).collect();
+        if new.is_empty() {
+            return Ok(false);
+        }
+        let mut member = self.member.clone();
+        member.namespaces.extend(new);
+        member.namespaces.sort();
+        self.persist()?;
+        let seal = KeyFile::load(&self.dir)?.seal;
+        let mut engine =
+            open_engine(&self.replica, &member, &self.identity, *seal, &self.state, env.now())?;
+        engine.restore_tool_ledger(self.state.ledger.clone())?;
+        // Kept only once they open, so a part that does not is tried again next time.
+        member.store(&self.dir)?;
+        self.member = member;
+        self.engine = engine;
+        Ok(true)
+    }
+
+    /// The first current home that this exchange has not visited.
+    fn next_home(&self, visited: &[String]) -> Option<String> {
+        self.engine
+            .exchange_homes()
+            .into_iter()
+            .find(|h| !h.endpoints.is_empty() && !visited.contains(&h.id))
+            .map(|h| h.id)
+    }
+
+    fn exchange(&mut self, env: &mut Env) -> CliResult<Synced> {
         let now = env.now();
         self.engine.advance(now)?;
         self.engine.refresh(self.replica.listing()?)?;
@@ -698,48 +1274,76 @@ impl Session {
             return Ok(out);
         }
         if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
-            return Err(CliError::Transport {
-                detail: "the home asked us to wait before calling again".into(),
-                retry_after: Some(((until - now) as u64).div_ceil(1000)),
-            });
+            return Err(CliError::wait(
+                ASKED_TO_WAIT,
+                now,
+                ((until - now) as u64).div_ceil(1000),
+            ));
         }
-        let homes: Vec<String> = self
-            .engine
-            .exchange_homes()
-            .into_iter()
-            .filter(|h| !h.endpoints.is_empty())
-            .map(|h| h.id)
-            .collect();
-        if homes.is_empty() {
+        let mut visited: Vec<String> = Vec::new();
+        if self.next_home(&visited).is_none() {
             return Err(CliError::refused(
                 "unavailable",
-                "the account names no home",
+                "This library has no home yet, so there is nothing to sync with. Add one with \
+                 `colophon home add <https://host>`.",
             ));
         }
         let mut outcome = Ok(());
-        'homes: for home in &homes {
-            for _ in 0..MAX_PASSES {
-                let pass = self.pass(env, home, &mut out);
+        // A home learned from another one is visited in the same exchange: until then this
+        // member hasn't read everything the library has. Homes don't carry records to one
+        // another, so what a later home had goes to the earlier ones too.
+        let mut rounds = 0;
+        'homes: while let Some(home) = self.next_home(&visited) {
+            let (mut n, mut long) = (0, 0);
+            let before = out.records;
+            loop {
+                let pass = self.pass(env, &home, &mut out);
                 if self.engine.stopped().is_some() {
                     break 'homes;
                 }
                 match pass {
-                    Ok(true) => continue,
-                    Ok(false) => break,
+                    Ok(PassEnd::StepLimit) if long + 1 < MAX_LONG_PASSES => long += 1,
+                    Ok(PassEnd::Moved | PassEnd::StepLimit) => {
+                        n += 1;
+                        if n == MAX_PASSES {
+                            // Partial progress is useful for reads, but cannot confirm an
+                            // absent request or a complete final sync before signing.
+                            out.faults
+                                .push("the home is still changing. Sync again".into());
+                            break;
+                        }
+                    }
+                    Ok(PassEnd::Settled) => break,
                     Err(e) => {
                         outcome = Err(e);
                         break 'homes;
                     }
                 }
             }
+            if out.records != before && !visited.is_empty() {
+                if rounds < MAX_ROUNDS {
+                    rounds += 1;
+                    visited.clear();
+                } else {
+                    out.faults.push("the homes are still changing. Sync again".into());
+                }
+            }
+            visited.push(home);
         }
         if self.engine.stopped().is_some() {
             out.stopped = self.engine.status().detail;
         }
-        if outcome.is_ok() && out.stopped.is_none() {
-            // A feed left for the next sync may hold one of our records: release nothing then.
-            let complete = !out.faults.iter().any(|f| f.starts_with("more of"));
-            self.settle_after_sync(complete);
+        // A local omission during ingestion, push or conflict resolution cannot
+        // confirm publication or prove that a pending request is absent.
+        if out.failure.is_none() && self.engine.stats().skipped_reads != 0 {
+            out.failure = Some(CliError::refused(
+                "unavailable",
+                "sync needs a complete local read. Reopen the library and try again",
+            ));
+        }
+        if outcome.is_ok() && out.stopped.is_none() && out.failure.is_none() {
+            // A partial feed or a race cannot establish that a reserved record is absent.
+            self.settle_after_sync(out.faults.is_empty());
             self.state.last_sync_ms = Some(env.now());
             self.state.backoff_until_ms = None;
         }
@@ -758,8 +1362,8 @@ impl Session {
         Ok(out)
     }
 
-    /// One exchange pass with `home`; true when it moved something.
-    fn pass(&mut self, env: &mut Env, home: &str, out: &mut Synced) -> CliResult<bool> {
+    /// One exchange pass with `home`.
+    fn pass(&mut self, env: &mut Env, home: &str, out: &mut Synced) -> CliResult<PassEnd> {
         let mut moved = false;
         for _ in 0..MAX_STEPS {
             if let Err(error) = self.advance_exchange_clock(env.now()) {
@@ -774,7 +1378,7 @@ impl Session {
                 }
             };
             match step {
-                Step::Done => return Ok(moved),
+                Step::Done => return Ok(if moved { PassEnd::Moved } else { PassEnd::Settled }),
                 Step::Waiting => {
                     self.abort(home);
                     return Err(CliError::local("the exchange is waiting for an answer"));
@@ -799,6 +1403,7 @@ impl Session {
                             return Err(e);
                         }
                     };
+                    moved |= r.method != Method::Get && (200..300).contains(&answer.status);
                     let wait = matches!(answer.status, 429 | 503)
                         .then(|| retry_after(&answer).unwrap_or(5));
                     let refusal = home_result(&answer);
@@ -806,7 +1411,7 @@ impl Session {
                         self.abort(home);
                         return Err(error);
                     }
-                    let report = match self.engine.exchange_answer(home, r.ticket, answer) {
+                    let mut report = match self.engine.exchange_answer(home, r.ticket, answer) {
                         Ok(rep) => rep,
                         Err(e) => {
                             self.abort(home);
@@ -818,16 +1423,31 @@ impl Session {
                         out.stored += report.store.len();
                         moved = true;
                     }
-                    if !report.changes.is_empty() {
-                        moved = true;
-                        for ns in report.changes.namespaces.keys() {
-                            if !out.changed.contains(ns) {
-                                out.changed.push(ns.clone());
-                            }
+                    // A change of authority can rotate a namespace key. Open this member's
+                    // new shares before the exchange moves on to records and blobs.
+                    let authority = &report.changes.authority;
+                    if (authority.seq.0 != authority.seq.1 || authority.reorganized)
+                        && self.engine.stopped().is_none()
+                    {
+                        if let Some(opened) = unlock_member_epochs(&mut self.engine, &self.identity)
+                            .inspect_err(|_| self.abort(home))?
+                        {
+                            report.changes.namespaces.extend(opened.namespaces);
+                        }
+                    }
+                    // A repeated head or an unchanged (n, n) sequence is not progress.
+                    moved |= authority.seq.0 != authority.seq.1
+                        || authority.reorganized
+                        || !report.changes.namespaces.is_empty();
+                    out.records += report.changes.namespaces.len();
+                    for ns in report.changes.namespaces.keys() {
+                        if !out.changed.contains(ns) {
+                            out.changed.push(ns.clone());
                         }
                     }
                     for f in &report.faults {
                         if let Fault::AuthorityDeferred { detail, .. } = f {
+                            out.deferred = true;
                             if !out.warnings.contains(detail) {
                                 out.warnings.push(detail.clone());
                             }
@@ -842,19 +1462,18 @@ impl Session {
                         self.abort(home);
                         self.state.backoff_until_ms = Some(env.now() + secs as i64 * 1000);
                         let _ = self.persist();
-                        return Err(CliError::Transport {
-                            detail: match refusal {
-                                Some(r) => format!("the home asked us to wait ({r})"),
-                                None => "the home asked us to wait".into(),
-                            },
-                            retry_after: Some(secs),
-                        });
+                        let why = refusal.as_deref().and_then(crate::words::reason);
+                        return Err(CliError::wait(why.unwrap_or(ASKED_TO_WAIT), env.now(), secs));
                     }
                 }
             }
         }
         self.abort(home);
-        Err(CliError::local("an exchange pass did not end"))
+        // What it moved is kept: a pass that was still moving carries on in the next one.
+        if moved {
+            return Ok(PassEnd::StepLimit);
+        }
+        Err(CliError::local("an exchange pass did not end."))
     }
 
     fn advance_exchange_clock(&mut self, now: i64) -> CliResult<()> {
@@ -887,6 +1506,26 @@ impl Session {
     }
 }
 
+/// Answer only the verified shares the engine offers this member. A successful unlock
+/// also loads the records. With no shares, the initial open still needs to load them.
+fn unlock_member_epochs(
+    engine: &mut Engine<Replica>,
+    identity: &SoftwareIdentity,
+) -> CliResult<Option<Changes>> {
+    let steps = engine.begin_unlock_epochs();
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    let mut answers = Vec::with_capacity(steps.len());
+    for step in steps {
+        let shared = identity
+            .agree(&step.peer)
+            .map_err(|_| CliError::local("a share could not be opened with this key"))?;
+        answers.push(EpochSecret { step, shared });
+    }
+    Ok(Some(engine.finish_unlock_epochs(answers)?))
+}
+
 /// Open the account through the slot that names this controller alone (§7.2), with its own
 /// key; the engine then reads the records.
 fn unlock_own_slot(engine: &mut Engine<Replica>, identity: &SoftwareIdentity) -> CliResult<()> {
@@ -895,7 +1534,7 @@ fn unlock_own_slot(engine: &mut Engine<Replica>, identity: &SoftwareIdentity) ->
         .slots()?
         .into_iter()
         .find(|o| o.controllers.len() == 1 && o.controllers[0].0 == me)
-        .ok_or_else(|| CliError::local("no slot of the account opens with this key"))?;
+        .ok_or_else(|| CliError::local("this key doesn't open the library: none of its locked copies is sealed to it. If it was just added, run the same `colophon keys add` again where it was added"))?;
     let secrets = engine
         .begin_unlock_slot(slot.index)?
         .iter()
@@ -943,6 +1582,17 @@ pub enum Interrupt {
     AbortAfterSign,
 }
 
+/// Report the earlier of the signed end and a limit in the same verified history.
+/// The cached end also caps new pairings. Signed terms stay unchanged.
+pub(crate) fn apply_law_end(
+    account: &colophon_core::v05::account::Account,
+    info: &mut colophon_core::v05::account::MemberInfo,
+) {
+    if let Some(end) = account.member_law_end_ms(&info.member.id) {
+        info.expires_ms = Some(info.expires_ms.map_or(end, |at| at.min(end)));
+    }
+}
+
 /// This member as the verified history has it, for `status`.
 pub fn standing_json(s: &Standing) -> Option<Value> {
     match s {
@@ -952,13 +1602,21 @@ pub fn standing_json(s: &Standing) -> Option<Value> {
     }
 }
 
+/// What a sync says while the home's own wait runs.
+const ASKED_TO_WAIT: &str = "The library's home asked this computer to wait.";
+
 fn describe(f: &Fault) -> String {
     match f {
-        Fault::Refused { what, code, .. } => format!("refused {what}: {code}"),
-        Fault::Unauthorized { purpose, .. } => format!("the home wants a call for {purpose}"),
-        Fault::Status { status, .. } => format!("the home answered {status}"),
-        Fault::More { feed, .. } => format!("more of the {feed} feed waits for the next sync"),
-        other => format!("{other:?}"),
+        Fault::Refused { what, code, .. } => crate::words::home_refused(what, code),
+        Fault::Unauthorized { .. } => {
+            "The library's home wants this key to sign in again before it answers.".into()
+        }
+        Fault::Status { status, .. } => crate::words::home_status(*status),
+        Fault::More { .. } => "More waits on the home; the next sync fetches it.".into(),
+        other => failure_of(other).map_or_else(
+            || "The library's home answered something this computer looks at again next time.".into(),
+            |e| e.detail().to_string(),
+        ),
     }
 }
 
@@ -971,20 +1629,41 @@ fn failure_of(f: &Fault) -> Option<CliError> {
     match f {
         Fault::Refused { what, code, .. } => {
             let reason = code.strip_prefix("refused:").unwrap_or(code);
-            refused(reason, &format!("the home refused {what}: {code}"))
+            refused(reason, &crate::words::home_refused(what, code))
         }
-        Fault::Rollback { .. } => refused("rollback", "the home serves less than it did"),
-        Fault::Fork { .. } => refused("fork", "the home's head forks the history"),
-        Fault::ForeignAccount { .. } => refused("fork", "the home serves another account"),
-        Fault::BadObject { code, .. } => refused(code, "the home served an object that fails"),
-        Fault::Mismatch { path, .. } => refused("mismatch", &format!("the home's {path} differs")),
-        Fault::Conflict { path, .. } => {
-            refused("conflict", &format!("the home holds other bytes at {path}"))
-        }
+        Fault::Rollback { .. } => refused(
+            "rollback",
+            "The library's home now shows less of the library than it did before, so this \
+             computer stopped trusting it. Nothing here was changed.",
+        ),
+        Fault::Fork { .. } => refused(
+            "fork",
+            "The library's home shows a history that doesn't match this computer's, so this \
+             computer stopped trusting it. Nothing here was changed.",
+        ),
+        Fault::ForeignAccount { .. } => refused(
+            "fork",
+            "That home keeps another library, not this one. Check the library's address.",
+        ),
+        Fault::BadObject { code, .. } => refused(
+            code,
+            "The library's home sent something that doesn't check out, so this computer didn't keep it.",
+        ),
+        Fault::Mismatch { .. } => refused(
+            "mismatch",
+            "The library's home holds something other than what this computer sent it.",
+        ),
+        Fault::Conflict { .. } => refused(
+            "conflict",
+            "The library's home already holds something else in the same place.",
+        ),
         Fault::HeadAhead { .. } => Some(CliError::HeadAhead),
-        Fault::Redirect { .. } => refused("unavailable", "the home sent us to another home"),
+        Fault::Redirect { .. } => refused(
+            "unavailable",
+            "The library's home sent this computer somewhere else, which it doesn't follow.",
+        ),
         Fault::Status { status, .. } if *status >= 500 => {
-            Some(CliError::transport(format!("the home answered {status}")))
+            Some(CliError::transport(crate::words::home_status(*status)))
         }
         // Every status the engine passes on is one it did not expect for that request; the
         // 404s that mean "nothing there yet" (the head of a new home, its history before the
@@ -992,22 +1671,26 @@ fn failure_of(f: &Fault) -> Option<CliError> {
         // home lacks) it handles itself and reports no fault for. So a 404 here is a record
         // the home listed and does not serve, or a write it did not take, and fails the sync.
         Fault::Status { status, .. } => {
-            refused("unavailable", &format!("the home answered {status}"))
+            refused("unavailable", &crate::words::home_status(*status))
         }
-        Fault::Malformed { why, .. } => Some(CliError::transport(format!(
-            "the home's answer was not understood: {why}"
-        ))),
-        Fault::NoProgress { feed, .. } => Some(CliError::transport(format!(
-            "the home's {feed} feed made no progress"
-        ))),
+        Fault::Malformed { .. } => Some(CliError::transport(
+            "The library's home sent an answer this computer couldn't read. Try again later.",
+        )),
+        Fault::NoProgress { code: Some(_), .. } => refused(
+            "newerFormat",
+            "The library has a change this version of colophon can't read. Update colophon, then try again.",
+        ),
+        Fault::NoProgress { .. } => Some(CliError::transport(
+            "The library's home stopped sending more. Try again later, and update this app if that doesn't help.",
+        )),
         // The engine reports this only when the home refused a call this member signed (a call
         // it merely asked for is made and sent without a fault): the member's access was
         // removed or has ended, as far as this home knows.
         Fault::Unauthorized { purpose, .. } => Some(CliError::standing(
             "notGranted",
             &format!(
-                "the home refused this member's signed {purpose}: its access was removed or has \
-                 ended. Ask the library's owner"
+                "The library's home refused this key's signed {purpose}: its access was removed \
+                 or has ended. Ask the person who keeps the library."
             ),
         )),
         Fault::More { .. }

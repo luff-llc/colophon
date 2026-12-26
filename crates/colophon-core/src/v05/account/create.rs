@@ -17,6 +17,7 @@ use crate::v05::slots::{PrfRequest, PrfResult, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
 use crate::v05::write::authority::{prepare_genesis, GenesisParams, PendingBatch};
 use crate::v05::write::records::prepare_rekey;
+use crate::v05::write::AUTHORITY_PROTOCOL;
 use crate::v05::write::{SignatureResult, SigningStep, StepRole};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
@@ -50,9 +51,13 @@ pub fn check_expiring_home<'a>(home: &'a str, staging_prefix: Option<&str>) -> R
             || authority.rsplit_once(':').is_some_and(|(host, port)| {
                 host.eq_ignore_ascii_case("localhost") && port.parse::<u16>().is_ok()
             })
-            || authority.trim_matches(['[', ']']).parse::<std::net::IpAddr>()
+            || authority
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback())
-            || authority.parse::<std::net::SocketAddr>().is_ok_and(|addr| addr.ip().is_loopback());
+            || authority
+                .parse::<std::net::SocketAddr>()
+                .is_ok_and(|addr| addr.ip().is_loopback());
         let staging = staging_prefix.is_some_and(|prefix| {
             let prefix = prefix.trim_end_matches('/');
             prefix.strip_suffix("/v1/libraries").unwrap_or(prefix) == *origin
@@ -66,9 +71,17 @@ pub fn check_expiring_home<'a>(home: &'a str, staging_prefix: Option<&str>) -> R
 
 impl LibraryExpiry {
     /// Validate the home and a future deadline, using the signed law's second precision.
-    pub fn new(home: &str, staging_prefix: Option<&str>, expires_ms: u64, now_ms: i64) -> Result<Self> {
+    pub fn new(
+        home: &str,
+        staging_prefix: Option<&str>,
+        expires_ms: u64,
+        now_ms: i64,
+    ) -> Result<Self> {
         let origin = check_expiring_home(home, staging_prefix)?.to_owned();
-        let expiry = Self { expires_ms: expires_ms / 1000 * 1000, origin };
+        let expiry = Self {
+            expires_ms: expires_ms / 1000 * 1000,
+            origin,
+        };
         expiry.check_time(now_ms)?;
         Ok(expiry)
     }
@@ -113,10 +126,6 @@ pub struct CreateParams {
     pub threshold: Option<u64>,
     /// `recoverThreshold` (default 1 when any controller has `recover`, else 0).
     pub recover_threshold: Option<u64>,
-    /// `addThreshold` (default 1).
-    pub add_threshold: Option<u64>,
-    /// `countBy: holders` (default false: `keys`).
-    pub count_by_holders: bool,
     /// The policy (§6.3) as protocol JSON; `None` is the §18 person default.
     pub policy: Option<Value>,
     /// The signers of the genesis: the first is `by`; together they meet the control rule.
@@ -184,7 +193,7 @@ pub struct Creation {
 enum CStage {
     ExpiryEvidence {
         account: Box<Account>,
-        evidence: LawEvidence,
+        evidence: Box<LawEvidence>,
         steps: Vec<SigningStep>,
     },
     ExpiryLaw {
@@ -195,6 +204,8 @@ enum CStage {
         builds: Vec<SlotBuild>,
         requests: Vec<PrfRequest>,
         controllers: BTreeMap<String, Controller>,
+        /// The marker of the genesis, which the library keeps.
+        protocol: &'static str,
     },
     Genesis {
         batch: PendingBatch,
@@ -223,7 +234,8 @@ impl std::fmt::Debug for Creation {
             "Creation({})",
             match &self.stage {
                 CStage::Prf { .. } => "awaiting PRF",
-                CStage::ExpiryEvidence { .. } | CStage::ExpiryLaw { .. } => "awaiting expiry signatures",
+                CStage::ExpiryEvidence { .. } | CStage::ExpiryLaw { .. } =>
+                    "awaiting expiry signatures",
                 CStage::Genesis { .. } => "awaiting the genesis signatures",
                 CStage::Rekey { .. } => "awaiting the rekey signatures",
             }
@@ -256,6 +268,35 @@ impl Creation {
         modules: crate::domain::ModuleRegistry,
         expires: Option<LibraryExpiry>,
     ) -> Result<Self> {
+        Self::begin_marked(params, me, now_ms, modules, expires, AUTHORITY_PROTOCOL)
+    }
+
+    /// Start a library as one founded before 1.0, so that tests have such histories to read.
+    #[cfg(feature = "v5-writers")]
+    pub fn begin_before_v1(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        modules: crate::domain::ModuleRegistry,
+    ) -> Result<Self> {
+        Self::begin_marked(
+            params,
+            me,
+            now_ms,
+            modules,
+            None,
+            crate::v05::history::BEFORE_V1,
+        )
+    }
+
+    fn begin_marked(
+        params: CreateParams,
+        me: Identity,
+        now_ms: i64,
+        modules: crate::domain::ModuleRegistry,
+        expires: Option<LibraryExpiry>,
+        protocol: &'static str,
+    ) -> Result<Self> {
         crate::v05::write::check_issued(now_ms)?;
         if let Some(expiry) = &expires {
             expiry.check_time(now_ms)?;
@@ -264,6 +305,7 @@ impl Creation {
             (1..=200).contains(&params.label.len()),
             "the label is 1 to 200 bytes",
         )?;
+        crate::v05::names::check_shown(&params.label, 200)?;
         require(
             !params.slots.is_empty(),
             "an account is created with a slot",
@@ -288,6 +330,7 @@ impl Creation {
         let mut controllers = BTreeMap::new();
         for c in &params.controllers {
             let c = Controller::parse(c.clone(), "controller")?;
+            c.check_names()?;
             require(
                 controllers.insert(c.id(), c).is_none(),
                 "a controller appears twice",
@@ -319,6 +362,7 @@ impl Creation {
                 builds,
                 requests,
                 controllers,
+                protocol,
             },
         };
         if c.prf_requests().is_empty() {
@@ -338,7 +382,8 @@ impl Creation {
     /// The exact bodies to sign now: the genesis with its possession proofs, then the `rekey`.
     pub fn steps(&self) -> &[SigningStep] {
         match &self.stage {
-            CStage::Genesis { steps, .. } | CStage::Rekey { steps, .. }
+            CStage::Genesis { steps, .. }
+            | CStage::Rekey { steps, .. }
             | CStage::ExpiryEvidence { steps, .. } => steps,
             CStage::ExpiryLaw { action, .. } => action.steps(),
             CStage::Prf { .. } => &[],
@@ -347,7 +392,10 @@ impl Creation {
 
     /// Whether the remaining signatures are for the test-library law.
     pub fn signing_expiry(&self) -> bool {
-        matches!(self.stage, CStage::ExpiryEvidence { .. } | CStage::ExpiryLaw { .. })
+        matches!(
+            self.stage,
+            CStage::ExpiryEvidence { .. } | CStage::ExpiryLaw { .. }
+        )
     }
 
     /// Give the PRF assertions and outputs, one per request in order: the slots are built,
@@ -366,6 +414,7 @@ impl Creation {
             builds,
             requests,
             controllers,
+            protocol,
         } = stage
         else {
             return Err(malformed("this creation needs no PRF assertions"));
@@ -374,7 +423,9 @@ impl Creation {
             results.len() == requests.len(),
             "one assertion and output per PRF request",
         )?;
-        let seed_ref = seed.as_ref().ok_or_else(|| malformed("missing creation seed"))?;
+        let seed_ref = seed
+            .as_ref()
+            .ok_or_else(|| malformed("missing creation seed"))?;
         let mut slots = Vec::new();
         for b in builds {
             let n = b.prf_requests().len();
@@ -391,14 +442,15 @@ impl Creation {
             "controllers": keyed.into_iter().map(|(_, c)| c).collect::<Vec<_>>(),
             "threshold": params.threshold.unwrap_or(1),
             "recoverThreshold": params.recover_threshold.unwrap_or(u64::from(any_recover)),
-            "addThreshold": params.add_threshold.unwrap_or(1),
-            "countBy": if params.count_by_holders { "holders" } else { "keys" },
+            "addThreshold": 1,
+            "countBy": "keys",
             "policy": params.policy.clone().unwrap_or_else(default_policy),
             "vault": seed_ref.public()?.to_value(),
             "slots": slots,
         });
         let batch = prepare_genesis(
             &GenesisParams {
+                protocol: protocol.into(),
                 label: params.label.clone(),
                 namespaces: params.namespaces.clone(),
                 keyring,
@@ -434,14 +486,27 @@ impl Creation {
             stage,
         } = self;
         match stage {
-            CStage::ExpiryEvidence { account, evidence, .. } => {
-                let action = account.begin_law(evidence, signatures)?;
+            CStage::ExpiryEvidence {
+                account, evidence, ..
+            } => {
+                let action = account.begin_law(*evidence, signatures)?;
                 Ok(CreateProgress::Continue(Box::new(Self {
-                    modules, params, me, now_ms, seed, expires,
-                    stage: CStage::ExpiryLaw { account, action: Box::new(action) },
+                    modules,
+                    params,
+                    me,
+                    now_ms,
+                    seed,
+                    expires,
+                    stage: CStage::ExpiryLaw {
+                        account,
+                        action: Box::new(action),
+                    },
                 })))
             }
-            CStage::ExpiryLaw { mut account, action } => {
+            CStage::ExpiryLaw {
+                mut account,
+                action,
+            } => {
                 account.finish(*action, signatures)?;
                 Ok(CreateProgress::Done(account))
             }
@@ -453,7 +518,9 @@ impl Creation {
                     ..Objects::default()
                 };
                 if params.namespaces.is_empty() {
-                    return Self::after_initial_signatures(objects, modules, params, me, now_ms, seed, expires);
+                    return Self::after_initial_signatures(
+                        objects, modules, params, me, now_ms, seed, expires,
+                    );
                 }
                 let (batch, keys) = prepare_rekey(
                     &objects,
@@ -504,26 +571,68 @@ impl Creation {
         seed: Option<VaultSeed>,
         expires: Option<LibraryExpiry>,
     ) -> Result<CreateProgress> {
-        let account = Box::new(open_created(objects, me.clone(), now_ms,
-            seed.ok_or_else(|| malformed("missing creation seed"))?, &modules)?);
-        let Some(expiry) = &expires else { return Ok(CreateProgress::Done(account)); };
+        let account = Box::new(open_created(
+            objects,
+            me.clone(),
+            now_ms,
+            seed.ok_or_else(|| malformed("missing creation seed"))?,
+            &modules,
+        )?);
+        let Some(expiry) = &expires else {
+            return Ok(CreateProgress::Done(account));
+        };
         let evidence = account.begin_law_evidence(
             LawChange::Amend(account.test_copy_law(expiry.expires_ms())?),
             vec![],
             &params.signers,
         )?;
         let body = evidence.statement_bytes();
-        let steps = evidence.signers().iter().enumerate().map(|(i, id)| {
-            let descriptor = account.d.auth.state().signer_directory().get(id)
-                .ok_or_else(|| malformed("library expiry needs a key that can change the library"))?
-                .key();
-            require(descriptor.webauthn().is_none(), "library expiry needs a device key")?;
-            let role = if i == 0 { StepRole::Primary } else { StepRole::Cosignature };
-            Ok(SigningStep::new("".into(), body.clone(), id.clone(), role, descriptor.clone(), false))
-        }).collect::<Result<_>>()?;
+        let steps = evidence
+            .signers()
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let descriptor = account
+                    .d
+                    .auth
+                    .state()
+                    .signer_directory()
+                    .get(id)
+                    .ok_or_else(|| {
+                        malformed("library expiry needs a key that can change the library")
+                    })?
+                    .key();
+                require(
+                    descriptor.webauthn().is_none(),
+                    "library expiry needs a device key",
+                )?;
+                let role = if i == 0 {
+                    StepRole::Primary
+                } else {
+                    StepRole::Cosignature
+                };
+                Ok(SigningStep::new(
+                    "".into(),
+                    body.clone(),
+                    id.clone(),
+                    role,
+                    descriptor.clone(),
+                    false,
+                ))
+            })
+            .collect::<Result<_>>()?;
         Ok(CreateProgress::Continue(Box::new(Self {
-            modules, params, me, now_ms, seed: None, expires,
-            stage: CStage::ExpiryEvidence { account, evidence, steps },
+            modules,
+            params,
+            me,
+            now_ms,
+            seed: None,
+            expires,
+            stage: CStage::ExpiryEvidence {
+                account,
+                evidence: Box::new(evidence),
+                steps,
+            },
         })))
     }
 }
@@ -558,8 +667,6 @@ mod tests {
             }],
             threshold: None,
             recover_threshold: None,
-            add_threshold: None,
-            count_by_holders: false,
             policy: None,
             signers: Vec::new(),
             rekey_signers: Vec::new(),
@@ -575,9 +682,13 @@ mod tests {
     #[test]
     fn creation_refuses_more_namespaces_than_the_verifier_accepts() {
         let me = || Identity::Controller("x".into());
-        let e = Creation::begin(params(MAX_NAMESPACES + 1), me(), 0).err().unwrap();
+        let e = Creation::begin(params(MAX_NAMESPACES + 1), me(), 0)
+            .err()
+            .unwrap();
         assert_eq!(e.detail(), TOO_MANY_NAMESPACES);
-        let e = Creation::begin(params(MAX_NAMESPACES), me(), 0).err().unwrap();
+        let e = Creation::begin(params(MAX_NAMESPACES), me(), 0)
+            .err()
+            .unwrap();
         assert_ne!(e.detail(), TOO_MANY_NAMESPACES);
     }
 }

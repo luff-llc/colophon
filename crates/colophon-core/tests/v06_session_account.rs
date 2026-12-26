@@ -184,11 +184,20 @@ impl Chain {
     fn run(&mut self, host: &Host, batch: PendingBatch) {
         let sigs = host.sign(batch.steps());
         let r = batch.finish(sigs).unwrap_or_else(|e| panic!("finish: {e}"));
-        self.objects.entries.extend(r.entries.iter().map(|(_, b)| b.clone()));
+        self.objects
+            .entries
+            .extend(r.entries.iter().map(|(_, b)| b.clone()));
         self.objects.pending.extend(r.pending.iter().cloned());
     }
     fn signed(&mut self, host: &Host, kind: Kind, issued: i64, signer: &Key) {
-        let batch = prepare_signed(&self.objects, self.now, kind, issued, std::slice::from_ref(&signer.id)).unwrap();
+        let batch = prepare_signed(
+            &self.objects,
+            self.now,
+            kind,
+            issued,
+            std::slice::from_ref(&signer.id),
+        )
+        .unwrap();
         self.run(host, batch);
     }
 }
@@ -210,14 +219,21 @@ fn the_session_view_follows_a_verified_history() {
     host.add(&a);
     host.add(&b);
     let kr = keyring(
-        vec![raw_controller(&a, &ag, "A", &["approve", "control", "recover"]), raw_controller(&b, &key(4), "B", &["control"])],
+        vec![
+            raw_controller(&a, &ag, "A", &["approve", "control", "recover"]),
+            raw_controller(&b, &key(4), "B", &["control"]),
+        ],
         vec![slot_for(&a.id, "A"), slot_for(&b.id, "B")],
         1,
         1,
     );
-    let mut chain = Chain { objects: Objects::default(), now: T0 + 3_600 * SEC };
+    let mut chain = Chain {
+        objects: Objects::default(),
+        now: T0 + 3_600 * SEC,
+    };
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: "colophon/authority/5".into(),
             label: "Library".into(),
             namespaces: vec!["listening.podcasts".into()],
             keyring: kr,
@@ -230,7 +246,14 @@ fn the_session_view_follows_a_verified_history() {
     chain.run(&host, batch);
     let epoch = json!({"namespace": "listening.podcasts", "epoch": 1,
         "seals": {a.id.clone(): {"enc": b64(&key(0x70).point), "ciphertext": b64(&[3u8; 48])}}});
-    chain.signed(&host, Kind::Rekey { epochs: vec![epoch] }, T0 + SEC, &a);
+    chain.signed(
+        &host,
+        Kind::Rekey {
+            epochs: vec![epoch],
+        },
+        T0 + SEC,
+        &a,
+    );
     let account = AccountId::parse(chain.state().account().as_str()).unwrap();
     let (m, magree) = (key(20), key(21));
     let (r, ragree) = (key(22), key(23));
@@ -240,30 +263,75 @@ fn the_session_view_follows_a_verified_history() {
         let req = request(account.as_str(), k, ka, terms.clone());
         let share = json!({"namespace": "listening.podcasts", "epoch": 1,
             "seals": {k.id.clone(): {"enc": b64(&key(0x71).point), "ciphertext": b64(&[5u8; 48])}}});
-        chain.signed(&host, Kind::Grant { request: req, terms, shares: vec![share] }, T0 + 2 * SEC, &a);
+        chain.signed(
+            &host,
+            Kind::Grant {
+                request: req,
+                terms,
+                shares: vec![share],
+            },
+            T0 + 2 * SEC,
+            &a,
+        );
     }
-    let view = |chain: &Chain| SessionAccount::from_history_state(&account, &chain.state(), chain.now);
+    let view =
+        |chain: &Chain| SessionAccount::from_history_state(&account, &chain.state(), chain.now);
     let v = view(&chain);
     assert_eq!(v.account(), account.as_str());
-    assert_eq!(v.access(&m.id, "listening.podcasts", chain.now), Some(Access::Write));
-    assert_eq!(v.access(&r.id, "listening.podcasts", chain.now), Some(Access::Read));
+    assert_eq!(
+        v.access(&m.id, "listening.podcasts", chain.now),
+        Some(Access::Write)
+    );
+    assert_eq!(
+        v.access(&r.id, "listening.podcasts", chain.now),
+        Some(Access::Read)
+    );
     assert_eq!(v.access(&m.id, "notes", chain.now), None);
     assert_eq!(v.member(&m.id).unwrap().session, 0);
     assert_eq!(v.member(&m.id).unwrap().signing, m.point);
-    assert_eq!(v.writers("listening.podcasts", chain.now), vec![m.id.clone()]);
+    assert_eq!(
+        v.writers("listening.podcasts", chain.now),
+        vec![m.id.clone()]
+    );
     assert!(v.member(&a.id).is_none(), "a controller is not a member");
     // Sessions ended twice: once by a controller, once by the member.
-    chain.signed(&host, Kind::EndSessions { member: m.id.clone() }, T0 + 3 * SEC, &a);
-    let batch = prepare_end_sessions_by_member(&chain.objects, chain.now, &m.id, T0 + 4 * SEC).unwrap();
+    chain.signed(
+        &host,
+        Kind::EndSessions {
+            member: m.id.clone(),
+        },
+        T0 + 3 * SEC,
+        &a,
+    );
+    let batch =
+        prepare_end_sessions_by_member(&chain.objects, chain.now, &m.id, T0 + 4 * SEC).unwrap();
     chain.run(&host, batch);
     assert_eq!(view(&chain).member(&m.id).unwrap().session, 2);
     // Revoked: gone from the view, and so from the writers.
-    let seal = |id: &str| (id.to_owned(), json!({"enc": b64(&key(0x72).point), "ciphertext": b64(&[6u8; 48])}));
+    let seal = |id: &str| {
+        (
+            id.to_owned(),
+            json!({"enc": b64(&key(0x72).point), "ciphertext": b64(&[6u8; 48])}),
+        )
+    };
     let seals: serde_json::Map<String, Value> = [seal(&a.id), seal(&r.id)].into_iter().collect();
     let epoch2 = json!({"namespace": "listening.podcasts", "epoch": 2, "seals": seals});
-    chain.signed(&host, Kind::Revoke { member: m.id.clone(), kept: vec![], heads: vec![], epochs: vec![epoch2] }, T0 + 5 * SEC, &a);
+    chain.signed(
+        &host,
+        Kind::Revoke {
+            member: m.id.clone(),
+            kept: vec![],
+            heads: vec![],
+            epochs: vec![epoch2],
+        },
+        T0 + 5 * SEC,
+        &a,
+    );
     let v = view(&chain);
     assert!(v.member(&m.id).is_none());
     assert!(v.writers("listening.podcasts", chain.now).is_empty());
-    assert_eq!(v.access(&r.id, "listening.podcasts", chain.now), Some(Access::Read));
+    assert_eq!(
+        v.access(&r.id, "listening.podcasts", chain.now),
+        Some(Access::Read)
+    );
 }

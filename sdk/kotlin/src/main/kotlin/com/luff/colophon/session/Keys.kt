@@ -188,6 +188,19 @@ class SoftwareKeys private constructor(private val signing: KeyPair, private val
     override suspend fun publicKeys(): KeyPublicPoints = KeyPublicPoints(publics.signing.copyOf(), publics.agreement.copyOf())
     override suspend fun sign(body: ByteArray): ByteArray = P256.sign(signing.private, body)
     override suspend fun sharedSecret(peer: ByteArray): SecretBytes = SecretBytes.adopt(P256.agree(agreement.private, peer))
+    /** Both keys as bytes to seal (PKCS #8 and X.509): only [ImportKeys] keeps one, sealed with the device's secret. */
+    internal fun encoded(): ByteArray = Json.write(listOf(signing.private, signing.public, agreement.private, agreement.public)
+        .map { java.util.Base64.getEncoder().encodeToString(it.encoded) }).toByteArray()
+
+    internal companion object {
+        fun decode(bytes: ByteArray): SoftwareKeys {
+            val parts = (Json.parse(bytes.toString(Charsets.UTF_8)) as List<*>).map { java.util.Base64.getDecoder().decode(it as String) }
+            val factory = java.security.KeyFactory.getInstance("EC")
+            fun pair(at: Int) = KeyPair(factory.generatePublic(java.security.spec.X509EncodedKeySpec(parts[at + 1])),
+                factory.generatePrivate(java.security.spec.PKCS8EncodedKeySpec(parts[at])))
+            return SoftwareKeys(pair(0), pair(2))
+        }
+    }
     /** The key ID without suspending (the first 32 hex of SHA-256 of the signing point). */
     val id: String get() = accountKeyId(publics.signing)
     override fun toString(): String = "SoftwareKeys($id)"
@@ -259,13 +272,18 @@ class KeyCustody internal constructor(
 
     /** One signature per step, in order: raw `r||s`, or the WebAuthn assertion for the step's challenge. */
     suspend fun sign(steps: List<AccountSigningStep>): List<Signature> = steps.map { step ->
-        val provider = provider(step.signer)
-        when (step.form) {
-            SignForm.RAW -> Signature(provider.sign(step.body), null, null)
+        sign(step.body, step.signer, step.form, step.challenge, step.role == StepRole.POSSESSION)
+    }
+
+    internal suspend fun sign(body: ByteArray, signer: String, form: SignForm,
+                              challenge: String?, possession: Boolean = false): Signature {
+        val provider = provider(signer)
+        return when (form) {
+            SignForm.RAW -> Signature(provider.sign(body), null, null)
             SignForm.WEBAUTHN -> {
-                val challenge = step.challenge ?: throw KeyCustodyException.MissingChallenge()
-                if (possessionPrf != null && step.role == StepRole.POSSESSION && step.signer == possessionPrf.controller) {
-                    return@map possessionPrf.sign(challenge, provider)
+                if (challenge == null) throw KeyCustodyException.MissingChallenge()
+                if (possessionPrf != null && possession && signer == possessionPrf.controller) {
+                    return possessionPrf.sign(challenge, provider)
                 }
                 val result = provider.assert(challenge, null) ?: throw KeyCustodyException.Unsupported()
                 result.prf?.close()

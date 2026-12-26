@@ -12,7 +12,7 @@ const identityRecord = (i: Identity): glue.AccountIdentity =>
   new glue.AccountIdentity(i.kind === 'member' ? glue.AccountIdentityKind.Member : glue.AccountIdentityKind.Controller, i.id);
 export const listed = (entries: readonly MediumEntry[]): glue.ListedPath[] => entries.map(e => new glue.ListedPath(e.path, e.version));
 const savedRecord = (s: SavedStateData | undefined): glue.SavedState =>
-  new glue.SavedState(s?.verifier.slice() ?? new Uint8Array(0), s?.checkpoint.slice() ?? new Uint8Array(0), (s?.parts ?? []).map(p => new glue.SavedPart(p.namespace, p.bytes.slice())));
+  new glue.SavedState(s?.verifier.slice() ?? new Uint8Array(0), s?.checkpoint.slice() ?? new Uint8Array(0), (s?.parts ?? []).map(p => new glue.SavedPart(p.namespace, p.bytes.slice())), []);
 
 /** The record source the engine reads through: the medium, nothing else. Synchronous, and it never calls the engine. */
 const source = (medium: RecordMedium): unknown =>
@@ -25,6 +25,10 @@ const wire: Record<number, string> = {
 };
 /** The §19 access reason as the protocol writes it. */
 export const denialReason = (d: AccountDenial): string => d.reasonRaw ?? wire[d.reason] ?? 'unknown';
+
+/** Time spent inside engine calls since the page started: what the scheduler's budget counts. */
+export const engineTime = { ms: 0 };
+let depth = 0;
 
 /**
  * One `AccountEngine` and its lifecycle. Every engine call is synchronous and JavaScript has one thread, so calls are
@@ -55,7 +59,8 @@ export class ColophonEngine {
   /** Runs `body` with the engine. A locked or discarded engine is `Locked`. */
   run<T>(body: (engine: AccountEngine) => T): T {
     if (!this.engine) throw makeFault('Locked', 'locked', 'this engine was locked or discarded; open a new one');
-    return body(this.engine);
+    const outer = depth++ === 0, started = outer ? performance.now() : 0;
+    try { return body(this.engine); } finally { depth--; if (outer) engineTime.ms += performance.now() - started; }
   }
   get isLocked(): boolean { return this.engine === undefined; }
 
@@ -74,6 +79,12 @@ export class ColophonEngine {
   finishUnlockSlot(index: bigint, secrets: HostUnlockSecret[]): Changes {
     try { return plain<Changes>(this.run(e => e.finish_unlock_slot(index, toUnlockSecrets(secrets)))); } finally { closeAll(secrets); }
   }
+  /** The keys only: queries answer from the saved folds (`query_saved_json`) until `load`, or a call that needs the records, reads them. */
+  unlockEpochsBeforeLoad(answers: HostEpochAnswer[]): Changes {
+    try { return plain<Changes>(this.run(e => e.unlock_epochs_before_load(toEpochAnswers(answers)))); } finally { closeAll(answers); }
+  }
+  /** An early unlock left the records to load, and nothing has needed them yet. */
+  get loadIsDeferred(): boolean { return this.engine !== undefined && this.run(e => e.is_load_deferred()); }
   finishUnlockEpochs(answers: HostEpochAnswer[]): Changes {
     try { return plain<Changes>(this.run(e => e.finish_unlock_epochs(toEpochAnswers(answers)))); } finally { closeAll(answers); }
   }
@@ -85,9 +96,13 @@ export class ColophonEngine {
    * changes nothing and consumes the action. `then` runs with the finished stores before anything else may run: the
    * finish and the persistence of its stores are one step, which a cancelled caller cannot cut in half.
    */
-  async execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written> {
+  execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written>;
+  /** The same for an action there may be none of: then nothing happens. */
+  execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction | undefined, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written | undefined>;
+  async execute(custody: KeyCustody, begin: (engine: AccountEngine) => AccountAction | undefined, then?: (written: Written) => Promise<void>, signal?: AbortSignal): Promise<Written | undefined> {
     throwIfAborted(signal);
     const action = this.run(begin);
+    if (!action) return undefined;
     try {
       const denial = plain<AccountDenial | undefined>(action.denial());
       if (denial) throw makeFault('Denied', `denied:${denialReason(denial)}`, denial.detail, denialReason(denial));

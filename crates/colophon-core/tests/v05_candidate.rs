@@ -902,8 +902,10 @@ fn run_identical_activation(dir: &Path) -> Outcome {
         receipts: list("receipts"),
     };
     let header = Header {
+        protocol: v["protocol"].as_str().unwrap().into(),
         seq: v["seq"].as_u64().unwrap(),
         previous: v["previous"].as_str().map(str::to_string),
+        recorded: None,
         issued: v["issued"].as_str().unwrap().to_string(),
         by: v["by"].as_str().unwrap().to_string(),
     };
@@ -950,13 +952,7 @@ fn candidate_conformance() {
     let mut results: Vec<(String, Outcome)> = run_identifiers();
     results.extend(run_number_ties());
     let mut dirs = Vec::new();
-    for top in [
-        "account",
-        "calls",
-        "heads",
-        "records",
-        "rules",
-    ] {
+    for top in ["account", "calls", "heads", "records", "rules"] {
         let p = cand().join(top);
         if p.join("case.json").exists() {
             dirs.push(p.clone());
@@ -1123,7 +1119,9 @@ fn run_pairing() -> Outcome {
             &account,
             n32(want_c.clone()),
             // One live ceremony per ledger: each refuse row is its own session.
-            colophon_core::v05::pairing::FailureLimiter::new().permit(0).unwrap(),
+            colophon_core::v05::pairing::FailureLimiter::new()
+                .permit(0)
+                .unwrap(),
         )
         .send_nonce(na)
         .0
@@ -1326,7 +1324,7 @@ fn run_records(dir: &Path, case: &Value) -> Outcome {
             .map(|p| {
                 let state = match &p.state {
                     ProposalState::Pending => serde_json::json!("pending"),
-                    ProposalState::Accepted { resolution, by, at } => {
+                    ProposalState::Accepted { resolution, by, at, .. } => {
                         serde_json::json!({"accepted": {
                         "by": by, "resolution": resolution, "at": [at.0, at.1, at.2]}})
                     }

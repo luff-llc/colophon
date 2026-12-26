@@ -146,7 +146,9 @@ class ScenariosTest(private val transport: Transport) {
         //    b. Once the home holds the revocation it ends A's stream: A's frames no longer leave the device.
         //    c. A's own poll brings the revocation in: its endpoint reports the stale view and A is not entitled.
         val revoking = t()
+        w.holdsChanges.set(true)
         runBlocking { b.device.session.revoke(a.id) }
+        w.holdsChanges.set(false)
         b.cell.host.accountChanged()
         b.whenTrue("B installs the new head") { b.logSince(revoking).any { it.second is CellHostEvent.Account } }
         assertTrue(a.stream.live)

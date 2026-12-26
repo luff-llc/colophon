@@ -5,8 +5,7 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use colophon_cli::host::Env;
-use colophon_cli::transport::{HttpRequest, HttpTransport, Transport};
-use colophon_core::v05::engine::exchange::Response;
+use colophon_cli::transport::local_home;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -15,23 +14,6 @@ use std::process::{Child, Command, Stdio};
 
 pub const ORIGIN: &str = "https://home-r.example";
 pub const TOKEN: &str = "rehearsal-token-0123456789abcdef0123456789";
-
-/// The account's HTTPS base, sent to the relay on this machine.
-pub struct Local {
-    inner: HttpTransport,
-    port: u16,
-}
-impl Transport for Local {
-    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
-        let rest = req
-            .url
-            .strip_prefix(ORIGIN)
-            .ok_or_else(|| format!("not this home: {}", req.url))?;
-        let mut r = req.clone();
-        r.url = format!("http://127.0.0.1:{}{rest}", self.port);
-        self.inner.send(&r)
-    }
-}
 
 pub struct Relay {
     pub child: Child,
@@ -47,11 +29,16 @@ impl Drop for Relay {
 }
 
 pub fn start(dir: &Path) -> Relay {
+    start_at(dir, ORIGIN, None)
+}
+
+/// A relay under its own address, on the clock kept in a file when one is given.
+pub fn start_at(dir: &Path, origin: &str, clock: Option<&Path>) -> Relay {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let wasm = std::env::var("COLOPHON_HOME_WASM")
         .expect("COLOPHON_HOME_WASM names the home module's wasm build");
     std::fs::create_dir_all(dir).unwrap();
-    let sk = p256::ecdsa::SigningKey::from_slice(&[0x6b; 32]).unwrap();
+    let sk = p256::ecdsa::SigningKey::from_slice(&Sha256::digest(origin.as_bytes())).unwrap();
     let point = sk.verifying_key().to_encoded_point(false);
     let e = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
     let jwk = json!({"kty": "EC", "crv": "P-256", "x": e(point.x().unwrap()),
@@ -63,15 +50,20 @@ pub fn start(dir: &Path) -> Relay {
     let config = dir.join("config.json");
     std::fs::write(
         &config,
-        json!({"provision": {"enabled": true, "prefix": format!("{ORIGIN}/v1/libraries/"),
+        json!({"provision": {"enabled": true, "prefix": format!("{origin}/v1/libraries/"),
                              "gate": "token", "tokenSha256": hash}})
         .to_string(),
     )
     .unwrap();
-    let mut child = Command::new("bun")
+    let mut command = Command::new("bun");
+    if let Some(clock) = clock {
+        command.env("COLOPHON_RELAY_CLOCK_FILE", clock);
+    }
+    let mut child = command
         .arg(root.join("relay/server.js"))
         .arg("--config")
         .arg(&config)
+        .args(clock.map(|_| "--test-clock"))
         .env("COLOPHON_RELAY_PORT", "0")
         .env("COLOPHON_RELAY_DATA", dir.join("data"))
         .env_remove("COLOPHON_RELAY_HOME_SLOTS")
@@ -96,10 +88,7 @@ pub fn start(dir: &Path) -> Relay {
 
 pub fn env(root: &Path, port: u16) -> Env {
     let mut env = Env::process(root.to_path_buf(), false);
-    env.transport = Box::new(Local {
-        inner: HttpTransport::new(true),
-        port,
-    });
+    env.transport = local_home(ORIGIN, port.try_into().expect("relay bound a port"));
     env
 }
 

@@ -10,6 +10,7 @@ struct SetupView: View {
     @State private var token = ""
     @State private var invite = ""
     @State private var scanning = false
+    @State private var confirmReset = false
 
     private var softwareOwnerAvailable: Bool {
         #if DEBUG || targetEnvironment(simulator)
@@ -36,11 +37,11 @@ struct SetupView: View {
                 }
                 HStack {
                     Button("Use staging") {
-                        prefix = BuildDefaults.current.stagingPrefix; reach = ""; provisioner = BuildDefaults.current.stagingProvisioner
+                        prefix = BuildDefaults.current.stagingPrefix; reach = ""; provisioner = BuildDefaults.current.stagingProvisioner; token = ""
                     }.buttonStyle(.borderless).accessibilityIdentifier("useStaging")
                     Spacer()
                     Button("Use this Mac") {
-                        let d = Settings(); prefix = d.homePrefix; reach = d.reachPrefix; provisioner = d.provisioner
+                        let d = Settings(); prefix = d.homePrefix; reach = d.reachPrefix; provisioner = d.provisioner; token = ""
                     }.buttonStyle(.borderless)
                 }
                 Text("A new account gets the slot \u{201C}t…\u{201D} under the prefix. \u{201C}Reach over\u{201D} sends the home's requests to this URL instead (a relay on this Mac); leave it empty for a real https home.")
@@ -63,18 +64,34 @@ struct SetupView: View {
             } header: { Text("Join an account") } footer: {
                 Text("On a device of the account: Devices, Add a device. Scan its code, or paste its invite.")
             }
-            Section { NavigationLink("Log") { LogView() } }
+            Section {
+                NavigationLink("Log") { LogView() }
+                // The way out when an earlier build left records here that its keys can no longer open.
+                Button("Reset this device", role: .destructive) { confirmReset = true }.accessibilityIdentifier("resetSetup")
+                    .confirmationDialog("Reset this device?", isPresented: $confirmReset) {
+                        Button("Reset", role: .destructive) { Task { await model.resetDevice(); show(model.settings); invite = "" } }
+                    } message: { Text("Its records, keys and settings are deleted. If this device created a library, that includes its owner key, possibly the only one.") }
+            }
         }
         .navigationTitle("Colophon test")
         .disabled(model.busy != nil)
-        .onAppear { prefix = model.settings.homePrefix; reach = model.settings.reachPrefix; provisioner = model.settings.provisioner; token = model.settings.provisionerToken }
+        .onAppear { show(model.settings) }
         // Settings can change under the form (a reset, a test hand-off): show what is stored.
-        .onChange(of: model.settings) { _, s in prefix = s.homePrefix; reach = s.reachPrefix; provisioner = s.provisioner; token = s.provisionerToken }
+        .onChange(of: model.settings) { _, s in show(s) }
+        .onChange(of: form) { _, form in model.form = form }
         .sheet(isPresented: $scanning) {
             ScannerView { text in scanning = false; invite = text; Task { await model.prepareJoin(text) } }
         }
     }
 
+    private func show(_ s: Settings) {
+        prefix = s.homePrefix; reach = s.reachPrefix; provisioner = s.provisioner; token = s.provisionerToken
+    }
+    private var form: Settings {
+        var form = model.settings
+        form.setHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token)
+        return form
+    }
     private func save() { model.updateHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token) }
 }
 
@@ -89,6 +106,12 @@ struct WaitingView: View {
                 Text("On the owner device: Devices, then scan this device's request below with its camera.")
                     .font(.footnote).accessibilityIdentifier("waitingForApproval")
                 Text(TrustWords.waiting).font(.footnote).foregroundStyle(.secondary)
+            }
+            if let payload, let request = try? PairingPayload.decodeRequest(payload), let check = try? accountRequestCheck(request: request) {
+                Section("This device shows") {
+                    CheckText(check: check)
+                    Text("The owner device must show the same before it approves this one.").font(.footnote)
+                }
             }
             if let payload {
                 Section("This device's request") {
@@ -108,6 +131,15 @@ struct WaitingView: View {
     }
 }
 
+/// The check of a request, which both devices show.
+struct CheckText: View {
+    let check: String
+    var body: some View {
+        Text(check).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
+            .accessibilityIdentifier("requestCheck").accessibilityValue(check)
+    }
+}
+
 /// A payload as selectable text with a Copy button.
 struct PayloadText: View {
     let text: String
@@ -124,8 +156,10 @@ struct PayloadText: View {
 /// ceremony land in the SDKs, an invite is not authenticated.
 enum TrustWords {
     static let invite = "Join only with an invite you got in person or over a channel you trust. The invite is not signed: it does not prove who made it, or that the home and the account are theirs."
-    static let waiting = "The owner device scans this request from this screen, so it approves this device's own key and no other. It does not prove that the invite came from the person you think."
-    static let approve = "This request was read from the new device's screen, so approving it admits that device's key and no other. It does not prove who holds the device. Reject it if you did not mean to add this device."
+    static let waiting = "The owner device scans this request from this screen, or compares what both devices show, so it approves this device's own key and no other. It does not prove that the invite came from the person you think."
+    static let compare = "This request was pasted or came as a link. Look at the new device: it must show the same letters and digits. Only then is this its own request."
+    static let differs = "The two devices don't show the same. This request was turned away. Take the request from the new device's own screen and read it again."
+    static let approve = "This request was read from the new device's screen or compared with it, so approving it admits that device's key and no other. It does not prove who holds the device. Reject it if you did not mean to add this device."
 }
 
 /// A link, a scan or a paste only fills this screen: nothing is stored and nothing is sent until the person confirms.

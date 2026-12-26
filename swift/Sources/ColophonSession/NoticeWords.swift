@@ -1,14 +1,63 @@
 import Foundation
 
-/// The words the specification asks a host to say (spec §17.5, §18; guide §5).
+/// The words the specification asks a host to say (spec §17.5, §18; guide §5), in the words a person uses: keys and
+/// devices by name, dates, never IDs, history entries or protocol verbs. Dates and lists are `LibraryFlowWords`' own
+/// (`when`, `time`, `andList`), so a notice card and the library screens say a time the same way.
 enum NoticeWords {
     static let waiting = "Waiting protects who holds the keys to your library. It doesn’t protect anything a stolen key could already read."
-    static func dead(receipted: Int, quorum: Int) -> String {
-        "Only \(receipted) of the \(quorum) homes this library needs receipted this change within 5 minutes, so it will not take effect. Sign it again to retry."
+    static let changeWaiting = "A change to your library’s keys is waiting"
+    static let keyBeingAdded = "A key is being added to your library"
+    static let keyBeingRemoved = "A key is being removed from your library"
+    static let yourKeyWaiting = "Your new key is waiting"
+    static let madeHere = "You made this change on this device."
+    static let madeWithKeyHeldHere = "Made with a key this device also holds."
+    static let stopCounts = "Stopping it counts once your home has it."
+    static let unnamedKey = "a key without a name"
+    static let libraryChangeWaiting = "A change to your library is waiting"
+    static let homesWaiting = "A change to your library’s homes is waiting"
+    static let accessWaiting = "A change to who can use your library is waiting"
+
+    /// The title of a waiting change, on its card and in its notification.
+    static func title(_ pending: Pending) -> String {
+        !pending.adds.isEmpty ? keyBeingAdded : !pending.removes.isEmpty ? keyBeingRemoved
+            : pending.components == ["homes"] ? homesWaiting
+            : pending.components == ["grant"] ? accessWaiting : pending.components.contains("keyring") ? changeWaiting : libraryChangeWaiting
     }
-    static func vetoDeadline(_ ms: Int64?) -> String {
-        guard let ms else { return "The deadline is not known yet." }
-        let date = Date(timeIntervalSince1970: Double(ms) / 1000)
-        return "You can say no until " + date.formatted(date: .abbreviated, time: .shortened) + "."
+    static func title(_ change: WaitingChange) -> String {
+        !change.addsKeys.isEmpty ? keyBeingAdded : !change.dropsKeys.isEmpty ? keyBeingRemoved
+            : change.homes ? homesWaiting
+            : !(change.admits.isEmpty && change.removes.isEmpty && change.widens.isEmpty) ? accessWaiting : libraryChangeWaiting
     }
+
+    static func vetoDeadline(_ ms: Int64?, now: Date = Date()) -> String {
+        guard let ms else { return "If this wasn’t you, stop it now." }
+        return stopIt(before: ms, now: now)
+    }
+    static func stopIt(before ms: Int64, now: Date = Date()) -> String {
+        "If this wasn’t you, tap \(LibraryFlowWords.StopChange.button) before " + LibraryFlowWords.time(DeviceLibraryFlow.date(ms), now: now) + "."
+    }
+
+    /// Shown while more than one change waits: calling one off calls them all off.
+    static let stopsAll = "\(LibraryFlowWords.StopChange.button) stops every change that is waiting, not only this one."
+
+    static let cameSecond = "A change you made didn’t happen"
+    static let cameSecondWhy = "Another of your devices changed the library first. Make your change again if you still want it."
+    static let madeAfterAll = "A change you made did happen"
+    static let madeAfterAllWhy = "You were told your library’s home didn’t take it, but it did. Don’t make it again."
+    static let heldOff = "Your library’s home refuses a change"
+    static let heldOffWhy = "This device has something to finish in your library, and the home didn’t take it. It tries again in a day, or when the library changes."
+    static let writingWaits = "Some of what you wrote here is waiting"
+    static func held(_ count: UInt64) -> String {
+        "What you write on this device stays here until you remove them again or let them stay."
+            + (count == 0 ? "" : count == 1 ? " 1 thing is waiting." : " \(count) things are waiting.")
+    }
+    static func waits(_ count: UInt64) -> String {
+        (count == 1 ? "1 thing" : "\(count) things") + " you wrote on this device after a change that didn’t happen can’t reach your other devices yet. Nothing is deleted."
+    }
+
+    // Why a notice's button didn't finish (`LibraryActionModel`), never the error's own text.
+    static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
+    static let needsKey = "Only a device that can change your library’s keys can do this, such as the one that made it."
+    static let changed = "Your library changed while this was open. Look at it again and try once more."
+    static let didNotFinish = "That didn’t finish. Nothing changed. Try again."
 }

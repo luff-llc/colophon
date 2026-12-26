@@ -1,31 +1,13 @@
 import Foundation
 
-/// When the gate locks the session after the scene leaves the foreground.
-public enum BackgroundLock: Equatable, Sendable {
-    /// Lock this long after the scene goes inactive or to the background (`.zero`: at once). Returning first cancels it.
-    case after(Duration)
-    /// Never lock on scene changes (the host locks itself, or the content is not sensitive).
-    case never
-    /// The default: lock as soon as the scene goes inactive or to the background.
-    public static let immediately = BackgroundLock.after(.zero)
-}
-
-/// The scene's phase as the gate reads it (SwiftUI's `ScenePhase`, without SwiftUI).
-public enum GateScene: Equatable, Sendable { case active, inactive, background }
-
-/// What the gate does when the scene changes.
-public enum GateSceneStep: Equatable, Sendable {
-    case lock(after: Duration)
-    case unlock
-    case refresh
-    case nothing
-}
-
 /// What a notice's control does. The view's buttons call `GateModel.perform` with it; nothing else is wired in the view.
 public enum GateAction: Hashable, Sendable {
     case veto(String)
     case acknowledgeActivation(UInt64)
-    case resign(String)
+    case answerCameSecond([String])
+    case retryHeldOff
+    case writeAgain
+    case cancelChanges
     case removeFollowUp(UInt64)
     case keepFollowUp(UInt64)
 }
@@ -51,66 +33,133 @@ public struct NoticeCard: Equatable, Identifiable, Sendable {
     public let controls: [GateControl]
 }
 
-/// The scene lock and the security notices of an open session, as pure functions of its published state.
-public enum GateModel {
-    // MARK: Scene
+/// A waiting change in the words of a notification.
+package struct WaitingNotification: Equatable, Sendable {
+    /// The waiting change's own ID.
+    package let change: String
+    package let title: String
+    let dueMs: Int64?
 
-    public static func sceneStep(_ scene: GateScene, phase: SessionPhase, policy: BackgroundLock) -> GateSceneStep {
-        switch scene {
-        case .active: return phase == .locked ? .unlock : .refresh
-        case .inactive, .background:
-            guard case .after(let delay) = policy, phase != .locked else { return .nothing }
-            return .lock(after: delay)
-        }
+    /// What can be done about it is on the app's card, which knows it at the time it is read.
+    package var body: String {
+        let when = dueMs.map { "It can take effect from about \(DeviceLibraryFlow.date($0).formatted(date: .abbreviated, time: .shortened)). " } ?? ""
+        return when + "If you don’t know of it, open the app now."
     }
+}
 
+/// The security notices of an open session, as pure functions of its published state.
+public enum GateModel {
     // MARK: Notices
 
     /// Every notice, in the order a person should read them. A library on one device with no home is an ordinary
     /// state (the passkey nudge and the Library page speak to it), so it raises no card; nor does a home that
     /// cannot send notices, which the Home page says. A change
-    /// is waiting (with its one-tap veto), a change is dead, changes took effect.
-    public static func notices(_ notices: SessionNotices, duties: HostDuties = .none, now: Date = Date()) -> [NoticeCard] {
+    /// is waiting (with its way to stop it, which the screen confirms first), changes took effect.
+    /// Keys and devices are named by `names` (`LibrarySessionSource.keyNames`), never by ID; `mine` are the keys this
+    /// device holds or is adding (`LibraryFlow.ownKeyIDs`), so the person's own change doesn't read like someone else's.
+    public static func notices(_ notices: SessionNotices, duties: HostDuties = .none, names: [String: String] = [:],
+                               mine: Set<String> = [], now: Date = Date()) -> [NoticeCard] {
         var cards: [NoticeCard] = []
-        let dead = Set(duties.deadTransitions.map(\.digest))
-        for pending in notices.pending where !dead.contains(pending.digest) {
-            var lines = ["Signed by " + pending.signers.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")]
-            if let seen = pending.firstSeenSeq { lines.append("First seen at history entry \(seen)") }
-            lines.append(NoticeWords.vetoDeadline(pending.vetoDeadlineMs))
-            if !pending.adds.isEmpty { lines.append("Adds " + pending.adds.map { String($0.prefix(8)) }.joined(separator: ", ")) }
-            if !pending.removes.isEmpty { lines.append("Removes " + pending.removes.map { String($0.prefix(8)) }.joined(separator: ", ")) }
-            if let submission = duties.submissions.first(where: { $0.object == pending.digest }) { lines.append(submission.words) }
+        func name(_ id: String, _ label: String? = nil) -> String {
+            let known = (label?.isEmpty == false ? label : nil) ?? names[id]
+            return known.map { "“\($0)”" } ?? NoticeWords.unnamedKey
+        }
+        for pending in notices.pending {
+            let ownChange = !pending.signers.isEmpty && pending.signers.allSatisfy { mine.contains($0.id) }
+            var lines: [String] = []
+            if !pending.adds.isEmpty { lines.append("Adds " + LibraryFlowWords.andList(pending.adds.map { name($0) }) + " as a key.") }
+            if !pending.removes.isEmpty { lines.append("Removes " + LibraryFlowWords.andList(pending.removes.map { name($0) }) + ".") }
+            lines.append(ownChange ? NoticeWords.madeWithKeyHeldHere
+                         : "Made by " + LibraryFlowWords.andList(pending.signers.map { name($0.id, $0.label) }) + ".")
+            if let due = pending.dueMs { lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(due), now: now) + ".") }
+            if pending.vetoable, !ownChange { lines.append(NoticeWords.vetoDeadline(pending.vetoDeadlineMs, now: now)) }
+            for submission in duties.submissions {
+                if pending.vetoes.contains(submission.object) { lines.append(submission.words) }
+            }
             lines.append(NoticeWords.waiting)
-            let controls = pending.vetoable ? [GateControl(.veto(pending.digest), "Veto", "library.notice.veto.\(pending.digest.prefix(8))", .destructive)] : []
-            cards.append(NoticeCard(id: "library.notice.pending.\(pending.digest.prefix(8))", title: "A change to your library’s keys is waiting",
+            let controls = pending.vetoable ? [GateControl(.veto(pending.digest), LibraryFlowWords.StopChange.button, "library.notice.veto.\(pending.digest.prefix(8))", .destructive)] : []
+            cards.append(NoticeCard(id: "library.notice.pending.\(pending.digest.prefix(8))", title: title(pending, mine: mine),
                                     lines: lines, controls: controls))
         }
-        for transition in duties.deadTransitions {
-            cards.append(NoticeCard(id: "library.notice.dead.\(transition.digest.prefix(8))", title: "A change did not take hold",
-                lines: [NoticeWords.dead(receipted: transition.receipted, quorum: transition.quorum)],
-                controls: transition.canResign ? [GateControl(.resign(transition.digest), "Sign It Again", "library.notice.resign.\(transition.digest.prefix(8))", .prominent)] : []))
+        for change in notices.waiting {
+            // A key held here can also sign elsewhere, such as a synced passkey.
+            let madeHere = notices.madeHere.contains(change.id), ownKeySigned = mine.contains(change.by)
+            var lines = LibraryFlowWords.effects(LibraryWaitingChange.Effects(change) { id, label in
+                .init(name: (label?.isEmpty == false ? label : nil) ?? names[id])
+            }, thisDevice: "this device")
+            lines.append(madeHere ? NoticeWords.madeHere : ownKeySigned ? NoticeWords.madeWithKeyHeldHere : "Made by " + name(change.by) + ".")
+            lines.append("It takes effect " + LibraryFlowWords.when(DeviceLibraryFlow.date(change.dueMs), now: now)
+                         + (change.recorded ? "." : ", or shortly after."))
+            if notices.mayCancelWaiting, !madeHere { lines.append(NoticeWords.stopIt(before: change.dueMs, now: now)) }
+            if notices.mayCancelWaiting, notices.waiting.count > 1 { lines.append(NoticeWords.stopsAll) }
+            if notices.mayCancelWaiting { lines.append(NoticeWords.stopCounts) }
+            lines.append(NoticeWords.waiting)
+            let controls = notices.mayCancelWaiting ? [GateControl(.cancelChanges, LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive)] : []
+            cards.append(NoticeCard(id: "library.notice.waiting.\(change.id.prefix(8))", title: title(change, mine: mine), lines: lines, controls: controls))
+        }
+        if let second = notices.cameSecond {
+            let changed = !second.changes.isEmpty, stays = !second.stillIn.isEmpty
+            var lines = second.changes.map(\.text)
+            if stays {
+                lines.append(LibraryFlowWords.andList(second.stillIn.map { name($0) }) + (second.stillIn.count == 1 ? " is" : " are") + " still in your library.")
+                lines.append(NoticeWords.held(second.held))
+            }
+            if changed { lines.append(NoticeWords.cameSecondWhy) }
+            if second.waiting > 0 { lines.append(NoticeWords.waits(second.waiting)) }
+            let again = GateControl(.writeAgain, "Write It Again", "library.notice.cameSecond.writeAgain")
+            let answer = GateControl(.answerCameSecond(second.changes.map(\.id)), stays ? "Let Them Stay" : "I’ve Seen This", "library.notice.cameSecond.answer")
+            cards.append(NoticeCard(id: "library.notice.cameSecond", title: changed ? NoticeWords.cameSecond : NoticeWords.writingWaits, lines: lines,
+                                    controls: (changed ? [answer] : []) + (second.again > 0 ? [again] : [])))
+        }
+        if !notices.madeAfterAll.isEmpty {
+            cards.append(NoticeCard(id: "library.notice.madeAfterAll", title: NoticeWords.madeAfterAll, lines: notices.madeAfterAll.map(\.text) + [NoticeWords.madeAfterAllWhy],
+                                    controls: [GateControl(.answerCameSecond(notices.madeAfterAll.map(\.id)), "I’ve Seen This", "library.notice.madeAfterAll.answer")]))
+        }
+        if notices.heldOff != nil {
+            cards.append(NoticeCard(id: "library.notice.heldOff", title: NoticeWords.heldOff, lines: [NoticeWords.heldOffWhy],
+                                    controls: [GateControl(.retryHeldOff, "Try Again Now", "library.notice.heldOff.retry")]))
         }
         for removal in duties.removals {
-            var lines = ["A key that was removed (\(removal.removed.map { String($0.prefix(8)) }.joined(separator: ", "))) had admitted others while its removal was pending."]
-            if !removal.members.isEmpty { lines.append("Members: " + removal.members.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")) }
-            if !removal.controllers.isEmpty { lines.append("Keys: " + removal.controllers.map { "\($0.label) (\(String($0.id.prefix(8))))" }.joined(separator: ", ")) }
-            lines.append("Remove them unless you added them yourself.")
-            cards.append(NoticeCard(id: "library.notice.removal.\(removal.seq)", title: "Remove what the removed key added?", lines: lines,
+            var lines = ["A key you removed (" + LibraryFlowWords.andList(removal.removed.map { name($0) })
+                         + ") let others in while its removal was waiting."]
+            if !removal.members.isEmpty { lines.append("Devices, apps and agents it let in: " + LibraryFlowWords.andList(removal.members.map { name($0.id, $0.label) }) + ".") }
+            if !removal.controllers.isEmpty { lines.append("Keys it added: " + LibraryFlowWords.andList(removal.controllers.map { name($0.id, $0.label) }) + ".") }
+            lines.append("Remove them unless you let them in yourself.")
+            cards.append(NoticeCard(id: "library.notice.removal.\(removal.seq)", title: "Remove what the removed key let in?", lines: lines,
                 controls: [GateControl(.removeFollowUp(removal.seq), "Remove Them", "library.notice.removeFollowUp.\(removal.seq)", .destructive),
                            GateControl(.keepFollowUp(removal.seq), "Keep Them", "library.notice.keepFollowUp.\(removal.seq)")]))
         }
         for activation in notices.unseenActivations {
-            var lines = ["Entry \(activation.seq)", "Signed by " + activation.signers.map { String($0.prefix(8)) }.joined(separator: ", ")]
-            if activation.receipted.isEmpty { lines.append("No home has receipted it.") }
+            var lines = ["Made by " + LibraryFlowWords.andList(activation.signers.map { name($0) }) + ", not by a key on this device."]
+            if activation.receipted.isEmpty { lines.append("No home has recorded it yet.") }
             for receipt in activation.receipted.sorted(by: { $0.receivedMs < $1.receivedMs }) {
-                let name = duties.homeLabels[receipt.home] ?? String(receipt.home.prefix(8))
-                lines.append("\(name) receipted it " + Date(timeIntervalSince1970: Double(receipt.receivedMs) / 1000).formatted(date: .abbreviated, time: .standard) + ".")
+                let home = duties.homeLabels[receipt.home] ?? "Your home"
+                lines.append("\(home) recorded it " + LibraryFlowWords.when(DeviceLibraryFlow.date(receipt.receivedMs), now: now) + ".")
             }
+            lines.append("If you didn’t expect it, look at Library > Keys and remove any key you don’t know.")
             lines.append(NoticeWords.waiting)
-            cards.append(NoticeCard(id: "library.notice.activation.\(activation.seq)", title: "This change took effect, and no key on this device signed it",
+            cards.append(NoticeCard(id: "library.notice.activation.\(activation.seq)", title: "A change to your library’s keys took effect",
                                     lines: lines, controls: [GateControl(.acknowledgeActivation(activation.seq), "I’ve Seen This", "library.notice.acknowledge.\(activation.seq)")]))
         }
         return cards
+    }
+
+    // MARK: Told while the app is not in front
+
+    /// What a notification says of each waiting change this app's session didn't sign. It can show on a locked screen and be
+    /// read days later: it names no device or key, and its times carry their date.
+    package static func waitingNotifications(_ notices: SessionNotices, mine: Set<String> = []) -> [WaitingNotification] {
+        // Until its homes have recorded it, a pending change has no time and can't take effect: it is told of once it has one.
+        notices.pending.filter { $0.dueMs != nil }.map { WaitingNotification(change: $0.digest, title: title($0, mine: mine), dueMs: $0.dueMs) }
+            + notices.waiting.filter { !notices.madeHere.contains($0.id) }
+                .map { WaitingNotification(change: $0.id, title: title($0, mine: mine), dueMs: $0.dueMs) }
+    }
+
+    private static func title(_ change: Pending, mine: Set<String>) -> String {
+        !change.adds.isEmpty && change.adds.allSatisfy { mine.contains($0) } ? NoticeWords.yourKeyWaiting : NoticeWords.title(change)
+    }
+    private static func title(_ change: WaitingChange, mine: Set<String>) -> String {
+        !change.addsKeys.isEmpty && change.addsKeys.allSatisfy { mine.contains($0.id) } ? NoticeWords.yourKeyWaiting : NoticeWords.title(change)
     }
 
     // MARK: Acting
@@ -120,7 +169,10 @@ public enum GateModel {
         switch action {
         case .veto(let digest): await model.run { try await session.veto(digest) }
         case .acknowledgeActivation(let seq): await model.run { await session.acknowledgeActivation(seq: seq) }
-        case .resign(let digest): await model.run { try await session.resign(digest) }
+        case .answerCameSecond(let changes): await model.run { await session.answerCameSecond(changes) }
+        case .retryHeldOff: await model.run { await session.retryHeldOff() }
+        case .writeAgain: await model.run { try await session.writeAgain() }
+        case .cancelChanges: await model.run { try await session.cancelChanges() }
         case .removeFollowUp(let seq): await model.run { try await session.removeFollowUp(seq: seq) }
         case .keepFollowUp(let seq): await model.run { try await session.keepFollowUp(seq: seq) }
         }

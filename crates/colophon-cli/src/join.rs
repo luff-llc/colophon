@@ -12,7 +12,7 @@ use crate::dir::{list_members, name_from_label, MemberDir};
 use crate::error::{CliError, CliResult};
 use crate::host::{fresh, identity_of, sign_steps, Env, Session};
 use crate::state::{KeyFile, MemberFile};
-use crate::transport::{home_result, retry_after, HttpRequest};
+use crate::transport::{busy, home_result, HttpRequest};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::{finish_request, prepare_request};
 use colophon_core::v05::encoding::{encode_base64url, is_digest, is_lower_hex, strict_parse};
@@ -23,22 +23,19 @@ use colophon_core::v05::join::{
 };
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::calls::{
-    finish_history_read, prepare_history_read, HistoryReadSpec, RequestSpec,
+    finish_history_read, prepare_history_read, prepare_key_history_read, HistoryReadSpec, RequestSpec,
 };
 use colophon_core::v05::write::format_date;
 use colophon_core::v05::Failure;
 use serde_json::{json, Value};
 
-/// What `join` says when the account and head were not pinned by an invite.
-pub const UNPINNED: &str = "Notice: the account and the head of its history were taken from \
-the home on first use, not from an invite. They are confirmed only by the pairing check on the \
-approving device. An invite from a device of the account pins them: \
-{\"home\",\"account\",\"seq\",\"head\"}.";
+/// What `join` says when it was given a home's address, not a library's.
+pub const UNPINNED: &str = "That is a home's address, not a library's, so nothing here can show \
+which library you would join. Use the library's address instead: Copy Library Address on the \
+library page of a device that has it, or `colophon address` on the computer that keeps its key.";
 
-/// A short fingerprint of an account and a head of its history, for a person to compare with
-/// what a device of the account shows: the first 16 hex of the account ID, the seq and the first
-/// 16 hex of the head's digest.
-pub fn fingerprint(account: &str, seq: u64, head: &str) -> String {
+/// The start of a library's ID, grouped for reading: the first 16 hex of its ID.
+pub fn fingerprint(account: &str) -> String {
     let group = |s: &str| {
         s.as_bytes()
             .chunks(4)
@@ -47,7 +44,7 @@ pub fn fingerprint(account: &str, seq: u64, head: &str) -> String {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    format!("account {} at {} {}", group(account), seq, group(head))
+    format!("library {}", group(account))
 }
 
 /// Pages of history one admission check reads (2^18 entries at 64 a page).
@@ -119,27 +116,27 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     }
     if t.starts_with('{') {
         let v: Value = serde_json::from_str(t)
-            .map_err(|_| CliError::Usage("the invite is not valid JSON".into()))?;
+            .map_err(|_| CliError::Usage("that address is not valid JSON".into()))?;
         let home = v["home"]
             .as_str()
             .filter(|h| h.starts_with("https://") || h.starts_with("http://"))
-            .ok_or_else(|| CliError::Usage("the invite names no home address".into()))?;
+            .ok_or_else(|| CliError::Usage("that address names no home".into()))?;
         let account = match &v["account"] {
             Value::Null => None,
             Value::String(a) if is_lower_hex(a, 64) => Some(a.clone()),
-            _ => return Err(CliError::Usage("the invite's account is 64 hex".into())),
+            _ => return Err(CliError::Usage("the library ID in that address is 64 hex".into())),
         };
         let head = match (&v["seq"], &v["head"]) {
             (Value::Null, Value::Null) => None,
             (Value::Number(n), Value::String(d)) if is_digest(d) => Some((
                 n.as_u64()
                     .filter(|s| *s >= 1)
-                    .ok_or_else(|| CliError::Usage("the invite's seq is at least 1".into()))?,
+                    .ok_or_else(|| CliError::Usage("the seq in that address is at least 1".into()))?,
                 d.clone(),
             )),
             _ => {
                 return Err(CliError::Usage(
-                    "the invite's seq and head come together".into(),
+                    "the seq and head in that address come together".into(),
                 ))
             }
         };
@@ -151,14 +148,14 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     }
     if may_read_file {
         let meta = std::fs::metadata(t)
-            .map_err(|_| CliError::Usage(format!("`{t}` is not a home address, invite or file")))?;
+            .map_err(|_| CliError::Usage(format!("`{t}` is not a library's address, a home's address or a file holding one")))?;
         if meta.len() > 65_536 {
-            return Err(CliError::Usage("the invite file is too large".into()));
+            return Err(CliError::Usage("that file is too large to be an address".into()));
         }
         let body = std::fs::read_to_string(t)?;
         return parse_invite_at(&body, false);
     }
-    Err(CliError::Usage("not a home address or an invite".into()))
+    Err(CliError::Usage("that is not a library's address (`<library id> <home>`)".into()))
 }
 
 /// The account and head a home's public head names (`GET {base}/head`): `(account, seq,
@@ -172,15 +169,15 @@ pub(crate) fn fetch_head(env: &mut Env, home: &str) -> CliResult<(String, u64, S
         body: vec![],
     })?;
     if matches!(r.status, 429 | 503) {
-        return Err(CliError::Transport {
-            detail: "the home asked us to wait".into(),
-            retry_after: Some(retry_after(&r).unwrap_or(5)),
-        });
+        return Err(busy(env.now(), &r));
     }
     if r.status != 200 {
         return Err(CliError::refused(
             "unavailable",
-            &format!("the home has no head to give (HTTP {})", r.status),
+            &format!(
+                "No library answers at that address ({}). Check the library's address.",
+                crate::words::home_status(r.status)
+            ),
         ));
     }
     let bad = || CliError::refused("malformed", "the home's head is not a head");
@@ -252,7 +249,7 @@ pub fn join(
         [] => start(env, &name, &invite, label, "agent", terms, accept_unpinned)?,
         _ => {
             return Err(CliError::Usage(format!(
-                "`{name}` names members of several accounts: pass --as <account>/{name}"
+                "`{name}` names keys of several libraries: pass --as <library id>/{name}"
             )))
         }
     };
@@ -308,7 +305,7 @@ fn start(
     if invite.account.as_deref().is_some_and(|a| a != account) {
         return Err(CliError::refused(
             "fork",
-            "the home serves another account than the invite names",
+            "that home keeps another library than the address names",
         ));
     }
     // The account's ID pins it: it is the digest of the account's first entry, so a home cannot
@@ -318,16 +315,16 @@ fn start(
     if !pinned {
         // Trust on first use: nothing is created until the person accepts what the home named.
         env.say(UNPINNED);
-        let shown = fingerprint(&account, seq, &head);
+        let shown = fingerprint(&account);
         env.say(&format!("The home names {shown}."));
         if !accept_unpinned {
-            let asked = format!("Check {shown} on a device of the account. Trust it? [y/N] ");
+            let asked = "Join it anyway, trusting this home? [y/N] ".to_string();
             let yes = match env.confirm.as_mut() {
                 Some(ask) => ask(&asked),
                 None => {
                     return Err(CliError::Usage(
-                        "a bare home URL needs --accept-unpinned when there is no terminal to \
-                         confirm on; an invite from a device pins the account instead"
+                        "a home's address needs --accept-unpinned when there is no terminal to \
+                         ask on; the library's address (`<library id> <home>`) needs none"
                             .into(),
                     ))
                 }
@@ -343,7 +340,7 @@ fn start(
     let _held = crate::dir::lock(&dir)?;
     if dir.exists() {
         return Err(CliError::local(format!(
-            "member `{name}` appeared meanwhile"
+            "a key named `{name}` appeared meanwhile: run this again"
         )));
     }
     let key = KeyFile::generate()?;
@@ -426,13 +423,30 @@ pub fn request(
         }
     };
     let m = MemberFile::load(&dir)?;
-    let line = encode_base64url(&m.request_bytes()?);
+    let raw = m.request_bytes()?;
+    let line = encode_base64url(&raw);
+    let check = colophon_core::v05::pairing::check_of_request(&raw)
+        .map_err(|e| CliError::local(format!("this request has no check: {e:?}")))?;
+    // A device's request also waits at the library's home, where the library's devices see it.
+    let posted = kind == "device" && !m.joined && post_request(env, &m.home, &raw);
     let value = json!({
         "ok": true, "request": line, "member": m.name, "memberId": m.member,
         "account": m.account, "home": m.home, "label": m.label, "terms": m.terms,
-        "joined": m.joined,
+        "joined": m.joined, "atHome": posted, "check": check,
     });
     Ok((value, line))
+}
+
+/// Post a device's signed request to the library's home inbox (`POST {home}/requests`). Best
+/// effort: an older home keeps no inbox, and the line still works without it.
+pub(crate) fn post_request(env: &mut Env, home: &str, raw: &[u8]) -> bool {
+    let r = env.send(&HttpRequest {
+        method: Method::Post,
+        url: format!("{}/requests", home.trim_end_matches('/')),
+        headers: vec![("Content-Type".into(), "application/json".into())],
+        body: raw.to_vec(),
+    });
+    matches!(r, Ok(r) if r.status == 200 || r.status == 201)
 }
 
 /// Open a member, admitting it first if its request was approved since it was made.
@@ -444,8 +458,7 @@ pub fn open(env: &mut Env, dir: MemberDir) -> CliResult<Session> {
         Some(s) => Ok(s),
         None => Err(CliError::standing(
             "awaitingApproval",
-            "this member's request is not approved yet: approve it in the app's Settings or \
-             with `colophon approve`, then run the command again",
+            &awaiting_text(&MemberFile::load(&dir)?),
         )),
     }
 }
@@ -453,6 +466,9 @@ pub fn open(env: &mut Env, dir: MemberDir) -> CliResult<Session> {
 /// Read the history as this member and judge it: the open session once admitted, or none while
 /// the request waits for a person.
 fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
+    if MemberFile::load(dir)?.controller {
+        return crate::second_key::admit(env, dir);
+    }
     let held = crate::dir::lock(dir)?;
     let mut member = MemberFile::load(dir)?;
     if member.joined {
@@ -463,12 +479,13 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
     let identity = identity_of(&key)?;
     let request = member.request_bytes()?;
     let account = AccountId::parse(&member.account)?;
-    for _attempt in 0..3 {
+    let mut retries = 2;
+    loop {
         let (head_account, _, _, signed_head) = fetch_head(env, &member.home)?;
         if head_account != member.account {
             return Err(CliError::refused(
                 "fork",
-                "the home now serves another account",
+                "that home now keeps another library",
             ));
         }
         let Some(entries) = read_history(env, &member, &identity)? else {
@@ -494,32 +511,61 @@ fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
                 drop(held);
                 return Session::open(env, dir.clone()).map(Some);
             }
-            // The home moved between the head and the pages: read again.
-            Err(Failure::Unavailable(_)) => continue,
+            // The head may have moved. Preserve the verifier's reason if retrying fails.
+            Err(Failure::Unavailable(_)) if retries > 0 => retries -= 1,
             Err(e) => return Err(e.into()),
         }
     }
-    Err(CliError::transport(
-        "the home's history kept moving while it was read; try again",
-    ))
 }
 
-/// Every page of the history, read with this member's own `colophon.history.read` calls; none
+/// Joining and checking a member link need the same public evidence. Receipts
+/// count towards the download bounds, but only authority entries advance the cursor.
+#[derive(Default)]
+pub(crate) struct HistoryPages {
+    pub(crate) objects: Vec<Vec<u8>>,
+    after: u64,
+    bytes: usize,
+}
+
+impl HistoryPages {
+    pub(crate) fn path(&self) -> String {
+        history_page_path(self.after)
+    }
+
+    /// Append one page and report whether another is needed.
+    pub(crate) fn append(&mut self, body: &[u8]) -> CliResult<bool> {
+        let page = parse_history_page(body)?;
+        if page.more && page.entries.is_empty() {
+            return Err(CliError::refused(
+                "unavailable",
+                "the home's history page moved nothing",
+            ));
+        }
+        self.after += page.entries.len() as u64;
+        for object in page.entries.into_iter().chain(page.receipts) {
+            self.bytes = self.bytes.saturating_add(object.len());
+            self.objects.push(object);
+        }
+        check_history_size(self.objects.len(), self.bytes)?;
+        Ok(page.more)
+    }
+}
+
+/// Every page of the history, read with this member's or library key's own `colophon.history.read` calls; none
 /// when the home says no grant names this key yet (`refused:revoked`, §13.4).
-fn read_history(
+pub(crate) fn read_history(
     env: &mut Env,
     member: &MemberFile,
     identity: &SoftwareIdentity,
 ) -> CliResult<Option<Vec<Vec<u8>>>> {
     let account = AccountId::parse(&member.account)?;
     let signing = identity.public().signing;
-    let mut entries: Vec<Vec<u8>> = Vec::new();
-    let mut bytes = 0usize;
-    let mut after = 0u64;
+    let mut history = HistoryPages::default();
     for _ in 0..MAX_PAGES {
-        let path = history_page_path(after);
+        let path = history.path();
         let created = format_date(env.now());
-        let prepared = prepare_history_read(&HistoryReadSpec {
+        let prepare = if member.controller { prepare_key_history_read } else { prepare_history_read };
+        let prepared = prepare(&HistoryReadSpec {
             account: &account,
             as_of: (member.seq, &member.head),
             signing: &signing,
@@ -542,49 +588,35 @@ fn read_history(
         match r.status {
             200 => {}
             429 | 503 => {
-                return Err(CliError::Transport {
-                    detail: "the home asked us to wait".into(),
-                    retry_after: Some(retry_after(&r).unwrap_or(5)),
-                })
+                return Err(busy(env.now(), &r))
             }
             403 => {
                 return match home_result(&r).as_deref() {
                     Some("refused:revoked") | Some("refused:notGranted") => Ok(None),
                     Some(code) => Err(CliError::refused(
                         code.trim_start_matches("refused:"),
-                        "the home refused this member's history read",
+                        &crate::words::home_refused("a read of the library's history", code),
                     )),
-                    None => Err(CliError::refused("outOfScope", "the home refused the read")),
+                    None => Err(CliError::refused(
+                        "outOfScope",
+                        "The library's home didn't let this key read the library's history.",
+                    )),
                 }
             }
             s => {
                 return Err(CliError::refused(
                     "unavailable",
-                    &format!("the home answered {s} to a history read"),
+                    &crate::words::home_status(s),
                 ))
             }
         }
-        let page = parse_history_page(&r.body)?;
-        let n = page.entries.len() as u64;
-        for e in page.entries {
-            bytes = bytes.saturating_add(e.len());
-            entries.push(e);
+        if !history.append(&r.body)? {
+            return Ok(Some(history.objects));
         }
-        check_history_size(entries.len(), bytes)?;
-        if !page.more {
-            return Ok(Some(entries));
-        }
-        if n == 0 {
-            return Err(CliError::refused(
-                "unavailable",
-                "the home's history page moved nothing",
-            ));
-        }
-        after += n;
     }
     Err(CliError::refused(
         "unavailable",
-        "the history is longer than a member holds",
+        "the library's history is longer than this computer keeps for one key",
     ))
 }
 
@@ -616,7 +648,7 @@ fn awaiting_json(m: &MemberFile) -> CliResult<Value> {
     Ok(json!({
         "ok": false,
         "reason": "awaitingApproval",
-        "detail": "approve this request on a device of the account, then run join again",
+        "detail": awaiting_text(m),
         "member": m.name,
         "memberId": m.member,
         "account": m.account,
@@ -630,44 +662,77 @@ fn awaiting_json(m: &MemberFile) -> CliResult<Value> {
     }))
 }
 
-/// The words a person reads while the request waits.
+/// Where the person who keeps the library lets this request in, by the kind of key asking.
+pub fn where_to_approve(kind: &str, line: &str) -> String {
+    match kind {
+        "server" => format!(
+            "A server is let in only on the computer that keeps the library's key: there, run \
+             `colophon approve {line}`."
+        ),
+        "device" => format!(
+            "On a device that has the library: Settings > Library > Let a Device In, and paste \
+             this line. Or, on the computer that keeps the library's key: `colophon approve {line}`."
+        ),
+        _ => format!(
+            "On a device that has the library: Settings > Library > Access > Give an App or \
+             Agent Access, and paste this line. Or, on the computer that keeps the library's \
+             key: `colophon approve {line}`."
+        ),
+    }
+}
+
+/// What a request asks for, in a person's words: "change books, read saved articles".
+pub fn asks_text(terms: &Value) -> String {
+    let mut parts = crate::words::abilities(terms["records"].as_array().into_iter().flatten().map(|e| {
+        (e["access"].as_str().unwrap_or_default(), e["namespace"].as_str().unwrap_or_default())
+    }));
+    for s in terms["services"].as_array().into_iter().flatten() {
+        parts.push(format!(
+            "sign for {}",
+            s["audience"].as_str().unwrap_or("a service")
+        ));
+    }
+    if parts.is_empty() {
+        "nothing yet".into()
+    } else {
+        crate::words::and_list(&parts)
+    }
+}
+
+/// The words a person (or an agent relaying to one) reads while a request waits: since when,
+/// for what, where the library's keeper lets it in, the line to give them, and how to stop.
 pub fn awaiting_text(m: &MemberFile) -> String {
-    let asks: Vec<String> = m.terms["records"]
-        .as_array()
-        .map(|r| {
-            r.iter()
-                .map(|e| {
-                    let mut s = format!(
-                        "{} {}",
-                        e["namespace"].as_str().unwrap_or("?"),
-                        e["access"].as_str().unwrap_or("?")
-                    );
-                    if let Some(k) = e["kinds"].as_array() {
-                        let k: Vec<&str> = k.iter().filter_map(Value::as_str).collect();
-                        s.push_str(&format!(" ({})", k.join(", ")));
-                    }
-                    s
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    if m.controller {
+        return crate::second_key::awaiting_text(m);
+    }
+    let line = m
+        .request_bytes()
+        .map(|raw| encode_base64url(&raw))
+        .unwrap_or_else(|_| m.request.clone());
+    let kind = m
+        .request_bytes()
+        .ok()
+        .and_then(|raw| colophon_core::v05::account::request_info(&raw).ok())
+        .map(|i| i.kind)
+        .unwrap_or_else(|| "agent".into());
     let extra = exceptions(&m.terms);
     let extra = if extra.is_empty() {
         String::new()
     } else {
         format!(
-            "\nExceptions (kinds this domain does not offer agents by default): {}.",
+            " It also asks for kinds not offered to agents by default: {}.",
             extra.join("; ")
         )
     };
     format!(
-        "Waiting for approval of \"{}\" (agent, software key), asking for: {}.{}\n\
-         On a device of this account, approve this request by scanning or pasting it:\n\n{}\n\n\
-         Then run the same join command again, or pass --wait.",
+        "Waiting since {} for the library's owner to let \"{}\" in, to {}.{}\n{}\n\n{}\n\n\
+         Once it is let in, run this again (or pass --wait). To stop asking: `colophon leave`.",
+        crate::words::when(m.created_ms),
         m.label,
-        asks.join("; "),
+        asks_text(&m.terms),
         extra,
-        m.request
+        where_to_approve(&kind, &line),
+        line
     )
 }
 
@@ -735,19 +800,6 @@ mod tests {
         assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
         let spaced = format!("{{\"home\": \"{h}\"}}");
         assert_eq!(parse_invite(&spaced).unwrap().home, h);
-        let place = format!("https://home.example/v1/libraries/{a}");
-        assert_eq!(address(&a, &place), format!("{a} https://home.example"));
-        assert_eq!(address(&a, h), format!("{a} {h}"));
-        assert_eq!(
-            parse_invite(&format!("{} https://home.example/", a.to_uppercase())).unwrap(),
-            Invite {
-                home: place.clone(),
-                account: Some(a.clone()),
-                head: None
-            }
-        );
-        assert_eq!(parse_invite(&address(&a, h)).unwrap().home, h);
-        assert!(parse_invite(&format!("{a} https://home.example extra")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"account\":\"x\"}}")).is_err());
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":0,\"head\":\"{d}\"}}")).is_err());
         assert!(parse_invite("{\"home\":\"ftp://x\"}").is_err());

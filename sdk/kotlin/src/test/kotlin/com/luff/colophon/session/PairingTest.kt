@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.ControllerRole
 import com.luff.colophon.*
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -114,7 +115,7 @@ class PairingTest {
         var second: Device? = null
         try {
             first.session.create()
-            first.session.addController(owner, "Paired owner")
+            first.session.addController(owner, "Paired owner", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL))
             val account = assertNotNull(first.session.libraryId)
             second = Device(medium = first.medium.copy(), owner = owner)
             second.session.restore()

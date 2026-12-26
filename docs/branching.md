@@ -2,8 +2,8 @@
 
 This is how Colophon's history is organised, for the people and agents who work on it.
 Releases are driven by [Edition](https://github.com/luff-llc/edition) from
-[`edition.toml`](../edition.toml). Every command below is a dry run that prints its plan.
-Local steps run with `--apply`; a plan that pushes or deploys also needs
+[`edition.toml`](../edition.toml). A release command without `--apply` prints a plan.
+To execute a local change use `--apply`. A push or deploy also needs
 `--confirm <receipt>`, using the receipt its dry run printed (valid once, for 30 minutes,
 and only while the refs and configuration are unchanged).
 
@@ -30,14 +30,15 @@ CI runs on pushes and pull requests to `main` and to every `release/**` branch.
 | staging | the tip of `main`, nothing else | no | yes |
 | prod | a final `vX.Y.Z` tag, named explicitly, on `release/X.Y` and present on the remote | yes | yes |
 
-The staging home (`colophon.toolsperson.com`) follows `main`: every merge to `main` can be
-deployed there without further approval. The production home (`colophon.luff.works`) only
-ever runs a final tag. Apps that embed the SDK pin the commit of a final tag, so anyone
-can rebuild what shipped from the public repository.
+Edition deploys the staging home (`colophon.toolsperson.com`) from `main`. The production
+home (`colophon.luff.works`) only runs a final tag. Apps that embed the SDK pin a final
+tag's commit so anyone can rebuild it from the public repository.
 
-Every staging and prod deploy is appended to `releases/ledger.toml` with the commit, the
-tag, who ran it and the checks that passed. `edition status` reads it to answer "what is
-deployed where".
+`edition status` reads the last recorded operation from `ledger.toml` on the separate
+`edition/ledger` branch. Check the host's current and previous release manifests before
+deploying. A direct kit deployment can change the host without writing an Edition entry.
+If they disagree, record the observed bundle and rollback target before planning a change.
+`edition ledger reconcile` is for pending Edition entries only.
 
 ## Common tasks
 
@@ -48,28 +49,41 @@ edition verify --online             # invariants: versions, forward merges, tags
 
 **Ship main to staging**
 
+Take the Galley host hold and set `HOLDER` to your devdisk owner. Set the kit, site and
+SSH agent variables named in `edition.toml`. Edition clears its child environment, so
+pass the same holder through Edition for the Rust check and the kit on either home.
+
 ```sh
+devdisk status --need 4G
+export EDITION_VAR_HOLDER="${HOLDER:?set your devdisk owner}"
 edition deploy staging-home main                       # prints the plan and a receipt
 edition deploy staging-home main --apply --confirm <receipt>
 ```
 
 **Cut a line at feature freeze**
 
-```sh
-edition cut 0.7                           # creates and pushes release/0.6 from main
-# on release/0.6: edition bump 0.6.0 --apply, commit, merge
-# on main:        edition bump 0.8.0-dev --apply, commit, merge
-```
+For example, when main carries `1.0.0-dev`, preview `edition cut 1.0`. Apply the reviewed
+plan with its receipt. On `release/1.0`, run `edition bump 1.0.0 --apply`. On main, bump
+to the next development version. Run `cargo update --workspace --offline` on each
+branch and review the lockfile together with the version changes.
 
 **Release candidates and the release**
 
+Use a clean checkout of the published release tip. Select a [Concordance runner](../spec/colophon/README.md)
+with chain support and set `CONCORDANCE_BIN` to its absolute path. Run the following
+in the build environment with the required Rust and WebAssembly toolchains.
+
 ```sh
-edition rc 0.6.0                          # v0.6.0-rc.1, then rc.2, ...
-edition tag 0.6.0                         # v0.6.0 on release/0.6
-edition deploy production-home v0.6.0 --approved-by <name>
+edition verify --online
+devdisk status --need 4G
+pressroom run --lane colophon --toolchain rust-1.99.1 --holder "${HOLDER:?}" \
+  --class gate --threads 4 --disk-gb 4 -- edition check
+edition rc 1.0.0
 ```
 
-Each pushing command prints a receipt; run it again with `--apply --confirm <receipt>`.
+Review the candidate plan and its receipt. Run `edition check` again if the tip changes.
+Use the same checkout to preview `edition tag 1.0.0` after acceptance. Production deployment
+requires separate approval. The release check alone never publishes a package.
 
 **Hotfix a shipped line**
 

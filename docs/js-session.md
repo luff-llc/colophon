@@ -14,13 +14,22 @@ the engine's; the session only chooses what to show and what to call next.
 | --- | --- |
 | `wasm.ts` | Loads the module once (`init`). `plain()` copies a record the glue returned into plain values (camelCase, `bigint` for `u64`/`i64`) and frees the wasm object; every call builds fresh records, because a record passed to a call is consumed by it. |
 | `medium.ts`, `indexeddb.ts`, `node.ts` | `RecordMedium`: the record store the engine reads. `IndexedDBMedium` (browser), `FileMedium` (Node and Bun, `@colophon/core/session/node`), `MemoryMedium` (tests, with fault injection). |
-| `private.ts` | `PrivateStore` (the session journal and the sealed saved state), `DeviceSecretStore` (the 32-byte key that seals saved state). |
+| `library.ts`, `outbox.ts` | `Library`: the page's one library. `ready()` opens it once for every caller; `write` keeps a change on this device at once (before the library is open, offline, or while another tab applies), sealed in the private store, and says what became of it. `outbox.waiting()` lists what is not at a home yet, and why. |
+| `scheduler.ts` | `LibraryScheduler`: background work runs for what the page is told (shown, hidden, focused, back online, another tab wrote), within a budget of engine time. A hidden page keeps no repeating timer. |
+| `reasons.ts` | `reasonFor`, `reasonInfo`, `reasonWords`: why something failed or waits, decided and worded by the core. |
+| `journey.ts`, `decisions.ts` | `LibraryJourney`: bringing another library's records into this one, resumable from what the kept library records, and taking them out again. This page's member of the kept library must be a device. |
+| `private.ts` | `PrivateStore` (the session journal, the outbox and the sealed saved state), `DeviceSecretStore` (the 32-byte key that seals saved state). |
 | `keys.ts`, `passkey.ts` | `AsyncKeyProvider`, `KeyCustody` (answers the engine's signing steps, PRF requests, unlock inputs and epoch agreements), `WebCryptoKeyProvider`, `PasskeyProvider`. |
 | `secrets.ts` | `SecretBytes`: secret memory the SDK owns and zeroes. |
 | `transport.ts` | `HomeTransport`, `FetchHomeTransport`, `HomeLimits`. |
 | `engine.ts`, `worker.ts`, `session.ts` | One `AccountEngine` with its lifecycle; the worker that runs every operation; the facade that publishes state. |
 | `blobs.ts` | `putBlob`, `blobAvailability`, `blobData`, `prefetchBlob`, `downloadRequiredBlobs`, `setBlobReference`. |
-| `gate.ts` | `gateContent` (what a library screen shows for each phase), `attachPageLifecycle` (lock when the page is hidden). |
+| `library-catalog.ts`, `library-defaults.ts` | `LibraryCatalog` (the shared kinds) and `session.ensureCatalog()`, which declares what a library lacks and gives this device write access to the parts the session lists (or to all of a catalog the app passes), only with an owner key that signs without asking. A session that lists a catalog namespace does so by itself when it opens. `defaultApp`, `isDefault`, `openLink`: which app opens a kind of data. |
+| `sharing.ts` | `recordRef`, `recordLink`, `marks` (highlights and notes from every reading namespace in one shape), `connectionCommand` and `connections`. |
+| `books.ts`, `books-lookup.ts`, `books-import.ts` | `setBookPlace`, `changedBooks` (what a sync reads again, from the heads in one list), `lookupBook`, `pickEdition`, `fillBookCovers`, `previewBooksImport` and `addImportedBooks`. The core builds and ranks a lookup and decides every write; the page fetches and signs. |
+| `gate.ts` | `gateContent` (what a library screen shows for each phase), `GateActionWords` (each action's button), `attachPageLifecycle` (lock when the page is hidden). A screen's `message` is always the SDK's words; the engine's own text is only in `detail`. |
+| `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
+| `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it and when it was asked, waiting, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
 
 ## Configuration
 
@@ -51,8 +60,8 @@ session.subscribe(state => render(state));
   (`createWithoutHome` is the supported path for a library that syncs only through a shared folder; see the host rules in
   [session.md](session.md)), and a
   home whose endpoint is not `https` is `insecureHome`. `HomeConfiguration.request` is called with the new account's ID
-  and answers with the home's signed member request; the session appoints the home in a transition signed by the owner
-  and records its activation at once.
+  and answers with the home's signed member request; the session lets the home in by a change of law the
+  owner's key signs.
 * `now` is the clock the engine judges by; tests move it. `exchangeTimeMs` is the longest one exchange with one home may
   take (default 180 s).
 
@@ -222,9 +231,10 @@ before any namespace is asked about, so a service or identity-only member, or on
 `libraryNamespaces`, is `denied` too and never `ready`. Then, for each namespace in `libraryNamespaces`, the session asks
 the engine's `access`: no denial, the namespace is readable; `notReadable` or `unavailable`, the phase is
 `unavailable(reason)`; `notGranted` for a namespace that the member's verified grant (`me().member.grant.namespaces`)
-does not name is not this member's namespace and is skipped (neither denied nor published); anything else (`revoked`,
-`expired`, `budgetSpent`, `notGranted` on a granted namespace, or a reason the SDK does not know) is `denied`. Revisions
-are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
+does not name is not this member's namespace and is skipped (neither denied nor published), and so is a granted one that
+an owner has since taken away while others are left; anything else (`revoked`, `expired`, `budgetSpent`, `notGranted` on
+every granted namespace, or a reason the SDK does not know) is `denied`. What a session holds of a namespace that was
+taken away is cleared, and a read of it that is still running is `staleRevision`. Revisions are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
 `GrantedNamespacesTests` and `MemberReadinessTests` (Swift), `LibraryNamespacesTest`, `GrantedNamespacesTest` and
 `MemberReadinessTest` (Kotlin), `library-namespaces.test.ts`, `granted-namespaces.test.ts` and
 `member-readiness.test.ts` (JS).
@@ -275,15 +285,27 @@ shown. Unlocking a device member is silent.
 ## Writes, reads, blobs, notices
 
 `perform(command, observed)` refreshes, requires `observed.revision` to be current, prepares, signs, finishes, **writes
-the stores all or none**, then publishes the new state. `query` and `view` read. The blob calls keep the other SDKs'
-names. `notices` and `duties` carry what spec §17.5 and §18 say a person must see: pending transitions with `vetoable`,
-unseen activations, `noHome`, the sole-device warning, dead transitions, the removal follow-up
-(`removeFollowUp`, `keepFollowUp`). `duties` also exposes optional route-registration state for host extensions; routes
-are not a 0.5 requirement. `veto`, `proposeTransition`, `resign` and `suspendKey` submit to every home until
-each receipted it or 300 s passed. A veto is submitted and waited for by **its own digest** (`vetoes/<digest>.json`),
-not the transition's; it is also done when the transition is no longer pending, because once a home has recorded the
-veto the other homes have nothing left to receipt. `acknowledgeActivation` marks one activation seen and never dismisses a pending
-transition.
+the stores all or none**, then publishes the new state. Given a list (at most 256) it signs and stores them in order; one that
+fails after the first is a `BatchInterruption` with the receipts of those saved. `Library.write` is the same for a change that
+need not wait for the library: it is kept first and applied once. `query` and `view` read. An open with a saved state answers
+`query` from it at once and loads the records a moment later. The blob calls keep the other SDKs'
+names. `notices` and `duties` carry what spec §17.5 and §18 say a person must see: the changes of law that wait
+(`notices.waiting`), changes another device made to the library's keys, homes or recovery, `noHome`, the sole-device
+warning, the removal follow-up (`removeFollowUp`, `keepFollowUp`). `duties` also exposes optional route-registration
+state for host extensions; routes are not a 0.5 requirement.
+
+Every change of keys, homes, access and imports is one change of law, signed once by the owner's key. It takes effect at
+once unless the library's law has a delay. Then it is a `WaitingChange`: `dueMs` says when it may take effect, the
+session that signed it puts it in force once it is due, `enactChange(id)` does so from any device, and
+where a key is removed `enactChange(id, keeping)` and `performAct(act, args, keeping)` take the library's other passkeys.
+A change that needs one of those, or gives what this device's key can't open, stays waiting until then.
+Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
+someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
+to leave it out, or when a home is gone for good. `endsWriting` says when that is likely, as far as this device can tell.
+An act or a waiting change the core refuses was never signed: the call throws `SessionError` `invalidCommand` with the
+core's own words, and the session stays as it was.
+`cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
+A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
 
@@ -307,8 +329,10 @@ an ordinary namespace write grant. The controller link is still a separate autho
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [{ audience, purposes }]` in
 the configuration. Its member request then carries them (`records` too when `namespaces` is not empty; a rig that only
 signs calls passes `namespaces: []`). Approval without an explicit grant omits services. An approver sees them as `AccessRequest.services` and grants them by passing a
-`ServiceGrant` to `approve(request, pairing, grant)`: the services granted (each an audience the request names, with
-purposes it asks; absent: as requested), an `expires`, and `conditions`. A grant wider than the request is
+`ServiceGrant` to `approve(request, pairing, grant)`: `services` (each an audience the request names, with purposes it
+asks), `records` (namespaces, at the level asked), `sessions: false` (the services without sessions of the member's own),
+an `expires`, and `conditions`. Only services it names are given. Records come as asked when it names
+neither records nor a service; once it names a service, only records it names too. A grant wider than the request is
 `SessionError('invalidCommand')` before anything is signed (`narrowedTerms` makes the terms, for a host that shows them).
 
 `signCall(audience, purpose, args)` returns a call (§12.2) signed by this device's member key, base64url, for

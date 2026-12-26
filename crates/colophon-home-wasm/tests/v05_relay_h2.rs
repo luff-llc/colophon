@@ -217,6 +217,7 @@ fn restarted(w: &mut World, at: i64) {
 /// transition and the veto stay stored, across another restart.
 #[test]
 fn pending_objects_are_kept_until_settled_across_restarts() {
+    before_v1();
     let Some(mut w) = world("kept", "public", 1, false, false) else {
         return;
     };
@@ -274,11 +275,14 @@ fn approve(f: &Fixture, host: &mut Host, ctl: &mut Engine<MemSource>, src: &MemS
     let id = host.identity(n);
     let req = request_for(f, host, &id, "Phone", "device", terms_for(&[(NS, "write")]), at);
     let seed = host.fresh();
-    let action = ctl
-        .account()
-        .begin_approve(&req.raw, terms_for(&[(NS, "write")]), &[f.d.clone()], seed, paired_on(ctl.account(), &req))
-        .unwrap();
-    engine_finish(ctl, host, src, action);
+    let (granted, by, paired) = (terms_for(&[(NS, "write")]), [f.d.clone()], paired_on(ctl.account(), &req));
+    if old() {
+        let action = ctl.account().begin_grant(&req.raw, granted, &by, seed, paired).unwrap();
+        engine_finish(ctl, host, src, action);
+    } else {
+        let action = ctl.account().begin_approve(&req.raw, granted, &by, seed, paired).unwrap();
+        engine_finish(ctl, host, src, action);
+    }
     let (seq, e) = ctl
         .account()
         .objects()
@@ -356,6 +360,7 @@ fn at_seq(relay: &Relay, seq: u64) -> Vec<String> {
 /// the resolved history from B.
 #[test]
 fn a_home_holding_a_fork_serves_it_refuses_what_depends_on_it_and_admits_a_resolve() {
+    before_v1();
     let Some(mut w) = world("fork", "public", 1, true, true) else {
         return;
     };
@@ -522,27 +527,25 @@ fn a_home_holding_a_fork_serves_it_refuses_what_depends_on_it_and_admits_a_resol
     pass_without_calls(&mut ctl_new, &src_new, &w.hb, &mut wire, &w.host, now + 1);
     assert_eq!(ctl_new.account().status().code, "ok");
     assert_eq!(ctl_new.account().head(), ctl_b.account().head(), "B now holds {:?}", kinds_at(b));
-    // The device whose entry after X lost to the resolution sees the conflict at that seq, at the
-    // primary (A), which takes immediate entries: through the head, `refused:fork` or a head
-    // naming the `activate` there, or through the push of its entry, 409 (the engine reports it;
-    // its host signs again, §8.6). The clock moves between passes, so a head due at one instant
+    // The device whose entry after X lost to the resolution takes what stands from the primary (A), and is told
+    // that its own change did not happen (§8.6). The clock moves between passes, so a head due at one instant
     // (503) is signed by the next.
-    use colophon_core::v05::engine::exchange::Fault;
     let mut seen = Vec::new();
     for i in 0..20 {
         let at = now + 2 + i * 1_000;
         w.clocks(at);
-        let faults = relay_pass(&mut ctl_x, &w.src, &w.ha, &mut wire, &w.host, at);
-        if faults.iter().any(|f| matches!(f, Fault::Fork { .. } | Fault::Conflict { .. })) {
-            seen.clear();
+        seen.push(relay_pass(&mut ctl_x, &w.src, &w.ha, &mut wire, &w.host, at));
+        if ctl_x.account().head().0 >= ctl_b.account().head().0 {
             break;
         }
-        seen.push(faults);
         for r in w.homes() {
             r.tick();
         }
     }
-    assert!(seen.is_empty(), "the device never saw the conflict: {seen:?}");
+    let through = ctl_b.account().branch_digests();
+    assert!(ctl_x.account().branch_digests().starts_with(through), "{seen:?}");
+    let told = ctl_x.notices(0, &Default::default(), &[]).came_second.expect("its change came second");
+    assert_eq!(told.changes.len(), 1, "{told:?}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -601,6 +604,7 @@ fn restart_home(r: Relay, keys: &HomeKeys, at: i64, peer: (&str, u16)) -> Relay 
 /// of it: A stores and serves the veto and signs no receipt of its own.
 #[test]
 fn a_late_veto_is_stored_with_another_homes_in_window_receipt_and_signs_none() {
+    before_v1();
     let Some(mut w) = world("lateveto", "public", 2, true, true) else {
         return;
     };
@@ -744,6 +748,7 @@ fn an_offline_home_catches_up_from_a_device_and_signs_heads_again() {
 /// instead of refusing it for ever as an activation it should have seen.
 #[test]
 fn a_home_that_was_down_during_a_window_stores_the_activate_it_never_saw() {
+    before_v1();
     let Some(mut w) = world("downwindow", "public", 1, true, true) else {
         return;
     };
@@ -868,6 +873,7 @@ fn a_head_due_to_be_replaced_is_not_forwarded() {
 /// client's GET reached a home between the clock step and its tick.
 #[test]
 fn a_head_asked_for_at_a_due_time_covers_what_is_due_then() {
+    before_v1();
     let Some(mut w) = world("settle", "public", 1, false, false) else {
         return;
     };
@@ -904,6 +910,7 @@ fn a_head_asked_for_at_a_due_time_covers_what_is_due_then() {
 /// B its history after B's latest head, B appends the same `final`, and both agree.
 #[test]
 fn a_home_that_recorded_final_first_gives_its_peer_the_entry() {
+    before_v1();
     let Some(mut w) = world("finalorder", "public", 2, true, true) else {
         return;
     };
@@ -955,6 +962,7 @@ fn a_home_that_recorded_final_first_gives_its_peer_the_entry() {
 /// anything: B stayed on R for ever.
 #[test]
 fn homes_on_different_branches_exchange_candidates_and_converge() {
+    before_v1();
     let Some(mut w) = world("exchange", "public", 1, true, true) else {
         return;
     };
@@ -1017,6 +1025,7 @@ fn homes_on_different_branches_exchange_candidates_and_converge() {
 /// one pass, every offer to C waiting out its 5 s time limit, so B waited for C's whole backlog.
 #[test]
 fn a_silent_peer_does_not_hold_up_forwarding_to_the_others() {
+    before_v1();
     if prerequisites().is_none() {
         return;
     }

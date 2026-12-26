@@ -1,27 +1,66 @@
-import { HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
+import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
-import { descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
+import type { ExchangeFault } from './records.js';
+import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
+import { withoutCatalog, type CatalogNamespace } from './library-catalog.js';
+import { withExclusiveLock } from './locks.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
-import { SavedStateCache, SessionJournal, type SavedStateData } from './private.js';
+import { SavedStateCache, SessionJournal, type SavedUpdate } from './private.js';
 import type {
-  AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, Notices, Policy,
-  PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision,
+  AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, LostChange, Notices, Policy,
+  PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision, HttpRequest,
 } from './records.js';
 import { closeAll, withEntropy } from './secrets.js';
 import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProblem, type HomeRequest, type HomeTransport } from './transport.js';
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DeadTransition, type DomainCommand, type HomeFault, type HostDuties, type RemovalCard, type RouteState,
-  type LinkedPerson, type SessionConfiguration, type SessionNotices, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
-  type ServiceGrant, type ServiceTerms,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type RemovalCard, type RouteState, type Suggestion,
+  type LinkedPerson, type SessionConfiguration, type SessionNotices, type RelayedRequest, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
+  type ServiceGrant, type ServiceTerms, waitingChange, type WaitingChange, type WaitingRow,
 } from './types.js';
 import { glue, isAccountFault, makeFault, plain } from './wasm.js';
 
 const NOTHING = new Uint8Array(0);
+/** What a library keeps for its owner's own devices, and a session here writes. */
+const OWNERS: ReadonlySet<string> = new Set(['library', 'library.translations']);
 const methodName = (m: glue.HttpMethod): 'GET' | 'POST' | 'PUT' => m === glue.HttpMethod.Get ? 'GET' : m === glue.HttpMethod.Post ? 'POST' : 'PUT';
 const base = (text: string): string => text.endsWith('/') ? text.slice(0, -1) : text;
 const trimSlashes = (text: string): string => text.replace(/^\/+|\/+$/g, '');
-const keepEverything = (): glue.RevokeKeep => new glue.RevokeKeep(glue.KeepMode.Everything, [], []);
+
+/** Receipt envelopes count toward the download budget, never the page cursor. */
+class HistoryPages {
+  private after = 0;
+  private bytes = 0;
+  private readonly objects: Uint8Array[] = [];
+
+  path(): string { return glue.account_history_page_path(BigInt(this.after)); }
+
+  append(body: Uint8Array): boolean {
+    type Envelope = { bytes: Uint8Array };
+    const page = plain<{ entries: Envelope[]; receipts: Envelope[]; more: boolean }>(glue.account_history_page(body));
+    if (page.more && !page.entries.length) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
+    for (const entry of [...page.entries, ...page.receipts]) {
+      this.bytes += entry.bytes.length;
+      if (this.objects.length >= 2 ** 18 || this.bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
+      this.objects.push(entry.bytes);
+    }
+    this.after += page.entries.length;
+    return !page.more;
+  }
+
+  envelopes(): glue.ByteString[] { return this.objects.map(bytes => new glue.ByteString(bytes)); }
+}
+
+/**
+ * Asks the core for something it refuses while nothing is signed yet: `Malformed` is then what the caller asked for, not a
+ * fault of the library, so the session stays as it was.
+ */
+function refusable<T>(ask: () => T): T {
+  try { return ask(); } catch (error) {
+    if (isAccountFault(error) && error.kind === 'Malformed') throw new SessionError('invalidCommand', { message: error.detail, cause: error });
+    throw error;
+  }
+}
 
 /** One operation at a time, in arrival order, across awaits. */
 class Gate {
@@ -37,16 +76,28 @@ class HomeProblemError extends Error {
   constructor(readonly problem: HomeProblem) { super(problem.kind); this.name = 'HomeProblemError'; }
 }
 
+/** The library before someone's writing ends: the engine, its head and the homes that keep it. */
+interface FinalReview { device: ColophonEngine; head: string; homes: Set<string> }
+interface OwnerSweep { engine: ColophonEngine; custody: KeyCustody; id: string; settled: Set<string> }
+
+/** The home's history has more, and the engine could take none of it. It sends that home nothing until it can. */
+const stopsAtHistory = (fault: ExchangeFault): boolean => fault.kind === glue.ExchangeFaultKind.NoProgress && fault.feed === 'authority';
+/** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
+export const cannotReadHistory = (fault: ExchangeFault): boolean => stopsAtHistory(fault) && fault.code === 'newerFormat';
+
 export interface ExchangeResult {
   passes: number; faults: HomeFault[]; issues: HomeIssue[]; changed: boolean; unauthorized: boolean;
-  /** A pass that did not finish (the engine still waited after its one recovery): the exchange failed. */
+  /** A pass could not finish because of a bound, routing failure or outstanding request. */
   failed: boolean;
   /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that
    *  brought the stop in ended there. Not a failure. */
   stopped?: boolean;
-  /** A home answered `503 {"result":"unavailable"}`: the home is not available. Retried with backoff; not about this device. */
+  /** A transport was offline, a home was unavailable or it asked us to retry later. */
   homeUnavailable?: boolean;
 }
+
+const waitingChanges = (engine: ColophonEngine): WaitingChange[] =>
+  (JSON.parse(engine.run(e => e.law_waiting_json())) as WaitingRow[]).map(waitingChange);
 
 /**
  * Every engine call, key ceremony, store operation and HTTP request of a session. The gate serialises complete
@@ -110,9 +161,10 @@ export class SessionWorker {
   private saveJournal(): Promise<void> { return this.configuration.privateStore.write('session.json', this.journal.encode()); }
 
   /** Persists the stores of one finished step, all or none. If the store refuses, the engine is ahead of it: discard it. */
-  private async persist(stores: readonly Store[], on?: ColophonEngine): Promise<void> {
+  private async persist(stores: readonly Store[], on?: ColophonEngine, before?: (stores: readonly Store[]) => Promise<void>): Promise<void> {
     if (stores.length === 0) return;
     try {
+      await before?.(stores);
       await this.storage.write(stores.map(s => ({ path: s.path, bytes: s.bytes })));
     } catch (error) {
       if (on && on !== this.engine) on.discard(); else { this.engine?.discard(); this.engine = undefined; }
@@ -120,7 +172,70 @@ export class SessionWorker {
     }
   }
   /** Persists a finish's stores in the same step as the finish (`ColophonEngine.execute`). */
-  private persistOn(on?: ColophonEngine): (written: Written) => Promise<void> { return written => this.persist(written.stores, on); }
+  private persistOn(owner?: ColophonEngine): (written: Written) => Promise<void> {
+    return written => owner ? this.keep(written.stores, owner) : this.persist(written.stores);
+  }
+  /**
+   * Persists what the owner's key signed, once the homes were offered the changes of the library in it (spec §17.5
+   * "Homes first"): every later change goes on from the one before, so one that is kept and that no home takes would stop
+   * them all. Where they refuse it, nothing they refused is kept and the owner's engine, which holds it, ends.
+   * `automatic`: nobody asked for it, so nobody is told that it was made after all.
+   */
+  private async keep(stores: readonly Store[], owner: ColophonEngine, automatic = false): Promise<void> {
+    try {
+      const known = this.engine?.run(e => e.homes_hold()) ?? [];
+      const homes = plain<Home[]>(owner.run(e => e.homes()));
+      const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
+      const offer = owner.run(e => e.offer_change(stores.map(s => new glue.Store(s.path, s.bytes)), known));
+      const waits = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
+      let result: { refused?: string; stores: Store[]; dropped: { seq: bigint; digest: string }[] };
+      try {
+        for (let request = offer.next(); request; request = offer.next()) {
+          const { home, method, url, headers, body } = plain<HttpRequest>(request);
+          const named = homes.find(h => h.id === home);
+          const target = named && this.transportFor(named);
+          let answer: HomeAnswer | undefined;
+          if (target?.isAllowed && !this.retryFor(home) && !ends.aborted) {
+            // However it fails, the home may have it.
+            answer = await raceAbort(target.transport.send({ method: methodName(method), url, headers, body }, ends), ends).catch(() => undefined);
+          }
+          const { code, retryAfterSeconds } = (answer && homeRefusal(answer)) ?? {};
+          if (retryAfterSeconds !== undefined) {
+            waits.set(home, { until: this.nowMs + retryAfterSeconds * 1000, denied: false,
+              problem: code?.startsWith('refused:') ? { kind: 'remoteCallRefused', code, retryAfterSeconds } : { kind: 'homeUnavailable', retryAfterSeconds } });
+          }
+          offer.answered(answer && new glue.HttpAnswer(answer.status, answer.headers.map(h => new glue.Header(h.name, h.value)), answer.body));
+        }
+        result = plain(offer.end());
+      } finally { offer.free(); }
+      if (result.refused === undefined) return await this.persist(result.stores, owner);
+      for (const [home, wait] of waits) this.retry.set(home, wait);
+      if (!automatic) {
+        // Noted before anything else: only this tells what to say if one of them comes back.
+        this.journal.refused = [...this.journal.refused, ...result.dropped].slice(-64);
+        await this.saveJournal();
+      }
+      await this.persist(result.stores, owner);
+      throw new ChangeRefused(result.refused);
+    } catch (error) { owner.discard(); throw error; } // It holds what is not stored.
+  }
+  /** What this device does by itself that the homes refused on this head. They would refuse it again with every sync. */
+  private heldOff(engine: ColophonEngine): { what: string; until: number; code: string }[] {
+    if (this.journal.heldOff.length === 0) return [];
+    const head = engine.run(e => e.head_digest()), now = this.nowMs;
+    return this.journal.heldOff.filter(h => h.head === head && h.until > now && h.until <= now + HomeLimits.holdOffMs);
+  }
+  /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
+  private toldHeldOff(engine: ColophonEngine): string | undefined { return this.heldOffToTell(engine)[0]?.code; }
+  private heldOffToTell(engine: ColophonEngine): { what: string; code: string }[] {
+    const settling = this.nowMs + HomeLimits.holdOffMs - HomeLimits.forkSettlesMs;
+    return this.heldOff(engine).filter(h => h.code !== 'fork' || h.until <= settling);
+  }
+  private async holdOff(what: string, engine: ColophonEngine, { refusal: code }: ChangeRefused): Promise<void> {
+    const head = engine.run(e => e.head_digest());
+    this.journal.heldOff = [...this.journal.heldOff.filter(h => h.head === head && h.what !== what), { what, head, until: this.nowMs + HomeLimits.holdOffMs, code }];
+    await this.saveJournal();
+  }
 
   // Opening
 
@@ -217,7 +332,7 @@ export class SessionWorker {
     // the approval in. A member opens its epoch shares in `unlockIfPossible`.
     if (plain<Standing>(opened.run(e => e.me())).kind !== glue.StandingKind.Member) plain(opened.run(e => e.load()));
     if (this.journal.account === undefined) { this.journal.account = account; await this.saveJournal(); }
-    await this.unlockIfPossible(signal);
+    await this.unlockIfPossible(signal, saved !== undefined);
   }
 
   private async refreshEngine(entries: readonly MediumEntry[], signal?: AbortSignal): Promise<void> {
@@ -233,8 +348,12 @@ export class SessionWorker {
 
   /** The member engines whose records are loaded (by a finished unlock, or by `load` when there was nothing to unlock). */
   private readonly memberOpened = new WeakSet<ColophonEngine>();
-  /** A member opens its epoch shares with its own agreement key: at first, and whenever new epochs were sealed to it. */
-  private async unlockIfPossible(signal?: AbortSignal): Promise<void> {
+  /**
+   * A member opens its epoch shares with its own agreement key: at first, and whenever new epochs were sealed to it.
+   * Opened from a saved state (`fromSaved`) it opens the keys only: the first rows come from the saved folds, and the
+   * records load after (`finishDeferredLoad`).
+   */
+  private async unlockIfPossible(signal?: AbortSignal, fromSaved = false): Promise<void> {
     const engine = this.engine; const custody = this.memberCustody;
     if (!engine || !custody) return;
     if (plain<Standing>(engine.run(e => e.me())).kind !== glue.StandingKind.Member) return;
@@ -245,21 +364,38 @@ export class SessionWorker {
       if (!this.memberOpened.has(engine)) { plain(engine.run(e => e.load())); this.memberOpened.add(engine); }
       return;
     }
-    engine.finishUnlockEpochs(await custody.answerEpochs(agreements, this.waiting(signal)));
+    const answers = await custody.answerEpochs(agreements, this.waiting(signal));
+    if (fromSaved && !this.memberOpened.has(engine)) engine.unlockEpochsBeforeLoad(answers); else engine.finishUnlockEpochs(answers);
     this.memberOpened.add(engine);
   }
 
+  /** The library opened from this device's saved copy and its records are still to load. */
+  get hasDeferredLoad(): boolean { return this.engine?.loadIsDeferred ?? false; }
+  /** Loads the records an early unlock left for later. Undefined: nothing was left. */
+  finishDeferredLoad(): Promise<SessionSnapshot | undefined> {
+    return this.gated(async () => {
+      const engine = this.engine;
+      if (!engine?.loadIsDeferred) return undefined;
+      plain(engine.run(e => e.load()));
+      return this.build();
+    });
+  }
+
   /** Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a floor. */
-  private async persistSaved(engine: ColophonEngine, account: string): Promise<void> {
+  private async persistSaved(engine: ColophonEngine, account: string, forNextOpen = false): Promise<void> {
     plain(engine.run(e => e.verify_batch(128n)));
-    const state = plain<SavedStateData>(engine.run(e => withEntropy(32, seed => e.save(seed))));
+    const state = plain<SavedUpdate>(engine.run(e => withEntropy(32, seed => forNextOpen ? e.save_for_next_open(seed) : e.save(seed))));
     await this.cache.save(account, state);
   }
-  saveCheckpoint(): Promise<void> {
+  /**
+   * Saves what the next open resumes from. `forNextOpen` also reseals every fold that is behind, so that open answers
+   * its first rows without loading. While the load is deferred there is nothing to save: nothing changed since.
+   */
+  saveCheckpoint(forNextOpen = false): Promise<void> {
     return this.gated(async () => {
       const engine = this.engine; const account = this.accountId;
-      if (!engine || account === undefined || (this.lastPhase.kind !== 'ready' && this.lastPhase.kind !== 'stopped')) return;
-      await this.persistSaved(engine, account);
+      if (!engine || account === undefined || (this.lastPhase.kind !== 'ready' && this.lastPhase.kind !== 'stopped') || engine.loadIsDeferred) return;
+      await this.persistSaved(engine, account, forNextOpen);
     });
   }
 
@@ -273,7 +409,13 @@ export class SessionWorker {
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
       members: more.members ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
-      setupPending: this.journal.setupPending };
+      setupPending: this.journal.setupPending, testLibraryEndsMs: more.testLibraryEndsMs };
+  }
+
+  /** The signed end of a test library in the history `engine` verified (core `test_copy_expiry`), if it has one. */
+  private testLibraryEnd(engine: ColophonEngine): number | undefined {
+    const ms = engine.run(e => e.test_copy_expiry_ms());
+    return ms === undefined ? undefined : Number(ms);
   }
 
   /**
@@ -294,7 +436,7 @@ export class SessionWorker {
       if (Object.keys(revisions).length > 0) revisions['colophon.authority'] = engine.run(e => e.head_seq());
     }
     const phase: SessionPhase = stop.layout === undefined ? { kind: 'stopped', seq: Number(stop.seq) } : { kind: 'stopped', seq: Number(stop.seq), layout: Number(stop.layout) };
-    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes });
+    return this.snapshot(phase, { members, namespaceRevisions: revisions, homes, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async build(): Promise<SessionSnapshot> {
@@ -332,7 +474,7 @@ export class SessionWorker {
     }
     const notices = await this.currentNotices();
     const duties = await this.hostDuties(notices, homes);
-    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties });
+    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async ownerId(): Promise<string | undefined> {
@@ -348,6 +490,7 @@ export class SessionWorker {
     return ids;
   }
   private rawNotices(engine: ColophonEngine, keys: string[]): Notices {
+    engine.run(e => e.answer_came_second([...this.journal.shownTransitions]));
     return plain<Notices>(engine.run(e => e.notices(this.journal.shownSeq, [...this.journal.shownTransitions], keys)));
   }
 
@@ -366,7 +509,9 @@ export class SessionWorker {
     const now = BigInt(this.nowMs);
     const pending = raw.pending.map(p => ({ ...p, vetoable: ownerMayVeto && p.fullSet !== true && p.vetoDeadlineMs !== undefined && now <= p.vetoDeadlineMs }));
     const activations = raw.activations.filter(a => !this.journal.seenActivations.has(a.seq));
-    return noticesFrom({ ...raw, pending, activations });
+    const waiting = waitingChanges(engine);
+    const made = this.journal.refused.flatMap(r => plain<LostChange | undefined>(engine.run(e => e.refused_stands(new glue.RefusedChange(r.seq, r.digest)))) ?? []);
+    return noticesFrom({ ...raw, pending, activations }, waiting, made, this.toldHeldOff(engine));
   }
 
   /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -389,6 +534,53 @@ export class SessionWorker {
     });
   }
 
+  /** The person was told of these changes that came second, and lets who they would have ended stay. */
+  answerCameSecond(changes: string[]): Promise<SessionSnapshot> {
+    return this.gated(async () => {
+      if (!this.engine) return this.snapshot(this.lastPhase);
+      await this.loadJournal();
+      this.journal.shownTransitions = [...new Set([...this.journal.shownTransitions, ...changes])];
+      this.journal.refused = this.journal.refused.filter(r => !changes.includes(r.digest));
+      await this.saveJournal();
+      return this.build();
+    });
+  }
+
+  /**
+   * The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. What the
+   * person isn't told of stays, such as a `fork` that the next sync settles. `undefined` where there is nothing to try.
+   */
+  retryHeldOff(): Promise<SessionSnapshot | undefined> {
+    return this.gated(async () => {
+      if (!this.engine) return undefined;
+      await this.loadJournal();
+      const told = new Set(this.heldOffToTell(this.engine).map(h => h.what));
+      if (told.size === 0) return undefined;
+      this.journal.heldOff = this.journal.heldOff.filter(h => !told.has(h.what));
+      await this.saveJournal();
+      return this.build();
+    });
+  }
+
+  /** Writes again what this device wrote after a change that came second, and the library can't take. Whether anything was. */
+  writeAgain(signal?: AbortSignal): Promise<{ made: boolean; snapshot: SessionSnapshot }> {
+    return this.gated(async () => {
+      await this.unlockIfPossible(signal);
+      const engine = this.engine, custody = this.memberCustody;
+      if (!engine || !custody || this.lockedFlag) throw new SessionError('notReady');
+      let made = false;
+      // Each round leaves fewer waiting. One that doesn't is the last.
+      for (let before: bigint | number = Infinity; ;) {
+        const told = plain<Notices>(engine.run(e => e.notices(0n, [], []))).cameSecond;
+        if (!told || told.again === 0n || told.waiting >= before) break;
+        before = told.waiting;
+        if (!await engine.execute(custody, e => withEntropy(32, entropy => e.begin_write_again(entropy)), this.persistOn(), this.waiting(signal))) break;
+        made = true;
+      }
+      return { made, snapshot: await this.build() };
+    });
+  }
+
   // Host duties (§17.5)
 
   private async hostDuties(notices: SessionNotices, homes: Home[]): Promise<HostDuties> {
@@ -396,16 +588,6 @@ export class SessionWorker {
     if (!engine) return noDuties;
     const controllers = plain<Controller[]>(engine.run(e => e.controllers()));
     const policy = plain<Policy>(engine.run(e => e.policy()));
-    const quorum = Math.max(1, Number(policy.headQuorum));
-    const now = BigInt(this.nowMs);
-    const deadTransitions: DeadTransition[] = [];
-    if (homes.length > 0) {
-      for (const pending of notices.pending) {
-        if (now <= pending.issuedMs + 300_000n) continue;
-        const receipted = engine.run(e => e.receipted_by(pending.digest)).length;
-        if (receipted < quorum) deadTransitions.push({ digest: pending.digest, receipted, quorum, canResign: this.journal.signedChanges.has(pending.digest) });
-      }
-    }
     const routes: RouteState[] = homes.map(home => {
       const configured = this.transportFor(home);
       const reaches = new Set((configured?.deliveryRoutes ?? []).map(r => r.reaches));
@@ -430,9 +612,9 @@ export class SessionWorker {
     const delay = Number(policy.recoveryDelay / 6n);
     return {
       soleDevice: controllers.filter(c => c.roles.includes(glue.ControllerRole.Control) && !c.suspended).length <= 1,
-      routes, submissions: [], deadTransitions, removals,
+      routes, submissions: [], removals,
       homeLabels: Object.fromEntries(homes.map(h => [h.id, h.label])),
-      pollIntervalMs: notices.pending.length === 0 ? Math.max(60, delay) * 1000 : 15_000,
+      pollIntervalMs: notices.pending.length === 0 && notices.waiting.length === 0 ? Math.max(60, delay) * 1000 : 15_000,
     };
   }
 
@@ -451,38 +633,6 @@ export class SessionWorker {
       }
       await this.saveJournal();
       return this.build();
-    });
-  }
-
-  /** Signs a transition with the owner's keys, stores it, and keeps its change so a dead one can be signed again. */
-  submitTransition(changeJson: string, signal?: AbortSignal): Promise<{ digest: string; snapshot: SessionSnapshot }> {
-    return this.gated(async () => {
-      if (!this.engine) await this.reconcile(signal);
-      const digest = await this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
-        const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-        const written = await owner.execute(custody, e => e.begin_transition(changeJson, signers, glue.RuleKind.Control, NOTHING), this.persistOn(owner), waiting);
-        return objectDigest(written.stores, 'transitions/') ?? '';
-      });
-      await this.loadJournal();
-      if (digest !== '') { this.journal.signedChanges.set(digest, changeJson); await this.saveJournal(); }
-      return { digest, snapshot: await this.reconcile(signal) };
-    });
-  }
-  /** Signs the same change again (a dead transition this device signed). */
-  async resign(digest: string, signal?: AbortSignal): Promise<{ digest: string; snapshot: SessionSnapshot }> {
-    const change = await this.gated(async () => { await this.loadJournal(); return this.journal.signedChanges.get(digest); });
-    if (change === undefined) throw new SessionError('invalidCommand');
-    return this.submitTransition(change, signal);
-  }
-  /** Suspends `key` while `transition` is pending (§8.7), signed by the owner key. */
-  suspend(key: string, transition: string, signal?: AbortSignal): Promise<{ digest: string; snapshot: SessionSnapshot }> {
-    return this.gated(async () => {
-      if (!this.engine) await this.reconcile(signal);
-      const digest = await this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
-        const written = await owner.execute(custody, e => withEntropy(32, entropy => e.begin_suspend(key, transition, ownerId, entropy)), this.persistOn(owner), waiting);
-        return objectDigest(written.stores, '') ?? '';
-      });
-      return { digest, snapshot: await this.reconcile(signal) };
     });
   }
 
@@ -580,21 +730,16 @@ export class SessionWorker {
         return this.snapshot({ kind: 'waitingForApproval' });
       };
       retry: for (let attempt = 1; ; attempt++) {
-        const entries: Uint8Array[] = [];
-        let bytes = 0;
+        const history = new HistoryPages();
         for (;;) {
-          const answer = await read(glue.account_history_page_path(BigInt(entries.length)));
+          const answer = await read(history.path());
           if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return pending();
-          const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(glue.account_history_page(check(answer)));
-          if (page.more && page.entries.length === 0) throw makeFault('Malformed', 'malformed', 'The history page made no progress.');
-          for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
-          if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', 'The history exceeds the download bounds.');
-          if (page.more) continue;
+          if (!history.append(check(answer))) continue;
           let result: { admitted: boolean; stores: Store[] };
           try {
             const head = check(await get('/head'));
             result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
-              entries.map(entry => new glue.ByteString(entry)), BigInt(this.nowMs)));
+              history.envelopes(), BigInt(this.nowMs)));
           } catch (error) {
             if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
             throw error;
@@ -625,10 +770,10 @@ export class SessionWorker {
   // Pairing before approval (§7.3, §9.1)
 
   /**
-   * The pairing ledger of this device (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
-   * core. Kept sealed under the device key in the private store (`pairing-ledger.bin`), its generation recorded beside it
-   * (`pairing-ledger.generation`): a missing, edited or older ledger opens as a spent budget. It records sessions only,
-   * never a request.
+   * The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
+   * core. Kept sealed under the device key in the private store (`pairing-ledger-<library>.bin`), its generation recorded beside it
+   * (`.generation`). Each library has its own, so the count of one this device left never closes the next. A missing, edited or
+   * older ledger opens as a spent budget, for one hour from the first look at it. It records sessions only, never a request.
    *
    * Every change happens under `withLedger`: an exclusive Web Lock (`navigator.locks`, shared by every tab and worker of
    * the origin) named for the account, or, where the platform has none (Node, Bun), a lock shared by every session in this
@@ -637,13 +782,13 @@ export class SessionWorker {
    * lock goes. Separate processes over one file store without Web Locks are not coordinated (docs/js-session.md).
    */
   private pairingLedgerHeld: { account: string; limiter: glue.PairingFailureLimiter; base: bigint } | undefined;
-  private async storedGeneration(): Promise<bigint> {
-    const bytes = await this.configuration.privateStore.read('pairing-ledger.generation');
+  private async storedGeneration(account: string): Promise<bigint> {
+    const bytes = await this.configuration.privateStore.read(`pairing-ledger-${account}.generation`);
     return bytes ? BigInt(new TextDecoder().decode(bytes).trim() || '0') : 0n;
   }
   private async loadLedger(account: string): Promise<glue.PairingFailureLimiter> {
-    const sealed = (await this.configuration.privateStore.read('pairing-ledger.bin')) ?? new Uint8Array(0);
-    const floor = await this.storedGeneration();
+    const sealed = (await this.configuration.privateStore.read(`pairing-ledger-${account}.bin`)) ?? new Uint8Array(0);
+    const floor = await this.storedGeneration(account);
     const key = await this.configuration.deviceSecrets.key(account);
     let opened: glue.PairingFailureLimiter;
     try { opened = key.lend(k => glue.PairingFailureLimiter.open(sealed, k, account, floor, BigInt(this.nowMs))); } finally { key.close(); }
@@ -655,9 +800,9 @@ export class SessionWorker {
     const key = await this.configuration.deviceSecrets.key(account);
     let sealed: Uint8Array;
     try { sealed = key.lend(k => withEntropy(32, entropy => limiter.seal(k, account, entropy))); } finally { key.close(); }
-    await this.configuration.privateStore.write('pairing-ledger.bin', sealed);
+    await this.configuration.privateStore.write(`pairing-ledger-${account}.bin`, sealed);
     const generation = limiter.generation();
-    await this.configuration.privateStore.write('pairing-ledger.generation', new TextEncoder().encode(generation.toString()));
+    await this.configuration.privateStore.write(`pairing-ledger-${account}.generation`, new TextEncoder().encode(generation.toString()));
     this.pairingLedgerHeld = { account, limiter, base: generation };
   }
   /** Runs `body` on the ledger under the cross-instance lock; a change it made is persisted before the lock is released, also when it throws. */
@@ -666,14 +811,15 @@ export class SessionWorker {
       // The held ledger is current when the store still has the generation it was loaded or persisted at; its own later
       // changes (a confirmed pairing's release) are then kept. Otherwise another instance wrote: reload.
       const held = this.pairingLedgerHeld;
-      const limiter = held?.account === account && held.base === await this.storedGeneration() ? held.limiter : await this.loadLedger(account);
-      const base = this.pairingLedgerHeld?.base ?? 0n;
+      const before = await this.storedGeneration(account);
+      const limiter = held?.account === account && held.base === before ? held.limiter : await this.loadLedger(account);
+      // Compared with what is stored: a ledger that opened as spent is kept too, so its hour runs from now, not from every later look.
       let out: T;
       try { out = body(limiter); } catch (error) {
-        try { if (limiter.generation() !== base) await this.keepLedger(account, limiter); } catch { /* counted already */ }
+        try { if (limiter.generation() !== before) await this.keepLedger(account, limiter); } catch { /* counted already */ }
         throw error;
       }
-      if (limiter.generation() !== base) await this.keepLedger(account, limiter);
+      if (limiter.generation() !== before) await this.keepLedger(account, limiter);
       return out;
     });
   }
@@ -731,6 +877,17 @@ export class SessionWorker {
       });
     });
   }
+  /**
+   * The person says both screens show the same: `approve` takes `pairing` now, and the ledger is kept at once, so an
+   * approval that fails or never comes doesn't hold up the next request, also after the page closes.
+   */
+  confirmPairing(pairing: glue.AccountPairing): Promise<void> {
+    return this.gated(async () => {
+      const account = this.accountId;
+      if (account === undefined) throw new SessionError('notReady');
+      await this.withLedger(account, () => pairing.confirm());
+    });
+  }
   /** Ends a ceremony this device started, in any stage before it is confirmed. It stays counted. */
   abandonApproval(pairing: glue.AccountPairing): Promise<void> {
     return this.gated(async () => {
@@ -746,9 +903,22 @@ export class SessionWorker {
       if (!this.engine) await this.reconcile();
       const account = this.accountId;
       if (account === undefined) throw new SessionError('notReady');
+      const request = accessRequest(plain<RequestInfo>(glue.account_request_info(data))); // before the ceremony: one that can't be read holds up no other
       const at = BigInt(this.nowMs);
       const pairing = await this.withLedger(account, limiter => glue.AccountPairing.scan_request(account, data, limiter, at));
-      return { request: accessRequest(plain<RequestInfo>(glue.account_request_info(data))), pairing };
+      return { request, pairing };
+    });
+  }
+  /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
+  relayedRequest(data: Uint8Array): Promise<RelayedRequest> {
+    return this.gated(async () => {
+      if (!this.engine) await this.reconcile();
+      const account = this.accountId;
+      if (account === undefined) throw new SessionError('notReady');
+      const request = accessRequest(plain<RequestInfo>(glue.account_request_info(data))); // before the ceremony: one that can't be read holds up no other
+      const at = BigInt(this.nowMs);
+      const pairing = await this.withLedger(account, limiter => glue.AccountPairing.relayed_request(account, data, limiter, at));
+      return { request, pairing, check: pairing.digits() };
     });
   }
 
@@ -767,26 +937,30 @@ export class SessionWorker {
   }
 
   /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
-  private async withOwner<T>(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<T>): Promise<T> {
+  private async withOwner<T>(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<T>,
+    keeping: readonly AsyncKeyProvider[] = []): Promise<T> {
     const controller = this.requireOwnerController();
     const account = this.accountId;
     if (account === undefined) throw new SessionError('notReady');
     const waiting = this.waiting(signal);
-    const custody = await this.ownerCustody(controller);
+    const custody = await this.ownerCustody(controller, keeping);
     const ownerId = await keyIdOf(controller);
     const key = await this.configuration.deviceSecrets.key(account);
     let owner: ColophonEngine;
     try { owner = this.tracked(this.openOwnerEngine(account, ownerId, key)); } finally { key.close(); }
     try {
       if (!plain<Controller[]>(owner.run(e => e.controllers())).some(c => c.id === ownerId)) throw new SessionError('ownerRequired');
+      owner.run(e => e.answer_came_second([...this.journal.shownTransitions]));
       await this.unlockOwner(owner, custody, ownerId, waiting);
       return await body(owner, custody, ownerId, waiting);
     } finally {
       this.release(owner);
     }
   }
-  private async ownerCustody(controller: AsyncKeyProvider): Promise<KeyCustody> {
-    return KeyCustody.of([controller, ...(this.configuration.recoveryKeys ? [this.configuration.recoveryKeys] : [])]);
+  /** The owner's key, the library's other keys this session was given, and `keeping`, those given for this one operation. */
+  private async ownerCustody(controller: AsyncKeyProvider, keeping: readonly AsyncKeyProvider[] = []): Promise<KeyCustody> {
+    const { recoveryKeys, additionalControllers = [] } = this.configuration;
+    return KeyCustody.of([...keeping, ...additionalControllers.map(c => c.provider), ...(recoveryKeys ? [recoveryKeys] : []), controller]);
   }
   /** Opens the controller's own slot with the owner's key (a PRF ceremony for a passkey, a silent ECDH for a device key). */
   private async unlockOwner(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal): Promise<void> {
@@ -801,50 +975,327 @@ export class SessionWorker {
     return chosen.length > 0 ? chosen : [ownerId];
   }
   /** One gated owner operation, followed by a fresh snapshot. */
-  private ownerOperation(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<void>): Promise<SessionSnapshot> {
+  private ownerOperation(signal: AbortSignal | undefined, body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => Promise<void>,
+    keeping: readonly AsyncKeyProvider[] = []): Promise<SessionSnapshot> {
     return this.gated(async () => {
       if (!this.engine) await this.reconcile(signal);
-      await this.withOwner(signal, body);
+      await this.withOwner(signal, body, keeping);
       return this.reconcile(signal);
     });
   }
 
-  /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
+  /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused. Signing the approval spends it. */
   approve(request: AccessRequest, pairing: glue.AccountPairing, termsJson?: string, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
-      const signers = this.signers(owner, ownerId, glue.SignerNeed.Member);
-      const granted = termsJson ?? narrowedTerms(request.termsJson);
-      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(request.record, granted, signers, pairing, entropy)), this.persistOn(owner), waiting);
-      // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
+      // The confirmed pairing gave its reservation back; keep the ledger whatever comes of the approval (a lost write only
+      // leaves it counted).
       if (this.accountId !== undefined) await this.keepLedgerChange(this.accountId);
+      const granted = termsJson ?? narrowedTerms(request.termsJson);
+      await this.approveByLaw(owner, custody, ownerId, request.record, granted, pairing, waiting);
     });
   }
-  revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {
-    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
-      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_revoke(member, keepEverything(), signers, entropy)), this.persistOn(owner), waiting);
-    });
+  /** What a key gives a change it agrees to, or proves it is held with: its signature over `statement`, a passkey's as an assertion. */
+  private async vote(custody: KeyCustody, signer: string, form: glue.SignForm, statement: Uint8Array, waiting: AbortSignal): Promise<glue.Signature> {
+    const challenge = base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', statement.slice())));
+    return toSignatures(await custody.sign([{ signer, form, body: statement, challenge }], waiting))[0]!;
   }
-  /** The removal follow-up's one action (§17.5): revokes the members and removes the controllers a removed key admitted. */
-  removeFollowUp(seq: bigint, signal?: AbortSignal): Promise<SessionSnapshot> {
+  private formOf(owner: ColophonEngine, id: string): glue.SignForm {
+    return plain<Controller[]>(owner.run(e => e.controllers())).find(c => c.id === id)?.form ?? glue.SignForm.Raw;
+  }
+  /**
+   * One change of law (`law_statement`'s JSON) by the owner key: it signs the statement, then the entry. What the change leaves owed is stored with it.
+   * `homes`: the address each home it lets in was asked at, in the order of its acts.
+   */
+  private async byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: string, change: string, waiting: AbortSignal, check: () => void = () => {}, homes: string[] = []): Promise<void> {
+    const vote = await this.vote(custody, ownerId, this.formOf(owner, ownerId), owner.run(e => e.law_statement(change, [], [ownerId])), waiting);
+    check();
+    await this.settled(owner, custody, ownerId, waiting, e => withEntropy(32, entropy => homes.length === 0
+      ? e.begin_law(change, [], [ownerId], [vote], entropy)
+      : e.begin_law_with_homes(change, homes, [], [ownerId], [vote], entropy)), check);
+  }
+  /**
+   * Makes one change on the unlocked owner engine and stores it in one write with what it leaves owed: a new vault for
+   * every surviving slot where it removed a key, new epochs, and the keys of whoever may now read. A key that can't be
+   * asked here, or a prompt that is dismissed, refuses all of it.
+   */
+  private async settled(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal,
+    change: (engine: glue.AccountEngine) => glue.AccountAction, check: () => void = () => {}, automatic = false): Promise<void> {
+    const stores: Store[] = [];
+    const run = async (begin: (engine: glue.AccountEngine) => glue.AccountAction | undefined): Promise<boolean> => {
+      const written = await owner.execute(custody, begin, undefined, waiting);
+      if (written) stores.push(...written.stores);
+      return written !== undefined;
+    };
+    const notices = (): Notices => plain<Notices>(owner.run(e => e.notices(0n, [], [])));
+    // What a member is owed that this device can't give.
+    const beyond = (): string[] => notices().owed.filter(o => !o.provisional && !o.held).map(o => JSON.stringify([o.member, o.namespace, String(o.epoch)]));
+    const keys = (): Controller[] => plain<Controller[]>(owner.run(e => e.controllers()));
+    const before = notices();
+    const beyondBefore = new Set(beyond());
+    const keysBefore = new Set(keys().map(c => c.id));
+    await run(change);
+    if (this.vaultRetiring(owner)) {
+      const slots = plain<SlotInfo[]>(owner.run(e => e.slots()));
+      const asked = slots.filter(s => s.kind !== glue.SlotKind.Sealed).flatMap(s => s.controllers).filter(c => this.formOf(owner, c.id) === glue.SignForm.Webauthn);
+      if (slots.length > 0 && asked.every(c => custody.holds(c.id))) {
+        // The default plan keeps sealed slots only. Name every surviving slot.
+        await run(e => withEntropy(64, entropy => e.begin_rotate_vault(ownerId, true, slots.map(s => new glue.SlotPlan(s.controllers.map(c => c.id), s.label)), entropy)));
+      } else if (!before.vaultRetiring) throw new SessionError('invalidCommand', { message: 'Use a device that can confirm the library’s other passkeys to remove this key.' });
+    }
+    // A device key that may now change the library opens it alone from the start. A passkey needs its person for that, and
+    // a key that only lets others in opens nothing.
+    if (!this.vaultRetiring(owner)) for (const key of keys()) {
+      if (keysBefore.has(key.id) || key.hasSlot || key.form !== glue.SignForm.Raw || !key.roles.includes(glue.ControllerRole.Control)) continue;
+      const single = plain<Policy>(owner.run(e => e.policy())).addThreshold === 1n;
+      const signer = custody.holds(key.id) && !(single && this.formOf(owner, ownerId) === glue.SignForm.Raw) ? key.id : single ? ownerId : undefined;
+      if (signer !== undefined) await run(e => withEntropy(32, entropy => e.begin_add_slot(signer, new glue.SlotPlan([key.id], key.label), entropy)));
+    }
+    // What the library refuses for now, the first clean sync that can makes (`keepUp`): the change is kept.
+    await this.upkeep(owner, custody, ownerId, waiting, async written => { stores.push(...written.stores); });
+    // Only a key that can also hand out what a change gives makes it.
+    if (beyond().some(o => !beyondBefore.has(o))) {
+      throw new SessionError('invalidCommand', { message: 'This device can’t open everything the change gives. Finish it on a device that can.' });
+    }
+    throwIfAborted(waiting);
+    check();
+    await this.keep(stores, owner, automatic);
+  }
+  /**
+   * The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the
+   * epochs a reader has not been given. Ends early where the library refuses one for now, as past the day's limit.
+   */
+  private async upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal, then: (written: Written) => Promise<void>): Promise<void> {
+    try { while (await owner.execute(custody, e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)), then, waiting)); } catch (error) {
+      if (!refusedForNow(error)) throw error;
+    }
+  }
+  /**
+   * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody and
+   * it is its turn (`upkeep_falls_to`), so two never record the same thing at once. Whether anything was
+   * made, which the next exchange publishes.
+   */
+  keepUp(signal?: AbortSignal): Promise<boolean> {
     return this.gated(async () => {
-      if (!this.engine) await this.reconcile(signal);
-      await this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
-        const follow = plain<RemovalFollowUp[]>(owner.run(e => e.removal_follow_up())).find(r => r.seq === seq);
-        if (!follow) return;
-        for (const member of follow.members) {
-          const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-          await owner.execute(custody, e => withEntropy(32, entropy => e.begin_revoke(member, keepEverything(), signers, entropy)), this.persistOn(owner), waiting);
-        }
-        if (follow.controllers.length > 0) {
-          const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-          await owner.execute(custody, e => e.begin_remove_controller(follow.controllers, [], signers, glue.RuleKind.Control, false, NOTHING), this.persistOn(owner), waiting);
-        }
-      });
-      await this.loadJournal();
-      this.journal.answeredRemovals.add(seq); await this.saveJournal();
-      return this.reconcile(signal);
+      const engine = this.engine;
+      const ownerId = engine && await this.silentOwner(engine);
+      if (!engine || ownerId === undefined) return false;
+      // The device's own engine says whether anything is due, so the owner's is opened only then.
+      try {
+        const due = engine.run(e => withEntropy(32, entropy => e.begin_upkeep([ownerId], entropy)));
+        if (!due) return false;
+        due.free();
+      } catch (error) { if (refusedForNow(error)) return false; throw error; }
+      if (!engine.run(e => e.upkeep_falls_to(ownerId)) || this.heldOff(engine).some(h => h.what === 'upkeep')) return false;
+      let made = false;
+      try {
+        await this.withOwner(signal, (owner, custody, id, waiting) => this.upkeep(owner, custody, id, waiting, async written => {
+          await this.keep(written.stores, owner, true);
+          made = true;
+        }));
+      } catch (error) {
+        if (!(error instanceof ChangeRefused)) throw error;
+        await this.holdOff('upkeep', engine, error);
+      }
+      return made;
     });
+  }
+  /** This device's owner key, if it opens the library alone and asks nobody. */
+  private async silentOwner(engine: ColophonEngine): Promise<string | undefined> {
+    const controller = this.configuration.ownerController;
+    const ownerId = controller && await keyIdOf(controller).catch(() => undefined);
+    if (ownerId === undefined || !plain<Controller[]>(engine.run(e => e.controllers())).some(c => c.id === ownerId && c.form === glue.SignForm.Raw)) return;
+    return plain<SlotInfo[]>(engine.run(e => e.slots())).some(s => s.controllers.length === 1 && s.controllers[0]!.id === ownerId) ? ownerId : undefined;
+  }
+  private vaultRetiring(engine: ColophonEngine): boolean {
+    return plain<Notices>(engine.run(e => e.notices(0n, [], []))).vaultRetiring;
+  }
+  private act(owner: ColophonEngine, custody: KeyCustody, ownerId: string, acts: { act: string; args: unknown }[], waiting: AbortSignal, homes: string[] = []): Promise<void> {
+    return this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'do', acts }), waiting, undefined, homes);
+  }
+  /** Lets in the key that signed the request `raw`, spending `pairing`. */
+  private async approveByLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: string, raw: Uint8Array, terms: string, pairing: glue.AccountPairing, waiting: AbortSignal): Promise<void> {
+    const vote = await this.vote(custody, ownerId, this.formOf(owner, ownerId), owner.run(e => e.approve_statement(raw, terms, [ownerId])), waiting);
+    await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(raw, terms, [ownerId], [vote], pairing, entropy)), this.persistOn(owner), waiting);
+  }
+  /**
+   * The next change this device's owner key signed whose delay has passed. One device does it, so two never race to
+   * record the same change. One that would ask a person for a passkey waits for `enactChange`.
+   */
+  private async nextOwnDue(tried: ReadonlySet<string>): Promise<string | undefined> {
+    const engine = this.engine;
+    if (!engine) return;
+    const due = waitingChanges(engine).filter(c => c.recorded && c.dueMs <= this.nowMs && !tried.has(c.id));
+    if (due.length === 0) return;
+    const ownerId = await this.silentOwner(engine);
+    if (ownerId === undefined) return;
+    const held = this.heldNow(engine), off = this.heldOff(engine);
+    return due.find(c => !off.some(h => h.what === c.id) && c.by === ownerId && this.asksNobody(engine, c, ownerId) && this.notHere.get(c.id) !== held)?.id;
+  }
+  /**
+   * What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which changes
+   * take something from someone, which can end by the clock alone.
+   */
+  private heldNow(engine: ColophonEngine): string {
+    const taking = waitingChanges(engine).filter(c => c.endsWriting).map(c => c.id);
+    return `${this.removalHead(engine)} ${this.storage.listing().length} ${taking.join()}`;
+  }
+  /** The due changes this key could not put in force, and `heldNow` when it tried. */
+  private readonly notHere = new Map<string, string>();
+  /** Whether a due change takes `silentOwner` alone. */
+  private asksNobody(engine: ColophonEngine, change: WaitingChange, ownerId: string): boolean {
+    const slots = plain<SlotInfo[]>(engine.run(e => e.slots()));
+    if (change.dropsKeys.includes(ownerId)) return false;
+    return change.dropsKeys.length === 0 || slots.every(s => s.kind === glue.SlotKind.Sealed || s.controllers.some(c => change.dropsKeys.includes(c.id)));
+  }
+  /**
+   * Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed.
+   * `keeping`: the library's other passkeys, where it removes a key. It takes in what every home holds first, whatever the
+   * change looks like from here: it may take back what someone let in meanwhile, or whose access changes by itself, wrote.
+   * Then it is refused. `asSigned` leaves that out instead, and is the way when a home is gone for good.
+   */
+  async enactChange(id: string, keeping: readonly AsyncKeyProvider[] = [], signal?: AbortSignal, asSigned = false, automatic = false): Promise<SessionSnapshot> {
+    const review = await this.gated(async () => {
+      await this.reconcile(signal);
+      return asSigned ? undefined : this.finalReview();
+    });
+    return this.withFinalSync(signal, review, keeping, (owner, custody, ownerId, waiting, check) => this.settled(owner, custody, ownerId, waiting,
+      e => refusable(() => asSigned ? e.begin_law_enact_as_signed(id, NOTHING) : e.begin_law_enact(id, NOTHING)), check, automatic));
+  }
+  /** Calls off every waiting change of law, signed by the owner key. */
+  cancelChanges(signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, (owner, custody, ownerId, waiting) =>
+      this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'cancel' }), waiting));
+  }
+  /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
+  previewAct(act: string, args: unknown): string {
+    return this.requireEngine().run(e => refusable(() => e.law_preview_json(JSON.stringify({ act, args }))));
+  }
+  /**
+   * Does one named act (`device.add`, `app.add`, `agent.add`, `home.main` …): the owner key signs the statement, then the entry.
+   * `approved`: the rows of the preview's `endsWriting` a person agreed to, with a last sync first.
+   */
+  async performAct(act: string, args: unknown, signal?: AbortSignal, immediate = false, keeping: readonly AsyncKeyProvider[] = [], approved: readonly unknown[] = []): Promise<SessionSnapshot> {
+    const change = JSON.stringify({ operation: 'do', act, args, approvedFinalSync: approved.length > 0 ? approved : undefined });
+    const preview = (engine: ColophonEngine) => {
+      const plan = JSON.parse(engine.run(e => refusable(() => e.law_preview_json(change)))) as {
+        held: boolean; endsReading: string[]; endsMembership: boolean; endsWriting: unknown[];
+      };
+      if (typeof plan.endsMembership !== 'boolean' || typeof plan.held !== 'boolean' ||
+          !Array.isArray(plan.endsWriting) || !Array.isArray(plan.endsReading)) throw new SessionError('invalidCommand');
+      if (plan.endsWriting.length && !approved.length) throw new SessionError('invalidCommand', { message: 'Confirm a final sync before reducing write access.' });
+      if (JSON.stringify(plan.endsWriting) !== JSON.stringify(approved)) throw new SessionError('staleRevision');
+      if (immediate && (plan.held || !plan.endsMembership)) throw new SessionError('invalidCommand');
+      return plan;
+    };
+    const review = await this.gated(async () => {
+      // A sibling may have written new authority to the shared folder.
+      await this.reconcile(signal);
+      const device = this.requireEngine();
+      const review = preview(device).endsMembership || approved.length > 0 ? this.finalReview() : undefined;
+      if (approved.length > 0 && review?.homes.size !== 1) throw new SessionError('invalidCommand', { message: 'Reducing write access requires one home.' });
+      return review;
+    });
+    return this.withFinalSync(signal, review, keeping, async (owner, custody, ownerId, waiting, check) => {
+      if ((preview(owner).endsMembership || approved.length > 0) !== !!review) throw new SessionError('staleRevision');
+      await this.byLaw(owner, custody, ownerId, change, waiting, check);
+    }, change);
+  }
+
+  /** The library as it stands before a change that can end someone's writing. Every home must be reachable from here. */
+  private finalReview(): FinalReview {
+    const device = this.requireEngine();
+    const homes = plain<Home[]>(device.run(e => e.exchange_homes()));
+    if (homes.some(h => h.status !== glue.HomeStatus.Home || !this.transportFor(h)?.isAllowed || this.retryFor(h.id))) {
+      throw new SessionError('notReady', { message: 'Sync with every home first.' });
+    }
+    return { device, head: this.removalHead(device), homes: new Set(homes.map(h => h.id)) };
+  }
+  /**
+   * One owner operation. With a `review` it can end someone's writing, so the owner key takes in what every home holds first,
+   * and gives every home the last live positions `change` keeps: this device alone may not send another's record later.
+   */
+  private async withFinalSync(signal: AbortSignal | undefined, review: FinalReview | undefined, keeping: readonly AsyncKeyProvider[],
+    body: (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal, check: () => void) => Promise<void>, change?: string): Promise<SessionSnapshot> {
+    let inputs = review?.homes.size === 0 ? this.signingInputs() : undefined;
+    const sign = async (owner: ColophonEngine, custody: KeyCustody, ownerId: string, waiting: AbortSignal) => {
+      const checkInputs = () => {
+        throwIfAborted(waiting);
+        if (inputs !== undefined && inputs !== this.signingInputs()) throw new SessionError('staleRevision');
+      };
+      if (review) {
+        if (this.engine !== review.device || this.removalHead(review.device) !== review.head || this.removalHead(owner) !== review.head) {
+          throw new SessionError('staleRevision');
+        }
+        const homes = plain<Home[]>(owner.run(e => e.exchange_homes()));
+        if (homes.length !== review.homes.size || homes.some(h => h.status !== glue.HomeStatus.Home || !review.homes.has(h.id))) {
+          throw new SessionError('staleRevision');
+        }
+        const stats = plain<{ unreadPaths: bigint; skippedReads: bigint }>(owner.run(e => e.stats()));
+        if (stats.unreadPaths !== 0n || stats.skippedReads !== 0n || owner.run(e => e.missing_covered()).length ||
+            plain<unknown[]>(owner.run(e => e.source_faults())).length) throw new SessionError('notReady');
+        checkInputs();
+      }
+      await body(owner, custody, ownerId, waiting, checkInputs);
+    };
+    if (!review?.homes.size) return this.ownerOperation(signal, sign, keeping);
+
+    // The owner can read namespaces this device's ordinary member grant cannot. Run the existing
+    // exchange outside the gate, then keep the final check and the signature in one gated step.
+    return this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
+      if (this.removalHead(owner) !== review.head) throw new SessionError('staleRevision');
+      for (let pass = 0; pass < HomeLimits.finalPasses; pass++) {
+        const before = this.signingInputs();
+        const settled = new Set<string>();
+        const sweep = await this.exchange(waiting, 1, undefined, { engine: owner, custody, id: ownerId, settled });
+        // A long list of changes is read in parts, and a pass takes a bounded number of steps: the next goes on from there.
+        const short = sweep.issues.length > 0 && sweep.issues.every(i => i.problem.kind === 'tooManySteps');
+        if (sweep.stopped || sweep.unauthorized || sweep.homeUnavailable || (!short && (sweep.failed || sweep.issues.length)) ||
+            sweep.faults.some(f => f.fault.kind !== glue.ExchangeFaultKind.More)) break;
+        if (this.removalHead(owner) !== review.head) throw new SessionError('staleRevision');
+        if (short || sweep.faults.length) continue;
+        // A later home may have supplied work that the first home has not seen yet.
+        if (settled.size === review.homes.size && [...settled].every(id => review.homes.has(id)) && before === this.signingInputs()) {
+          const last = change === undefined ? [] : plain<Store[]>(owner.run(e => e.law_last_positions(change, [ownerId])));
+          if (last.length > 0) {
+            await this.gated(() => this.persist(last, owner));
+            continue;
+          }
+          inputs = before;
+          return this.gated(async () => {
+            await sign(owner, custody, ownerId, waiting);
+            return this.reconcile(waiting);
+          });
+        }
+      }
+      throw new SessionError('notReady', { message: 'Sync with every home first.' });
+    }, keeping);
+  }
+
+  private removalHead(engine: ColophonEngine): string {
+    const status = plain<Status>(engine.run(e => e.status()));
+    const digest = engine.run(e => e.head_digest());
+    if (!digest || status.kind !== glue.StatusKind.Ok || status.rollback || status.stopped) throw new SessionError('staleRevision');
+    return digest;
+  }
+
+  private signingInputs(): string {
+    return JSON.stringify(this.storage.listing().filter(entry => {
+      if (entry.path.startsWith('state/') && entry.version === undefined) throw new SessionError('notReady');
+      return /^(state|ops|authority)\//.test(entry.path);
+    }).map(e => [e.path, e.version]).sort());
+  }
+  /** Removes a member: a change of law (`device.remove`). The namespaces it read get a new key; what it wrote stays. */
+  revoke(member: string, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.performAct('device.remove', { key: member }, signal, true);
+  }
+  /** The removal follow-up's one action (§17.5): removes the members and controllers a removed key admitted, one change of law each. */
+  async removeFollowUp(seq: bigint, signal?: AbortSignal): Promise<SessionSnapshot> {
+    const follow = await this.gated(async () => {
+      if (!this.engine) await this.reconcile(signal);
+      return plain<RemovalFollowUp[]>(this.requireEngine().run(e => e.removal_follow_up())).find(r => r.seq === seq);
+    });
+    for (const key of [...(follow?.members ?? []), ...(follow?.controllers ?? [])]) await this.performAct('device.remove', { key }, signal);
+    return this.keepFollowUp(seq);
   }
   keepFollowUp(seq: bigint): Promise<SessionSnapshot> {
     return this.gated(async () => {
@@ -866,13 +1317,20 @@ export class SessionWorker {
       return { digest, snapshot: await this.reconcile(signal) };
     });
   }
-  /** Adds a controller key (a second device, a passkey, a security key); the new key signs its own possession proof. */
-  addController(key: KeyDescriptor, label: string, roles: glue.ControllerRole[], mode: glue.AddMode, possession: AsyncKeyProvider, signal?: AbortSignal): Promise<SessionSnapshot> {
+  /** Adds one of the library's own keys (a second device, a passkey): the new key proves it is held, then the owner key signs the change of law. */
+  addController(key: KeyDescriptor, label: string, roles: glue.ControllerRole[], possession: AsyncKeyProvider, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, ownerCustody, ownerId, waiting) => {
-      const custody = ownerCustody.merging(glue.account_key_id(key.signing), possession);
-      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-      const spec = () => new glue.ControllerSpec(descriptorView(key), label, [...roles], key.form === glue.SignForm.Webauthn, undefined, []);
-      await owner.execute(custody, e => e.begin_add_controller(spec(), mode, signers, glue.RuleKind.Control, NOTHING), this.persistOn(owner), waiting);
+      const account = this.accountId!;
+      const id = glue.account_key_id(key.signing);
+      const custody = ownerCustody.merging(id, possession);
+      const passkey = key.form === glue.SignForm.Webauthn;
+      const offered = glue.account_controller_json(new glue.ControllerSpec(descriptorView(key), label, [...roles], passkey, undefined, []));
+      const proof = await this.vote(custody, id, key.form, glue.account_new_key_statement(account, offered), waiting);
+      const proven: unknown = JSON.parse(glue.account_proven_key_json(account, offered, proof));
+      const owns = roles.includes(glue.ControllerRole.Control);
+      const act = passkey && owns ? { act: 'passkey.add', args: { key: proven } }
+        : { act: 'device.add', args: { key: proven, standing: owns ? 'owner' : 'approve' } };
+      await this.act(owner, custody, ownerId, [act], waiting);
     });
   }
   /** The existing device's half of seed transfer: seals the vault seed to the device that confirmed `pairing`. */
@@ -899,7 +1357,9 @@ export class SessionWorker {
       try {
         plain(owner.run(e => e.accept_seed_transfer(key, pairing, new glue.SealedSeed(sealed.enc.slice(), sealed.ciphertext.slice()))));
         plain(owner.run(e => e.load()));
-        await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_slot(ownerId, new glue.SlotPlan([ownerId], label), entropy)), this.persistOn(owner), waiting);
+        // The device that let this key in has usually given it its slot already.
+        const own = plain<SlotInfo[]>(owner.run(e => e.slots())).some(s => s.controllers.length === 1 && s.controllers[0]!.id === ownerId);
+        if (!own) await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_slot(ownerId, new glue.SlotPlan([ownerId], label), entropy)), this.persistOn(owner), waiting);
       } finally {
         this.release(owner);
       }
@@ -914,8 +1374,19 @@ export class SessionWorker {
    * and approving this device follow. If one of those fails (a home that does not answer, a cancelled prompt, a closed
    * tab), the next `create` finishes the setup from where it stopped instead of leaving an account nobody can enter.
    */
-  create(signal?: AbortSignal): Promise<SessionSnapshot> {
+  /** Throws unless this configuration's one home may keep a library that ends at `expiresMs`. Contacts nothing. */
+  checkTestLibrary(expiresMs: number): void {
+    const [home, more] = this.homes;
+    if (!home?.configuration.request || more) throw new SessionError('invalidCommand', { message: 'A test library needs one home, on loopback or the staging home.' });
+    glue.account_check_library_expiry(this.testLibrarySpec(home, expiresMs), BigInt(this.nowMs));
+  }
+  private testLibrarySpec(home: ConfiguredHome, expiresMs: number): glue.LibraryExpirySpec {
+    return new glue.LibraryExpirySpec(home.endpoint, this.configuration.stagingPrefix, BigInt(Math.floor(expiresMs)));
+  }
+
+  create(signal?: AbortSignal, expiresMs?: number): Promise<SessionSnapshot> {
     return this.gated(async () => {
+      if (expiresMs !== undefined) this.checkTestLibrary(expiresMs);
       const controller = this.requireOwnerController();
       await this.loadJournal();
       if (this.lockedFlag) throw makeFault('Locked', 'locked', 'the session is locked');
@@ -951,9 +1422,11 @@ export class SessionWorker {
       if (this.configuration.recoveryDelay !== undefined) policy.recoveryDelay = this.configuration.recoveryDelay;
       if (this.configuration.history !== undefined) policy.history = this.configuration.history;
       if (this.configuration.headQuorum !== undefined) policy.headQuorum = this.configuration.headQuorum;
-      const params = new glue.CreateParams(this.configuration.memberLabel, [...this.libraryNamespaces].sort(),
+      // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
+      const params = new glue.CreateParams(this.configuration.memberLabel, withoutCatalog(this.libraryNamespaces).sort(),
         controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, undefined, [])),
-        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, undefined, false, JSON.stringify(policy), [ownerId], [ownerId], undefined);
+        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, JSON.stringify(policy), [ownerId], [ownerId],
+        expiresMs === undefined ? undefined : this.testLibrarySpec(this.homes[0]!, expiresMs));
       const identity: Identity = { kind: 'controller', id: ownerId };
       const { creation, created } = await runCreation(params, identity, custody, this.nowMs, waiting);
       try {
@@ -976,31 +1449,35 @@ export class SessionWorker {
   }
 
   /**
-   * The first setup of an account this device made: the homes appointed in one transition recorded at once, and this
+   * The first setup of an account this device made: the homes let in by one change of law, and this
    * device's member approved. Every step looks at what the account already holds, so it can run again after a failure.
    */
   private async finishSetup(owner: ColophonEngine, account: string, ownerId: string, custody: KeyCustody, waiting: AbortSignal): Promise<void> {
     if (plain<Home[]>(owner.run(e => e.homes())).length === 0) {
-      if (plain<unknown[]>(owner.run(e => e.pending())).length === 0) {
-        const appoint: { request: string; terms: unknown }[] = [];
+      if (waitingChanges(owner).length === 0) {
+        const appoint: { act: string; args: unknown }[] = [];
+        const asked: string[] = [];
+        // The end a test library was made with holds however often its setup runs again.
+        const ends = this.testLibraryEnd(owner);
+        if (ends !== undefined) this.checkTestLibrary(ends);
         for (const home of this.homes) {
           const makeRequest = home.configuration.request;
           if (!makeRequest) continue;
           const raw = await raceAbort(makeRequest(account), waiting);
           const info = plain<RequestInfo>(glue.account_request_info(raw));
+          const made = ends === undefined ? undefined : requestBody(raw);
+          if (made && (made.account !== account || made.endpoints.length !== 1 || base(made.endpoints[0]!) !== base(home.endpoint))) {
+            throw new SessionError('invalidCommand', { message: 'The home answered for another address than the one that may keep a test library.' });
+          }
           const terms: unknown = JSON.parse(info.termsJson);
           if (JSON.stringify(terms) !== '{"serves":["home"]}') {
             throw new SessionError('invalidCommand', { message: 'A home appointment may grant only home service.' });
           }
-          appoint.push({ request: base64(raw), terms });
+          appoint.push({ act: 'home.add', args: { request: base64(raw), terms } });
+          asked.push(home.endpoint);
         }
-        if (appoint.length > 0) {
-          const change = JSON.stringify({ homes: { appoint } });
-          const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-          await owner.execute(custody, e => e.begin_transition(change, signers, glue.RuleKind.Control, NOTHING), this.persistOn(owner), waiting);
-        }
+        if (appoint.length > 0) await this.act(owner, custody, ownerId, appoint, waiting, asked);
       }
-      for (const due of plain<Written[]>(owner.run(e => e.record_due()))) await this.persist(due.stores, owner);
     }
     await this.approveOwnMember(owner, account, ownerId, custody, waiting);
     this.journal.setupPending = false;
@@ -1021,10 +1498,67 @@ export class SessionWorker {
       const fresh = glue.PairingFailureLimiter.fresh();
       const own = glue.AccountPairing.scan_request(account, memberRaw, fresh, at);
       fresh.free();
-      const memberTerms = terms(this.configuration.namespaces, this.access, undefined, undefined, this.configuration.services);
-      const signers = this.signers(owner, ownerId, glue.SignerNeed.Member);
-      await owner.execute(custody, e => withEntropy(32, entropy => e.begin_approve(memberRaw, memberTerms, signers, own, entropy)), this.persistOn(owner), waiting);
+      // A catalog namespace is granted here only once it is declared; `ensureCatalog` declares the rest and widens this member to those it lists.
+      const declared = new Set(declaredNames(owner));
+      const asked = this.configuration.namespaces.filter(n => declared.has(n) || withoutCatalog([n]).length > 0);
+      const memberTerms = terms(asked, this.access, undefined, undefined, this.configuration.services);
+      await this.approveByLaw(owner, custody, ownerId, memberRaw, memberTerms, own, waiting);
     }
+  }
+
+  /**
+   * Declares the catalog namespaces this library lacks and widens this device's member to write those of `write` its grant
+   * does not cover, signed by the owner key this device holds. Only for an owner key that signs without asking: a passkey owner is
+   * never prompted for this. Undefined when nothing was needed or possible.
+   */
+  async ensureCatalog(catalog: readonly CatalogNamespace[], write: readonly string[], signal?: AbortSignal): Promise<SessionSnapshot | undefined> {
+    const controller = this.configuration.ownerController;
+    if (!controller || (controller.form ?? glue.SignForm.Raw) !== glue.SignForm.Raw || catalog.length === 0) return undefined;
+    const declare = (): Promise<SessionSnapshot | undefined> => this.gated(async () => {
+      await this.reconcile(signal);
+      const device = this.engine;
+      const ownerId = await keyIdOf(controller);
+      const plan = device && this.catalogPlan(device, catalog, write, ownerId);
+      if (!device || !plan) return undefined;
+      await this.withOwner(signal, async (owner, custody, _ownerId, waiting) => {
+        // Another tab can change the library between the device's read and the owner's open.
+        if (this.removalHead(device) !== this.removalHead(owner) || JSON.stringify(this.catalogPlan(owner, catalog, write, ownerId)) !== JSON.stringify(plan)) {
+          throw new SessionError('staleRevision');
+        }
+        if (plan.missing.length > 0) {
+          const declarations = JSON.stringify(plan.missing);
+          const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
+          await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_namespaces(declarations, signers, entropy)), this.persistOn(owner), waiting);
+        }
+        if (plan.unreachable.length > 0) {
+          // More access for a member already in is a change of law that carries its new terms.
+          const records = plan.unreachable.map(namespace => ({ namespace, access: 'write' }));
+          await this.act(owner, custody, ownerId, [{ act: 'member.access', args: { member: plan.member, records } }], waiting);
+        }
+      });
+      return this.reconcile(signal);
+    });
+    try { return await declare(); } catch (error) {
+      throwIfAborted(signal);
+      // Another tab or device declared it from the same head and theirs was taken. Catch up and check again, once.
+      if (this.homes.length > 0) { try { await this.exchange(signal); } catch { /* checked again below */ } }
+      return declare();
+    }
+  }
+  /** What `ensureCatalog` would write; undefined when nothing. */
+  private catalogPlan(engine: ColophonEngine, catalog: readonly CatalogNamespace[], write: readonly string[], ownerId: string): { member: string; missing: CatalogNamespace[]; unreachable: string[] } | undefined {
+    if (this.isStopped(engine)) return undefined;
+    const owns = plain<Controller[]>(engine.run(e => e.controllers())).some(c => c.id === ownerId && !c.suspended && c.roles.includes(glue.ControllerRole.Control));
+    const current = plain<AccountMember[]>(engine.run(e => e.members())).find(m => m.id === this.memberId && m.revokedAt === undefined && !m.provisional);
+    // What an owner limited stays limited, even where the limit happens to include every collection declared so far.
+    const grant = current?.grant;
+    if (!owns || !current || !grant || grant.limited || grant.import || grant.writeBudget !== undefined) return undefined;
+    const declared = new Set(declaredNames(engine));
+    const missing = catalog.filter(n => !declared.has(n.namespace));
+    // A widening that waits out the library's delay is not proposed again at every open.
+    const waits = waitingChanges(engine).some(change => change.widens.includes(current.id));
+    const unreachable = waits ? [] : catalog.map(n => n.namespace).filter(n => write.includes(n) && !grant.namespaces.includes(n));
+    return missing.length > 0 || unreachable.length > 0 ? { member: current.id, missing, unreachable } : undefined;
   }
 
   /** Declares namespaces with their kinds and optional member grants. */
@@ -1032,6 +1566,31 @@ export class SessionWorker {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
       await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_namespaces(declarationsJson, signers, entropy)), this.persistOn(owner), waiting);
+    });
+  }
+  /** What a module's document brings; the modules installed; what a change to one would do (`modules.ts`). */
+  readModule(args: string): string { return this.requireEngine().run(e => e.module_read_json(args)); }
+  listModules(): string { return this.requireEngine().run(e => e.module_list_json()); }
+  previewModule(act: string, args: unknown): string {
+    return this.requireEngine().run(e => e.module_preview_json(JSON.stringify({ act, args })));
+  }
+  moduleTranslations(act: string, args: unknown): DomainCommand[] {
+    const rows = JSON.parse(this.requireEngine().run(e => e.module_translations_json(JSON.stringify({ act, args })))) as unknown[];
+    return rows.map(row => ({ namespace: 'library.translations', kind: 'translation', payloadJson: JSON.stringify(row) }));
+  }
+  /** Marks this device as the owner's before a change that ends in writing `namespace`, or refuses while that would have to wait. */
+  beOwners(namespace: string, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.gated(async () => {
+      if ((await this.reconcile(signal)).phase.kind !== 'ready' || !this.engine) throw new SessionError('notReady');
+      await this.markOwnersDevice(namespace, this.engine, signal);
+      return this.build();
+    });
+  }
+  /** Adds the kinds of record a module brings and the library lacks. */
+  addModuleKinds(args: string, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
+      while (await owner.execute(custody, e => withEntropy(32, entropy => e.begin_module_kinds(args, signers, entropy)), this.persistOn(owner), waiting));
     });
   }
   updateKind(namespace: string, document: string, signal?: AbortSignal): Promise<SessionSnapshot> {
@@ -1069,8 +1628,7 @@ export class SessionWorker {
       if (claim.project !== this.accountId) throw makeFault('Malformed', 'malformed', 'The proof names another project.');
       // The core verifies same-account links against the history it already holds.
       if (claim.account !== claim.project) await this.verifyMemberLink(text, claim, transport, waiting);
-      const signers = this.signers(owner, ownerId, glue.SignerNeed.Control);
-      await owner.execute(custody, e => e.begin_link_member(text, signers, NOTHING), this.persistOn(owner), waiting);
+      await this.act(owner, custody, ownerId, [{ act: 'member.link', args: { proof: JSON.parse(text) as unknown } }], waiting);
     });
   }
 
@@ -1116,19 +1674,12 @@ export class SessionWorker {
       if (answer.status !== 200) throw makeFault('Unavailable', homeRefusal(answer)?.code ?? 'unavailable', `Person's home returned HTTP ${answer.status}.`);
       return answer.body;
     };
-    const entries: Uint8Array[] = [];
-    let bytes = 0;
+    const history = new HistoryPages();
     for (;;) {
-      const page = plain<{ entries: { bytes: Uint8Array }[]; more: boolean }>(
-        glue.account_history_page(await get(glue.account_history_page_path(BigInt(entries.length)))),
-      );
-      if (page.more && !page.entries.length) throw makeFault('Malformed', 'malformed', "The person's history page made no progress.");
-      for (const entry of page.entries) { entries.push(entry.bytes); bytes += entry.bytes.length; }
-      if (entries.length > 2 ** 18 || bytes > 256 * 1024 * 1024) throw makeFault('Unavailable', 'unavailable', "The person's history exceeds the download bounds.");
-      if (!page.more) break;
+      if (history.append(await get(history.path()))) break;
     }
     const head = await get('/head');
-    glue.account_verify_member_link(proof, head, entries.map(bytes => new glue.ByteString(bytes)), BigInt(this.nowMs));
+    glue.account_verify_member_link(proof, head, history.envelopes(), BigInt(this.nowMs));
   }
 
   /** Every declared namespace with its kind documents, from the verified history (`namespaces_json`). */
@@ -1155,31 +1706,145 @@ export class SessionWorker {
 
   // Writes and queries
 
-  write(command: DomainCommand, observed: number, signal?: AbortSignal): Promise<{ receipt: WriteReceipt; snapshot: SessionSnapshot }> {
+  /** This device's engine and key, once the session is ready and `observed` is what the library still shows. In the gate. */
+  private async writable(observed: number, signal: AbortSignal | undefined): Promise<{ engine: ColophonEngine; custody: KeyCustody }> {
+    const fresh = await this.reconcile(signal);
+    const engine = this.engine, custody = this.memberCustody;
+    // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
+    if (fresh.phase.kind === 'stopped') {
+      const detail = engine && plain<Status>(engine.run(e => e.status())).detail;
+      throw new SessionRefusal(fresh, new SessionError('notReady', { message: detail ?? UPDATE_TO_WRITE }));
+    }
+    if (fresh.phase.kind !== 'ready' || !engine || !custody) throw new SessionRefusal(fresh, new SessionError('notReady'));
+    if (observed !== this.revision) throw new SessionRefusal(fresh, new SessionError('staleRevision'));
+    return { engine, custody };
+  }
+  private checkCommand(command: DomainCommand): void {
+    if (!this.configuration.namespaces.includes(command.namespace) || !this.access.includes('write')) throw new SessionError('invalidCommand');
+    if (!isJsonObject(command.payloadJson)) throw new SessionError('invalidCommand');
+    const ceiling = command.kind === 'colophon.blobPublish' ? 1024 * 1024 : 256 * 1024;
+    if (new TextEncoder().encode(command.payloadJson).length > ceiling) throw new SessionError('invalidCommand');
+  }
+  /**
+   * The commands signed and stored one by one, in order, in one turn of the gate. A failure after the first is a
+   * `BatchInterruption`. `keeping` is told each signed operation before the record store takes it; if it fails, that one is not stored.
+   */
+  write(commands: readonly DomainCommand[], observed: number, signal?: AbortSignal, keeping?: (operation: { id: string; path: string }) => Promise<void>): Promise<{ receipts: WriteReceipt[]; snapshot: SessionSnapshot }> {
     return this.gated(async () => {
-      const fresh = await this.reconcile(signal);
-      const engine = this.engine; const custody = this.memberCustody;
-      // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
-      if (fresh.phase.kind === 'stopped') {
-        const detail = engine && plain<Status>(engine.run(e => e.status())).detail;
-        throw new SessionRefusal(fresh, new SessionError('notReady', { message: detail ?? UPDATE_TO_WRITE }));
+      let { engine, custody } = await this.writable(observed, signal);
+      const receipts: WriteReceipt[] = [];
+      for (const [index, command] of commands.entries()) {
+        try {
+          this.checkCommand(command);
+          if (OWNERS.has(command.namespace)) engine = await this.markOwnersDevice(command.namespace, engine, signal);
+          // The clock moves as it would between separate writes: a grant that expires partway refuses the rest.
+          const writer = engine;
+          if (index > 0) plain(writer.run(e => e.advance(BigInt(this.nowMs))));
+          const written = await writer.execute(custody, e => withEntropy(32, entropy => e.begin_write(command.namespace, command.kind, command.payloadJson, entropy)),
+            done => this.persist(done.stores, undefined, keeping && (async stores => {
+              const id = operationId(stores), path = stores.find(s => s.path.startsWith('ops/'))?.path;
+              if (id !== undefined && path !== undefined) await keeping({ id, path });
+            })), this.waiting(signal));
+          receipts.push({ kind: 'saved', operationId: operationId(written.stores) ?? '' });
+        } catch (error) {
+          if (index === 0) throw error;
+          throw new BatchInterruption(receipts, index, error);
+        }
       }
-      if (fresh.phase.kind !== 'ready' || !engine || !custody) throw new SessionRefusal(fresh, new SessionError('notReady'));
-      if (observed !== this.revision) throw new SessionRefusal(fresh, new SessionError('staleRevision'));
-      if (!this.configuration.namespaces.includes(command.namespace) || !this.access.includes('write')) throw new SessionError('invalidCommand');
-      if (!isJsonObject(command.payloadJson)) throw new SessionError('invalidCommand');
-      const ceiling = command.kind === 'colophon.blobPublish' ? 1024 * 1024 : 256 * 1024;
-      if (new TextEncoder().encode(command.payloadJson).length > ceiling) throw new SessionError('invalidCommand');
-      const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_write(command.namespace, command.kind, command.payloadJson, entropy)),
-        this.persistOn(), this.waiting(signal));
-      return { receipt: { kind: 'saved', operationId: operationId(written.stores) ?? '' }, snapshot: await this.build() };
+      return { receipts, snapshot: await this.build() };
+    });
+  }
+
+  /** Signs `command` as a suggestion (spec §11.6): it waits until someone who may write there accepts or declines it. */
+  propose(command: DomainCommand, observed: number, signal?: AbortSignal): Promise<{ receipts: WriteReceipt[]; snapshot: SessionSnapshot }> {
+    return this.gated(async () => {
+      const { engine, custody } = await this.writable(observed, signal);
+      if (!this.configuration.namespaces.includes(command.namespace) || !isJsonObject(command.payloadJson) ||
+          new TextEncoder().encode(command.payloadJson).length > 256 * 1024) throw new SessionError('invalidCommand');
+      const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_propose(command.namespace, command.kind, command.payloadJson, entropy)),
+        done => this.persist(done.stores), this.waiting(signal));
+      return { receipts: [{ kind: 'saved', operationId: operationId(written.stores) ?? '' }], snapshot: await this.build() };
+    });
+  }
+  /** What is suggested in `namespace` and waits for a person, oldest first. */
+  suggestions(namespace: string): Suggestion[] {
+    const rows = JSON.parse(this.requireEngine().run(e => e.proposals_json(namespace))) as (Omit<Suggestion, 'payloadJson'> & { state: string; payload: unknown })[];
+    return rows.filter(r => r.state === 'pending')
+      .map(r => ({ id: r.id, namespace: r.namespace, kind: r.kind, proposer: r.proposer, payloadJson: JSON.stringify(r.payload) }));
+  }
+  /** Accepts or declines suggestions in one namespace, in one signed record. An accepted one then counts as its writer's. */
+  resolve(namespace: string, proposals: string[], accept: boolean, observed: number, signal?: AbortSignal): Promise<{ receipts: WriteReceipt[]; snapshot: SessionSnapshot }> {
+    return this.gated(async () => {
+      let { engine, custody } = await this.writable(observed, signal);
+      if (!this.configuration.namespaces.includes(namespace) || !this.access.includes('write') || proposals.length < 1 || proposals.length > 64) throw new SessionError('invalidCommand');
+      if (OWNERS.has(namespace)) engine = await this.markOwnersDevice(namespace, engine, signal);
+      const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_resolution(namespace, accept, proposals, entropy)),
+        done => this.persist(done.stores), this.waiting(signal));
+      return { receipts: [{ kind: 'saved', operationId: operationId(written.stores) ?? '' }], snapshot: await this.build() };
+    });
+  }
+
+  /**
+   * Which apps open a library, which is the default, and its translations are written only by the owner's own devices (`kinds/library.kinds.json`).
+   * A device that holds the owner's key says so itself (`member.link`) when it is about to write that or to answer a
+   * suggestion there, yes or no, once for each key: the
+   * mark ends with the key that made it, and lasts otherwise. It also lets the device write what else is the owner's alone, such as
+   * access tiers. The core refuses any other device. Returns the engine that has read the change.
+   */
+  private async markOwnersDevice(namespace: string, engine: ColophonEngine, signal: AbortSignal | undefined): Promise<ColophonEngine> {
+    const member = this.memberId, controller = this.configuration.ownerController;
+    if (member === undefined || !controller) return engine;
+    const own = await keyIdOf(controller).catch(() => undefined);
+    if (own === undefined || this.writeDenial(namespace) !== undefined || engine.run(e => e.owners_mark(member, own, namespace)) !== 'needed') return engine;
+    // A library from before 1.0 needs an address in the mark, and one with no home has none to give.
+    const home = base(plain<Home[]>(engine.run(e => e.homes())).find(h => h.primary)?.endpoints[0] ?? '');
+    await this.withOwner(signal, async (owner, custody, ownerId, waiting) => {
+      const { artifact } = await owner.execute(custody, e => e.begin_member_link_proof(owner.account, member, home, NOTHING), undefined, waiting);
+      if (!artifact) throw new SessionError('notReady');
+      const link = { act: 'member.link', args: { proof: JSON.parse(new TextDecoder().decode(artifact)) as unknown } };
+      const plan = JSON.parse(owner.run(e => e.law_preview_json(JSON.stringify({ operation: 'do', ...link })))) as { held?: unknown };
+      // Under rules that wait it would be asked for again at every write.
+      if (plan.held !== false) throw new SessionError('invalidCommand', { message: "This library's rules make the owner's devices wait to be marked as the owner's. Do that first." });
+      await this.act(owner, custody, ownerId, [link], waiting);
+    });
+    if ((await this.reconcile(signal)).phase.kind !== 'ready' || !this.engine) throw new SessionError('notReady');
+    return this.engine;
+  }
+
+  /** Whether this page's view of the record store holds `path`. */
+  holds(path: string): boolean { try { this.storage.read(path); return true; } catch { return false; } }
+  /** Whether the record store itself holds `path`, another tab's writes included. Throws when it can't be read. */
+  holdsNow(path: string): Promise<boolean> {
+    return this.gated(async () => { await this.storage.reload?.(); return this.storage.listing().some(e => e.path === path); });
+  }
+
+  /** Whether this session asks for `namespace` at all. */
+  lists(namespace: string): boolean { return this.configuration.namespaces.includes(namespace); }
+  /** Whether this device asks to write `namespace` and may now. */
+  writes(namespace: string): boolean {
+    return this.configuration.namespaces.includes(namespace) && this.access.includes('write') && this.engine !== undefined && this.writeDenial(namespace) === undefined;
+  }
+  /** The bytes this page's record store holds at `path`, if any. */
+  stored(path: string): Uint8Array | undefined { return this.held(path); }
+  /** Signs with this device's member what `begin` makes, over what the store holds now, and stores it. */
+  memberAction(begin: (engine: glue.AccountEngine) => glue.AccountAction): Promise<void> {
+    return this.gated(async () => {
+      if ((await this.reconcile()).phase.kind !== 'ready' || !this.memberCustody) throw new SessionError('notReady');
+      await this.requireEngine().execute(this.memberCustody, begin, this.persistOn(), this.waiting());
     });
   }
 
   requireEngine(): ColophonEngine { if (!this.engine) throw new SessionError('notReady'); return this.engine; }
   /** Whether the member engine is open now: not locked, and not being opened or reopened. */
   hasOpenEngine(): boolean { return this.engine !== undefined && !this.lockedFlag && !this.engine.isLocked; }
-  query(namespace: string, name: string, argumentsJson: string): string { return queryResult(this.requireEngine().run(e => e.query_json(namespace, name, argumentsJson))); }
+  query(namespace: string, name: string, argumentsJson: string): string {
+    const engine = this.requireEngine();
+    if (engine.loadIsDeferred) {
+      // Until the records are loaded a query answers from the fold this device saved. Where none fits, the core declines and the full query loads them.
+      try { const early = engine.run(e => e.query_saved_json(namespace, name, argumentsJson)); if (early !== 'null') return queryResult(early); } catch { /* declined */ }
+    }
+    return queryResult(engine.run(e => e.query_json(namespace, name, argumentsJson)));
+  }
   writeDenial(namespace: string): AccountDenial | undefined {
     return plain<AccountDenial | undefined>(this.requireEngine().run(e => e.write_denial(namespace)));
   }
@@ -1206,20 +1871,46 @@ export class SessionWorker {
    */
   /** Tests only: answers `exchange_next` for a home instead of the engine when it returns a step. */
   nextStepOverride?: (home: string) => ExchangeStep | undefined;
-  /** Per home, the clock time (ms) before which it is not contacted again (a `Retry-After` it sent with a result). */
-  private readonly notBefore = new Map<string, number>();
-  /** Per home, the refusal that came with its `Retry-After`, shown again while the home is not contacted. */
-  private readonly waitingIssue = new Map<string, HomeIssue>();
+  /** Keep the deadline and the reason for waiting together, including a declined signed call. */
+  private readonly retry = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
+  private retryFor(home: string) {
+    const entry = this.retry.get(home);
+    if (entry && this.nowMs >= entry.until) { this.retry.delete(home); return; }
+    return entry;
+  }
   private isStopped(engine: ColophonEngine): boolean {
     try { return plain<Status>(engine.run(e => e.status())).stopped !== undefined; } catch { return false; }
   }
 
-  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void): Promise<ExchangeResult> {
+  async exchange(caller?: AbortSignal, maxPasses?: number, reportMore?: () => void, owner?: OwnerSweep): Promise<ExchangeResult> {
     // Locking the session ends the pass in flight, as a cancelled caller does.
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
     const result: ExchangeResult = { passes: 0, faults: [], issues: [], changed: false, unauthorized: false, failed: false };
-    const engine = this.engine;
+    const record = (home: string, problem: HomeProblem) => {
+      switch (problem.kind) {
+        case 'offline': case 'tooSlow': case 'homeUnavailable':
+          result.homeUnavailable = true; break;
+        case 'stillWaiting': case 'tooManySteps': case 'responseTooLarge':
+        case 'redirected': case 'insecureEndpoint': case 'callNotBound':
+          result.failed = true; break;
+      }
+      if (!result.issues.some(i => i.home === home && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push({ home, problem });
+    };
+    const pause = (home: string, seconds: number, problem: HomeProblem, denied = false) => {
+      result.homeUnavailable = true;
+      this.retry.set(home, { until: this.nowMs + seconds * 1000, problem, denied });
+    };
+    const deferred = (home: string) => {
+      const entry = this.retryFor(home);
+      if (!entry) return;
+      result.homeUnavailable = true;
+      if (entry.denied) result.unauthorized = true;
+      return entry.problem;
+    };
+    // No HTTP reply. Only an anonymous peer head can be skipped this way, never an owner's final read.
+    const noPeerHead: HomeAnswer = { status: 0, headers: [], body: NOTHING };
+    const engine = owner?.engine ?? this.engine;
     if (!engine) return result;
     const passLimit = Math.min(maxPasses ?? HomeLimits.passes, HomeLimits.passes);
     const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
@@ -1230,21 +1921,16 @@ export class SessionWorker {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
       if (!configured) continue;
-      // The home asked for time (`Retry-After`): it is not contacted again before then.
-      // What it said stays shown until then.
-      const until = this.notBefore.get(home.id);
-      if (until !== undefined && this.nowMs < until) {
-        const said = this.waitingIssue.get(home.id);
-        if (said) { result.issues.push(said); if (said.problem.kind === 'homeUnavailable') result.homeUnavailable = true; }
-        continue;
-      }
-      this.waitingIssue.delete(home.id);
-      if (!configured.isAllowed) { result.issues.push({ home: home.id, problem: { kind: 'insecureEndpoint', url: configured.endpoint } }); continue; }
+      const waiting = deferred(home.id);
+      if (waiting) { record(home.id, waiting); continue; }
+      if (!configured.isAllowed) { record(home.id, { kind: 'insecureEndpoint', url: configured.endpoint }); continue; }
       // The pass starts from fresh local state.
       await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
         plain(engine.run(e => e.refresh(listed(this.storage.listing()))));
-        await this.unlockIfPossible(signal);
+        if (owner) {
+          for (const due of plain<Written[]>(engine.run(e => e.record_due()))) await this.persist(due.stores, engine);
+        } else await this.unlockIfPossible(signal);
       });
       // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
       if (this.isStopped(engine)) { result.stopped = true; break; }
@@ -1253,8 +1939,7 @@ export class SessionWorker {
       const tooSlow = (): HomeProblem => ({ kind: 'tooSlow', seconds: Math.round(this.exchangeTimeMs / 1000) });
       let stopped: HomeProblem | undefined;
       let finished = false;
-      // The pass was left for a `Retry-After`: the answer was not given to the engine, so its request is abandoned.
-      let abandon = false;
+      let destination = home.id;
       try {
         let progress = true; let passIndex = 0; let recovered = false;
         let followUp = false;
@@ -1264,10 +1949,14 @@ export class SessionWorker {
           progress = false; followUp = false; passIndex++;
           for (let steps = 1; ; steps++) {
             throwIfAborted(signal);
+            destination = home.id;
             if (steps > HomeLimits.stepsPerPass) { stopped = { kind: 'tooManySteps', steps: HomeLimits.stepsPerPass }; break homeLoop; }
             if (elapsed() > this.exchangeTimeMs) { stopped = tooSlow(); break homeLoop; }
             const step = await this.gated(async () => this.nextStepOverride?.(home.id) ?? plain<ExchangeStep>(engine.run(e => e.exchange_next(home.id))));
-            if (step.kind === glue.ExchangeStepKind.Done) break;
+            if (step.kind === glue.ExchangeStepKind.Done) {
+              if (!progress && !followUp) owner?.settled.add(home.id);
+              break;
+            }
             if (step.kind === glue.ExchangeStepKind.Waiting) {
               // This loop answers every request it is given, so an outstanding one belongs to a pass that was
               // interrupted: abandon it and run the pass again, once. A second `Waiting` after that recovery means the pass
@@ -1279,7 +1968,7 @@ export class SessionWorker {
             }
             if (step.kind === glue.ExchangeStepKind.NeedCall) {
               if (!step.need) break;
-              try { await this.provideCall(step.need, home, configured, signal); } catch (error) {
+              try { await this.provideCall(step.need, home, configured, signal, owner); } catch (error) {
                 if (error instanceof HomeProblemError) { stopped = error.problem.kind === 'callRefused' && error.problem.code === 'refused:revoked' && awaitingApproval ? { kind: 'waitingForApproval' } : error.problem; break homeLoop; }
                 throw error;
               }
@@ -1293,9 +1982,16 @@ export class SessionWorker {
             if (!request.url.startsWith(base(configured.endpoint) + '/')) {
               const other = this.homes.find(h => request.url === base(h.endpoint) + '/head');
               const publicHead = request.method === glue.HttpMethod.Get && !request.headers.some(h => h.name.toLowerCase() === 'authorization');
-              if (!other || !other.isAllowed || !publicHead) { stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop; }
+              const peer = homes.find(h => h.endpoints.some(endpoint => request.url === base(endpoint) + '/head'));
+              if (!peer || peer.id === home.id || request.home !== home.id || !other?.isAllowed || !publicHead) {
+                stopped = { kind: 'callNotBound', why: 'a request for another host than the configured home' }; break homeLoop;
+              }
+              destination = peer.id;
               target = other;
             }
+            const optionalPeer = !owner && destination !== home.id;
+            const delayed = destination !== home.id ? deferred(destination) : undefined;
+            if (delayed && !optionalPeer) { stopped = delayed; break homeLoop; }
             // The exchange deadline covers the transport, whatever the transport does with its signal.
             const deadline = new AbortController();
             const timer = setTimeout(() => deadline.abort(), Math.max(1, this.exchangeTimeMs - elapsed()));
@@ -1303,16 +1999,22 @@ export class SessionWorker {
             const outgoing: HomeRequest = { method: methodName(request.method), url: request.url, headers: request.headers, body: request.body };
             let answer: HomeAnswer;
             try {
-              answer = await raceAbort(target.transport.send(outgoing, sending), sending);
+              if (delayed) { record(destination, delayed); answer = noPeerHead; }
+              else answer = await raceAbort(target.transport.send(outgoing, sending), sending);
             } catch (error) {
-              if (deadline.signal.aborted && !signal.aborted) { stopped = tooSlow(); break homeLoop; }
-              if (error instanceof HomeTransportError) {
-                if (error.reason === 'responseTooLarge') { stopped = { kind: 'responseTooLarge', limit: error.limit ?? 0 }; break homeLoop; }
-                if (error.reason === 'insecureEndpoint') { stopped = { kind: 'insecureEndpoint', url: request.url }; break homeLoop; }
-                if (error.reason === 'redirected') { stopped = { kind: 'redirected' }; break homeLoop; }
-                if (error.reason === 'timeout') { stopped = tooSlow(); break homeLoop; }
-              }
-              throw error;
+              throwIfAborted(signal);
+              if (deadline.signal.aborted) { stopped = tooSlow(); break homeLoop; }
+              if (!(error instanceof HomeTransportError)) throw error;
+              if (error.reason === 'responseTooLarge') { stopped = { kind: 'responseTooLarge', limit: error.limit ?? 0 }; break homeLoop; }
+              if (error.reason === 'insecureEndpoint') { stopped = { kind: 'insecureEndpoint', url: request.url }; break homeLoop; }
+              if (error.reason === 'redirected') { stopped = { kind: 'redirected' }; break homeLoop; }
+              let missing: HomeProblem;
+              if (error.reason === 'timeout') missing = tooSlow();
+              else if (!owner && homes.length > 1 && error.reason === 'offline') missing = { kind: 'offline' };
+              else throw error;
+              if (!optionalPeer) { stopped = missing; break homeLoop; }
+              record(destination, missing);
+              answer = noPeerHead;
             } finally { clearTimeout(timer); }
             const limit = HomeLimits.responseBytes(request.url);
             if (answer.body.length > limit) { stopped = { kind: 'responseTooLarge', limit }; break homeLoop; }
@@ -1320,47 +2022,39 @@ export class SessionWorker {
             // A home's answer that carries a §1 result (spec §14, §19): read only the `result`, validated against the result
             // grammar and bounded (`homeRefusal`), never any other byte of the body. It is the home's word about one
             // request, not a verified state of the account.
-            let refusedCall: HomeProblem | undefined;
+            let pendingRefusal: HomeProblem | undefined;
+            // A peer head changes the destination, but the engine still labels the request with the pass owner.
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
-            const authorityUpload = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority';
-            if (refusal && !(authorityUpload && (refusal.status === 422 || refusal.status === 403))) {
-              if (refusal.retryAfterSeconds !== undefined) this.notBefore.set(home.id, this.nowMs + refusal.retryAfterSeconds * 1000);
-              const retry = refusal.retryAfterSeconds !== undefined ? { retryAfterSeconds: refusal.retryAfterSeconds } : {};
-              if (refusal.status === 503 && refusal.code === 'unavailable') {
-                // `503 {"result":"unavailable"}` (a stopped or overloaded home, §13.6): the home is not available. The pass
-                // stops and the session retries with backoff; it says nothing about this device.
-                stopped = { kind: 'homeUnavailable', ...retry };
-                if (refusal.retryAfterSeconds !== undefined) this.waitingIssue.set(home.id, { home: home.id, problem: stopped });
-                result.homeUnavailable = true;
-                break homeLoop;
-              }
-              const code = refusal.code;
+            const authorityReply = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority' &&
+              (answer.status === 403 || answer.status === 422);
+            const wait = refusal?.retryAfterSeconds;
+            if (refusal && (!authorityReply || wait !== undefined)) {
+              const { code } = refusal;
+              const retry = wait === undefined ? {} : { retryAfterSeconds: wait };
+              let problem: HomeProblem | undefined;
               if (code !== undefined && code.startsWith('refused:')) {
-                // A device that asked to join and holds no grant for itself sees `refused:revoked` for its own call (0.5
-                // keeps that result; `refused:notGranted` is reserved): it is waiting for approval.
-                const problem: HomeProblem = code === 'refused:revoked' && awaitingApproval
+                problem = code === 'refused:revoked' && awaitingApproval
                   ? { kind: 'waitingForApproval' } : { kind: 'remoteCallRefused', code, ...retry };
-                const signed = request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon '));
-                if (answer.status === 401) {
-                  // The challenge for a call: the engine asks for one.
-                } else if (answer.status === 403 && signed && request.method !== glue.HttpMethod.Put) {
-                  // This device's signed call was refused: the engine is told, then the pass ends with the home's word.
-                  refusedCall = problem;
+              } else if ((refusal.status === 503 && code === 'unavailable') || wait !== undefined) {
+                problem = { kind: 'homeUnavailable', ...retry };
+              }
+              if (problem) {
+                // The core decides which authority uploads need an upgrade and which signed refusals deny this device.
+                if (authorityReply || (answer.status === 403 && request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')))) {
+                  pendingRefusal = problem;
                 } else {
-                  // Any other refusal refuses only that request (an unknown or reserved name included) and the pass goes
-                  // on, unless the home asked for time (`Retry-After`).
-                  const issue = { home: home.id, problem };
-                  if (!result.issues.some(i => i.home === home.id && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push(issue);
-                  if (refusal.retryAfterSeconds !== undefined) { this.waitingIssue.set(home.id, issue); abandon = true; break homeLoop; }
+                  if (wait !== undefined) pause(destination, wait, problem);
+                  if (!optionalPeer && (wait !== undefined || problem.kind === 'homeUnavailable')) { stopped = problem; break homeLoop; }
+                  if (wait !== undefined || answer.status !== 401) record(destination, problem);
                 }
-              } else if (refusal.retryAfterSeconds !== undefined) { abandon = true; break homeLoop; }
+              }
             }
             throwIfAborted(signal);
             // The answer and the persistence of its stores are one step: never abandoned half way.
             const report = await this.gated(async () => {
               const headers = answer.headers.slice(0, 256).map(h => new glue.Header(h.name, h.value));
               const r = plain<Report>(engine.run(e => e.exchange_answer(home.id, request.ticket, new glue.HttpAnswer(answer.status, headers, answer.body))));
-              await this.persist(r.store);
+              await this.persist(r.store, engine);
               return r;
             });
             if (request.method === glue.HttpMethod.Put) {
@@ -1372,26 +2066,31 @@ export class SessionWorker {
               }
             }
             for (const fault of report.faults) {
+              if (answer === noPeerHead && fault.kind === glue.ExchangeFaultKind.Status && fault.status === 0) continue;
               if (fault.code === 'newerFormat' && fault.what === 'authority' && fault.why) {
-                const warning = fault.why;
-                if (!result.issues.some(i => i.home === home.id && i.problem.kind === 'authorityDeferred' && i.problem.warning === warning)) {
-                  result.issues.push({ home: home.id, problem: { kind: 'authorityDeferred', warning } });
-                }
+                if (authorityReply && answer.status === 422) pendingRefusal = undefined;
+                record(home.id, { kind: 'authorityDeferred', warning: fault.why });
                 continue;
               }
-              result.faults.push({ home: home.id, fault });
+              result.faults.push({ home: destination === home.id ? fault.home : destination, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
+              if (stopsAtHistory(fault)) result.failed = true; // Nothing was sent, so the pass is no sync.
               if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
-            if (report.store.length > 0 || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
+            if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
               result.changed = true; progress = true; followUp = true;
             }
-            if (refusedCall) { stopped = refusedCall; result.unauthorized = true; break homeLoop; }
+            if (pendingRefusal) {
+              const denied = report.faults.some(f => f.kind === glue.ExchangeFaultKind.Unauthorized);
+              if (wait !== undefined) pause(destination, wait, pendingRefusal, denied);
+              if (denied || wait !== undefined) { stopped = pendingRefusal; break homeLoop; }
+              record(destination, pendingRefusal);
+            }
           }
           result.passes++;
           if (maxPasses !== undefined && followUp) progress = true;
         }
-        finished = stopped === undefined && !abandon;
+        finished = stopped === undefined;
         // Publish each capped home's result before a later home can throw or stop the exchange.
         if (maxPasses !== undefined && finished && followUp && passIndex === passLimit) reportMore?.();
       } catch (error) {
@@ -1404,10 +2103,7 @@ export class SessionWorker {
         if (!finished) await this.abortPass(engine, home.id);
       }
       if (result.stopped) break;
-      if (stopped) {
-        result.issues.push({ home: home.id, problem: stopped });
-        if (stopped.kind === 'stillWaiting') result.failed = true;
-      }
+      if (stopped) record(destination, stopped);
     }
     return result;
   }
@@ -1417,18 +2113,18 @@ export class SessionWorker {
     try {
       await this.gated(async () => {
         if (engine.isLocked) return;
-        await this.persist(plain<Report>(engine.run(e => e.exchange_abort(home))).store);
+        await this.persist(plain<Report>(engine.run(e => e.exchange_abort(home))).store, engine);
       });
     } catch { /* the engine is gone or the store refused: the next open starts clean */ }
   }
 
   /**
-   * The call a `NeedCall` asked for, built by the engine for exactly the request it will send, signed by this device's
-   * member key and judged by the core with the home's own rule before it is returned. A need for another home or
-   * audience is not signed (`callNotBound`); a call the core's own check refuses is `callRefused`.
+   * The engine binds the call to its request. The member signs ordinary calls and the owner signs the final
+   * exchange before removal. A need for another home or audience is not signed (`callNotBound`); a call the
+   * core's own check refuses is `callRefused`.
    */
-  private async provideCall(need: CallNeed, home: Home, configured: ConfiguredHome, signal?: AbortSignal): Promise<void> {
-    const engine = this.engine; const custody = this.memberCustody; const id = this.memberId;
+  private async provideCall(need: CallNeed, home: Home, configured: ConfiguredHome, signal?: AbortSignal, owner?: OwnerSweep): Promise<void> {
+    const engine = owner?.engine ?? this.engine; const custody = owner?.custody ?? this.memberCustody; const id = owner?.id ?? this.memberId;
     if (!engine || !custody || id === undefined) throw new SessionError('notReady');
     if (need.home !== home.id || base(need.audience) !== base(configured.endpoint) || need.url !== base(need.audience) + need.path) {
       throw new HomeProblemError({ kind: 'callNotBound', why: 'the engine asked a call for another home than the configured one' });
@@ -1498,15 +2194,35 @@ export class SessionWorker {
     return found ? this.transportFor(found)?.transport : undefined;
   }
 
-  /** Records transitions that came due (§8.7). A schedule calls it; refresh calls it too. */
-  recordDue(): Promise<SessionSnapshot> {
-    return this.gated(async () => {
+  /** Records transitions that came due (§8.7) and puts in force the changes of law this device signed that are due. A schedule calls it. */
+  async recordDue(): Promise<SessionSnapshot> {
+    const tried = new Set<string>();
+    const next = (first = false): Promise<string | undefined> => this.gated(async () => {
+      if (!this.engine) await this.reconcile();
       const engine = this.engine;
-      if (!engine) return this.reconcile();
-      plain(engine.run(e => e.advance(BigInt(this.nowMs))));
-      for (const written of plain<Written[]>(engine.run(e => e.record_due()))) await this.persist(written.stores);
-      return this.build();
+      if (!engine) return;
+      if (first) {
+        plain(engine.run(e => e.advance(BigInt(this.nowMs))));
+        for (const written of plain<Written[]>(engine.run(e => e.record_due()))) await this.persist(written.stores);
+      }
+      return this.nextOwnDue(tried);
     });
+    for (let id = await next(true); id !== undefined; id = await next()) {
+      tried.add(id);
+      try { await this.enactChange(id, [], undefined, false, true); } catch (error) {
+        if (error instanceof ChangeRefused) {
+          await this.gated(async () => { if (this.engine) await this.holdOff(id, this.engine, error); });
+          continue;
+        }
+        // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
+        if (error instanceof HomeTransportError || (error instanceof SessionError && (error.code === 'notReady' || error.code === 'staleRevision'))) continue;
+        // It can't be made as signed, or not by this key alone. It stays waiting, and is tried again once this device holds more.
+        if (!isAccountFault(error) && !(error instanceof SessionError && error.code === 'invalidCommand')) throw error;
+        const engine = this.engine;
+        if (engine) this.notHere.set(id, this.heldNow(engine));
+      }
+    }
+    return this.gated(async () => this.engine ? this.build() : this.reconcile());
   }
   /** How many homes hold a verified receipt for `object`, and how many the account names. */
   receipts(object: string): { receipted: number; homes: number } {
@@ -1519,6 +2235,11 @@ export class SessionWorker {
   }
   /** Test hook. */
   engineForTests(): ColophonEngine | undefined { return this.engine; }
+}
+
+/** What the library refuses for now, as past the day's limit. */
+function refusedForNow(error: unknown): boolean {
+  return isAccountFault(error) && (error.kind === 'Malformed' || error.kind === 'Refused');
 }
 
 /** Drives `AccountCreation` through its stages with the host's key custody. Every PRF output is wiped on every path. */
@@ -1608,29 +2329,43 @@ function purposesCover(asked: readonly string[], granted: readonly string[]): bo
 export function servicesCover(services: readonly ServiceTerms[], audience: string, purpose: string): boolean {
   return purpose === 'colophon.membership' || services.some(s => s.audience === audience && purposesCover(s.purposes, [purpose]));
 }
+/** Whether date `a` is after `b`. A date has two spellings (§2.2), with and without milliseconds, that don't sort as text; the core refuses any other. */
+function isLater(a: string, b: string): boolean {
+  const full = (date: string): string => date.length === 20 ? `${date.slice(0, 19)}.000Z` : date;
+  return full(a) > full(b);
+}
 /**
- * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): each
- * granted service names an audience the request asks for with purposes it asks; `expires` is no later than a requested
- * one; `conditions` are added to any the request carries. Everything else is kept as asked. A grant wider than the
- * request, or one that would leave no `records`, `services` or `serves`, is `invalidCommand`.
+ * The terms an approver grants for a request (its terms `requestTermsJson`), narrowed by `grant` (`ServiceGrant`): the
+ * services it names and no other; the records it names, or as asked when it names neither records nor a service; `expires`
+ * no later than a requested one; `conditions` added to any the request carries. A grant wider than the request, or one
+ * that would leave no `records` or `services`, is `invalidCommand`.
  */
-export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { services: [] }): string {
+export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = {}): string {
   let terms: Record<string, unknown>;
   try {
     const parsed: unknown = JSON.parse(requestTermsJson);
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
     terms = { ...(parsed as Record<string, unknown>) };
   } catch { throw new SessionError('invalidCommand'); }
-  if (grant.services !== undefined) {
-    const asked = requestedServices(requestTermsJson);
-    for (const g of grant.services) {
-      const a = asked.find(x => x.audience === g.audience);
-      if (!a || !purposesCover(a.purposes, g.purposes)) throw new SessionError('invalidCommand');
-    }
-    if (grant.services.length > 0) terms.services = sortedServices(grant.services); else delete terms.services;
+  delete terms.serves; delete terms.import;
+  const services = grant.services ?? [];
+  if (grant.records !== undefined || services.length > 0) {
+    const asked = Array.isArray(terms.records) ? terms.records as { namespace?: unknown }[] : [];
+    const named = grant.records ?? [];
+    if (!named.every(n => asked.some(r => r.namespace === n))) throw new SessionError('invalidCommand');
+    terms.records = asked.filter(r => named.includes(String(r.namespace)));
+    if (named.length === 0) { delete terms.records; delete terms.writes; } // the write budget is the records'
   }
+  const askedServices = requestedServices(requestTermsJson);
+  for (const g of services) {
+    const a = askedServices.find(x => x.audience === g.audience);
+    if (!a || !purposesCover(a.purposes, g.purposes)) throw new SessionError('invalidCommand');
+  }
+  if (services.length > 0) terms.services = sortedServices(services); else delete terms.services;
+  // Sessions sign only for services.
+  if (services.length === 0 || grant.sessions === false) delete terms.depth;
   if (grant.expires !== undefined) {
-    if (typeof terms.expires === 'string' && grant.expires > terms.expires) throw new SessionError('invalidCommand');
+    if (typeof terms.expires === 'string' && isLater(grant.expires, terms.expires)) throw new SessionError('invalidCommand');
     terms.expires = grant.expires;
   }
   if (grant.conditions !== undefined && grant.conditions.length > 0) {
@@ -1638,7 +2373,7 @@ export function narrowedTerms(requestTermsJson: string, grant: ServiceGrant = { 
     const seen = new Set(held.map(canonicalJson));
     terms.conditions = [...held, ...grant.conditions.filter(c => !seen.has(canonicalJson(c)))];
   }
-  if (terms.records === undefined && terms.services === undefined && terms.serves === undefined) throw new SessionError('invalidCommand');
+  if (terms.records === undefined && terms.services === undefined) throw new SessionError('invalidCommand');
   return canonicalJson(terms);
 }
 /** The digest an object's store path names (`transitions/<digest>.json`). */
@@ -1660,6 +2395,9 @@ export function operationId(stores: readonly Store[]): string | undefined {
   }
   return undefined;
 }
+const declaredNames = (engine: ColophonEngine): string[] =>
+  (JSON.parse(engine.run(e => e.namespaces_json())) as { namespace: string }[]).map(n => n.namespace);
+
 const knownReasons = new Set(['notFound', 'deleted', 'notGranted', 'unavailable', 'invalidArgument', 'staleCursor', 'contentTooLarge']);
 /**
  * The engine's `{"ok":true,"value":X}` outcome as the value's JSON text, or `{"ok":false,"reason":...}`. The value passes
@@ -1684,42 +2422,34 @@ function accessRequest(info: RequestInfo): AccessRequest {
     services: requestedServices(info.termsJson) };
 }
 
-/**
- * Runs `body` holding an exclusive lock named `name`: a Web Lock where the platform has `navigator.locks` (every tab and
- * worker of the origin shares it), otherwise a lock shared by everything in this process.
- */
-const processLocks = new Map<string, Promise<unknown>>();
-function withExclusiveLock<T>(name: string, body: () => Promise<T>): Promise<T> {
-  const locks = (globalThis as { navigator?: { locks?: { request: (n: string, o: { mode: 'exclusive' }, cb: () => Promise<T>) => Promise<T> } } }).navigator?.locks;
-  if (locks) return locks.request(name, { mode: 'exclusive' }, body);
-  const previous = processLocks.get(name) ?? Promise.resolve();
-  const run = previous.then(body, body);
-  const settled = run.then(() => undefined, () => undefined);
-  processLocks.set(name, settled);
-  void settled.then(() => { if (processLocks.get(name) === settled) processLocks.delete(name); });
-  return run;
+/** The library and the home addresses a member request's signed body names. */
+function requestBody(raw: Uint8Array): { account?: string; endpoints: string[] } {
+  const envelope = JSON.parse(new TextDecoder().decode(raw)) as { body: string };
+  const body = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(envelope.body), c => c.charCodeAt(0)))) as { account?: string; service?: { endpoints?: string[] } };
+  return { account: body.account, endpoints: body.service?.endpoints ?? [] };
 }
 
 /**
  * A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,
- * provisional or past its expiry (inclusive: denied only once `nowMs > expiresMs`) is `denied` before any namespace is
+ * provisional or past its expiry (inclusive: denied only once `nowMs > lastMs`) is `denied` before any namespace is
  * asked about, so a service or identity-only grant, or one with no namespace in `namespaces`, cannot come out `ready`.
- * Then each library namespace: a `notGranted` one its verified grant does not name is skipped (a wider library, or an
- * approval that narrowed the request, is not a loss of access); a missing epoch key is `unavailable`; any other
- * reason, including one this SDK does not know, is `denied`.
+ * Then each library namespace: a `notGranted` one its verified grant does not let it read now is skipped (a wider library, an
+ * approval that narrowed the request, or one section taken away: the others stay open), unless that leaves none of those
+ * the grant names; a missing epoch key is `unavailable`; any other reason, including one this SDK does not know, is `denied`.
  */
 export function memberReadiness(member: AccountMember | undefined, nowMs: bigint, namespaces: readonly string[],
   access: (namespace: string) => AccountDenial | undefined): { phase: SessionPhase; readable: string[] } {
-  if (!member || member.revokedAt !== undefined || member.provisional || (member.expiresMs !== undefined && nowMs > member.expiresMs))
+  if (!member || member.revokedAt !== undefined || member.provisional || (member.lastMs !== undefined && nowMs > member.lastMs))
     return { phase: { kind: 'denied' }, readable: [] };
-  const granted = member.grant?.namespaces ?? [];
+  const granted = member.grant?.namespaces ?? [], inForce = member.grant?.readable ?? [];
   const readable: string[] = [];
+  let lost = false;
   for (const namespace of namespaces) {
     const denial = access(namespace);
     if (!denial) { readable.push(namespace); continue; }
-    if (denial.reason === glue.AccountDenialReason.NotGranted && !granted.includes(namespace)) continue;
+    if (denial.reason === glue.AccountDenialReason.NotGranted && !inForce.includes(namespace)) { lost ||= granted.includes(namespace); continue; }
     const unavailable = denial.reason === glue.AccountDenialReason.NotReadable || denial.reason === glue.AccountDenialReason.Unavailable;
     return { phase: unavailable ? { kind: 'unavailable', reason: denial.detail } : { kind: 'denied' }, readable: [] };
   }
-  return { phase: { kind: 'ready' }, readable };
+  return { phase: { kind: lost && readable.length === 0 ? 'denied' : 'ready' }, readable };
 }

@@ -1,5 +1,6 @@
 package com.luff.colophon.hosts
 
+import com.luff.colophon.HttpMethod
 import com.luff.colophon.session.Device
 import com.luff.colophon.session.HistoryAccess
 import com.luff.colophon.session.HomeConfiguration
@@ -124,7 +125,8 @@ class Member(val name: String, val device: Device, val relay: RelayHome, transpo
  * and can cut a member off), in-memory record media, [TestStore] (an in-memory claim store whose writes can be
  * delayed) and the relay's test clock.
  */
-class World private constructor(val relay: RelayHome, val a: Member, val b: Member, private val ticking: Thread) {
+class World private constructor(val relay: RelayHome, val a: Member, val b: Member, private val ticking: Thread,
+                                /** While set, B's changes of the library do not reach the home. */ val holdsChanges: AtomicBoolean) {
     companion object {
         private fun authorityOnly(medium: MemoryMedium) = MemoryMedium(medium.snapshot().filterKeys { it.startsWith("authority/") })
         private suspend fun settle(device: Device, tries: Int = 40): Boolean {
@@ -144,7 +146,7 @@ class World private constructor(val relay: RelayHome, val a: Member, val b: Memb
         }
 
         fun make(transport: Transport = Transport.JDK): World = runBlocking {
-            val relay = RelayHome("https://home-0.test/v1/accounts/kt06-${UUID.randomUUID().toString().take(8)}", port = 0)
+            val relay = RelayHome("https://home-0.test/v1/accounts/kt06-${UUID.randomUUID().toString().take(8)}")
             // The relay runs on a test clock set by each request; keep it moving so its rate buckets refill and timers run.
             val ticking = Thread { try { while (true) { relay.touch(); Thread.sleep(20) } } catch (_: InterruptedException) {} }.apply { isDaemon = true; start() }
             try {
@@ -154,15 +156,21 @@ class World private constructor(val relay: RelayHome, val a: Member, val b: Memb
                 first.session.stopSync()
                 check(first.session.phase == SessionPhase.Ready) { "A is ready: ${first.describe()}\n${relay.errors()}" }
                 check(settle(first)) { first.describe() + "\n" + relay.errors() }
+                val holds = AtomicBoolean()
+                val reach = relay.transport()
+                val held = HomeTransport { r ->
+                    if (holds.get() && r.method == HttpMethod.POST && r.url.endsWith("/authority")) throw HomeTransportException.Offline("held back")
+                    reach.send(r)
+                }
                 val second = Device(medium = authorityOnly(first.medium), owner = first.owner, namespaces = listOf(NS),
-                    homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())))
+                    homes = listOf(HomeConfiguration("${relay.base}/", transport = held)))
                 second.session.restore()
                 second.session.stopSync()
                 approveByScan(second.session, first.session)
                 check(settle(first)) { first.describe() }
                 untilApproved(second)
                 check(settle(second)) { second.describe() }
-                World(relay, Member("A", first, relay, transport), Member("B", second, relay, transport), ticking)
+                World(relay, Member("A", first, relay, transport), Member("B", second, relay, transport), ticking, holds)
             } catch (e: Throwable) {
                 ticking.interrupt()
                 throw AssertionError("the world could not be made: ${e.message}\nrelay stderr:\n${relay.errors()}", e).also { relay.stop() }

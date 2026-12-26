@@ -8,10 +8,11 @@
 //!
 //! Order everywhere: records go to the replica first, then [`commit`], then anything is
 //! published to a home.
-use crate::dir::{MemberDir, KEY_FILE, MEMBER_FILE, STATE_FILE};
+use crate::dir::{MemberDir, HELD_OFF_FILE, KEY_FILE, MEMBER_FILE, REFUSED_FILE, STATE_FILE};
 use crate::error::{CliError, CliResult};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::ToolLedgerEntry;
+use colophon_core::v05::engine::offer::RefusedChange;
 use colophon_core::v05::engine::Saved;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -183,14 +184,21 @@ pub struct MemberFile {
     /// first use and are confirmed only by the approving device's pairing check.
     #[serde(default)]
     pub pinned: bool,
-    /// This key is a controller of the account, not a member: it opens the account through its
-    /// own slot. Only a development owner (`examples/rehearsal_owner.rs`) keeps one; `colophon`
-    /// never makes one.
+    /// The owner's controller key opens the account through its own sealed slot.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub controller: bool,
 }
 
 impl MemberFile {
+    /// Whom the engine opens the library as.
+    pub(crate) fn identity(&self) -> colophon_core::v05::account::Identity {
+        use colophon_core::v05::account::Identity;
+        if self.controller {
+            Identity::Controller(self.member.clone())
+        } else {
+            Identity::Member(self.member.clone())
+        }
+    }
     /// A new member file.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -286,6 +294,7 @@ impl SavedState {
             verifier: STANDARD.decode(&self.verifier).ok()?,
             checkpoint: STANDARD.decode(&self.checkpoint).ok()?,
             parts,
+            kept: Default::default(),
         })
     }
 }
@@ -307,6 +316,52 @@ pub struct StateFile {
     pub last_sync_ms: Option<i64>,
     /// The home asked us not to call before then.
     pub backoff_until_ms: Option<i64>,
+    /// The newest change `colophon changes` has shown (spec §17.5's marker).
+    #[serde(default)]
+    pub shown_seq: u64,
+    /// The changes that came second the person has answered (`Account::answer_came_second`).
+    #[serde(default)]
+    pub answered_second: std::collections::BTreeSet<String>,
+}
+
+/// Refused changes a key or device remembers, the newest.
+const REFUSED_KEPT: usize = 64;
+
+/// The changes of this key or device that a home refused, oldest first. A home can have one all the same. They have a
+/// file of their own, because whichever key or device here learns of one tells it. It is a note for telling the person, not a record:
+/// only the newest are kept, and nothing is decided by it.
+pub fn refused_changes(dir: &MemberDir) -> CliResult<Vec<RefusedChange>> {
+    let Some(bytes) = dir.open(false)?.read(REFUSED_FILE, 1 << 20)? else { return Ok(Vec::new()) };
+    serde_json::from_slice(&bytes).map_err(|_| CliError::local("refused.json is damaged"))
+}
+
+/// Replace them.
+pub fn keep_refused_changes(dir: &MemberDir, changes: &[RefusedChange]) -> CliResult<()> {
+    let newest = &changes[changes.len().saturating_sub(REFUSED_KEPT)..];
+    let bytes = serde_json::to_vec(newest).map_err(|e| CliError::local(e.to_string()))?;
+    dir.open(true)?.write_atomic(REFUSED_FILE, &bytes)
+}
+
+/// Changes this key makes by itself, that a home refused. They are not made again until the library changes or the time
+/// is over: a home that refuses them for good would otherwise get a new one with every sync.
+#[derive(Serialize, Deserialize)]
+pub struct HeldOff {
+    /// The library's newest entry when it was refused.
+    pub head: String,
+    /// When it is tried again all the same.
+    pub until_ms: i64,
+}
+
+/// What [`hold_off`] kept, if anything. A damaged note is none: it only saves a request.
+pub fn held_off(dir: &MemberDir) -> CliResult<Option<HeldOff>> {
+    let Some(bytes) = dir.open(false)?.read(HELD_OFF_FILE, 1 << 16)? else { return Ok(None) };
+    Ok(serde_json::from_slice(&bytes).ok())
+}
+
+/// Replace it.
+pub fn hold_off(dir: &MemberDir, held: &HeldOff) -> CliResult<()> {
+    let bytes = serde_json::to_vec(held).map_err(|e| CliError::local(e.to_string()))?;
+    dir.open(true)?.write_atomic(HELD_OFF_FILE, &bytes)
 }
 
 /// Read the state file; none yet is an empty state.
@@ -382,6 +437,7 @@ mod tests {
             verifier: vec![1, 2],
             checkpoint: vec![3],
             parts: [("notes".to_string(), vec![4])].into_iter().collect(),
+            kept: Default::default(),
         }));
         commit(&d, &s).unwrap();
         let back = load(&d).unwrap();

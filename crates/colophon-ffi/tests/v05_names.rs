@@ -30,8 +30,16 @@ fn every_refusal_reason_is_a_typed_code() {
         Reason::InvalidPayload,
         Reason::CaveatedLive,
         Reason::VaultLocked,
+        Reason::Outdated,
     ];
-    assert_eq!(all.len(), REFUSAL_REASONS.len());
+    // `rule` says which rule in its detail, so the core has a failure of its own for it.
+    assert_eq!((all.len() + 1, REFUSAL_REASONS.last()), (REFUSAL_REASONS.len(), Some(&"rule")));
+    match AccountError::from(Failure::Rule("transitions: status".into())) {
+        AccountError::Refused { code, reason, detail } => {
+            assert_eq!((&*code, &*reason, &*detail), ("refused:rule", "rule", "transitions: status"));
+        }
+        other => panic!("{other:?}"),
+    }
     for (r, name) in all.iter().zip(REFUSAL_REASONS) {
         assert_eq!(r.as_str(), name);
         match AccountError::from(Failure::Refused(*r)) {

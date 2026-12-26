@@ -16,7 +16,7 @@ public enum JoinHistory: Sendable, Equatable {
 /// seq, ends at a fresh head signed by a current home serving at the base, and grants this member from its exact request.
 /// Nothing in it reaches the host before then: it has no public initialiser.
 public struct AdmittedHistory: Sendable, Equatable {
-    /// The files to store (`authority/<seq, eight digits>.json`) before the session is opened.
+    /// The authority entries and their law receipts to store before the session is opened.
     public let files: [String: Data]
     let request: Data
     init(files: [String: Data], request: Data) { self.files = files; self.request = request }
@@ -25,9 +25,9 @@ public struct AdmittedHistory: Sendable, Equatable {
     /// removed, provisional, suspended or raw controller, or one the keyring does not hold. `KeyDescriptor(passkey:)`
     /// (ColophonKeys) turns it into a descriptor a passkey provider takes.
     public func ownerDescriptor(keyID: String, now: Date = Date()) throws -> OwnerPasskey? {
-        let entries = files.filter { $0.key.hasPrefix("authority/") }.sorted { $0.key < $1.key }.map { ByteString(bytes: $0.value) }
+        let (authority, receipts) = DeviceAuthorityCopy.history(files)
         do {
-            let view = try accountCurrentWebauthnController(entries: entries, id: keyID, nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded()))
+            let view = try accountCurrentWebauthnController(entries: authority + receipts, id: keyID, nowMs: Int64((now.timeIntervalSince1970 * 1000).rounded()))
             return view.flatMap { OwnerPasskey(view: $0) }
         } catch { throw ColophonError.wrap(error) }
     }
@@ -38,7 +38,7 @@ public struct AdmittedHistory: Sendable, Equatable {
 /// fresh head signed by a current home serving at the base, and names the passkey that read it as a current WebAuthn
 /// controller. It has no public initialiser.
 public struct PasskeyHistory: Sendable {
-    /// The files to store (`authority/<seq, eight digits>.json`) before a session is opened.
+    /// The authority entries and their law receipts to store before a session is opened.
     public let files: [String: Data]
     /// The passkey that read the history, as the history names it: restore it as the owner controller
     /// (`KeyDescriptor(passkey:)` in ColophonKeys).
@@ -83,7 +83,7 @@ public struct ColophonJoin: Sendable {
     public static let attempts = 3
     /// Spec §2.4's portability floor for envelopes: the most entry bytes a joining device holds.
     public static let maxHistoryBytes = 256 * 1024 * 1024
-    /// 4,096 pages of 64 entries.
+    /// The total number of authority entries and receipts a joining device accepts.
     public static let maxEntries = 1 << 18
 
     /// The joining device's bounds, checked while paging (the core checks them again): the bytes so far plus this page's
@@ -160,12 +160,37 @@ public struct ColophonJoin: Sendable {
     }
     #endif
 
-    private func fetchHistory(using original: Data?) async throws -> JoinHistory {
+    private struct Readback {
+        let home: String
+        let parent: (account: String, sequence: UInt64, digest: String)
+        let fallback: (auth: any PasskeyAuthenticator, key: OwnerPasskey)?
+    }
+
+    // Only interpreted after accountVerifyAtHead verified this exact head and branch.
+    private struct VerifiedTip: Decodable {
+        struct Envelope: Decodable { let body: Data }
+        struct Position: Decodable { let seq: UInt64; let digest: String }
+        let by: String
+        let authority: Position
+    }
+
+    private func fetchHistory(using original: Data?, checking readback: Readback? = nil) async throws -> JoinHistory {
         let member = try await memberID()
         var attempt = 0
         while true {
             attempt += 1
-            guard let entries = try await readHistory() else { return .notAdmitted }
+            let entries: [ByteString]
+            let byDevice: Bool
+            if let pages = try await readHistory() {
+                entries = pages
+                byDevice = true
+            } else if let fallback = readback?.fallback, let credential = fallback.key.view.credential {
+                // A members-only home refuses the unadmitted key. A passkey read may
+                // prove displacement but cannot substitute for the device's admission.
+                entries = try await passkeyPages(fallback.auth, credential: credential,
+                                                 candidates: [fallback.key.view.signing]).1
+                byDevice = false
+            } else { return .notAdmitted }
             let signedHead = try await get("/head", authorization: nil)
             let headBytes = signedHead.status == 200 ? signedHead.body : Data()
             let raw: Data
@@ -173,7 +198,8 @@ public struct ColophonJoin: Sendable {
             else { raw = try await request() }
             let verdict: JoinedHistory
             do {
-                verdict = try accountVerifyAtHead(account: account, seq: seq, head: head, member: member, request: raw, base: base,
+                verdict = try accountVerifyAtHead(account: account, seq: readback?.parent.sequence ?? seq,
+                                                  head: readback?.parent.digest ?? head, member: member, request: raw, base: base,
                                                   signedHead: headBytes, entries: entries, nowMs: nowMs)
             } catch {
                 if signedHead.status != 200 { throw refused(signedHead) }
@@ -182,7 +208,15 @@ public struct ColophonJoin: Sendable {
                 if typed.code == "unavailable" || typed.code == "refused:rollback", attempt < Self.attempts { continue }
                 throw JoinError.rejected(code: typed.code, detail: typed.detail)
             }
-            guard verdict.admitted else { return .notAdmitted }
+            // This is a verified absence, unlike a refusal to read the history. A signed
+            // successor of the grant's parent without this member occupies its slot.
+            if !verdict.admitted, let readback,
+               let envelope = try? JSONDecoder().decode(VerifiedTip.Envelope.self, from: headBytes),
+               let tip = try? JSONDecoder().decode(VerifiedTip.self, from: envelope.body),
+               tip.by == readback.home, tip.authority.seq > readback.parent.sequence {
+                throw StagedGrantFork(anchor: (tip.authority.seq, tip.authority.digest))
+            }
+            guard verdict.admitted, byDevice else { return .notAdmitted }
             return .admitted(AdmittedHistory(files: Dictionary(uniqueKeysWithValues: verdict.stores.map { ($0.path, $0.bytes) }), request: raw))
         }
     }
@@ -203,6 +237,11 @@ public struct ColophonJoin: Sendable {
             switch fields["kind"] as? String {
             case "grant":
                 if let raw = request(fields["request"]) { return raw }
+            case "law":
+                // The core verifies this candidate against the final branch and the signed head.
+                for admission in fields["members"] as? [[String: Any]] ?? [] {
+                    if let raw = request(admission["request"]) { return raw }
+                }
             case "activate":
                 guard let text = fields["transition"] as? String, let bytes = Data(base64Encoded: text),
                       let change = body(bytes)?["change"] as? [String: Any],
@@ -214,17 +253,42 @@ public struct ColophonJoin: Sendable {
         return nil
     }
 
+    /// Receipts count toward both bounds, but only authority entries advance the home's cursor.
+    private struct HistoryPages {
+        private(set) var objects: [ByteString] = []
+        private(set) var more = true
+        private var after: UInt64 = 0
+        private var pages = 0
+        private var bytes = 0
+
+        mutating func nextPath() throws -> String {
+            guard pages < ColophonJoin.maxPages else { throw JoinError.rejected(code: "malformed", detail: "the history has too many pages") }
+            pages += 1
+            return accountHistoryPagePath(after: after)
+        }
+
+        mutating func append(_ body: Data) throws {
+            let page: HistoryPage
+            do { page = try accountHistoryPage(body: body) } catch {
+                let e = ColophonError.wrap(error)
+                throw JoinError.rejected(code: (e as? ColophonError)?.code ?? "malformed", detail: (e as? ColophonError)?.detail ?? "")
+            }
+            if page.more && page.entries.isEmpty { throw JoinError.rejected(code: "malformed", detail: "a history page made no progress") }
+            let batch = page.entries + page.receipts
+            bytes = try ColophonJoin.bounded(bytes: bytes, count: objects.count, page: batch,
+                                             maxBytes: ColophonJoin.maxHistoryBytes, maxEntries: ColophonJoin.maxEntries)
+            objects += batch
+            after += UInt64(page.entries.count)
+            more = page.more
+        }
+    }
+
     /// Every page of the history, or nil when the home refuses the read as from a non-member.
     private func readHistory() async throws -> [ByteString]? {
         let signing = try await keys.publicKeys().signing
-        var entries: [ByteString] = []
-        var after: UInt64 = 0
-        var pages = 0
-        var bytes = 0
-        while true {
-            pages += 1
-            if pages > Self.maxPages { throw JoinError.rejected(code: "malformed", detail: "the history has too many pages") }
-            let path = accountHistoryPagePath(after: after)
+        var history = HistoryPages()
+        while history.more {
+            let path = try history.nextPath()
             let call: HistoryReadCall
             do {
                 let created = try accountFormatDate(ms: nowMs)
@@ -238,17 +302,9 @@ public struct ColophonJoin: Sendable {
             let answer = try await get(path, authorization: call.authorization)
             if answer.status == 403, HomeRefusal.result(of: answer.body) == Self.waitingCode { return nil }
             guard answer.status == 200 else { throw refused(answer) }
-            let page: HistoryPage
-            do { page = try accountHistoryPage(body: answer.body) } catch {
-                let e = ColophonError.wrap(error)
-                throw JoinError.rejected(code: (e as? ColophonError)?.code ?? "malformed", detail: (e as? ColophonError)?.detail ?? "")
-            }
-            if page.more && page.entries.isEmpty { throw JoinError.rejected(code: "malformed", detail: "a history page made no progress") }
-            bytes = try Self.bounded(bytes: bytes, count: entries.count, page: page.entries, maxBytes: Self.maxHistoryBytes, maxEntries: Self.maxEntries)
-            entries += page.entries
-            after += UInt64(page.entries.count)
-            if !page.more { return entries }
+            try history.append(answer.body)
         }
+        return history.objects
     }
 
     /// A recovery (Colophon 0.5.7): a device that knows only the account ID and its home's base reads the history at the
@@ -352,7 +408,12 @@ public struct ColophonJoin: Sendable {
         return try await approveOwnJoinWithPasskey(history: history, open: open).session
     }
 
+    struct StagedGrantFork: Error {
+        let anchor: (seq: UInt64, digest: String)
+    }
+
     @MainActor func approveOwnJoinWithPasskey(history: PasskeyHistory,
+                                             retryWith passkey: (any PasskeyAuthenticator)? = nil,
                                              open: @MainActor (OwnerPasskey) async throws -> ColophonSession)
         async throws -> (session: ColophonSession, history: AdmittedHistory) {
         let roles = history.signerController.roles
@@ -380,14 +441,38 @@ public struct ColophonJoin: Sendable {
         guard session.libraryID == account else {
             throw JoinError.rejected(code: "refused:conflict", detail: "the session opened another account")
         }
-        try await session.approveOwnRequest(expected: request)
-        // Returned once the home holds the grant: this member's own key then reads the history there.
-        for _ in 0..<Self.attempts {
-            await session.syncNow()
-            if case .admitted(let accepted) = try await fetchHistory() { return (session, accepted) }
+        let homes = session.homes
+        let sole = passkey != nil && homes.count == 1 ? homes.first : nil
+        let parent = sole == nil ? nil : try? await session.acceptedAuthorityHead()
+        // A home that took another change first refuses the grant, and then nothing of it is kept here.
+        var refused: (any Error)?
+        do { try await session.approveOwnRequest(expected: request) }
+        catch let error as SessionError {
+            guard case .changeRefused = error, parent != nil else { throw error }
+            refused = error
         }
-        throw JoinError.rejected(code: "unavailable",
-                                 detail: "the grant is stored on this device but the home does not hold it yet; the session publishes it at its next sync")
+        let staged = sole == nil || refused != nil ? nil : try? await session.acceptedAuthorityHead()
+        for pass in 1...Self.attempts {
+            await session.syncNow()
+            var readback: Readback?
+            // Pulls start after the staged grant. Where another entry came first, the session goes on from that
+            // one and the grant did not happen; two can skip the first and stall. Any signal needs independent proof.
+            let now = staged == nil ? nil : try? await session.acceptedAuthorityHead()
+            if let sole, let parent, refused != nil || staged?.sequence == parent.sequence + 1,
+               session.homes == homes, sole.endpoints.contains(where: { Self.trimmed($0) == base }),
+               refused != nil || now?.digest != staged?.digest || session.homeFaults.contains(where: {
+                   $0.home == sole.id && $0.fault.home == sole.id &&
+                   ($0.fault.kind == .fork || ($0.fault.kind == .noProgress && $0.fault.feed == "authority"))
+               }) {
+                readback = Readback(home: sole.id, parent: parent,
+                                    fallback: pass == Self.attempts ? passkey.map { ($0, history.signer) } : nil)
+            }
+            if case .admitted(let accepted) = try await fetchHistory(using: request, checking: readback) {
+                return (session, accepted)
+            }
+        }
+        throw refused ?? JoinError.rejected(code: "unavailable",
+                                            detail: "this device could not confirm its membership with the home")
     }
 
     /// The files of an accepted history, stored where they are missing; one already stored must hold the same bytes.
@@ -429,14 +514,9 @@ public struct ColophonJoin: Sendable {
     private func passkeyPages(_ passkey: any PasskeyAuthenticator, credential: Data, candidates: [Data]) async throws -> (Data, [ByteString]) {
         guard var point = candidates.first else { throw JoinError.rejected(code: "badSignature", detail: "no candidate point") }
         var known = candidates.count == 1
-        var entries: [ByteString] = []
-        var after: UInt64 = 0
-        var pages = 0
-        var bytes = 0
-        while true {
-            pages += 1
-            if pages > Self.maxPages { throw JoinError.rejected(code: "malformed", detail: "the history has too many pages") }
-            let path = accountHistoryPagePath(after: after)
+        var history = HistoryPages()
+        while history.more {
+            let path = try history.nextPath()
             var call: HistoryReadCall?
             while call == nil {
                 let prepared: AccountHistoryRead
@@ -470,17 +550,9 @@ public struct ColophonJoin: Sendable {
             guard let call else { continue }
             let answer = try await get(path, authorization: call.authorization)
             guard answer.status == 200 else { throw refused(answer) }
-            let page: HistoryPage
-            do { page = try accountHistoryPage(body: answer.body) } catch {
-                let e = ColophonError.wrap(error)
-                throw JoinError.rejected(code: (e as? ColophonError)?.code ?? "malformed", detail: (e as? ColophonError)?.detail ?? "")
-            }
-            if page.more && page.entries.isEmpty { throw JoinError.rejected(code: "malformed", detail: "a history page made no progress") }
-            bytes = try Self.bounded(bytes: bytes, count: entries.count, page: page.entries, maxBytes: Self.maxHistoryBytes, maxEntries: Self.maxEntries)
-            entries += page.entries
-            after += UInt64(page.entries.count)
-            if !page.more { return (point, entries) }
+            try history.append(answer.body)
         }
+        return (point, history.objects)
     }
 
     private static func base64url(_ data: Data) -> String {

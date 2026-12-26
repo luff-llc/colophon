@@ -86,6 +86,7 @@ fn a_write_in_a_lower_clock_namespace_extends() {
 /// later merge and write of the account rebuilds the whole derivation, for ever.
 #[test]
 fn after_a_revocation_a_members_write_extends() {
+    support::before_v1();
     let mut f = create(&[NOTES]);
     let a = f.host.identity(31);
     let b = f.host.identity(32);
@@ -282,6 +283,7 @@ impl Wire for FailingPending {
 
 #[test]
 fn a_failed_pending_page_does_not_lose_the_page_before_it() {
+    support::before_v1();
     use colophon_core::v05::write::authority::TransitionRule;
     let (mut s, ids) = setup(NOTES, &[("Phone", 31, "write")]);
     let member = ids[0].clone();
@@ -446,6 +448,7 @@ fn refresh_batched_with_stale_versions_skips_changed_bytes() {
 /// one on the same page is; the cursor passes both.
 #[test]
 fn a_forged_pending_transition_is_not_held_and_the_real_one_is() {
+    support::before_v1();
     use colophon_core::v05::write::authority::TransitionRule;
     let (mut s, ids) = setup(NOTES, &[("Phone", 31, "write")]);
     let member = ids[0].clone();

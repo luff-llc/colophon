@@ -160,8 +160,6 @@ fn params(host: &Host, d: &str) -> CreateParams {
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: String::new(),
         signers: vec![d.to_string()],
         rekey_signers: vec![d.to_string()],
@@ -173,6 +171,7 @@ fn empty() -> SavedState {
         verifier: vec![],
         checkpoint: vec![],
         parts: vec![],
+        kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {
@@ -230,9 +229,7 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
     .unwrap();
     let step = req.step().unwrap();
     let info = req.finish(host.sign_one(&step.body, &m, false)).unwrap();
-    let a = ctl
-        .begin_approve(info.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &info.raw, T0 + 3 * HOUR), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, host, &info.raw, &terms, &d, T0 + 3 * HOUR).unwrap();
     let w = ctl
         .finish(a.clone(), host.sign(&a.steps().unwrap()))
         .unwrap();
@@ -358,6 +355,21 @@ fn every_rust_api_path_leaves_no_copy_in_a_freed_block_and_the_scaffolding_copy_
         result: Arc<Mutex<Option<String>>>,
     }
     impl HostSource for Reenter {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead {
+                        bytes: Vec::new(),
+                        error: Some(format!("{e:?}")),
+                    },
+                })
+                .collect())
+        }
         fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
             let second = self.second.lock().unwrap().take();
             if let Some(a) = second {
@@ -696,42 +708,31 @@ fn json_lists_are_bounded_in_total_before_any_item_is_parsed_and_the_worst_accep
         f();
         (PEAK.load(Ordering::SeqCst) - baseline).max(0) as usize
     };
-    // Eight 4 MiB items (the checker's 1,088 MiB case): refused on the total, before parsing.
-    let mut items = Some(
-        (0..8)
-            .map(|_| dense_array(4 << 20))
-            .collect::<Vec<String>>(),
-    );
-    let mut r = None;
-    let extra = peak_of(&mut || {
-        r = Some(ctl.begin_keyring(
-            vec![],
-            items.take().unwrap(),
-            String::new(),
-            vec![d.clone()],
-            vec![],
-        ));
-    });
-    assert!(matches!(r.unwrap(), Err(AccountError::Bound { .. })));
-    println!("begin_keyring, eight 4 MiB slot items: refused Bound; peak above the arguments: {extra} bytes");
-    assert!(extra < (1 << 20), "{extra}");
-    // One 4 MiB slot item: over the 1 MiB bound.
-    let mut one = Some(vec![dense_array(4 << 20)]);
-    let mut r = None;
-    let extra = peak_of(&mut || {
-        r = Some(ctl.begin_keyring(
-            vec![],
-            one.take().unwrap(),
-            String::new(),
-            vec![d.clone()],
-            vec![],
-        ));
-    });
-    assert!(matches!(r.unwrap(), Err(AccountError::Bound { .. })));
-    println!(
-        "begin_keyring, one 4 MiB slot item: refused Bound; peak above the argument: {extra} bytes"
-    );
-    assert!(extra < (1 << 20), "{extra}");
+    // Keys for a change of law: eight 4 MiB items are refused on the total, before parsing, and
+    // one is over the 1 MiB bound.
+    for count in [8, 1] {
+        let mut items = Some(
+            (0..count)
+                .map(|_| dense_array(4 << 20))
+                .collect::<Vec<String>>(),
+        );
+        let mut r = None;
+        let extra = peak_of(&mut || {
+            let change = json!({"operation": "cancel"}).to_string();
+            r = Some(ctl.begin_law(
+                change,
+                items.take().unwrap(),
+                vec![d.clone()],
+                vec![],
+                vec![],
+            ));
+        });
+        assert!(matches!(r.unwrap(), Err(AccountError::Bound { .. })));
+        println!(
+            "begin_law, {count} 4 MiB keys: refused Bound; peak above the arguments: {extra} bytes"
+        );
+        assert!(extra < (1 << 20), "{extra}");
+    }
     // Values the app writes, taken to completion (prepared, signed, finished): small numbers
     // compact (600 of them is 1.2 KB), 100,000 of them, one 1 MiB string, and the densest
     // 1 MiB object. Each is accepted; the peak is what the whole write costs above its text.
@@ -791,8 +792,8 @@ fn json_lists_are_bounded_in_total_before_any_item_is_parsed_and_the_worst_accep
         arr.push_str("\"abcdef\",");
     }
     write(json!(strs), 0, "array of 6-byte strings", &mut host);
-    // An authority document (a transition's `change`) is accepted by the bound the same way;
-    // the account then refuses it as invalid, which is not `Bound`.
+    // An authority document (a change of law) is accepted by the bound the same way; it is then
+    // refused as invalid, which is not `Bound`.
     for (name, doc) in [
         ("authority array", dense_array(MAX_AUTH_JSON)),
         ("authority object", dense_object(MAX_AUTH_JSON)),
@@ -800,7 +801,7 @@ fn json_lists_are_bounded_in_total_before_any_item_is_parsed_and_the_worst_accep
         let mut r = None;
         let peak = peak_of(&mut || {
             r = Some(
-                ctl.begin_transition(doc.clone(), vec![d.clone()], RuleKind::Control, vec![])
+                ctl.begin_law(doc.clone(), vec![], vec![d.clone()], vec![], vec![])
                     .err(),
             );
         });

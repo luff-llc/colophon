@@ -17,7 +17,7 @@ private final class Account: @unchecked Sendable {
     }
     init() throws {
         let params = CreateParams(label: "T", namespaces: ["notes"], controllers: [spec], slots: [SlotPlan(controllers: [id], label: "Mac")],
-            threshold: nil, recoverThreshold: nil, addThreshold: nil, countByHolders: false, policyJson: "", signers: [id], rekeySigners: [id], expires: nil)
+            threshold: nil, recoverThreshold: nil, policyJson: "", signers: [id], rekeySigners: [id], expires: nil)
         let creation = try AccountCreation.begin(params: params, identity: AccountIdentity(kind: .controller, id: id), nowMs: now, entropy: Data((0..<96).map { UInt8($0) }))
         while try creation.provideSignatures(signatures: try creation.steps().map { try sign($0) }) != .done {}
         let created = try creation.takeResult()
@@ -29,7 +29,7 @@ private final class Account: @unchecked Sendable {
     }
     func openRaw(source: (any HostSource)? = nil, key: Data = Data(repeating: 9, count: 32)) throws -> AccountEngine {
         try AccountEngine.open(source: source ?? files, listing: files.listing(), identity: AccountIdentity(kind: .controller, id: id), account: accountID,
-                               namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: []), key: key, nowMs: now)
+                               namespaces: [], batch: 0, saved: SavedState(verifier: Data(), checkpoint: Data(), parts: [], kept: []), key: key, nowMs: now)
     }
     func unlock(_ engine: AccountEngine) throws {
         let slot = try engine.slots()[0]
@@ -51,6 +51,12 @@ private final class Files: HostSource, @unchecked Sendable {
         case 1: return Data(repeating: 0xff, count: 17)
         case 2: throw ColophonTestFailure.disk
         default: return try lock.withLock { guard let bytes = map[path] else { throw ColophonTestFailure.missing(path) }; return bytes }
+        }
+    }
+    func readMany(paths: [String]) throws -> [HostRead] {
+        paths.map { path in
+            do { return HostRead(bytes: try read(path: path), error: nil) }
+            catch { return HostRead(bytes: Data(), error: String(describing: error)) }
         }
     }
     func readBlob(path: String) throws -> Data { lock.withLock { map[path] ?? Data() } }
@@ -89,7 +95,7 @@ struct Engine05Tests {
         // Bound: entropy of the wrong length.
         #expect(throws: AccountError.self) {
             _ = try AccountCreation.begin(params: CreateParams(label: "x", namespaces: [], controllers: [], slots: [], threshold: nil, recoverThreshold: nil,
-                addThreshold: nil, countByHolders: false, policyJson: "", signers: [], rekeySigners: [], expires: nil), identity: AccountIdentity(kind: .controller, id: account.id), nowMs: 0, entropy: Data([1]))
+                policyJson: "", signers: [], rekeySigners: [], expires: nil), identity: AccountIdentity(kind: .controller, id: account.id), nowMs: 0, entropy: Data([1]))
         }
         let engine = try await ColophonEngine.open(source: account.files, listing: account.files.listing(), identity: AccountIdentity(kind: .controller, id: account.id),
             account: account.accountID, deviceKey: SecretBytes(copying: [UInt8](repeating: 9, count: 32)), nowMs: account.now)

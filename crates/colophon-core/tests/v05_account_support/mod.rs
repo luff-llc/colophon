@@ -88,6 +88,28 @@ impl Host {
         self.counter += 1;
         [self.counter; 32]
     }
+    /// Each signer's signature over the statement of a change of law.
+    pub(super) fn vote(&self, evidence: &LawEvidence) -> Vec<SignatureResult> {
+        let bytes = evidence.statement_bytes();
+        evidence
+            .signers()
+            .iter()
+            .map(|id| match (self.ids.get(id), &self.passkey) {
+                (Some(key), _) => SignatureResult {
+                    signature: key.sign(&bytes).to_vec(),
+                    assertion: None,
+                },
+                (None, Some((auth, passkey))) if passkey == id => {
+                    let a = auth.assertion(&bytes, RP, ORIGIN, 0x05, false).unwrap();
+                    SignatureResult {
+                        signature: a.signature,
+                        assertion: Some((a.assertion.authenticator_data, a.assertion.client_data)),
+                    }
+                }
+                _ => panic!("no key {id}"),
+            })
+            .collect()
+    }
     pub(super) fn sign(&self, steps: &[SigningStep]) -> Vec<SignatureResult> {
         steps
             .iter()
@@ -169,9 +191,99 @@ impl Host {
     }
 }
 
-pub(super) fn run(a: &mut Account, host: &Host, action: PendingAction) -> Finished {
+thread_local! {
+    static OLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From here on, this test's libraries are founded and written as they were before 1.0: a member
+/// comes in by a grant and a home by a transition. The reader still opens such histories.
+pub(super) fn before_v1() {
+    OLD.with(|old| old.set(true));
+}
+
+/// From here on, as in 1.0 again: for what is brought out of a library from before it.
+pub(super) fn since_v1() {
+    OLD.with(|old| old.set(false));
+}
+
+pub(super) fn old() -> bool {
+    OLD.with(std::cell::Cell::get)
+}
+
+/// What a host signs: an action, or a change of law that needs its statement signed first.
+pub(super) trait Signed {
+    fn action(self, a: &Account, host: &Host) -> PendingAction;
+}
+impl Signed for PendingAction {
+    fn action(self, _: &Account, _: &Host) -> PendingAction {
+        self
+    }
+}
+impl Signed for LawEvidence {
+    fn action(self, a: &Account, host: &Host) -> PendingAction {
+        let votes = host.vote(&self);
+        a.begin_law(self, votes).unwrap()
+    }
+}
+
+pub(super) fn run(a: &mut Account, host: &Host, action: impl Signed) -> Finished {
+    let action = action.action(a, host);
     let sigs = host.sign(action.steps());
-    a.finish(action, sigs).unwrap()
+    let done = a.finish(action, sigs).unwrap();
+    if done.unrecorded {
+        recorded(a, host, &done.entries);
+    }
+    done
+}
+
+/// The library's home records these entries at once, and the account takes them in with its receipts.
+fn recorded(a: &mut Account, host: &Host, entries: &[(u64, Vec<u8>)]) {
+    let (home, now) = (a.homes()[0].id.clone(), a.now_ms());
+    let receipt = |entry: &[u8]| {
+        let entry: Value = serde_json::from_slice(entry).unwrap();
+        let object = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+        let body = canonical(&json!({
+            "protocol": "colophon/receipt/5", "account": a.id().as_str(), "by": home,
+            "object": format!("{:x}", Sha256::digest(&object)),
+            "received": colophon_core::v05::write::format_date(now),
+        })).unwrap();
+        canonical(&json!({"body": b64(&body), "signature": b64(&host.ids[&home].sign(&body))})).unwrap()
+    };
+    let objects = colophon_core::v05::history::Objects {
+        pending: entries.iter().map(|(_, entry)| receipt(entry)).collect(),
+        entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),
+        ..Default::default()
+    };
+    let before = a.head().0;
+    a.merge(Incoming { objects, records: vec![] }, now).unwrap();
+    assert_eq!(a.head().0, before + entries.len() as u64, "{:?}", a.status());
+}
+
+/// The acts that let homes in, and what was checked of each: the home at `address` answered with
+/// `request`.
+pub(super) fn home_acts(
+    account: &Account,
+    homes: &[(&str, &[u8])],
+) -> (Vec<(String, Value)>, Vec<Admission>) {
+    homes
+        .iter()
+        .map(|(address, request)| {
+            let args = json!({"request": b64(request), "terms": {"serves": ["home"]}});
+            let home = HomeRequestFetched::from_home(account.id(), address, request).unwrap();
+            (("home.add".to_owned(), args), Admission::Home(home))
+        })
+        .unzip()
+}
+
+/// Let homes in by one change of law, signed by the device key.
+pub(super) fn let_homes_in(f: &mut Fixture, homes: &[(&str, &[u8])]) -> Finished {
+    let (acts, admissions) = home_acts(&f.account, homes);
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .unwrap();
+    run(&mut f.account, &f.host, evidence)
 }
 
 pub(super) struct Fixture {
@@ -217,8 +329,6 @@ pub(super) fn params(
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -240,8 +350,12 @@ pub(super) fn create_with_modules(namespaces: &[&str], v: u8, modules: ModuleReg
     let k = host.kit(20 + v);
     let p = host.passkey();
     let params = params(&mut host, &d, &p, &k, namespaces);
-    let mut creation =
-        Creation::begin_with_modules(params, Identity::Controller(d.clone()), T0, modules).unwrap();
+    let begin = if old() {
+        Creation::begin_before_v1
+    } else {
+        Creation::begin_with_modules
+    };
+    let mut creation = begin(params, Identity::Controller(d.clone()), T0, modules).unwrap();
     assert_eq!(
         creation.prf_requests().len(),
         2,
@@ -301,6 +415,12 @@ pub(super) fn request_for(
     finish_request(&prepared, &sig).unwrap()
 }
 
+/// This device scanned `request` from the screen of the device that made it (§7.3, §9.1).
+pub(super) fn scanned(f: &Fixture, request: &[u8]) -> colophon_core::v05::pairing::ConfirmedPairing {
+    let permit = FailureLimiter::new().permit(f.account.now_ms()).unwrap();
+    colophon_core::v05::pairing::scanned_request(f.account.id(), request, permit).unwrap()
+}
+
 /// Admit `member` with `granted` terms, signed by the device key.
 pub(super) fn admit(
     f: &mut Fixture,
@@ -313,13 +433,15 @@ pub(super) fn admit(
     let host = &f.host;
     let req = request_for(f, host, member, label, kind, asked, f.account.now_ms());
     let seed = f.host.fresh();
-    // The approving device scanned the request from the joining device (§7.3, §9.1).
-    let pairing = colophon_core::v05::pairing::scanned_request(
-        f.account.id(),
-        &req.raw,
-        FailureLimiter::new().permit(f.account.now_ms()).unwrap(),
-    )
-    .unwrap();
+    let pairing = scanned(f, &req.raw);
+    if old() {
+        let action = f
+            .account
+            .begin_grant(&req.raw, granted, &[f.d.clone()], seed, pairing)
+            .unwrap();
+        run(&mut f.account, &f.host, action);
+        return;
+    }
     let action = f
         .account
         .begin_approve(&req.raw, granted, &[f.d.clone()], seed, pairing)

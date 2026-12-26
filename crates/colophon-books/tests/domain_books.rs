@@ -365,8 +365,8 @@ fn validation_boundaries_and_generated_specs() {
     assert!(place(Value::Null));
     assert!(!place(json!(" ")));
     assert!(!place(json!("x".repeat(257))));
-    assert_eq!(ReadingBooks.operations().len(), 11);
-    assert_eq!(ReadingBooks.queries().len(), 12);
+    assert_eq!(ReadingBooks.operations().len(), 12);
+    assert_eq!(ReadingBooks.queries().len(), 13);
     let mut s = BooksState::default();
     apply(&mut s, 1, "unknown", json!({}));
     assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);
@@ -967,16 +967,24 @@ fn response_budget_and_complete_note_editor_value() {
         "unavailable"
     );
     assert_eq!(q(&state, "books", json!({}))["value"]["total"], 1);
+    // Keep the exact current plan available even if the full book cannot fit.
+    apply(&mut state, 4, "setPlan", json!({"id":"b","status":"reading"}));
+    apply(&mut state, 5, "setPlan", json!({"id":"b","status":"paused","expect":"stale"}));
+    let review = q(&state, "openConflicts", json!({}));
+    assert_eq!(review["value"]["rows"][0]["current"]["status"], "reading");
     apply(
         &mut state,
-        4,
+        6,
         "editBook",
         json!({"id":"b","expect":"stale","huge":"x".repeat(1024*1024)}),
     );
     let conflicts = q(&state, "conflicts", json!({"object":"b"}));
-    assert_eq!(conflicts["value"]["rows"][0]["authorLabel"], "Reader");
+    // The single-conflict view can show a preview. A group that cannot fit
+    // must refuse the whole review rather than hand back an unusable cursor.
+    assert_eq!(q(&state, "openConflicts", json!({}))["reason"], "unavailable");
+    assert_eq!(conflicts["value"]["rows"][1]["authorLabel"], "Reader");
     assert_eq!(
-        conflicts["value"]["rows"][0]["candidate"]["truncated"],
+        conflicts["value"]["rows"][1]["candidate"]["truncated"],
         true
     );
 }
@@ -1178,11 +1186,12 @@ fn marks_lists_live_notes_with_their_book_and_location() {
     let page = ReadingBooks.query(&s, "marks", &json!({"limit": 1})).unwrap();
     let first = &page["items"][0];
     assert_eq!(first["mark"], "m");
-    assert_eq!(first["ref"], json!({"namespace":"reading.books","kind":"book","id":"b"}));
+    assert_eq!(first["ref"], json!({"namespace":"reading.books","kind":"book","id":"b","anchor":{"note":"m"}}));
+    assert!(first["place"].is_null());
     assert_eq!(page["nextOffset"], 1);
     let rest = ReadingBooks.query(&s, "marks", &json!({"offset": 1})).unwrap();
     let n = &rest["items"][0];
-    assert_eq!(n["ref"]["anchor"], json!({"location":"page 41"}));
+    assert_eq!(n["ref"]["anchor"], json!({"note":"n"}));
     assert_eq!((n["quote"].as_str(), n["note"].as_str(), n["place"].as_str()), (Some("a line"), Some("why"), Some("page 41")));
     assert_eq!((n["authorKind"].as_str(), n["at"].as_str()), (Some("person"), Some("2026-11-06T00:00:00Z")));
     assert!(rest["nextOffset"].is_null());
@@ -1217,4 +1226,151 @@ fn a_cover_by_address_is_kept_shown_and_cleared() {
     apply(&mut s, 3, "editBook", json!({"id":"b","cover":null}));
     let rows = q(&s, "books", json!({}));
     assert!(rows["value"]["rows"][0]["cover"].is_null());
+}
+/// A plan changed on two devices: the stale change is kept as an alternative, and "Keep this
+/// plan" (`resolvePlan`) settles it only when it names the plan head shown and exactly the
+/// alternatives shown. A set that has changed since is kept aside too, never applied unseen.
+#[test]
+fn keep_this_plan_names_exactly_the_alternatives_shown() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "setPlan", json!({"id":"b","status":"reading","expect":"op-00001"}));
+    // Another device, still on the first plan head, says "paused": kept as an alternative.
+    apply(&mut s, 3, "setPlan", json!({"id":"b","status":"paused","expect":"op-00001"}));
+    let open = q(&s, "conflicts", json!({"object":"b"}));
+    assert!(open.to_string().contains("op-00003"), "{open}");
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 1);
+
+    // The library-wide list names the plan head and the alternatives to keep or settle.
+    let open = &q(&s, "openConflicts", json!({}))["value"]["rows"][0];
+    assert_eq!(open["component"], "plan", "{open}");
+    assert_eq!(open["head"], "op-00002", "{open}");
+    assert_eq!(open["resolves"], json!(["op-00003"]), "{open}");
+    assert_eq!(open["resolve"], "resolvePlan", "{open}");
+    assert_eq!(open["title"], "Book", "{open}");
+    // Wrong set (an alternative that isn't there): kept aside, nothing settled.
+    apply(&mut s, 4, "resolvePlan",
+        json!({"id":"b","status":"paused","expect":"op-00002","resolves":["op-00003","op-09999"]}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 2);
+    // Wrong head (not the plan shown): kept aside too.
+    apply(&mut s, 5, "resolvePlan",
+        json!({"id":"b","status":"paused","expect":"op-00001","resolves":["op-00003"]}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 3);
+    // Exactly what was shown before those: the plan head and the alternatives (now three).
+    let alternatives = json!(["op-00003", "op-00004", "op-00005"]);
+    apply(&mut s, 6, "resolvePlan",
+        json!({"id":"b","status":"paused","expect":"op-00002","resolves":alternatives}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 0);
+    assert_eq!(q(&s, "openConflicts", json!({}))["value"]["rows"], json!([]));
+    let book = q(&s, "book", json!({"id":"b"}));
+    assert!(book.to_string().contains("\"paused\""), "{book}");
+    // Nothing left to settle: a second keep is kept aside.
+    apply(&mut s, 7, "resolvePlan",
+        json!({"id":"b","status":"reading","expect":"op-00006","resolves":[]}));
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["conflicts"], 1);
+    // A bring-in's preview counts without building the read view: the same number.
+    let listed = colophon_core::domain::conflicts_in(&q(&s, "read", json!({})));
+    assert_eq!(colophon_core::domain::ModuleState::conflict_count(&s), listed);
+    assert!(listed > 0);
+    assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":null,"resolves":[]})));
+    assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":"x","resolves":["b","a"]})));
+}
+
+/// A library an import runs against; `meanwhile` is what another device wrote after it was read.
+struct Shelf {
+    state: BooksState,
+    n: u64,
+    meanwhile: Vec<(&'static str, Value)>,
+}
+impl colophon_books::exports::Host for Shelf {
+    fn call(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request: Option<&str>,
+    ) -> Result<colophon_core::v05::account::CallResult, colophon_books::exports::HostError> {
+        use colophon_core::v05::account::CallResult;
+        let kind = tool.split_once("__").unwrap().1;
+        if request.is_none() {
+            let value = q(&self.state, kind, input);
+            return Ok(CallResult::Read { value });
+        }
+        for (kind, payload) in std::mem::take(&mut self.meanwhile) {
+            self.n += 1;
+            apply(&mut self.state, self.n, kind, payload);
+        }
+        self.n += 1;
+        apply(&mut self.state, self.n, kind, input);
+        Ok(CallResult::Written {
+            namespace: "reading.books".into(),
+            operation: format!("op-{:05}", self.n),
+            id: None,
+        })
+    }
+}
+
+#[test]
+fn an_import_brings_back_no_removed_book_and_overwrites_nothing_written_meanwhile() {
+    use colophon_books::exports::{apply as import, parse, Options};
+    let csv = "index,Title,Author,Format,Status,Ownership\n1,Emma,Jane Austen,Print,Reading,Owned\n2,Walden,Henry Thoreau,Print,Reading,Owned\n";
+    let parsed = parse(csv.as_bytes()).unwrap();
+    let mut shelf = Shelf {
+        state: BooksState::default(),
+        n: 0,
+        meanwhile: vec![],
+    };
+    for (id, title, by) in [("mine", "Emma", "Austen, Jane"), ("booklist:2", "Walden", "Henry Thoreau")] {
+        shelf.n += 1;
+        let n = shelf.n;
+        apply(&mut shelf.state, n, "addBook", json!({"id": id, "title": title, "creator": by}));
+    }
+    // The matched book and the one already added get what they lack, unless it came meanwhile.
+    shelf.meanwhile = vec![
+        ("setPlan", json!({"id": "booklist:2", "status": "paused"})),
+        ("setHolding", json!({"id": "booklist:2", "ownership": "borrowed"})),
+    ];
+    import(&mut shelf, &parsed, &Options::default()).unwrap();
+    let walden = q(&shelf.state, "book", json!({"id": "booklist:2"}))["value"].clone();
+    assert_eq!(walden["currentReading"]["status"], "paused");
+    assert_eq!(walden["holding"]["ownership"], "borrowed");
+    let emma = q(&shelf.state, "book", json!({"id": "mine"}))["value"].clone();
+    assert_eq!(emma["currentReading"]["status"], "reading");
+
+    // Matched under the person's own ID, then removed there: it stays removed.
+    shelf.n += 1;
+    let n = shelf.n;
+    apply(&mut shelf.state, n, "deleteBook", json!({"id": "mine"}));
+    let gone = q(&shelf.state, "books", json!({"removed": true, "limit": 1}));
+    assert_eq!(gone["value"]["rows"][0]["id"], "mine");
+    assert!(gone["value"]["next"].is_null());
+    let report = import(&mut shelf, &parsed, &Options::default()).unwrap();
+    assert_eq!(report["books"]["removedLeftAlone"], 1);
+    assert_eq!(report["wrote"], false);
+    assert_eq!(q(&shelf.state, "books", json!({}))["value"]["total"], 1);
+}
+
+#[test]
+fn rows_are_records_other_apps_can_translate() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "setPlan", json!({"id":"b","status":"finished","started":"2024","finished":"2024-03","expect":"op-00001"}));
+    apply(&mut s, 3, "position", json!({"id":"b","fraction":0.7,"page":70}));
+    apply(&mut s, 4, "setHolding", json!({"id":"b","ownership":"owned","format":"print","place":"Shelf"}));
+    apply(&mut s, 5, "addNote", json!({"id":"n","book":"b","text":"Good","quote":"Once","location":"p. 3"}));
+    apply(&mut s, 6, "addBook", json!({"id":"c","title":"Second","creator":"Ann"}));
+    let mut read = vec![];
+    for part in colophon_translate::parts().iter().filter(|p| p.name.namespace == "reading.books") {
+        let answer = q(&s, &part.query, json!({}));
+        for row in part.rows(&answer) {
+            let (id, value) = part.record(row).unwrap_or_else(|| panic!("{row}"));
+            read.push(json!([part.name.kind, id, value]));
+        }
+    }
+    assert_eq!(json!(read), json!([
+        ["book","c",{"title":"Second","creator":"Ann","status":"unplanned","noteCount":0}],
+        ["book","b",{"title":"Book","creator":"Writer","status":"finished","started":"2024","finished":"2024-03",
+            "page":70,"ownership":"owned","noteCount":1}],
+        ["mark","n",{"on":"b","quote":"Once","note":"Good","place":"p. 3",
+            "authorLabel":"Reader","authorKind":"person","at":"2026-11-06T00:00:00Z"}],
+    ]));
 }

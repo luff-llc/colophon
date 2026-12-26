@@ -96,6 +96,13 @@ committed history (the ticket may be up to 30 s old) and applies the connection 
 | 404 | Not a home slot |
 | 503 | Shutting down or released |
 
+For a refused upgrade with a `result` above, the home repeats that exact code in one
+`Colophon-Result` response header. A nonempty body takes precedence. When the body
+is empty, only a 403 with a single `Colophon-Result: refused:revoked` ends access. A
+missing, repeated or unrecognized result on a 403 leaves the client backing off.
+Browsers see the preceding ticket response. A 401 or 403 there stops reconnects before a
+socket opens.
+
 A principal is a controller, or a member with every link key under it.
 
 ## 2. Frames, home to client
@@ -293,13 +300,19 @@ holds (0.5 §11.1).
 
 ## 6. Notices and routes
 
-**Notice queue.** When the home admits a suspend, or receipts a new transition or veto, it
-appends one line to `notices.jsonl` before answering:
+**Notice queue.** When the home admits a suspend, receipts a new transition that waits or a new
+veto, or holds a new change of law that waits out the law's delay (kind `proposal`), it appends one
+line to `notices.jsonl` before answering:
 `{"seq","account","object","kind","issued","deadline","routes":[…]}`. `seq` is the notice's
 number. It increases, is never reused, and may skip after a failed commit. `routes` lists the
-IDs of the routes registered at that moment. A delivery sender keeps its own cursor per route.
+IDs of the routes registered at that moment. A delivery sender reads the queue after its own cursor.
 (W2 repeated each line once per route with no route ID; that is replaced.) Payloads stay
 unsigned, as 0.5 §17.5 says.
+
+A `proposal`'s deadline is when it takes effect: the time the home that orders changes recorded it,
+plus the delay. Every other home uses that same time, from the receipt. A home queues no `proposal`
+notice for a change the same request also brings the enactment or cancellation of, or whose delay is
+over.
 
 **Routes** (`POST {base}/routes`, `DELETE {base}/routes/<id>`, `GET {base}/routes`):
 
@@ -336,6 +349,27 @@ unsigned, as 0.5 §17.5 says.
   member) are dropped on the next authority commit. Each change is pushed as a `route` frame.
 - Not enforced: 0.5 §17.5's deferred idea of requiring two routes on different devices or
   services.
+
+**Pushing to an Apple device** (`relay/push.js`). A home whose settings hold an Apple push key names
+the apps it can push to in `GET {base}`, as `"push":{"apns":["<bundle ID>",…]}`. A device of such an
+app registers a `push` route with the address `apns:<production|development>:<bundle ID>:<device
+token in hex>`. A `push` address in any other form is kept and never sent to.
+
+- **What is pushed:** a change that waits, `transition` or `proposal`. Not a `veto`, which counts
+  only once enough homes have it, nor a `suspend`, which is already in effect.
+- **To whom:** the routes that were registered when the notice was queued and still are.
+- **How long:** until the notice's deadline. A dead address drops its route.
+- **One notice per change.** The push's collapse identifier (`apns-collapse-id`) is the change's
+  digest in lowercase hex, the notice's `object`. An app that shows its own local notification of a
+  waiting change MUST give it that same identifier: `notices.pending[].digest` for a transition,
+  `notices.waiting[].id` for a change of law. Pushes from several homes and the app's own
+  notification then replace one another, and the person sees one.
+- **A hint only.** The app syncs and judges the signed change itself, and keeps its own local
+  notification: a push may never come.
+- **Who learns what.** Apple gets the device token, the app's bundle ID (the topic), the kind of
+  event, a readable alert with fixed words, the expiry and the collapse identifier. The payload
+  holds no library ID, person, key ID or record content. The home knows the account, who registered
+  the route, its address and label, and the change's digest and time.
 
 **Delivering to a webhook** (no sender exists yet; this binds any that is added). The checks
 above are syntactic, but a public name can resolve, or later rebind, to private infrastructure.
@@ -408,7 +442,7 @@ no stream. A relay with only 0.3 token slots needs no stream and still runs on N
 ## 9. Compatibility with 0.5
 
 No 0.5 request, answer or object changes. `GET {base}/changes` keeps its cursor and long poll,
-and `GET {base}` publishes no new field. The W2 experiment's header-authorized `GET {base}/stream`
+and `GET {base}` publishes no new field unless the home can push (`push`, §6). The W2 experiment's header-authorized `GET {base}/stream`
 is gone: an `Authorization` header on the upgrade is not a ticket (401). The W2 numeric `change`
 cursor is replaced by the `/changes` cursor. W2 never shipped in a release.
 
@@ -420,4 +454,4 @@ cursor is replaced by the `/changes` cursor. W2 never shipped in a release.
   call. The carrier treats every `retain: true` frame alike.
 - A shared ticket store would let several instances serve one audience. The reference home is
   one process.
-- Delivery senders and signed notice payloads remain out of scope.
+- Webhook and email senders and signed notice payloads remain out of scope.

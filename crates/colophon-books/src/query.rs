@@ -3,15 +3,16 @@ use std::ops::Bound::{Excluded, Unbounded};
 const CAP: usize = 1024 * 1024;
 const PREVIEW: usize = 512;
 pub(super) fn specs() -> Vec<Spec> {
-    ["read","books","book","bookCounts","bookNotes","searchNotes","note","readings","catalogMembership","conflicts","invalid"].into_iter().map(|name|{
+    ["read","books","book","bookCounts","bookNotes","searchNotes","note","readings","catalogMembership","conflicts","openConflicts","invalid"].into_iter().map(|name|{
         let mut props=json!({});let mut required=vec![];
-        if ["books","bookNotes","searchNotes","readings","conflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
+        if ["books","bookNotes","searchNotes","readings","conflicts","openConflicts","invalid"].contains(&name){props=json!({"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":100,"default":50}});}
         match name {
             "books"=>{
                 props["status"]=json!({"type":"string","enum":specs::STATUSES});
                 props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999});
                 props["search"]=json!({"type":"string","maxLength":4096,"description":"Case-insensitive substring in title, creator, or ISBN"});
                 props["ownership"]=json!({"type":"string","enum":specs::OWNERSHIPS,"description":"Filter by declared copy ownership"});
+                props["removed"]=json!({"type":"boolean","description":"With true, the books the person removed instead of those on the shelf"});
                 props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, where the copy is kept, component heads, finish date and year, and note count"});
             },
             "book"|"note"=>{props["id"]=json!({"type":"string","minLength":1,"maxLength":1024});required.push("id");},
@@ -21,7 +22,7 @@ pub(super) fn specs() -> Vec<Spec> {
             "catalogMembership"=>{props["keys"]=json!({"type":"array","maxItems":100,"items":{"type":"string","maxLength":4096}});required.push("keys");},
             _=>{},
         }
-        Spec{name:name.into(),description:match name{"books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","searchNotes"=>"Match a case-insensitive substring in the current text of live notes on live books; excludes quotes, locations and alternatives. Results are newest first.","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
+        Spec{name:name.into(),description:match name{"books"=>"Page books by immutable addition order, newest first; explicit null year selects undated","book"=>"Book detail and component heads without notes or reading history","bookCounts"=>"Maintained shelf status, finished-year and conflict counts","bookNotes"=>"Bounded note previews for one book","searchNotes"=>"Match a case-insensitive substring in the current text of live notes on live books; excludes quotes, locations and alternatives. Results are newest first.","note"=>"Full note editor value without alternatives","readings"=>"Reading history, newest first","catalogMembership"=>"Batch catalog membership, at most 100 keys and IDs per key","conflicts"=>"Attributed alternatives and retained conflict history for one object","openConflicts"=>"Every book part with alternatives kept aside and not yet settled, library-wide: the book, the part (plan, metadata, holding, note text ...), its current head and the alternatives a resolve names (resolvePlan for a plan, resolveNote for a note)","invalid"=>"Page invalid operation diagnostics",_=>"Compatibility full projection; use bounded queries for UI"}.into(),input_schema:json!({"type":"object","properties":props,"required":required,"additionalProperties":false}),effect:None}
     }).collect()
 }
 fn failure(reason: &str) -> Value {
@@ -48,6 +49,7 @@ fn normalize(name: &str, args: &Value) -> Option<Value> {
             "status" => v.as_str().is_some_and(|s| specs::STATUSES.contains(&s)),
             "ownership" => v.as_str().is_some_and(|s| specs::OWNERSHIPS.contains(&s)),
             "fields" => v == "compact",
+            "removed" => v.is_boolean(),
             "finishedYear" => v.is_null() || v.as_u64().is_some_and(|n| (1..=9999).contains(&n)),
             "search" => v.as_str().is_some_and(|s| s.len() <= 4096),
             "order" => v == "oldest" || v == "newest",
@@ -89,7 +91,7 @@ impl Page<'_> {
         let mut size = 256;
         for (key, mut row) in iter {
             let mut bytes = serde_json::to_vec(&row).map_or(CAP, |v| v.len());
-            if bytes > CAP / 2 {
+            if bytes > CAP / 2 && self.name != "openConflicts" {
                 row["candidate"] =
                     json!({"truncated":true,"retrieval":{"operation":row["operation"]}});
                 row["truncated"] = json!(true);
@@ -271,7 +273,15 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_co
                 (None, Some(y)) => format!("year:{y:?}"),
                 _ => "all".into(),
             };
-            let set = state.indexes.get(&key);
+            let removed: Option<BTreeSet<Order>> = (args["removed"] == true).then(|| {
+                state
+                    .books
+                    .values()
+                    .filter(|b| b.deleted && b.index_keys().contains(&key))
+                    .map(|b| b.added.clone())
+                    .collect()
+            });
+            let set = removed.as_ref().or_else(|| state.indexes.get(&key));
             let search = s(args, "search").to_lowercase();
             let ownership = args["ownership"].as_str();
             let compact = args["fields"] == "compact";
@@ -372,6 +382,16 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_co
             |c| c.row.clone(),
             false,
         ),
+        "openConflicts" => {
+            let groups = state.open_conflicts();
+            // A decision covers a whole group. Never truncate it or return a cursor
+            // that points before the first row when even one group cannot fit.
+            let result = page.slice(&groups, Clone::clone, false);
+            if !result["next"].is_null() && result["rows"].as_array().is_some_and(Vec::is_empty) {
+                return Ok(failure("unavailable"));
+            }
+            result
+        }
         "invalid" => page.slice(&state.invalid, Clone::clone, false),
         _ => return Ok(failure("invalidArgument")),
     };

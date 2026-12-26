@@ -5,7 +5,9 @@ use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::owner::{split_home, DEVICE, OWNER};
 use crate::transport::{home_result, HttpRequest};
-use colophon_core::v05::account::CopyPlan;
+use colophon_core::v05::account::{imports::{LINKS_PAST, WRITER_ONLY}, CopyPlan};
+use crate::combine::other_copies;
+use crate::upgrade::behind_text;
 use colophon_core::v05::encoding::{encode_base64url, is_lower_hex};
 use colophon_core::v05::engine::exchange::Method;
 use colophon_core::v05::write::format_date;
@@ -57,10 +59,51 @@ fn allowed(address: &str) -> CliResult<(String, Option<String>)> {
 }
 
 fn reply(value: Value) -> Reply {
+    let text = copy_text(&value);
     Reply {
         value,
-        text: None,
+        text,
         exit: 0,
+    }
+}
+
+/// What `copy` says on a terminal: what was copied or removed, and when a copy is deleted.
+fn copy_text(v: &Value) -> Option<String> {
+    let end = v["expiresAt"].as_str().map(crate::words::when_text);
+    if let Some(deleted) = v["deleted"].as_array() {
+        return Some(if deleted.is_empty() {
+            "No ended test libraries to remove.".into()
+        } else {
+            format!("Removed {} test librar{}.", deleted.len(), if deleted.len() == 1 { "y" } else { "ies" })
+        });
+    }
+    let parts: Vec<String> = v["counts"]
+        .as_object()
+        .map(|c| c.keys().cloned().collect())
+        .unwrap_or_default();
+    let left_out: u64 = v["notices"].as_array().into_iter().flatten()
+        .filter(|n| n["reasons"].as_array().is_some_and(|r| r.iter().any(|r| r == WRITER_ONLY || r == LINKS_PAST)))
+        .filter_map(|n| n["count"].as_u64())
+        .sum();
+    let behind = behind_text(v);
+    let left_out = if left_out == 0 {
+        String::new()
+    } else {
+        format!("\nLeft out: {left_out} changes that only their writer may make, or that need a record this key can't read.")
+    };
+    match (v["copy"].as_str(), end) {
+        (Some(id), Some(end)) => Some(format!(
+            "Made test library {id} with a copy of {}.\nIts address: {}\nIts home deletes it {end}; \
+             `colophon copy --delete {id}` removes it sooner. It names no writers: every record in it \
+             reads as this computer's, made today.{left_out}{behind}",
+            crate::words::parts(&parts),
+            v["address"].as_str().unwrap_or_default()
+        )),
+        (None, Some(end)) => Some(format!(
+            "A test copy would hold {} and be deleted {end}. Nothing was copied (dry run).{left_out}{behind}",
+            crate::words::parts(&parts)
+        )),
+        _ => None,
     }
 }
 
@@ -90,14 +133,18 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         };
         for dir in owners {
             if !dir.exists() {
-                return Err(CliError::Usage("unknown library".into()));
+                return Err(CliError::Usage(
+                    "this computer keeps no test library with that ID: `colophon status` lists them".into(),
+                ));
             }
             let owner = Session::open(env, dir)?;
             let expiry = owner
                 .engine
                 .account()
                 .test_copy_expiry()
-                .ok_or_else(|| CliError::Usage("this library has no signed expiry".into()))?;
+                .ok_or_else(|| CliError::Usage(
+                    "that is not a test library (it has no end), so copy won't delete it".into(),
+                ))?;
             if !opts.gc || env.now().max(0) as u64 >= expiry {
                 removed.push(owner.dir.account.clone());
                 remove_copy(env, owner)?;
@@ -113,12 +160,16 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
         let selector = device
             .open(false)?
             .read("copy-source", 512)?
-            .ok_or_else(|| CliError::Usage("this copy has no recorded source member".into()))?;
+            .ok_or_else(|| CliError::Usage(
+                "this computer doesn't know which library that copy came from, so it can't go on: \
+                 delete it with `colophon copy --delete <copy>` and make a new one with `colophon copy --from <key>`"
+                    .into(),
+            ))?;
         let selector = std::str::from_utf8(&selector)
-            .map_err(|_| CliError::local("invalid copy source member"))?;
+            .map_err(|_| CliError::local("the copy's record of where it came from is damaged"))?;
         let dir = select_member(&env.root, Some(selector))?;
         if dir.account == id {
-            return Err(CliError::Usage("the copy and source must be different libraries".into()));
+            return Err(CliError::Usage("a test copy is a library of its own: name the copy, not the library it came from".into()));
         }
         return with_resume_hint(env, &device, |env| {
             let mut source = crate::join::open(env, dir).map_err(source_error)?;
@@ -129,14 +180,14 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     let from = opts
         .from
         .as_deref()
-        .ok_or_else(|| CliError::Usage("copy needs --from <member>".into()))?;
+        .ok_or_else(|| CliError::Usage("copy needs --from <key>: the key on this computer whose library to copy (`colophon status` lists them)".into()))?;
     let dir = select_member(&env.root, Some(from))?;
     let mut opened;
     let source = match serving {
         Some(s) if s.dir.path == dir.path => s,
         Some(_) => {
             return Err(CliError::Usage(
-                "from must name the member serving this tool".into(),
+                "from must name the key this server serves".into(),
             ))
         }
         None => {
@@ -152,10 +203,22 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     let now = env.now();
     let end = crate::owner::library_expiry_ms(duration, now)?;
     if opts.dry_run {
-        let plan = source.engine.account().copy_plan()?;
+        let (plan, left_out) = plan_beside(env, source)?;
         let mut value = json!(plan);
+        if !left_out.is_empty() {
+            value["keysLeftOut"] = json!(left_out);
+        }
         value["expiresAt"] = json!(format_date(end as i64));
-        return Ok(reply(value));
+        let mut out = reply(value);
+        let blocked: Vec<_> = out.value["operationBlockers"].as_array().into_iter().flatten()
+            .map(|issue| format!("Can't copy {} of {} in {}", issue["count"],
+                issue["kind"].as_str().unwrap_or_default(), issue["namespace"].as_str().unwrap_or_default()))
+            .collect();
+        if !blocked.is_empty() {
+            out.text = Some(format!("A test copy can't be made as this library is now.\n{}", blocked.join("\n")));
+            out.exit = 1;
+        }
+        return Ok(out);
     }
     let (source_origin, _) = split_home(&source.member.home)?;
     let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();
@@ -173,7 +236,7 @@ pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -
     plan.imports.require_clear()?;
     if plan.counts.is_empty() {
         return Err(CliError::Usage(
-            "the source member has no readable namespace".into(),
+            "that key can't read any part of its library, so there is nothing to copy".into(),
         ));
     }
     let spaces = plan.counts.keys().cloned().collect::<Vec<_>>();
@@ -205,7 +268,7 @@ fn with_resume_hint(
     run: impl FnOnce(&mut Env) -> CliResult<Reply>,
 ) -> CliResult<Reply> {
     run(env).map_err(|error| {
-        copy_error(error, |detail| {
+        error.with_detail(|detail| {
             format!(
                 "{detail}. Resume with `colophon copy --resume {}` using the same directory.",
                 device.account,
@@ -216,32 +279,26 @@ fn with_resume_hint(
 
 fn synced_plan(env: &mut Env, source: &mut Session) -> CliResult<CopyPlan> {
     source.sync_import(env).map_err(source_error)?;
-    source
-        .engine
-        .account()
-        .copy_plan()
-        .map_err(|error| source_error(error.into()))
+    let (plan, left_out) = plan_beside(env, source).map_err(source_error)?;
+    for name in left_out {
+        env.say(&format!("The key {name} kept here could not be read, so its own changes may be missing."));
+    }
+    Ok(plan)
+}
+
+/// What a copy would hold, and the names of the library's other keys here that can't be read.
+fn plan_beside(env: &Env, source: &Session) -> CliResult<(CopyPlan, Vec<String>)> {
+    let (others, left_out) = other_copies(env, &source.dir)?;
+    let copies: Vec<_> = others.iter().map(|s| s.engine.account()).collect();
+    Ok((source.engine.account().copy_plan(&copies)?, left_out))
 }
 
 fn source_error(error: CliError) -> CliError {
-    copy_error(error, |detail| format!("Source library: {detail}"))
+    error.with_detail(|detail| format!("Source library: {detail}"))
 }
 
 fn destination_error(error: CliError) -> CliError {
-    copy_error(error, |detail| format!("Copy library: {detail}"))
-}
-
-fn copy_error(mut error: CliError, describe: impl FnOnce(&str) -> String) -> CliError {
-    let detail = match &mut error {
-        CliError::HeadAhead => return CliError::refused(error.reason(), &describe(error.detail())),
-        CliError::Usage(detail)
-        | CliError::Local(detail)
-        | CliError::Refused { detail, .. }
-        | CliError::Standing { detail, .. }
-        | CliError::Transport { detail, .. } => detail,
-    };
-    *detail = describe(detail);
-    error
+    error.with_detail(|detail| format!("Copy library: {detail}"))
 }
 
 fn finish_copy(
@@ -267,7 +324,7 @@ fn finish_copy(
         if !into.member.namespaces.iter().all(|ns| plan.counts.contains_key(ns)) {
             return Err(source_error(CliError::refused(
                 "unavailable",
-                "the member can no longer read all namespaces in the copy",
+                "the key no longer reads every part this copy holds: delete the copy and make a new one",
             )));
         }
         into.sync_import(env).map_err(destination_error)?;
@@ -302,7 +359,20 @@ fn copy_expiry(session: &Session, now: i64) -> CliResult<u64> {
         .account()
         .test_copy_expiry()
         .filter(|end| *end > now.max(0) as u64)
-        .ok_or_else(|| CliError::Usage("choose an unexpired test copy".into()))
+        .ok_or_else(|| {
+            let ended = session.engine.account().test_copy_expiry();
+            CliError::Usage(format!(
+                "this test library {}. Make a new one with `colophon copy --from <key>`; \
+                 `colophon copy --gc` removes ended ones.",
+                ended.map_or("has no end".into(), |e| format!("ended {}", crate::words::when(e as i64)))
+            ))
+        })
+}
+
+/// Only an unexpired test library on a permitted home can receive generated content.
+pub(crate) fn check_fill_target(session: &Session, now: i64) -> CliResult<()> {
+    copy_expiry(session, now)?;
+    copy_home(session)
 }
 
 fn copy_home(session: &Session) -> CliResult<()> {
@@ -312,7 +382,12 @@ fn copy_home(session: &Session) -> CliResult<()> {
             endpoint.trim_end_matches('/') != session.member.home.trim_end_matches('/')
         })
     {
-        return Err(CliError::Usage("the library needs exactly its own home address".into()));
+        return Err(CliError::Usage(format!(
+            "a test library lives only at its own place on a test home ({}/v1/libraries/{}), and \
+             this one names another home",
+            split_home(&session.member.home).map(|(o, _)| o).unwrap_or_default(),
+            session.dir.account
+        )));
     }
     Ok(())
 }

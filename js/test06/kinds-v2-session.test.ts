@@ -78,6 +78,11 @@ test('both members see which concurrent transition their kind fold dropped', asy
         updated: { operation: aWins ? operationA : operationB },
       });
     }
+
+    // A change the kind's rules don't take is refused by name, and the session goes on.
+    await expect(write(a.session, 'open')).rejects.toMatchObject({ code: 'refused:rule' });
+    expect(a.session.phase.kind).toBe('ready');
+    expect(await read(a.session)).toMatchObject({ value: { status: aWins ? 'done' : 'cancelled' } });
   } finally {
     for (const device of devices) device.close();
     await host.stopAll();

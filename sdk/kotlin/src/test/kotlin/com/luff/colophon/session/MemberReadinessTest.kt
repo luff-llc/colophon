@@ -83,6 +83,20 @@ class MemberReadinessTest {
         } finally { device.close() }
     }
 
+    @Test fun aSectionTakenAwayIsSkippedWhileAnotherIsOpen() = runBlocking<Unit> {
+        val device = Device()
+        try {
+            device.session.create()
+            val held = assertNotNull(device.session.state.value.members.find { it.id == device.session.memberId })
+            val taken = AccountDenial(AccountDenialReason.NOT_GRANTED, null, "taken away")
+            for (readable in listOf(listOf("tasks"), listOf())) {
+                val member = held.copy(grant = assertNotNull(held.grant).copy(namespaces = listOf("notes", "tasks"), readable = readable))
+                val result = memberReadiness(member, 0, listOf("notes", "tasks")) { if (it in readable) null else taken }
+                assertEquals((if (readable.isEmpty()) SessionPhase.Denied else SessionPhase.Ready) to readable, result)
+            }
+        } finally { device.close() }
+    }
+
     @Test fun aRealMemberEngineWithoutUnlockedEpochKeysIsUnavailable() = runBlocking<Unit> {
         val device = Device()
         var engine: ColophonEngine? = null

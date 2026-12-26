@@ -151,6 +151,9 @@ pub struct NowPlaying {
     now: u64,
 
     cell_open: bool,
+    // A transient failure cannot erase the last known denial. Before the first
+    // view a player can keep local progress while opening the cell offline.
+    progress_denied: bool,
     view: CellView,
     failure: Option<Unavailable>,
     closed: bool,
@@ -255,6 +258,7 @@ impl NowPlaying {
             next_read: 1,
             now: 0,
             cell_open: false,
+            progress_denied: false,
             view: CellView::default(),
             failure: None,
             closed: false,
@@ -375,7 +379,7 @@ impl NowPlaying {
         }
         self.cell_open = true;
         self.failure = None;
-        self.view = cell.view;
+        self.accept_view(cell.view);
         // The adapter joined with `join_state`: that state is this device's own.
         self.supplied = self.join_state();
         // A device restarting as the holder of its persisted claim holds the role from the start
@@ -405,7 +409,10 @@ impl NowPlaying {
         if !self.closed {
             self.cell_open = false;
             self.failure = Some(match why {
-                OpenFailure::NotEntitled => Unavailable::NotEntitled,
+                OpenFailure::NotEntitled => {
+                    self.progress_denied = true;
+                    Unavailable::NotEntitled
+                }
                 OpenFailure::CouldNotJoin(detail) => Unavailable::CouldNotJoin { detail },
             });
         }
@@ -439,7 +446,7 @@ impl NowPlaying {
     pub fn cell_view(&mut self, view: CellView, now: u64) -> Vec<Effect> {
         self.enter(now);
         if !self.closed {
-            self.view = view;
+            self.accept_view(view);
             // The authoritative view says the role is gone: a pass in flight is abandoned (its
             // pause was already given; nothing more is sent for it).
             if self.passing.is_some() && !self.view.is_holder {
@@ -704,6 +711,10 @@ impl NowPlaying {
         }
         std::mem::take(&mut self.out)
     }
+    fn accept_view(&mut self, view: CellView) {
+        self.progress_denied = !view.entitled || !view.can_write;
+        self.view = view;
+    }
     fn snapshot(&self) -> State {
         let availability = match self.unavailable() {
             Some(reason) => Availability::Unavailable { reason },
@@ -715,7 +726,7 @@ impl NowPlaying {
             None
         };
         State {
-            writes_passive_progress: self.holds || availability != Availability::Available,
+            writes_passive_progress: !self.progress_denied && (self.holds || availability != Availability::Available),
             availability,
             holder,
             is_holder: self.holds,

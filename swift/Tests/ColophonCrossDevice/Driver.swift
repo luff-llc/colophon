@@ -120,7 +120,7 @@ private struct Transport: HomeTransport {
                     }
                 }, "faults": s.homeFaults.map { String(describing: $0.fault) }, "refusals": await audit.refused,
                 "remoteRefusals": s.homeIssues.compactMap { if case .remoteCallRefused(let code, _) = $0.problem { return code }; return nil },
-                "pending": s.notices.pending.map { ["digest": $0.digest, "vetoable": $0.vetoable] as [String: Any] }]
+                "waiting": s.notices.waiting.map(\.id)]
     }
     func run(_ c: [String: Any]) async throws -> Any {
         func text(_ key: String) -> String { c[key] as! String }
@@ -225,7 +225,7 @@ private struct Transport: HomeTransport {
             let request = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
             // With `grant` ({expires, conditions}): the request's services, narrowed by an expiry and conditions.
             if let grant = c["grant"] as? [String: Any] {
-                try await s.approve(request, pairing: pairing, services: ServiceGrant(expires: grant["expires"] as? String, conditionsJSON: grant["conditions"] as? String))
+                try await s.approve(request, pairing: pairing, services: ServiceGrant(services: request.services, expires: grant["expires"] as? String, conditionsJSON: grant["conditions"] as? String))
             } else {
                 try await s.approve(request, pairing: pairing)
             }
@@ -245,8 +245,8 @@ private struct Transport: HomeTransport {
             return a == .available ? "available" : "missing"
         case "blob": return try await s.blobData(namespace: "reading.saved", digest: text("digest")).base64EncodedString()
         case "prefetch": try await s.prefetchBlob(namespace: "reading.saved", digest: text("digest"))
-        case "propose": return try await s.proposeTransition(text("change"))
-        case "veto": try await s.veto(text("digest"))
+        case "act": try await s.performAct(text("act"), arguments: Data(text("args").utf8))
+        case "cancel": try await s.cancelChanges()
         case "transfer":
             let sealed = try await s.transferSeed(pairing: pairing!)
             return ["enc": sealed.enc.base64EncodedString(), "ciphertext": sealed.ciphertext.base64EncodedString()]

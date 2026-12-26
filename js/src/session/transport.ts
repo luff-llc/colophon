@@ -27,8 +27,16 @@ export const HomeLimits = {
   /** Steps (requests and calls) in one pass with one home, and passes in one exchange. */
   stepsPerPass: 20_000,
   passes: 4,
+  /** Rounds with every home before a change that ends someone's writing: it needs one in which nothing moved. */
+  finalPasses: 16,
   /** The longest one exchange with one home may take, transport included. */
   exchangeTimeMs: 180_000,
+  /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
+  offerTimeMs: 15_000,
+  /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
+  holdOffMs: 86_400_000,
+  /** How long a refusal because another device's change came first is given to settle before the person is told. */
+  forkSettlesMs: 3_600_000,
   /** The longest one request may take, from the first byte sent to the last byte read. */
   requestTimeMs: 60_000,
 
@@ -187,14 +195,15 @@ export type HomeProblem =
    * `refused:subscriptionLapsed`
    * included, is shown as received. It refuses only that request: an unverified remote claim, never a verified state of
    * the account (`refused:closed` is not evidence that anything was deleted; `refused:revoked` is not proof of
-   * revocation). A refused call (401/403) ends the pass; any other refusal lets it go on. `retryAfterSeconds` is the
+   * revocation). A signed denial ends the pass. A named PUT refusal affects only that write. `retryAfterSeconds` is the
    * home's `Retry-After`, honoured: the home is not contacted again before then.
    */
   | { kind: 'remoteCallRefused'; code: string; retryAfterSeconds?: number }
   /** The home needs an upgrade to take this authority entry. The rest of sync can continue. */
   | { kind: 'authorityDeferred'; warning: string }
-  /** The home answered `503 {"result":"unavailable"}`: the home is not available (a stopped home answers so, §13.6). It
-   *  says nothing about this device or the account; the exchange is retried with backoff. */
+  /** One transport failed during an ordinary multi-home sync. Other homes can still supply records. */
+  | { kind: 'offline' }
+  /** The home is unavailable or sent a retry deadline without a named refusal. */
   | { kind: 'homeUnavailable'; retryAfterSeconds?: number }
   /** This device asked to join and holds no grant for itself, and a home (or its own check) answered `refused:revoked`:
    *  in 0.5 that is the result for a member no grant names (`refused:notGranted` is reserved), so the device is waiting
@@ -203,8 +212,10 @@ export type HomeProblem =
 
 /** Words a host may show for a home's state. */
 export const HomeWords = {
-  /** `homeUnavailable`: the home answered `503 {"result":"unavailable"}`. */
+  /** A home could not be reached or asked the session to retry later. */
   unavailable: 'The home is not available right now. This app will try again.',
+  /** The home has a change to the library that this version can't read, so nothing is sent. */
+  cannotRead: 'This app can’t read the library’s latest changes, so it sends nothing. Update the app.',
 } as const;
 
 /** What a session reads from a home's error answer (`homeRefusal`). */

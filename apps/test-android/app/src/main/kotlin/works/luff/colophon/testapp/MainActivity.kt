@@ -415,7 +415,8 @@ class MainActivity : Activity() {
             d.row("Home issues", s.homeIssues.joinToString("\n") { "${it.home.take(8)}: ${AppModel.describe(it.problem)}" }.ifEmpty { "none" })
             d.row("Held / refused notes", "${model.heldRefused.first} / ${model.heldRefused.second}")
             if (s.notices.noHome) d.text("This account has no home.", color = Color.RED)
-            if (s.duties.soleDevice) d.text("This account has one control key: a stolen device could not be vetoed.", 12f)
+            s.notices.cameSecond?.let { d.text("Changes made here that came second: ${it.changes.size}. Records waiting: ${it.held + it.waiting}.", color = Color.RED) }
+            if (s.duties.soleDevice) d.text("This account has one control key: no other key could cancel a stolen device’s change.", 12f)
         }
         d.header("Home")
         d.row("URL", model.settings.homeBase ?: "-")
@@ -431,13 +432,14 @@ class MainActivity : Activity() {
         if (session != null) {
             val s = session.state.value
             d.header("Pending changes")
-            if (s.notices.pending.isEmpty()) d.text("None")
-            for (p in s.notices.pending) {
-                d.text("${p.components.joinToString()} by ${p.signers.joinToString { it.label }}")
-                d.text("veto deadline: ${p.vetoDeadlineMs?.let { time.format(Date(it)) } ?: "-"} · due: ${p.dueMs?.let { time.format(Date(it)) } ?: "-"}", 12f)
-                d.text(p.digest, 10f)
-                if (p.vetoable) d.button("Veto") { launch { model.veto(p) } }
+            if (s.notices.waiting.isEmpty()) d.text("None")
+            for (c in s.notices.waiting) {
+                val by = s.libraryKeys.firstOrNull { it.id == c.by }?.label ?: c.by.take(8)
+                d.text("${AppModel.describe(c)} by $by")
+                d.text("due: ${time.format(Date(c.dueMs))}", 12f)
+                d.text(c.id, 10f)
             }
+            if (s.notices.waiting.isNotEmpty()) d.button("Cancel waiting changes") { launch { model.cancelChanges() } }
             d.header("Homes the account names")
             for (h in s.homes) d.row(h.label, "${h.status} · ${h.endpoints.joinToString(" ")} · ${h.id}")
         }

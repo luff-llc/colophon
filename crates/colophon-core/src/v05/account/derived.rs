@@ -6,6 +6,7 @@
 //! key is a fact about one account, namespace and epoch and never changes). The account builds
 //! a candidate `Derived` from candidate inputs and replaces its own only when the build
 //! succeeds, so a failed merge or finish leaves no partial change.
+use super::take_back::Removals;
 use super::unlock::SeedRing;
 use super::Identity;
 use crate::domain::{AuthorContext, ModuleRegistry};
@@ -13,31 +14,120 @@ use crate::engine::{CheckpointPolicy, Namespace};
 use crate::model::{Grant, MemberKind as ModelKind, OperationView};
 use crate::v05::history::envelope::AuthEnvelope;
 use crate::v05::history::{verify_history, MemberRecord, Objects, Persisted, Verdict};
-use crate::v05::kinds::FoldContext;
+use crate::v05::kinds::{FoldContext, Group, Writer};
+use crate::v05::suggest;
 use crate::v05::members::MemberKind;
 use crate::v05::records::{
     judge_cached, EpochKeys, HeldRecord, JudgeCache, Judgement, Level, Outcome, ProposalState,
-    RecordAuthority,
+    ProposalStatus, RecordAuthority,
 };
 use crate::v05::terms::Access;
-use crate::v05::{malformed, Failure, Result};
+use crate::v05::require;
+use crate::v05::{malformed, Failure, Reason, Result};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+/// What a fold knows of one operation of a kind, at its position. An accepted proposal folds at its
+/// accept's position, and whoever accepted it stands behind it as its author does.
+fn kind_context<'a>(
+    auth: &'a RecordAuthority,
+    judgement: &'a Judgement,
+    namespace: &'a str,
+    view: &OperationView,
+    position: &'a (u64, String, String, String),
+) -> FoldContext<'a> {
+    let kind = projected_kind(auth, namespace, view);
+    let accept = kind
+        .filter(|kind| kind.has_writers() && position.2 != view.id)
+        .map(|_| ())
+        .or_else(|| (view.kind == suggest::KIND).then_some(()))
+        .and_then(|()| {
+            judgement
+                .proposals
+                .iter()
+                .find(|p| p.id == view.id && p.namespace == namespace)
+        })
+        .and_then(|p| match &p.state {
+            ProposalState::Accepted { by, owners, .. } => Some((by.as_str(), *owners)),
+            _ => None,
+        });
+    let group = (view.kind == suggest::KIND && auth.state().is_v1()).then(|| Group {
+        state: auth.state(),
+        namespace,
+        authority: view.authority.unwrap_or(0),
+    });
+    FoldContext {
+        kind,
+        controller: (kind.is_some() || group.is_some())
+            && (judgement.owners.contains(&position.3) || accept.is_some_and(|(_, owners)| owners)),
+        accepter: accept.map(|(by, _)| by),
+        position: Some(position),
+        group,
+        at_accept: auth.state().is_v1(),
+        ..FoldContext::default()
+    }
+}
+
+/// Where an accepted proposal folds, and whether its accept was an owner's device's and counts as
+/// one no longer.
+struct Accepted {
+    at: (u64, String, String),
+    closed: bool,
+}
+
+/// Why a kind takes no such write. One decided on an older state of the record can be decided again; one with the
+/// kind's shape that breaks another rule can't.
+fn not_taken(kind: &crate::v05::kinds::Kind, payload: &Value, why: &str) -> Failure {
+    let said = |why: &str| format!("kind {}: {why}", kind.name);
+    match kind.check(payload) {
+        Err(shape) => malformed(said(shape)),
+        Ok(()) if why.starts_with("basis:") => Failure::Refused(Reason::Outdated),
+        Ok(()) => Failure::Rule(said(why)),
+    }
+}
+
+/// The failure of a suggestion of several records whose rows end in one that can't be.
+fn stopped(rows: &[Value]) -> Result<()> {
+    let Some((at, row)) = rows.iter().enumerate().find(|(_, row)| !row["refused"].is_null()) else {
+        return Ok(());
+    };
+    let why = &row["refused"];
+    if why["code"] == "outdated" {
+        return Err(Failure::Refused(Reason::Outdated));
+    }
+    let (kind, detail) = (&row["kind"], &why["detail"]);
+    let said = format!(
+        "child {at}, {}: {}",
+        kind.as_str().unwrap_or_default(),
+        detail.as_str().unwrap_or("the section declares no such kind"),
+    );
+    Err(if why["code"] == "rule" { Failure::Rule(said) } else { malformed(said) })
+}
+
 // A single-child import uses the child's kind document at the parent's cited authority.
-fn projected_kind<'a>(auth: &'a RecordAuthority, ns: &str, op: &OperationView) -> Option<&'a crate::v05::kinds::Kind> {
+fn projected_kind<'a>(
+    auth: &'a RecordAuthority,
+    ns: &str,
+    op: &OperationView,
+) -> Option<&'a crate::v05::kinds::Kind> {
     let seq = op.authority.unwrap_or(0);
     let name = if op.kind == crate::imports::BATCH_KIND {
         let name = op.payload["children"].get(0)?.get("kind")?.as_str()?;
         let member = auth.member(&op.author)?;
         let scope = member.record_entry_at(ns, seq)?;
-        if scope.kinds.as_ref().is_some_and(|kinds| !kinds.iter().any(|k| k == name))
-            || member.terms.conditions().is_some() {
+        if scope
+            .kinds
+            .as_ref()
+            .is_some_and(|kinds| !kinds.iter().any(|k| k == name))
+            || member.terms.conditions().is_some()
+        {
             return None;
         }
         name
-    } else { &op.kind };
+    } else {
+        &op.kind
+    };
     auth.state().kind_at(ns, name, seq)
 }
 
@@ -165,6 +255,7 @@ pub(super) struct Derived {
     pub auth: RecordAuthority,
     pub keys: EpochKeys,
     pub judgement: Judgement,
+    pub(super) removals: Removals,
     pub windex: WriteIndex,
     /// What the live judgement reads of the judged durable records.
     pub durable: crate::v05::live::DurableIndex,
@@ -217,7 +308,7 @@ impl WriteIndex {
     /// header, and a header by an author the history does not know, name no tip (§11.2).
     fn of(j: &Judgement, auth: &RecordAuthority) -> Self {
         let mut w = Self::default();
-        w.add(j.records.iter(), auth);
+        w.add(j.records.iter().map(|r| &**r), auth);
         w
     }
 
@@ -302,7 +393,9 @@ pub(super) fn entry_digest(bytes: &[u8]) -> Option<String> {
         bounds::AUTHORITY_BODY,
         bounds::AUTHORITY_BODY.saturating_mul(2),
         false,
-    ).ok().map(|e| e.digest)
+    )
+    .ok()
+    .map(|e| e.digest)
 }
 
 pub(super) fn model_kind(k: &MemberKind) -> ModelKind {
@@ -424,6 +517,8 @@ impl Derived {
                 let have = extra
                     .and_then(|x| x.get(&account, ns, epoch))
                     .or_else(|| prior.and_then(|p| p.keys.get(&account, ns, epoch)))
+                    // A key made here for an entry that lost to another is not the epoch's.
+                    .filter(|k| auth.is_epoch_key(k))
                     .cloned();
                 if let Some(k) = have {
                     keys.insert(k)?;
@@ -442,6 +537,13 @@ impl Derived {
         }
         let cache =
             cache.unwrap_or_else(|| prior.map_or_else(Default::default, |p| p.cache.clone()));
+        if prior.is_some_and(|p| !verdict.branch.starts_with(&p.verdict.branch)) {
+            // What was opened with a key of an entry that lost is not open under the one that stands.
+            cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .forget_opened();
+        }
         let print = auth_print(&verdict, &auth);
         let judgement = {
             let mut c = cache
@@ -449,6 +551,10 @@ impl Derived {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             judge_cached(&auth, &keys, inputs.records, &mut c, print)
         };
+        let mut removals = Removals::default();
+        for record in &judgement.records {
+            removals.add(record);
+        }
         let durable = crate::v05::live::DurableIndex::of(&judgement);
         let (live, live_idx) = {
             let mut c = cache
@@ -476,6 +582,7 @@ impl Derived {
             keys,
             windex,
             judgement,
+            removals,
             durable,
             head_order,
             touched_live: BTreeSet::new(),
@@ -491,6 +598,27 @@ impl Derived {
         Ok(derived)
     }
 
+    /// How `records` and `live` are judged under `objects`, this history grown by a candidate
+    /// entry. Nothing is folded or kept but the signature checks.
+    pub(super) fn judged_under(
+        &self,
+        objects: &Objects,
+        records: &[HeldRecord],
+        live: &[HeldRecord],
+        now_ms: i64,
+    ) -> Result<(Judgement, crate::v05::live::LiveJudgement)> {
+        let verdict = verify_history(objects, &Persisted::default(), now_ms);
+        let auth = RecordAuthority::from_verdict(objects, verdict.clone())?
+            .with_modules(self.auth.modules().clone());
+        auth.require_clean()?;
+        let print = auth_print(&verdict, &auth);
+        let mut cache = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let judgement = judge_cached(&auth, &self.keys, records, &mut cache, print);
+        let live =
+            crate::v05::live::judge_live_with(&auth, &self.keys, &judgement, live, None, Some(&mut cache));
+        Ok((judgement, live))
+    }
+
     /// The fold item of one judged record: its position, its view, its author's kind and its
     /// header digest; `None` for a record that does not fold (not admitted, not authenticated,
     /// an unknown payload version, a resolution, or a proposal not accepted). The same code
@@ -498,7 +626,7 @@ impl Derived {
     fn fold_item(
         &self,
         j: &crate::v05::records::Judged,
-        accepted: &BTreeMap<(String, String), (u64, String, String)>,
+        accepted: &BTreeMap<(String, String), Accepted>,
     ) -> Option<FoldItem> {
         if j.outcome != Outcome::Admitted {
             return None;
@@ -519,12 +647,18 @@ impl Derived {
             .get("kind")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if kind == super::take_back::KIND || self.removals.covers(&self.auth, j) {
+            return None;
+        }
         if kind == "colophon.accept" || kind == "colophon.decline" {
             return None;
         }
-        // A proposal folds once, at its accept's position (§11.6), and never before.
+        // A proposal folds once, at its accept's clock (§11.6), and never before.
         let position = match j.level {
-            Some(Level::Propose) => match accepted.get(&(ns.clone(), id.clone())) {
+            Some(Level::Propose) => match accepted.get(&(ns.clone(), id.clone())).map(|a| &a.at) {
+                // A module knows one clock, the writer and the ID, and lists by them: that is the
+                // order they take effect in too.
+                Some((clock, ..)) if self.auth.kinds(ns).is_none() => (*clock, author.clone(), id.clone(), dg.clone()),
                 Some((c, a, i)) => (*c, a.clone(), i.clone(), dg.clone()),
                 None => return None,
             },
@@ -534,8 +668,21 @@ impl Derived {
         let (mk, label) = member.map_or((MemberKind::Device, String::new()), |m| {
             (m.request.kind.clone(), m.request.label.clone())
         });
+        // Where an answer put it is part of what was folded: an earlier answer moves it, even when
+        // it passes no other operation.
+        let folded = if j.level == Some(Level::Propose) && self.auth.kinds(ns).is_none() {
+            crate::records::digest(serde_json::json!([dg, position]).to_string().as_bytes())
+        } else if self.was_owners(author, j.authority, j.owners)
+            || accepted.get(&(ns.clone(), id.clone())).is_some_and(|a| a.closed)
+        {
+            // So is that it counts as from an owner's device no longer, which a header that
+            // arrives late can change back.
+            crate::records::digest(format!("closed {dg}").as_bytes())
+        } else {
+            dg.clone()
+        };
         Some((
-            position,
+            position.clone(),
             OperationView {
                 id: id.clone(),
                 kind: kind.to_string(),
@@ -547,10 +694,12 @@ impl Derived {
                     "person"
                 }
                 .into(),
-                clock: plain
-                    .get("clock")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(j.clock),
+                // A module reads one clock, and it is the place it folds at: what an answer let
+                // in comes after what was there before the answer.
+                clock: match self.auth.kinds(ns) {
+                    None => position.0,
+                    Some(_) => plain.get("clock").and_then(Value::as_u64).unwrap_or(j.clock),
+                },
                 authority: self
                     .auth
                     .kinds(ns)
@@ -563,17 +712,23 @@ impl Derived {
                 payload: plain.get("payload").cloned().unwrap_or(Value::Null),
             },
             mk,
-            dg.clone(),
+            folded,
         ))
     }
 
-    fn accepted_proposals(&self) -> BTreeMap<(String, String), (u64, String, String)> {
+    /// Whether a record was written as an owner's device, and counts as from one no longer.
+    fn was_owners(&self, author: &str, authority: u64, counts: bool) -> bool {
+        !counts && self.auth.state().member_is_controller_at(author, authority)
+    }
+
+    fn accepted_proposals(&self) -> BTreeMap<(String, String), Accepted> {
         self.judgement
             .proposals
             .iter()
             .filter_map(|p| match &p.state {
-                ProposalState::Accepted { at, .. } => {
-                    Some(((p.namespace.clone(), p.id.clone()), at.clone()))
+                ProposalState::Accepted { at, by, authority, owners, .. } => {
+                    let closed = self.was_owners(by, *authority, *owners);
+                    Some(((p.namespace.clone(), p.id.clone()), Accepted { at: at.clone(), closed }))
                 }
                 _ => None,
             })
@@ -636,10 +791,25 @@ impl Derived {
         let accepted = self.accepted_proposals();
         let mut by_ns: BTreeMap<String, Vec<FoldItem>> = BTreeMap::new();
         let mut full_fold = ext.proposals_refolded;
+        // A saved fold waiting for its records is matched by the full path, which collects every operation itself: on a
+        // library's first load these items would be a second copy of all of it.
+        let seeded: BTreeSet<&str> = self
+            .folded
+            .iter()
+            .filter(|(ns, f)| {
+                f.keys.is_empty() && f.fold.order.is_empty() && inputs.fold_seed.contains_key(*ns)
+            })
+            .map(|(ns, _)| ns.as_str())
+            .collect();
         for &at in &new_at {
             let Some(j) = self.judgement.records.get(at) else {
                 continue;
             };
+            full_fold |= self.removals.add(j);
+            full_fold |= j.namespace.as_deref().is_some_and(|ns| seeded.contains(ns));
+            if full_fold {
+                continue;
+            }
             if let (Some(item), Some(ns)) = (self.fold_item(j, &accepted), j.namespace.as_ref()) {
                 by_ns.entry(ns.clone()).or_default().push(item);
             }
@@ -647,7 +817,7 @@ impl Derived {
         // The write index, from the new judgements.
         let news: Vec<&crate::v05::records::Judged> = new_at
             .iter()
-            .filter_map(|at| self.judgement.records.get(*at))
+            .filter_map(|at| self.judgement.records.get(*at).map(|r| &**r))
             .collect();
         // What the live judgement reads of the durable records, and the live slots a new one
         // can change: each of those is judged again, no other.
@@ -690,6 +860,7 @@ impl Derived {
             }
         }
         if full_fold {
+            drop(by_ns);
             let old = std::mem::take(&mut self.folded);
             self.fold(inputs, Some((&old, self.print)));
             return true;
@@ -719,8 +890,14 @@ impl Derived {
                 });
                 // The snapshot is taken, not copied: it is the state the replay goes on from,
                 // and the snapshots after it are gone with the operations they covered.
-                let (state, from) = match f.fold.checkpoints.pop() {
-                    Some(s) => (s.state, s.position),
+                let snap = f.fold.checkpoints.pop().and_then(|s| {
+                    Some((
+                        s.restore(&ns, self.auth.kinds(&ns), self.auth.modules())?,
+                        s.position,
+                    ))
+                });
+                let (state, from) = match snap {
+                    Some(found) => found,
                     None => (
                         crate::domain::State::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
                         0,
@@ -775,22 +952,8 @@ impl Derived {
                 } else {
                     policy.clone()
                 };
-                let kind = projected_kind(&self.auth, &ns, view);
-                let controller = self
-                    .auth
-                    .state()
-                    .member_is_controller_at(&view.author, view.authority.unwrap_or(0));
-                f.fold.append(
-                    dg,
-                    view,
-                    ctx,
-                    FoldContext {
-                        kind,
-                        controller,
-                        position: Some(pos),
-                    },
-                    &step,
-                );
+                let context = kind_context(&self.auth, &self.judgement, &ns, view, pos);
+                f.fold.append(dg, view, ctx, context, &step);
                 f.admitted.push(view.clone());
                 f.keys.push(pos.clone());
                 applied += 1;
@@ -943,6 +1106,7 @@ impl Derived {
         name: &str,
         payload: &Value,
         author: &str,
+        level: Level,
     ) -> Result<()> {
         let state = self.auth.state();
         let seq = self.auth.authority_seq();
@@ -961,15 +1125,202 @@ impl Derived {
         fold.validate(
             kind,
             payload,
-            author,
-            state.member_is_controller_at(author, seq),
+            Writer {
+                author,
+                accepter: None,
+                controller: state.member_is_controller_at(author, seq),
+                unsettled: level == Level::Propose,
+            },
+            None,
         )
-        .map_err(|why| malformed(format!("kind {name}: {why}")))
+        .map_err(|why| not_taken(kind, payload, &why))
     }
 
-    pub(super) fn check_kind_acceptance(&self, ns: &str, proposals: &[String]) -> Result<()> {
-        if self.auth.kinds(ns).is_none() {
+    fn check_module_acceptance(&self, ns: &str, proposals: &[String], accepter: &str) -> Result<()> {
+        let Some(crate::domain::ProjectionState::Module(state)) =
+            self.folded.get(ns).map(|f| &f.fold.state.projection)
+        else {
+            return Err(Failure::Unavailable(
+                "unlock the namespace before accepting".into(),
+            ));
+        };
+        let mut pending = Vec::new();
+        let mut missing: BTreeSet<&str> = proposals.iter().map(String::as_str).collect();
+        for proposal in &self.judgement.proposals {
+            if proposal.namespace == ns && missing.remove(proposal.id.as_str()) {
+                if proposal.state == ProposalState::Pending {
+                    pending.push((proposal.kind.as_str(), &proposal.payload));
+                }
+                if missing.is_empty() {
+                    break;
+                }
+            }
+        }
+        if !missing.is_empty() {
+            return Err(Failure::Unavailable("a named proposal is not held".into()));
+        }
+        let (groups, singles): (Vec<_>, Vec<_>) = pending.into_iter().partition(|(kind, _)| *kind == suggest::KIND);
+        state
+            .check_acceptance(&singles)
+            .map_err(|error| malformed(error.0))?;
+        if groups.is_empty() {
             return Ok(());
+        }
+        let mut trial = self.trial(ns)?;
+        let named: BTreeSet<&str> = proposals.iter().map(String::as_str).collect();
+        for (position, op, ..) in &self.as_accepted(ns, &named) {
+            let context = self.said_yes(ns, op, position, accepter);
+            if op.kind == suggest::KIND {
+                stopped(&self.run_group(&mut trial, op, context, true))?;
+            } else {
+                trial.apply_with_context(op, self.ctx_of(&op.author).as_ref(), context);
+            }
+        }
+        Ok(())
+    }
+
+    /// These waiting proposals as the fold would take them if they were accepted now, in its order.
+    fn as_accepted(&self, ns: &str, ids: &BTreeSet<&str>) -> Vec<FoldItem> {
+        let clock = self.windex.highest.get(ns).copied().unwrap_or(0) + 1;
+        let accepted = ids
+            .iter()
+            .map(|id| ((ns.to_string(), (*id).to_string()), Accepted { at: (clock, String::new(), String::new()), closed: false }))
+            .collect();
+        let mut items: Vec<_> = self
+            .judgement
+            .records
+            .iter()
+            .filter(|record| {
+                record.namespace.as_deref() == Some(ns) && record.id.as_deref().is_some_and(|id| ids.contains(id))
+            })
+            .filter_map(|record| self.fold_item(record, &accepted))
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items
+    }
+
+    /// What the fold would know of this proposal had `accepter` accepted it.
+    fn said_yes<'a>(
+        &'a self,
+        ns: &'a str,
+        op: &OperationView,
+        position: &'a (u64, String, String, String),
+        accepter: &'a str,
+    ) -> FoldContext<'a> {
+        let mut context = self.kind_context(ns, op, position);
+        context.accepter = Some(accepter);
+        context.controller |= self.auth.state().member_is_controller_at(accepter, self.auth.authority_seq());
+        context
+    }
+
+    /// The namespace as it stands, to try something on.
+    fn trial(&self, ns: &str) -> Result<crate::domain::State> {
+        let fold = self.folded.get(ns);
+        fold.map(|f| f.fold.state.clone())
+            .ok_or_else(|| Failure::Unavailable("unlock the namespace before accepting".into()))
+    }
+
+    /// Run a suggestion of several records on `state`, child by child, up to the first that can't be. `yes` as in
+    /// [`crate::v05::kinds::KindState::apply_group`].
+    fn run_group(&self, state: &mut crate::domain::State, op: &OperationView, context: FoldContext<'_>, yes: bool) -> Vec<Value> {
+        use crate::domain::ProjectionState;
+        if let ProjectionState::Kinds { state, .. } = &mut state.projection {
+            return state.apply_group(op, context, yes);
+        }
+        let author = self.ctx_of(&op.author);
+        let mut rows = Vec::new();
+        for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
+            let view = suggest::view(op, &child, at);
+            let mut row = serde_json::json!({"id": view.id, "kind": child.kind, "payload": child.payload, "skipped": false});
+            let checked = match &state.projection {
+                ProjectionState::Module(module) if yes => module.check_acceptance(&[(child.kind, child.payload)]),
+                ProjectionState::Module(module) => module.check_write(child.kind, child.payload),
+                _ => Err(crate::Error("this version has no reader for the section".into())),
+            };
+            let conflicts = state.projection.conflict_count();
+            state.apply_with_context(&view, author.as_ref(), FoldContext::default());
+            let refused = match checked {
+                Err(why) => Some(("rule", why.0)),
+                Ok(()) if state.projection.conflict_count() > conflicts => {
+                    Some(("outdated", "it was made from another version".to_owned()))
+                }
+                Ok(()) if state.without_effect().contains(&view.id) || state.refused().contains(&view.id) => {
+                    Some(("rule", "it would have no effect".to_owned()))
+                }
+                Ok(()) => None,
+            };
+            if let Some((code, detail)) = refused {
+                row["refused"] = serde_json::json!({"code": code, "detail": detail});
+                rows.push(row);
+                return rows;
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    /// What a new suggestion of several records would do now, so nobody is asked about one that can't be.
+    pub(super) fn check_suggestion(&self, ns: &str, payload: &Value, author: &str) -> Result<()> {
+        stopped(&self.suggestion_rows(ns, payload, author)?)
+    }
+
+    /// The same, as a row for each of its records up to the first that can't be ([`Self::review_suggestion`]).
+    pub(super) fn suggestion_rows(&self, ns: &str, payload: &Value, author: &str) -> Result<Vec<Value>> {
+        let (state, authority) = (self.auth.state(), self.auth.authority_seq());
+        let clock = self.windex.highest.get(ns).copied().unwrap_or(0) + 1;
+        let position = (clock, author.to_owned(), "f".repeat(32), String::new());
+        let member = self.auth.member(author).ok_or(Failure::Refused(Reason::NotGranted))?;
+        let op = OperationView {
+            id: position.2.clone(),
+            kind: suggest::KIND.into(),
+            author: author.to_owned(),
+            author_label: member.request.label.clone(),
+            origin: if member.request.kind == MemberKind::Agent { "ai" } else { "person" }.into(),
+            clock,
+            authority: Some(authority),
+            created: String::new(),
+            payload: payload.clone(),
+        };
+        let context = FoldContext {
+            controller: state.member_is_controller_at(author, authority),
+            position: Some(&position),
+            group: Some(Group { state, namespace: ns, authority }),
+            at_accept: true,
+            unsettled: true,
+            ..FoldContext::default()
+        };
+        Ok(self.run_group(&mut self.trial(ns)?, &op, context, false))
+    }
+
+    /// What a yes to a waiting suggestion of several records would do: a row for each child, with its record as it is
+    /// just before (`before`) and whether it would be left out because that is there already (`skipped`). Where a
+    /// child can't be, its row is the last and has `refused`, and the yes would be refused.
+    pub(super) fn review_suggestion(&self, ns: &str, id: &str, accepter: &str) -> Result<Vec<Value>> {
+        let known = |p: &&ProposalStatus| p.namespace == ns && p.id == id;
+        let found = self.judgement.proposals.iter().find(known);
+        let found = found.ok_or_else(|| Failure::Unavailable("a named proposal is not held".into()))?;
+        require(found.kind == suggest::KIND, "this suggestion is of one record")?;
+        require(found.state == ProposalState::Pending, "this suggestion is answered already")?;
+        let mut rows = Vec::new();
+        for (position, op, ..) in &self.as_accepted(ns, &BTreeSet::from([id])) {
+            rows = self.run_group(&mut self.trial(ns)?, op, self.said_yes(ns, op, position, accepter), true);
+        }
+        Ok(rows)
+    }
+
+    /// Check the signed proposals against the current state before either form of acceptance.
+    pub(super) fn check_acceptance(
+        &self,
+        ns: &str,
+        proposals: &[String],
+        accepter: &str,
+    ) -> Result<()> {
+        if self.auth.kinds(ns).is_none() {
+            return if self.auth.modules().module(ns).is_some() {
+                self.check_module_acceptance(ns, proposals, accepter)
+            } else {
+                Ok(())
+            };
         }
         let Some(crate::domain::ProjectionState::Kinds { state: fold, .. }) =
             self.folded.get(ns).map(|f| &f.fold.state.projection)
@@ -987,29 +1338,14 @@ impl Derived {
             })
             .map(|p| p.id.as_str())
             .collect();
-        let position = (
-            self.windex.highest.get(ns).copied().unwrap_or(0) + 1,
-            String::new(),
-            String::new(),
-        );
-        let accepted = pending
-            .iter()
-            .map(|id| ((ns.to_string(), (*id).to_string()), position.clone()))
-            .collect();
-        let mut items: Vec<_> = self
-            .judgement
-            .records
-            .iter()
-            .filter(|record| {
-                record.namespace.as_deref() == Some(ns)
-                    && record.id.as_deref().is_some_and(|id| pending.contains(id))
-            })
-            .filter_map(|record| self.fold_item(record, &accepted))
-            .collect();
-        items.sort_by(|a, b| a.0.cmp(&b.0));
+        let items = self.as_accepted(ns, &pending);
         let mut trial = fold.clone();
         for (position, operation, _, _) in &items {
-            let context = self.kind_context(ns, operation, position);
+            let context = self.said_yes(ns, operation, position, accepter);
+            if operation.kind == suggest::KIND {
+                stopped(&trial.apply_group(operation, context, true))?;
+                continue;
+            }
             let kind = context
                 .kind
                 .ok_or_else(|| malformed("the namespace declares no such kind"))?;
@@ -1017,10 +1353,10 @@ impl Derived {
                 .validate(
                     kind,
                     &operation.payload,
-                    &operation.author,
-                    context.controller,
+                    context.writer(&operation.author),
+                    Some(&context.source(kind, operation)),
                 )
-                .map_err(|detail| malformed(format!("kind {}: {detail}", kind.name)))?;
+                .map_err(|why| not_taken(kind, &operation.payload, &why))?;
             trial.apply_version(operation, context);
         }
         Ok(())
@@ -1028,18 +1364,11 @@ impl Derived {
 
     fn kind_context<'a>(
         &'a self,
-        namespace: &str,
+        namespace: &'a str,
         view: &OperationView,
         position: &'a (u64, String, String, String),
     ) -> FoldContext<'a> {
-        let seq = view.authority.unwrap_or(0);
-        let state = self.auth.state();
-        let kind = projected_kind(&self.auth, namespace, view);
-        FoldContext {
-            kind,
-            controller: kind.is_some() && state.member_is_controller_at(&view.author, seq),
-            position: Some(position),
-        }
+        kind_context(&self.auth, &self.judgement, namespace, view, position)
     }
 
     fn ctx_of(&self, author: &str) -> Option<AuthorContext> {
@@ -1108,12 +1437,62 @@ impl Derived {
                 }
             }
         }
-        let o = Arc::new(self.build_overlay(ns, self.head_items(ns), p, Self::token_of(&chain))?);
+        let o = Arc::new(self.build_overlay(
+            ns,
+            self.head_items(ns),
+            p,
+            Self::token_of(&chain),
+            None,
+        )?);
         self.overlays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(ns.to_string(), (chain, o.clone()));
         Some(o)
+    }
+
+    /// Replay the kept operations, including live heads, in the same order as a read.
+    /// A surviving edit can still be admitted but lose its target (e.g. a note on
+    /// an imported book). A net count of conflicts cannot establish that it survived.
+    pub(super) fn check_take_back(&self, ns: &str, removed: &BTreeSet<String>) -> Result<()> {
+        let Some(module) = self.auth.modules().module(ns) else {
+            return Ok(());
+        };
+        let unavailable = || Failure::Unavailable("Cannot preview this collection.".into());
+        let base = self.folded.get(ns).ok_or_else(unavailable)?;
+        let live = self.overlaid(ns);
+        let before = live.as_ref().map_or(&base.fold, |o| &o.fold);
+        // Split at zero so no checkpoint can include a removed publication, and the
+        // tail below contains every surviving operation rather than just the live suffix.
+        let kept = self
+            .build_overlay(ns, self.head_items(ns), 0, 0, Some(removed))
+            .ok_or_else(unavailable)?;
+        let lost = |kind: &str, payload: &Value| {
+            let category = module.identity_category(kind);
+            payload["id"].as_str().is_some_and(|id| {
+                before.state.projection.identity_exists(category, id)
+                    && !kept.fold.state.projection.identity_exists(category, id)
+            })
+        };
+        for op in &kept.admitted {
+            let orphaned = if [crate::imports::BATCH_KIND, suggest::KIND].contains(&op.kind.as_str()) {
+                op.payload["children"].as_array().is_some_and(|children| {
+                    children.iter().any(|child| {
+                        child["kind"]
+                            .as_str()
+                            .is_some_and(|kind| lost(kind, &child["payload"]))
+                    })
+                })
+            } else {
+                lost(&op.kind, &op.payload)
+            };
+            if orphaned {
+                return Err(Failure::Unavailable(
+                    "An edit in the kept library still depends on an imported item.".into(),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn build_overlay(
@@ -1122,6 +1501,7 @@ impl Derived {
         heads: Vec<FoldItem>,
         p: usize,
         revision: u64,
+        removed: Option<&BTreeSet<String>>,
     ) -> Option<Overlaid> {
         let base = self.folded.get(ns)?;
         // Where the replay starts: the snapshot at or before `p` the durable fold still holds.
@@ -1131,8 +1511,14 @@ impl Derived {
             .iter()
             .rev()
             .find(|s| s.position <= p && base.fold.hashes.get(s.position) == Some(&s.digest));
-        let (mut state, from) = match snap {
-            Some(s) => (s.state.clone(), s.position),
+        let restored = snap.and_then(|s| {
+            Some((
+                s.restore(ns, self.auth.kinds(ns), self.auth.modules())?,
+                s.position,
+            ))
+        });
+        let (mut state, from) = match restored {
+            Some(found) => found,
             None if p == base.keys.len() => (base.fold.state.clone(), p),
             None => (
                 crate::domain::State::new(ns, self.auth.kinds(ns), self.auth.modules()),
@@ -1161,6 +1547,9 @@ impl Derived {
                     j += 1;
                     (it.3.as_str(), &it.1, self.ctx_of(&it.1.author), &it.0, true)
                 };
+            if removed.is_some_and(|set| set.contains(digest)) {
+                continue;
+            }
             state.apply_with_context(view, ctx.as_ref(), self.kind_context(ns, view, position));
             h = crate::engine::roll(h, digest);
             state.bind_admitted_prefix(h);
@@ -1236,11 +1625,10 @@ impl Derived {
                 }),
                 (a, b) => a.or(b),
             };
-            let (mut fold, mut admitted, start) = match chosen {
-                Some(f) => (f.fold.clone(), f.admitted.clone(), f.fold.order.len()),
+            let (mut fold, start) = match chosen {
+                Some(f) => (f.fold.clone(), f.fold.order.len()),
                 None => (
                     Namespace::new(&ns, self.auth.kinds(&ns), self.auth.modules()),
-                    Vec::new(),
                     0,
                 ),
             };
@@ -1257,7 +1645,7 @@ impl Derived {
             // A fold taken from before (a checkpoint's or the last derivation's) is a place to
             // rewind to as well.
             if start > 0 && fold.checkpoints.last().is_none_or(|s| s.position != start) {
-                fold.checkpoints.push(fold.snapshot());
+                fold.checkpoints.extend(fold.snapshot());
                 if fold.checkpoints.len() > SNAPSHOTS_KEPT {
                     fold.checkpoints.remove(0);
                 }
@@ -1269,11 +1657,10 @@ impl Derived {
                     grant: Some(grant_of(m)),
                 });
                 fold.append(dg, view, ctx, self.kind_context(&ns, view, pos), &policy);
-                admitted.push(view.clone());
                 self.fold_applied += 1;
                 let n = i + 1;
                 if n % every == 0 && n >= keep_from && n < ops.len() + 1 {
-                    fold.checkpoints.push(fold.snapshot());
+                    fold.checkpoints.extend(fold.snapshot());
                     if fold.checkpoints.len() > SNAPSHOTS_KEPT {
                         fold.checkpoints.remove(0);
                     }
@@ -1282,8 +1669,8 @@ impl Derived {
             // A change token, not a counter: a function of the folded operations and their
             // order, so it is the same however the objects arrived. Zero for no operations.
             let revision = Self::revision_of(&fold);
-            let keys: Vec<(u64, String, String, String)> =
-                ops.iter().map(|o| o.0.clone()).collect();
+            // The views and positions move out of `ops`: at this size a copy of them is most of the load's peak memory.
+            let (keys, admitted) = ops.into_iter().map(|(key, view, _, _)| (key, view)).unzip();
             self.folded.insert(
                 ns,
                 Folded {
@@ -1310,6 +1697,9 @@ pub(super) fn readable(
         Identity::Member(id) => auth.member(id).is_some_and(|m| {
             m.revoked_seq.is_none()
                 && auth.state().member_granted_at(id, false, now_ms)
+                && auth
+                    .state()
+                    .law_allows_records_at(id, namespace, Access::Read, now_ms)
                 && m.terms
                     .records()
                     .is_some_and(|r| r.iter().any(|e| e.namespace == namespace))
@@ -1499,7 +1889,10 @@ pub(super) fn fingerprint(d: &Derived) -> Result<Vec<(String, String)>> {
 /// What readers see of `ns` when the live heads are folded together with the durable records
 /// by one plain fold of the merged order from nothing: the reference the overlay must equal.
 /// Costs a full fold of the namespace.
-pub(super) fn reference_merged(d: &Derived, ns: &str) -> Result<Option<(u64, Value, String)>> {
+pub(super) fn reference_merged(
+    d: &Derived,
+    ns: &str,
+) -> Result<Option<(u64, Box<serde_json::value::RawValue>, String)>> {
     let Some(base) = d.folded.get(ns) else {
         return Ok(None);
     };
@@ -1547,7 +1940,7 @@ pub(super) fn held_bytes(d: &Derived) -> (usize, usize) {
         .judgement
         .records
         .iter()
-        .filter_map(|j| j.plaintext.as_ref())
+        .filter_map(|j| j.plaintext.as_deref())
         .map(|p| serde_json::to_vec(p).map_or(0, |b| b.len()))
         .sum();
     let folds = d
@@ -1585,8 +1978,17 @@ pub(crate) fn wipe_value(v: &mut Value) {
 impl Derived {
     /// Overwrite the opened plaintext this derivation (and its cache) holds, before it is freed.
     pub(super) fn wipe_plaintext(&mut self) {
+        // The cache first: it lets go of its copies (the last walk shares each judged record and its plaintext), so the
+        // judgement holds the only one of each and can overwrite it.
+        self.cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .wipe_plaintext();
         for j in &mut self.judgement.records {
-            if let Some(p) = j.plaintext.as_mut() {
+            if let Some(p) = std::sync::Arc::get_mut(j)
+                .and_then(|j| j.plaintext.as_mut())
+                .and_then(std::sync::Arc::get_mut)
+            {
                 wipe_value(p);
             }
         }
@@ -1602,11 +2004,6 @@ impl Derived {
         for h in &mut self.live.heads {
             wipe_value(&mut h.plaintext);
         }
-        let mut c = self
-            .cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        c.wipe_plaintext();
     }
 }
 

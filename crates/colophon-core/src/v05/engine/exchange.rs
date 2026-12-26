@@ -6,7 +6,8 @@
 //! request the engine did not make. A pass goes in the order the spec asks: the head, the
 //! authority history (pulled, then pushed), pending objects (pulled; ours submitted), the change
 //! feed with the scoped cursor, blob chunks pushed before records, immutable records pulled and
-//! pushed, live slots by conditional replacement, then the chunks of required blobs.
+//! pushed, live slots by conditional replacement, then the chunks of required blobs and, when the
+//! host asked, whether the home holds the unused ones.
 //!
 //! **A home is untrusted.** Every object it serves goes to the account, which verifies it, and
 //! to nothing else: an entry is taken only if the history verifier accepts it; a head only if
@@ -23,14 +24,14 @@
 //! for a call for requests that need one, including reads challenged by the home. The host uses
 //! [`Engine::exchange_begin_call`] to prepare the call, signs it with its own keys, and passes it
 //! to [`Engine::exchange_provide_call`].
+use crate::blobs::BlobRead;
+use super::offer::HomeHolds;
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
-use crate::v05::account::{Changes, Identity, Incoming};
+use crate::v05::account::{Changes, HeldRecords, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
-use crate::v05::history::{
-    entry_format_version, parse_entry, Claim, Objects, Principal,
-};
+use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Principal};
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
@@ -53,6 +54,8 @@ pub const MAX_PULLS_PER_PASS: usize = MAX_CHANGE_ENTRIES;
 pub const MAX_LIVE_PULLS_PER_PASS: usize = 16_384;
 /// Digests of junk a home served that the engine remembers.
 pub const MAX_JUNK: usize = 4_096;
+/// Unused chunks one pass asks a home about (16 MiB of files): one signed request each.
+pub const MAX_CHECKED_CHUNKS: usize = 256;
 const MAX_CHANGE_CURSOR_BYTES: usize = 256;
 /// Entries, objects or receipts per authority and pending page (§14).
 pub const PAGE: usize = 64;
@@ -146,12 +149,16 @@ pub enum Fault {
         /// The home.
         home: String,
     },
-    /// A page that moved nothing: the home is withholding, replaying or stuck.
+    /// A page that moved nothing: the home is withholding, replaying or stuck, or it serves an entry this version
+    /// can't read.
     NoProgress {
         /// The home.
         home: String,
         /// Which feed.
         feed: String,
+        /// `newerFormat` when keys of this library signed the next entry of the history the home serves and this
+        /// version refused it: an update may read it. `None` when the home gave nothing to go on.
+        code: Option<String>,
     },
     /// A listed record's bytes do not hash to the digest the home listed, or a blob chunk's
     /// name is not the hash of its bytes.
@@ -313,6 +320,8 @@ enum Tag {
         base: String,
     },
     PullAuthority,
+    /// The home's side of a split: its entries from one both sides hold ([`Split`]).
+    PullSplit,
     PushAuthority {
         last: u64,
     },
@@ -339,6 +348,10 @@ enum Tag {
         path: String,
     },
     PullBlob {
+        path: String,
+    },
+    /// Whether the home holds this chunk, which nothing here uses.
+    CheckBlob {
         path: String,
     },
     PullLive {
@@ -390,11 +403,18 @@ struct Home {
     retry_pending: bool,
     /// What the home holds: path to SHA-256 hex.
     remote: BTreeMap<String, String>,
+    /// Blob chunks the home answered it does not hold, when last asked.
+    lacks: BTreeSet<String>,
     /// The highest seq the home is known to hold verified.
     acked: u64,
     advertised_version: Option<String>,
     deferred_authority: Option<DeferredAuthority>,
     authority_refused: bool,
+    /// The home took another history of the library in this pass (409). What stands isn't known here until the
+    /// next, so nothing citing an entry the home has not acknowledged goes before that.
+    authority_conflict: bool,
+    /// Whether this pass asked for the history though the home's head covers nothing new.
+    asked_past_head: bool,
     /// The request being answered.
     inflight: Option<(u64, Tag)>,
     /// Cursor resets this pass.
@@ -409,8 +429,10 @@ struct Home {
     /// This pass's head, when it names an entry the account does not hold yet: judged again once
     /// the authority pull is complete (§13.3: the history is fetched further if needed).
     ahead: Option<Vec<u8>>,
-    /// The seq this pass's head covers, when the account accepted it (it is on our branch).
-    head_seq: Option<u64>,
+    /// This pass's look at the side of a split the home holds.
+    split: Option<Split>,
+    /// The seq and digest of the history entry this pass's latest head covers, when the account accepted it.
+    accepted_head: Option<(u64, String)>,
     /// The request in flight, and whether it carried a call (for the 401 retry).
     last_item: Option<Queued>,
     carried_call: bool,
@@ -441,6 +463,12 @@ struct Home {
     /// rest of the session once it answered one with a 4xx other than 429 (a 0.5 home answers
     /// 405 or 404).
     batch: Option<bool>,
+    /// The host asked that the next pass check the unused chunks.
+    check_unused: bool,
+    /// Unused chunks this home said, in its latest pass, that it holds. Never saved.
+    confirmed: BTreeSet<String>,
+    /// Something went wrong since the latest pass began: `confirmed` counts for nothing.
+    faulted: bool,
     /// A batch failed for a reason that may pass (429, 5xx): the rest of this pass reads singly.
     batch_off_pass: bool,
 }
@@ -456,10 +484,13 @@ impl Default for Home {
             retry_changes: false,
             retry_pending: false,
             remote: BTreeMap::new(),
+            lacks: BTreeSet::new(),
             acked: 0,
             advertised_version: None,
             deferred_authority: None,
             authority_refused: false,
+            authority_conflict: false,
+            asked_past_head: false,
             inflight: None,
             stalls: 0,
             halted: false,
@@ -467,7 +498,8 @@ impl Default for Home {
             awaiting: None,
             provided: None,
             ahead: None,
-            head_seq: None,
+            split: None,
+            accepted_head: None,
             last_item: None,
             carried_call: false,
             pass_pages: 0,
@@ -486,9 +518,26 @@ impl Default for Home {
             pulled: Vec::new(),
             batch: None,
             batch_off_pass: false,
+            check_unused: false,
+            confirmed: BTreeSet::new(),
+            faulted: false,
         }
     }
 }
+
+/// Two devices changed the library on one tip, and the home's head stands on the other entry than ours.
+/// Its entries are read from the last one both hold and judged together with the head, which decides.
+#[derive(Debug)]
+struct Split {
+    /// The home's head, as served.
+    head: Vec<u8>,
+    /// The entries are read from after this seq.
+    after: u64,
+    /// The home's entries after it, in order.
+    entries: Vec<Vec<u8>>,
+}
+/// The most entries read of a home's side of a split.
+const MAX_SPLIT_ENTRIES: usize = 4_096;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct DeferredAuthority {
@@ -530,6 +579,10 @@ pub struct SavedHome {
 }
 
 impl State {
+    /// Keep entries to send to the home that records them.
+    pub(super) fn wait_for_recording(&mut self, entries: Vec<(u64, Vec<u8>)>) {
+        self.unrecorded = entries.into();
+    }
     pub(crate) fn export(&self) -> BTreeMap<String, SavedHome> {
         self.homes
             .iter()
@@ -580,14 +633,49 @@ impl State {
     }
 }
 
+/// Untrusted recordings for one disputed sequence. The ordinary history
+/// verifier checks each candidate against its own predecessor.
+#[derive(Default, Debug)]
+struct Recordings {
+    seq: u64,
+    bodies: BTreeMap<String, Vec<u8>>,
+}
+
 /// The engine's exchange memory.
 #[derive(Default, Debug)]
 pub struct State {
     homes: BTreeMap<String, Home>,
     next_ticket: u64,
     intake_skipped: bool,
+    recordings: Recordings,
+    /// Entries signed here that count once the home has recorded them, the next one first, by
+    /// their seq. Local memory only: nothing holds them if the program ends before that.
+    unrecorded: VecDeque<(u64, Vec<u8>)>,
     /// Homes that have receipted an object: object digest to home IDs. Local memory only.
     receipted: BTreeMap<String, BTreeSet<String>>,
+}
+impl State {
+    /// Whether a home is known to have the file at `path`.
+    pub(super) fn at_a_home(&self, path: &str) -> bool {
+        self.homes.values().any(|h| h.remote.contains_key(path))
+    }
+}
+
+/// Whether a home may still record this entry: at most 300 s after it was issued.
+fn recordable(entry: &[u8], now_ms: i64) -> bool {
+    parse_entry(entry).is_ok_and(|e| now_ms <= e.issued.saturating_add(300_000))
+}
+
+/// The history entry a home's head says it covers, not verified here.
+fn claimed_head(head: &[u8]) -> Option<(u64, String)> {
+    let v = serde_json::from_slice::<Value>(head).ok()?;
+    let body = crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, 4_096).ok()?;
+    let body = serde_json::from_slice::<Value>(&body).ok()?;
+    let authority = &body["authority"];
+    Some((
+        authority["seq"].as_u64()?,
+        authority["digest"].as_str()?.to_owned(),
+    ))
 }
 
 fn is_public(tag: &Tag) -> bool {
@@ -717,6 +805,40 @@ impl<S: RecordSource> Engine<S> {
         self.account.begin_home_call(key, &call, request_id)
     }
 
+    /// Prepare the call for a request the host makes itself, outside a pass, to the home at
+    /// `audience` (its base URL): `method`, `path` (empty for the base itself) and exactly `body`,
+    /// signed by this session's own `key`. The purpose is the one the home takes for that request,
+    /// `asOf` an entry the home is known to hold, and [`Engine::finish_write`] judges the call by
+    /// the home's own rule, so registering this key's own notice route needs no service grant.
+    pub fn begin_home_call(
+        &self,
+        audience: &str,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        key: &[u8],
+        request_id: [u8; 32],
+    ) -> Result<crate::v05::account::PendingAction> {
+        self.check_ready()?;
+        self.account.refuse_call_if_stopped()?;
+        let audience = base_of(audience);
+        let acked = self
+            .account
+            .homes()
+            .into_iter()
+            .find(|i| i.endpoints.iter().any(|e| base_of(e) == audience))
+            .and_then(|i| self.exchange.homes.get(&i.id))
+            .map_or(0, |h| h.acked);
+        let call = crate::v05::account::HomeCall {
+            audience,
+            method: method.to_string(),
+            path: path.to_string(),
+            body_sha256: super::hex(&super::sha(body)),
+            as_of: (acked > 0).then_some(acked),
+        };
+        self.account.begin_home_call(key, &call, request_id)
+    }
+
     /// The next request of a pass with `home`, a request that needs its own call, whether one is
     /// outstanding, or that the pass is done. A pass is strictly ordered: authority before
     /// records before live state before blobs. After `Done` the next call starts a new pass.
@@ -809,10 +931,18 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(Step::Done);
             }
             if phase == Phase::Head {
+                // A frozen pass can end without a response. Its planning
+                // warnings must not be attached to a later upload.
+                h.notes.clear();
+                h.confirmed.clear();
+                h.faulted = false;
                 h.ahead = None;
-                h.head_seq = None;
+                h.split = None;
+                h.accepted_head = None;
                 h.refreshed_for_call = false;
                 h.authority_refused = false;
+                h.authority_conflict = false;
+                h.asked_past_head = false;
                 h.pass_pages = 0;
                 h.pass_entries = 0;
                 h.pass_seen.clear();
@@ -860,13 +990,27 @@ impl<S: RecordSource> Engine<S> {
             h.phase = Phase::Head;
             h.refreshed_for_call = false;
             h.ahead = None;
+            h.split = None;
             h.halted = false;
             h.stalls = 0;
             h.verified_live.clear();
+            h.faulted = true;
         }
         self.flush_pulled(home, &mut report)?;
         self.store_unsaved_branch(&mut report);
         Ok(report)
+    }
+
+    /// Whether this pass read what `home` says is its history: the account accepted a head of the
+    /// home in this pass, and what that head covers is on the branch it holds now. Ask before the
+    /// next pass starts.
+    pub fn exchange_history_read(&self, home: &str) -> bool {
+        let branch = self.account.branch_digests();
+        self.exchange.homes.get(home).is_some_and(|h| {
+            h.accepted_head.as_ref().is_some_and(|(seq, digest)| {
+                branch.get(seq.saturating_sub(1) as usize) == Some(digest)
+            })
+        })
     }
 
     fn make_request(
@@ -931,7 +1075,10 @@ impl<S: RecordSource> Engine<S> {
                 if let Some(base) = peer.endpoints.first().map(|e| base_of(e)) {
                     self.enqueue(
                         home,
-                        Tag::PeerHead { peer: peer.id, base },
+                        Tag::PeerHead {
+                            peer: peer.id,
+                            base,
+                        },
                         Method::Get,
                         "/head".into(),
                         vec![],
@@ -954,7 +1101,12 @@ impl<S: RecordSource> Engine<S> {
                 // The home's accepted head covers nothing beyond what we hold: there is nothing
                 // to pull, and the push needs no call (a device ahead of a home pushes to it
                 // even where reading the history needs a call it cannot build yet).
-                if self.home_mut(home).head_seq.is_some_and(|s| s <= after) {
+                if self
+                    .home_mut(home)
+                    .accepted_head
+                    .as_ref()
+                    .is_some_and(|(seq, _)| *seq <= after)
+                {
                     return Ok(());
                 }
                 self.enqueue(
@@ -1000,7 +1152,10 @@ impl<S: RecordSource> Engine<S> {
             }
             Phase::Live => self.plan_live(home),
             Phase::LivePush => self.plan_live_push(home, endpoint),
-            Phase::PullBlobs => self.plan_pull_blobs(home)?,
+            Phase::PullBlobs => {
+                self.plan_pull_blobs(home)?;
+                self.plan_check_unused(home);
+            }
             Phase::Done => {}
         }
         Ok(())
@@ -1028,7 +1183,7 @@ impl<S: RecordSource> Engine<S> {
         let h = self.home_mut(home);
         if h.deferred_authority.as_ref().is_some_and(|deferred| {
             acked >= deferred.seq
-                || branch.get(deferred.seq.saturating_sub(1) as usize) != Some(&deferred.digest)
+                || crate::v05::encoding::nth(&branch, deferred.seq) != Some(&deferred.digest)
         }) {
             h.deferred_authority = None;
         }
@@ -1041,7 +1196,7 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         if acked >= verified {
-            return Ok(());
+            return self.plan_recording(home);
         }
         let mut by_digest: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         for e in &self.account.objects().entries {
@@ -1056,33 +1211,22 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut seq = acked + 1;
         while seq <= verified {
-            let mut entries: Vec<Value> = Vec::new();
             let mut envelopes = Vec::new();
             let from = seq;
-            while seq <= verified && entries.len() < PAGE {
+            while seq <= verified && envelopes.len() < PAGE {
                 let Some(b) = branch
                     .get((seq - 1) as usize)
                     .and_then(|d| by_digest.get(d))
                 else {
                     break;
                 };
-                entries.push(serde_json::from_slice(b).map_err(|e| malformed(e.to_string()))?);
                 envelopes.push(b);
                 seq += 1;
             }
-            if entries.is_empty() {
+            if envelopes.is_empty() {
                 break;
             }
-            let receipts = crate::v05::history::home::authority_receipts(
-                envelopes,
-                &self.account.objects().pending,
-            )
-            .into_iter()
-            .take(PAGE)
-            .map(|bytes| serde_json::from_slice::<Value>(bytes))
-            .collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(|e| malformed(e.to_string()))?;
-            let body = canonical(&json!({"from": from, "entries": entries, "receipts": receipts}))?;
+            let body = self.authority_body(from, &envelopes)?;
             self.enqueue(
                 home,
                 Tag::PushAuthority { last: seq - 1 },
@@ -1093,6 +1237,98 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    /// Send the home that records them the next of the entries that wait for that, once it has the
+    /// history they follow.
+    fn plan_recording(&mut self, home: &str) -> Result<()> {
+        let now = self.account.now_ms();
+        let next = self.account.head().0 + 1;
+        // Another entry took its place, or no home may record it any more.
+        if self.exchange.unrecorded.front().is_some_and(|(seq, bytes)| *seq != next || !recordable(bytes, now)) {
+            self.exchange.unrecorded.clear();
+            let fault = Fault::Refused { home: home.into(), what: format!("authority entry {next}"), code: "unavailable".into() };
+            self.home_mut(home).notes.push(fault);
+        }
+        if self.account.recording_home().as_deref() != Some(home) {
+            return Ok(());
+        }
+        let Some((seq, bytes)) = self.exchange.unrecorded.front() else { return Ok(()) };
+        let (last, body) = (*seq, self.authority_body(*seq, &[bytes])?);
+        self.enqueue(home, Tag::PushAuthority { last }, Method::Post, "/authority".into(), body, json_post());
+        Ok(())
+    }
+
+    /// The change made here, by its entry's digest, that still waits for the library's home to
+    /// record it. Until then it has not happened, and it never will once the home has refused it
+    /// or 300 s have passed.
+    pub fn awaits_recording(&self) -> Option<String> {
+        let (_, last) = self.exchange.unrecorded.back()?;
+        recordable(last, self.account.now_ms()).then(|| parse_entry(last).ok())?.map(|e| e.env.digest)
+    }
+
+    fn authority_body(&self, from: u64, envelopes: &[&Vec<u8>]) -> Result<Vec<u8>> {
+        let values = |list: Vec<&Vec<u8>>| {
+            list.into_iter()
+                .map(|bytes| serde_json::from_slice::<Value>(bytes))
+                .collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(|e| malformed(e.to_string()))
+        };
+        let mut receipts = crate::v05::history::home::authority_receipts(
+            envelopes.iter().copied(),
+            &self.account.objects().pending,
+        );
+        receipts.truncate(PAGE);
+        canonical(&json!({"from": from, "entries": values(envelopes.to_vec())?, "receipts": values(receipts)?}))
+    }
+
+    /// How much of the library's history each home is known to hold, for [`Engine::offer_from`].
+    pub fn homes_hold(&self) -> Vec<HomeHolds> {
+        let known = |home: String| {
+            let seq = self.exchange.acked(&home);
+            (seq > 0).then_some(HomeHolds { home, seq })
+        };
+        self.exchange_homes().into_iter().filter_map(|home| known(home.id)).collect()
+    }
+
+    /// The upload, to each home, of an entry this account signed ahead
+    /// ([`crate::v05::account::Account::sign_ahead`]) and has not taken in. A home has it when it
+    /// answers 200. These belong to no pass: their answers are not given to the engine.
+    pub fn send_ahead(&self, action: &crate::v05::account::PendingAction) -> Result<Vec<Request>> {
+        self.check_ready()?;
+        self.uploads(&action.signed_entries().iter().map(|(_, bytes)| bytes).collect::<Vec<_>>(), |_| true)
+    }
+
+    /// As [`Self::send_ahead`], for new entries the account took in and the host has not stored, oldest
+    /// first: to each home that has all before them ([`Engine::offer`]).
+    pub(super) fn offers(&self, entries: &[&Vec<u8>], known: &[HomeHolds]) -> Result<Vec<Request>> {
+        self.check_ready()?;
+        let first = entries.first().ok_or_else(|| malformed("no entry to offer"))?;
+        let before = parse_entry(first)?.seq.saturating_sub(1);
+        self.uploads(entries, |home| {
+            self.exchange.homes.get(home).is_some_and(|h| h.acked == before)
+                || known.iter().any(|h| h.home == home && h.seq == before)
+        })
+    }
+
+    fn uploads(&self, entries: &[&Vec<u8>], to: impl Fn(&str) -> bool) -> Result<Vec<Request>> {
+        let first = entries.first().ok_or_else(|| malformed("the entry is not signed yet"))?;
+        let body = self.authority_body(parse_entry(first)?.seq, entries)?;
+        self.exchange_homes()
+            .into_iter()
+            .filter(|home| to(&home.id))
+            .map(|home| {
+                let endpoint = home.endpoints.first().ok_or_else(|| malformed("the home names no endpoint"))?;
+                Ok(Request {
+                    ticket: 0,
+                    url: format!("{}/authority", base_of(endpoint)),
+                    home: home.id,
+                    method: Method::Post,
+                    headers: json_post(),
+                    body: body.clone(),
+                })
+            })
+            .collect()
     }
 
     /// What `home` is owed (§14 `POST /pending`, §17.5 "Submitting"): the transitions and vetoes
@@ -1180,7 +1416,6 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
-
     /// Homes whose receipt of `object` the account holds and verifies (a current home's own
     /// signature on exactly that object, inside its window), plus those whose answer the engine
     /// verified itself: what §17.5 asks the host to show.
@@ -1223,6 +1458,10 @@ impl<S: RecordSource> Engine<S> {
 
     /// Whether this session's standing and grants cover a PUT at the home's resolved endpoint.
     fn can_push_path(&self, endpoint: &str, http_path: &str) -> bool {
+        // Its homes take no more records once the library is closing.
+        if self.account.is_closing() {
+            return false;
+        }
         let identity = self.account.identity();
         let claim = match identity {
             Identity::Member(_) => Claim::Member,
@@ -1237,7 +1476,9 @@ impl<S: RecordSource> Engine<S> {
                     .strip_prefix("/records/")
                     .and_then(home_record_writes)
                     .unwrap_or_default();
-                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes)
+                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes, |ns, need| {
+                    state.may_store(identity.id(), ns, need, self.account.now_ms())
+                })
             }
             Ok(Principal::Controller(c)) => {
                 state.controller_allows_call(c, endpoint, HOME_WRITE, self.account.now_ms())
@@ -1246,11 +1487,33 @@ impl<S: RecordSource> Engine<S> {
         }
     }
 
+    /// Reread immutable local bytes under the same limit as ingestion. A provider
+    /// changing its answer during exchange cannot authorize a final sync.
+    fn exchange_record(&mut self, path: &str) -> Option<(Vec<u8>, [u8; 32])> {
+        let cap = match paths::classify(path)? {
+            paths::Kind::Op { .. } => super::MAX_RECORD,
+            _ => super::MAX_OBJECT,
+        };
+        let bytes = super::read_source(&self.source, &mut self.stats, path, cap).ok()?;
+        let digest = super::sha(&bytes);
+        if self.ix.have.get(path).is_some_and(|h| h.sha != digest) {
+            self.stats.skipped_reads += 1;
+            return None;
+        }
+        Some((bytes, digest))
+    }
+
     fn plan_push(&mut self, home: &str, endpoint: &str, blobs: bool) -> Result<()> {
         let remote = self.home_mut(home).remote.clone();
-        let prefix = if blobs { None } else { self.refused_authority_prefix(home) };
-        let chunks = if blobs {
-            self.admitted_chunk_paths()?
+        let prefix = if blobs {
+            None
+        } else {
+            self.refused_authority_prefix(home)
+        };
+        // What waits for the person's answer to a change that came second.
+        let held = self.account.held_records();
+        let chunks = if blobs && !self.home_mut(home).authority_conflict {
+            self.admitted_chunk_paths(&held)?
         } else {
             BTreeSet::new()
         };
@@ -1262,20 +1525,19 @@ impl<S: RecordSource> Engine<S> {
             if !self.can_push_path(endpoint, &http_path) {
                 continue;
             }
-            let bytes = if blobs {
+            let (bytes, digest) = if blobs {
                 match self.source.read_blob(&p) {
-                    Ok(crate::blobs::BlobRead::Available(b)) => b,
+                    Ok(crate::blobs::BlobRead::Available(b)) if b.len() <= super::MAX_RECORD => {
+                        (b, None)
+                    }
                     _ => continue,
                 }
             } else {
-                match self.source.read(&p) {
-                    Ok(b) => b,
-                    Err(_) => continue,
-                }
+                let Some((bytes, digest)) = self.exchange_record(&p) else {
+                    continue;
+                };
+                (bytes, Some(digest))
             };
-            if bytes.len() > super::MAX_RECORD {
-                continue;
-            }
             // Only what the engine judged a valid object of this account is sent: an admitted
             // or held record (not junk), evidence whose signature verifies, a chunk an
             // admitted manifest names. A same-body twin that does not verify is never pushed.
@@ -1288,17 +1550,19 @@ impl<S: RecordSource> Engine<S> {
                     .verdict_of(&p, &bytes)
                     .is_some_and(|c| !super::is_not_a_record(&c))
             };
-            if !ok || (!blobs && self.record_waits_for_authority(home, &bytes, prefix.as_ref())) {
+            if !ok
+                || (!blobs
+                    && (self.record_waits_for_authority(home, &bytes, prefix.as_ref())
+                        || held.holds(&bytes)))
+            {
                 continue;
             }
-            let sha = super::hex(&super::sha(&bytes));
-            let tag = if blobs {
-                Tag::PutBlob { path: p.clone() }
-            } else {
-                Tag::PutRecord {
+            let tag = match digest {
+                Some(sha) => Tag::PutRecord {
                     path: p.clone(),
-                    sha,
-                }
+                    sha: super::hex(&sha),
+                },
+                None => Tag::PutBlob { path: p.clone() },
             };
             self.enqueue(
                 home,
@@ -1318,7 +1582,8 @@ impl<S: RecordSource> Engine<S> {
     fn refused_authority_prefix(&self, home: &str) -> Option<crate::v05::history::State> {
         let h = &self.exchange.homes[home];
         let auth = self.account.record_authority();
-        if auth.state().adopted() && h.acked < auth.authority_seq()
+        if auth.state().adopted()
+            && h.acked < auth.authority_seq()
             && (h.authority_refused || h.deferred_authority.is_some())
         {
             self.account.authority_prefix(h.acked)
@@ -1336,9 +1601,9 @@ impl<S: RecordSource> Engine<S> {
         let h = &self.exchange.homes[home];
         (h.authority_refused || h.deferred_authority.is_some())
             && OperationHeader::parse(bytes).is_ok_and(|(header, _)| {
-                self.account.record_authority().needs_authority(
-                    &header, self.account.epoch_keys(), h.acked, prefix,
-                )
+                let auth = self.account.record_authority();
+                (h.authority_conflict && header.authority > h.acked)
+                    || auth.needs_authority(&header, self.account.epoch_keys(), h.acked, prefix)
             })
     }
 
@@ -1371,10 +1636,10 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// The chunk paths the admitted blob manifests of the open namespaces name.
-    fn admitted_chunk_paths(&self) -> Result<BTreeSet<String>> {
+    fn admitted_chunk_paths(&self, held: &HeldRecords) -> Result<BTreeSet<String>> {
         let mut out = BTreeSet::new();
         for ns in self.account.record_authority().namespaces().to_vec() {
-            if !super::in_scope(&self.options, &ns) || !self.account.is_namespace_open(&ns) {
+            if !super::in_scope(&self.options, &ns) || !self.account.is_namespace_open(&ns) || held.section(&ns) {
                 continue;
             }
             let mut after = String::new();
@@ -1510,8 +1775,14 @@ impl<S: RecordSource> Engine<S> {
         let remote = self.home_mut(home).remote.clone();
         let mut queued = 0usize;
         for (p, sha) in &remote {
-            if let Some(paths::Kind::Live { namespace, .. }) = paths::classify(p) {
+            if let Some(paths::Kind::Live { namespace, author, .. }) = paths::classify(p) {
                 if !super::in_scope(&self.options, &namespace) {
+                    continue;
+                }
+                // The slot of someone removed says nothing any more: their last position was kept
+                // as a record.
+                let gone = self.account.record_authority().member(&author);
+                if gone.is_some_and(|m| m.revoked_seq.is_some()) {
                     continue;
                 }
                 let ours = self.ix.live_have.get(p).map(|h| super::hex(&h.sha));
@@ -1560,10 +1831,12 @@ impl<S: RecordSource> Engine<S> {
             .map(|h| (h.path.clone(), h.bytes.clone(), h.generation))
             .collect();
         let prefix = self.refused_authority_prefix(home);
+        let held = self.account.held_records();
         for (p, bytes, generation) in mine {
             let http_path = format!("/records/{p}");
             if !self.can_push_path(endpoint, &http_path)
                 || self.record_waits_for_authority(home, &bytes, prefix.as_ref())
+                || held.holds(&bytes)
             {
                 continue;
             }
@@ -1621,6 +1894,95 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
+    /// Ask that the next pass with `home` check which of the chunks nothing uses it holds, at
+    /// most [`MAX_CHECKED_CHUNKS`]. Once such a pass is done without a fault with every home, the host
+    /// calls [`Engine::removable_blob_chunks`]; it goes round again until that answers with nothing.
+    pub fn exchange_check_unused(&mut self, home: &str) -> Result<()> {
+        self.check_ready()?;
+        self.account.refuse_call_if_stopped()?;
+        self.home_mut(home).check_unused = true;
+        Ok(())
+    }
+
+    /// Each chunk is asked for by name, so that the answer is of this pass and a feed read for
+    /// some namespaces only, which lists no chunk, does not matter. The condition spares the
+    /// bytes: 304 says the home holds them.
+    fn plan_check_unused(&mut self, home: &str) {
+        if !std::mem::take(&mut self.home_mut(home).check_unused) {
+            return;
+        }
+        let unused = self.unused_chunks();
+        // A manifest's paths are its publisher's word. Only a chunk that opens with that manifest is
+        // its own: one that belongs to a file elsewhere does not, and stays.
+        let own = |(path, (ns, digest, index)): (String, (String, String, usize))| {
+            let opens = self.ix.listing.contains(&path)
+                && matches!(self.blob_chunk(&ns, &digest, index), Ok(BlobRead::Available(_)));
+            opens.then_some(path)
+        };
+        for path in unused.into_iter().filter_map(own).take(MAX_CHECKED_CHUNKS).collect::<Vec<_>>() {
+            let name = path.strip_prefix("blobs/").unwrap_or_default();
+            let condition = ("If-None-Match".into(), format!("\"{name}\""));
+            let url = format!("/records/{path}");
+            self.enqueue(
+                home,
+                Tag::CheckBlob { path },
+                Method::Get,
+                url,
+                vec![],
+                vec![condition],
+            );
+        }
+    }
+
+    fn on_check_blob(&mut self, home: &str, path: &str, r: &Response, report: &mut Report) {
+        let name = path.strip_prefix("blobs/").unwrap_or_default();
+        match r.status {
+            304 => {}
+            200 if super::hex(&super::sha(&r.body)) == name => {}
+            200 => {
+                report.faults.push(Fault::Mismatch {
+                    home: home.into(),
+                    path: path.into(),
+                });
+                return self.forget_listing(home, path);
+            }
+            // It lost the chunk or never had it: the next pass uploads it.
+            404 => return self.forget_listing(home, path),
+            status => {
+                return report.faults.push(Fault::Status {
+                    home: home.into(),
+                    status,
+                })
+            }
+        }
+        self.home_mut(home).confirmed.insert(path.to_string());
+    }
+
+    /// The chunks every home of the account holds, each by its own word in a pass that was recent
+    /// and finished without a fault, and after which every record it listed is loaded here: a
+    /// device that let a chunk go can't give it to a home that lacks it. A home that expired, was
+    /// removed or is being removed counts for nothing.
+    pub(super) fn confirmed_chunks(&self) -> BTreeSet<&String> {
+        let now = self.account.now_ms();
+        let fresh = (self.account.policy().head_max_age as i64).saturating_mul(1_000);
+        let current = self.account.homes();
+        let said = current.iter().filter(|info| info.status == "home").map(|info| {
+            let h = self.exchange.homes.get(&info.id).filter(|h| {
+                h.phase == Phase::Head
+                    && h.inflight.is_none()
+                    && !h.faulted
+                    && h.accepted_head.is_some()
+                    && (0..=fresh).contains(&now.saturating_sub(h.heads_requested_ms))
+                    && h.remote.keys().all(|p| {
+                        !matches!(paths::classify(p), Some(paths::Kind::Op { .. }))
+                            || self.ix.have.contains_key(p)
+                    })
+            });
+            h.map(|h| h.confirmed.iter().collect::<BTreeSet<_>>()).unwrap_or_default()
+        });
+        said.reduce(|a, b| &a & &b).unwrap_or_default()
+    }
+
     /// Queue the pulls of the chunks of one blob this device does not hold and the home lists
     /// (an optional blob is fetched lazily, on first read: 0.3 §7.2). The next
     /// [`Engine::exchange_next`] sends them. Returns how many were queued.
@@ -1645,7 +2007,16 @@ impl<S: RecordSource> Engine<S> {
                 self.source.read_blob(&c.path),
                 Ok(crate::blobs::BlobRead::Available(_))
             );
-            if !held && self.home_may_hold(&remote, &c.path) {
+            if held {
+                continue;
+            }
+            let may_hold = self.home_may_hold(&remote, &c.path);
+            let lacks = &mut self.home_mut(home).lacks;
+            if !may_hold {
+                lacks.insert(c.path.clone());
+            } else {
+                // Only an answer to this request counts.
+                lacks.remove(&c.path);
                 self.enqueue(
                     home,
                     Tag::PullBlob {
@@ -1662,6 +2033,17 @@ impl<S: RecordSource> Engine<S> {
         Ok(n)
     }
 
+    /// Whether `home` answered, since [`Engine::exchange_want_blob`] asked it, that it does not hold a
+    /// chunk of this blob that is not here either.
+    pub fn exchange_lacks_blob(&self, home: &str, namespace: &str, digest: &str) -> Result<bool> {
+        let crate::model::Outcome::Success { value, .. } = self.blob_manifest(namespace, digest)? else {
+            return Ok(false);
+        };
+        let lacks = self.exchange.homes.get(home).map(|h| &h.lacks);
+        Ok(value.chunks.iter().any(|c| lacks.is_some_and(|lacks| lacks.contains(&c.path))
+            && !matches!(self.source.read_blob(&c.path), Ok(crate::blobs::BlobRead::Available(_)))))
+    }
+
     // -----------------------------------------------------------------------------------------
 
     /// Consume the answer to the request with `ticket`. Everything the home sent is verified
@@ -1672,7 +2054,13 @@ impl<S: RecordSource> Engine<S> {
         ticket: u64,
         response: Response,
     ) -> Result<Report> {
-        let mut report = self.exchange_answer_inner(home, ticket, response)?;
+        let answered = self.exchange_answer_inner(home, ticket, response);
+        if answered.as_ref().map_or(true, |r| !r.faults.is_empty()) {
+            if let Some(h) = self.exchange.homes.get_mut(home) {
+                h.faulted = true;
+            }
+        }
+        let mut report = answered?;
         self.store_unsaved_branch(&mut report);
         Ok(report)
     }
@@ -1687,7 +2075,14 @@ impl<S: RecordSource> Engine<S> {
         let Some(last) = branch.len().checked_sub(1) else {
             return;
         };
-        if self.ix.have.contains_key(&format!("authority/{:08}.json", last + 1)) {
+        // Where an entry lost to another, a path says only that some entry of its seq is stored.
+        let some_lost = self.account.objects().entries.len() > branch.len();
+        if !some_lost
+            && self
+                .ix
+                .have
+                .contains_key(&format!("authority/{:08}.json", last + 1))
+        {
             return;
         }
         let held: BTreeMap<String, Vec<u8>> = self
@@ -1710,10 +2105,12 @@ impl<S: RecordSource> Engine<S> {
             .iter()
             .enumerate()
             .filter_map(|(i, d)| {
-                let path = format!("authority/{:08}.json", i + 1);
-                (!self.ix.have.contains_key(&path))
-                    .then(|| held.get(d).map(|b| (path, b.clone())))
-                    .flatten()
+                if !some_lost && self.ix.have.contains_key(&format!("authority/{:08}.json", i + 1)) {
+                    return None;
+                }
+                let bytes = held.get(d)?;
+                let path = self.entry_path(i as u64 + 1, d, bytes);
+                (!self.ix.have.contains_key(&path)).then(|| (path, bytes.clone()))
             })
             .collect();
         for (path, bytes) in missing {
@@ -1785,7 +2182,10 @@ impl<S: RecordSource> Engine<S> {
                 if let Some(code) = refusal_result(&response.body) {
                     report.faults.push(Fault::Refused {
                         home: home.into(),
-                        what: item.as_ref().map(|i| format!("{} {}", i.1.as_str(), i.2)).unwrap_or_default(),
+                        what: item
+                            .as_ref()
+                            .map(|i| format!("{} {}", i.1.as_str(), i.2))
+                            .unwrap_or_default(),
                         code,
                     });
                     return Ok(report);
@@ -1798,6 +2198,20 @@ impl<S: RecordSource> Engine<S> {
                     h.queue.push_front(item.clone());
                     return Ok(report);
                 }
+            }
+            // A home signs no head over the close of a library and then answers a member nothing but the
+            // history, so the head of this pass can hide the close. Ask once, unless the home said to wait.
+            let hides = matches!(tag, Tag::PullPending | Tag::Changes)
+                && response.status == 403
+                && carried
+                && header(&response, "Retry-After").is_none();
+            if hides && !std::mem::replace(&mut self.home_mut(home).asked_past_head, true) {
+                let h = self.home_mut(home);
+                h.queue.clear();
+                h.accepted_head = None;
+                h.phase = Phase::PushAuthority;
+                self.plan(home, "", Phase::PullAuthority)?;
+                return Ok(report);
             }
             let method = item.map_or(Method::Get, |i| i.1);
             let audience = self
@@ -1835,6 +2249,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PeerHead { .. } => {}
             Tag::PullAuthority => self.on_pull_authority(home, &response, &mut report)?,
+            Tag::PullSplit => self.on_pull_split(home, &response, &mut report)?,
             Tag::PushAuthority { last } => {
                 self.on_push_authority(home, last, &response, &mut report)?
             }
@@ -1852,6 +2267,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PutBlob { path } => self.on_put(home, &path, "", false, &response, &mut report),
             Tag::PullBlob { path } => self.on_pull_blob(home, &path, &response, &mut report),
+            Tag::CheckBlob { path } => self.on_check_blob(home, &path, &response, &mut report),
             Tag::PullLive { path, sha } => {
                 self.on_pull_live(home, &path, &sha, &response, &mut report)?
             }
@@ -1893,6 +2309,7 @@ impl<S: RecordSource> Engine<S> {
     fn halt(&mut self, home: &str) {
         let h = self.home_mut(home);
         h.halted = true;
+        h.faulted = true;
         h.queue.clear();
     }
 
@@ -1901,6 +2318,11 @@ impl<S: RecordSource> Engine<S> {
             return Ok(());
         }
         let now = self.account.now_ms();
+        let claimed = match objects.heads.as_slice() {
+            [head] => claimed_head(head),
+            _ => None,
+        };
+        let faults_before = report.faults.len();
         let mut pending = objects.pending.clone();
         // Store dependencies first so an interrupted host write can be reopened safely.
         pending.sort_by_key(|bytes| receipt(bytes).is_ok());
@@ -1924,6 +2346,11 @@ impl<S: RecordSource> Engine<S> {
             if code == "unavailable" {
                 continue;
             }
+            // The entry that closes a library ends its homes' own standing, so no head over it can
+            // be checked: whoever just read that entry has all there is to read.
+            if self.account.is_combined_frozen() && !code.contains("rollback") && !code.contains("fork") {
+                continue;
+            }
             report.faults.push(if code.contains("rollback") {
                 Fault::Rollback { home: home.into() }
             } else if code.contains("fork") {
@@ -1939,6 +2366,13 @@ impl<S: RecordSource> Engine<S> {
             report
                 .faults
                 .push(Fault::ForeignAccount { home: home.into() });
+        }
+        // Also the head a home answers an upload with says how far it holds our history.
+        if report.faults.len() == faults_before
+            && c.heads.accepted.iter().any(|h| h == home)
+            && claimed.is_some()
+        {
+            self.home_mut(home).accepted_head = claimed;
         }
         super::absorb(&mut report.changes, c);
         Ok(())
@@ -1981,9 +2415,8 @@ impl<S: RecordSource> Engine<S> {
             }
             if self.ix.listing.contains(&path)
                 && self
-                    .source
-                    .read(&path)
-                    .is_ok_and(|b| super::sha(&b) == digest)
+                    .exchange_record(&path)
+                    .is_some_and(|(_, sha)| sha == digest)
             {
                 let version = self.version_of(&path);
                 self.ix.unread.remove(&path);
@@ -2048,15 +2481,18 @@ impl<S: RecordSource> Engine<S> {
         report: &mut Report,
     ) -> Result<()> {
         if matches!(r.status, 200 | 404) {
-            let version = header(r, "Colophon-Version").filter(|v| v.len() <= 64)
+            let version = header(r, "Colophon-Version")
+                .filter(|v| v.len() <= 64)
                 .and_then(|v| semver::Version::parse(v).ok());
             let h = self.home_mut(home);
             if let Some(deferred) = &mut h.deferred_authority {
-                let baseline = h.advertised_version.as_deref()
+                let baseline = h
+                    .advertised_version
+                    .as_deref()
                     .and_then(|v| semver::Version::parse(v).ok());
-                if let Some(newer) = version.filter(|v| {
-                    baseline.is_some_and(|old| v.cmp_precedence(&old).is_gt())
-                }) {
+                if let Some(newer) =
+                    version.filter(|v| baseline.is_some_and(|old| v.cmp_precedence(&old).is_gt()))
+                {
                     // Keep the higher version across refusals during a rolling upgrade.
                     h.advertised_version = Some(newer.to_string());
                     deferred.delay_seconds = 0;
@@ -2099,7 +2535,10 @@ impl<S: RecordSource> Engine<S> {
                     heads: vec![r.body.clone()],
                     ..Default::default()
                 };
+                // The peer's own pass says what this device read from it.
+                let own = self.home_mut(peer).accepted_head.take();
                 self.merge_objects(o, report, peer)?;
+                self.home_mut(peer).accepted_head = own;
             }
             200 => report.faults.push(Fault::Malformed {
                 home: peer.into(),
@@ -2125,14 +2564,7 @@ impl<S: RecordSource> Engine<S> {
         last: bool,
         report: &mut Report,
     ) -> Result<()> {
-        let claimed = serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|v| {
-                crate::v05::encoding::decode_base64(v.get("body")?.as_str()?, 4_096)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            })
-            .and_then(|b| b["authority"]["seq"].as_u64());
+        let claimed = claimed_head(&body);
         let before = report.faults.len();
         let refused_before = report.changes.heads.refused.len();
         let accepted_before = report.changes.heads.accepted.len();
@@ -2141,7 +2573,8 @@ impl<S: RecordSource> Engine<S> {
             ..Default::default()
         };
         self.merge_objects(o, report, home)?;
-        let ahead = report.changes.heads.refused[refused_before.min(report.changes.heads.refused.len())..]
+        let ahead = report.changes.heads.refused
+            [refused_before.min(report.changes.heads.refused.len())..]
             .iter()
             .any(|(_, c)| c == "unavailable");
         if ahead {
@@ -2150,7 +2583,9 @@ impl<S: RecordSource> Engine<S> {
                 // serves (§13.3: not wrong, but not to be hidden).
                 report.faults.push(Fault::HeadAhead { home: home.into() });
             } else {
-                self.home_mut(home).ahead = Some(body);
+                let h = self.home_mut(home);
+                h.ahead = Some(body.clone());
+                h.accepted_head = None;
             }
         }
         if report.faults.len() == before {
@@ -2160,12 +2595,18 @@ impl<S: RecordSource> Engine<S> {
                 [accepted_before.min(report.changes.heads.accepted.len())..]
                 .iter()
                 .any(|h| h == home);
-            if let (Some(s), true) = (claimed, accepted) {
+            if let (Some((s, _)), true) = (claimed, accepted) {
                 let verified = self.account.head().0;
                 let h = self.home_mut(home);
                 h.acked = h.acked.max(s.min(verified));
-                h.head_seq = Some(s);
             }
+        } else if report.faults[before..] == [Fault::Fork { home: home.into() }]
+            && self.home_mut(home).split.is_none()
+        {
+            // The home may hold the entry that stands where we hold one that lost: ask before
+            // calling it a fork.
+            report.faults.truncate(before);
+            self.read_split(home, body);
         } else if !report.faults[before..]
             .iter()
             .all(|f| matches!(f, Fault::HeadAhead { .. }))
@@ -2173,6 +2614,232 @@ impl<S: RecordSource> Engine<S> {
             self.halt(home);
         }
         Ok(())
+    }
+
+    /// Read the home's side of a split before anything else of this pass: `head` stands on it.
+    fn read_split(&mut self, home: &str, head: Vec<u8>) {
+        let h = self.home_mut(home);
+        h.queue.clear();
+        h.split = Some(Split {
+            head,
+            after: h.acked,
+            entries: Vec::new(),
+        });
+        self.plan_pull_split(home);
+    }
+
+    fn plan_pull_split(&mut self, home: &str) {
+        let Some(split) = &self.home_mut(home).split else {
+            return;
+        };
+        let after = split.after + split.entries.len() as u64;
+        self.enqueue(
+            home,
+            Tag::PullSplit,
+            Method::Get,
+            format!("/authority?after={after}&limit={PAGE}"),
+            vec![],
+            vec![],
+        );
+    }
+
+    /// The home's side of a split. Once all of it is read, the history verifier chooses with the
+    /// home's head beside it (§8.6); what it doesn't choose stays a fork.
+    fn on_pull_split(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
+        let fork = Fault::Fork { home: home.into() };
+        let page = (r.status == 200)
+            .then(|| body_json(r).ok())
+            .flatten()
+            .and_then(|v| Some((authority_entries(&v).ok()?, v["more"].as_bool().unwrap_or(false))));
+        let Some((page, more)) = page else {
+            report.faults.push(fork);
+            self.halt(home);
+            return Ok(());
+        };
+        let Some(mut split) = self.home_mut(home).split.take() else {
+            return Ok(());
+        };
+        let branch = self.account.branch_digests();
+        if split.entries.is_empty() {
+            let joins = page.first().and_then(|e| parse_entry(e).ok()).is_some_and(|e| {
+                e.seq == split.after + 1
+                    && (e.seq == 1 || branch.get(split.after as usize - 1) == e.previous.as_ref())
+            });
+            if !joins && !page.is_empty() && split.after > 0 {
+                // It split earlier than what the home was known to hold.
+                split.after = split.after.saturating_sub(PAGE as u64);
+                self.home_mut(home).split = Some(split);
+                self.plan_pull_split(home);
+                return Ok(());
+            }
+        }
+        let none_new = page.is_empty();
+        split.entries.extend(page);
+        if more && !none_new && split.entries.len() < MAX_SPLIT_ENTRIES {
+            self.home_mut(home).split = Some(split);
+            self.plan_pull_split(home);
+            return Ok(());
+        }
+        let was = branch.to_vec();
+        let entries = split.entries;
+        self.home_mut(home).split = Some(Split {
+            head: Vec::new(),
+            after: split.after,
+            entries: Vec::new(),
+        });
+        self.merge_objects(
+            Objects {
+                entries: entries.clone(),
+                heads: vec![split.head.clone()],
+                ..Default::default()
+            },
+            report,
+            home,
+        )?;
+        let now = self.account.branch_digests().to_vec();
+        if now.iter().zip(&was).all(|(a, b)| a == b) {
+            // Ours stands, or nothing could be chosen: `merge_objects` said so of the head.
+            if !report.faults.contains(&fork) {
+                report.faults.push(fork);
+            }
+            self.halt(home);
+            return Ok(());
+        }
+        // Ours stays where it is, and what stands is kept beside it with the head that decided, so
+        // nothing is lost however the save ends and whoever opens these files comes to the same.
+        for e in &entries {
+            let Ok(entry) = parse_entry(e) else { continue };
+            let i = usize::try_from(entry.seq).unwrap_or(usize::MAX);
+            if i == 0 || now.get(i - 1) != Some(&entry.env.digest) || was.get(i - 1) == now.get(i - 1) {
+                continue;
+            }
+            let path = self.entry_path(entry.seq, &entry.env.digest, e);
+            self.store_intake_file(path, e.clone(), report);
+        }
+        let head_path = format!("{}/{home}.json", paths::HEADS);
+        self.ix.listing.insert(head_path.clone());
+        self.ix.have.insert(
+            head_path.clone(),
+            Have {
+                sha: super::sha(&split.head),
+                version: None,
+            },
+        );
+        report.store.push((head_path, split.head.clone()));
+        self.judge_head(home, split.head, true, report)
+    }
+
+    // Each home may serve only its own displaced recording. Advancing
+    // over a missing signed claim would prevent the signer from asking
+    // the next home for proof. Admit the prefix and keep that slot open.
+    fn complete_recordings(&mut self, page: &mut Objects) -> Result<Option<Fault>> {
+        use crate::v05::heads::{verify_head_ahead, HeadContext};
+
+        let held = self.account.head().0;
+        let mut slots = BTreeMap::new();
+        let mut present = BTreeSet::new();
+        for (i, bytes) in page.entries.iter().enumerate() {
+            let Ok(e) = parse_entry(bytes) else { continue };
+            if e.seq <= held {
+                continue;
+            }
+            // A signed entry may displace a recording (§8.6). Check its slot
+            // even on a page containing no recording, but never stage it.
+            let slot = slots.entry(e.seq).or_insert_with(BTreeMap::new);
+            if e.env.primary.is_none() && matches!(e.kind.as_str(), "activate" | "vetoed" | "final")
+            {
+                slot.insert(e.env.digest.clone(), i);
+            }
+            present.insert(e.env.digest);
+        }
+        if slots.is_empty() {
+            return Ok(None);
+        }
+        let st = self.account.record_authority().state();
+        let now_ms = self.account.now_ms();
+        let homes = st.current_home_keys(now_ms);
+        let ctx = HeadContext {
+            account: st.account(),
+            history: st.history(),
+            homes: &homes,
+            now_ms,
+        };
+        let heads: Vec<_> = self
+            .account
+            .objects()
+            .heads
+            .iter()
+            .filter_map(|bytes| verify_head_ahead(bytes, ctx).ok())
+            .filter(|h| slots.contains_key(&h.seq()))
+            .collect();
+        let staged = &mut self.exchange.recordings;
+        // Claims are by sequence. A fork page can have several predecessors
+        // there. Restore all claimed candidates and let history check ancestry.
+        for (digest, bytes) in &staged.bodies {
+            if heads
+                .iter()
+                .any(|h| h.seq() == staged.seq && h.digest() == digest)
+                && present.insert(digest.clone())
+            {
+                page.entries.push(bytes.clone());
+            }
+        }
+        let missing: BTreeMap<_, _> = heads
+            .iter()
+            .filter(|h| !present.contains(h.digest()))
+            .map(|h| (h.seq(), h.by()))
+            .collect();
+        let Some((&first, _)) = missing.first_key_value() else {
+            return Ok(None);
+        };
+        let Some(seq) = self
+            .account
+            .first_unresolved(page, missing.keys().copied())?
+        else {
+            return Ok(None);
+        };
+        if staged.seq != seq {
+            staged.seq = seq;
+            staged.bodies.clear();
+        }
+        let home = missing[&seq].to_owned();
+        let claims: BTreeSet<_> = heads
+            .iter()
+            .filter(|h| h.seq() == seq)
+            .map(|h| h.digest())
+            .collect();
+        let fault = if claims.len() > PAGE {
+            Fault::NoProgress {
+                home,
+                feed: "authority recording limit".into(),
+                code: None,
+            }
+        } else {
+            staged.bodies.retain(|d, _| claims.contains(d.as_str()));
+            for (digest, &i) in &slots[&seq] {
+                if claims.contains(digest.as_str()) {
+                    staged
+                        .bodies
+                        .entry(digest.clone())
+                        .or_insert_with(|| page.entries[i].clone());
+                }
+            }
+            Fault::HeadAhead { home }
+        };
+        page.entries
+            .retain(|b| parse_entry(b).is_ok_and(|e| e.seq < seq));
+        // Keep gathering the first unresolved recording, even if truncation
+        // removed the activation needed to admit an earlier resolved slot.
+        if seq > first
+            && self
+                .account
+                .first_unresolved(page, missing.range(..seq).map(|(&s, _)| s))?
+                .is_some()
+        {
+            page.entries
+                .retain(|b| parse_entry(b).is_ok_and(|e| e.seq < first));
+        }
+        Ok(Some(fault))
     }
 
     fn on_pull_authority(&mut self, home: &str, r: &Response, report: &mut Report) -> Result<()> {
@@ -2210,10 +2877,7 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
-        let (entries, receipts) = match (
-            envelopes(&v["entries"], PAGE),
-            receipt_envelopes(&v["receipts"]),
-        ) {
+        let (entries, receipts) = match (authority_entries(&v), receipt_envelopes(&v["receipts"])) {
             (Ok(e), Ok(r)) => (e, r),
             (Err(why), _) | (_, Err(why)) => {
                 bad(
@@ -2227,21 +2891,36 @@ impl<S: RecordSource> Engine<S> {
                 return Ok(());
             }
         };
+        // The home went on from another entry than our last one, so its history split from ours.
+        let (tip, digest) = self.account.head();
+        let splits = entries.first().and_then(|e| parse_entry(e).ok()).is_some_and(|e| {
+            e.seq == tip + 1 && e.previous.is_some_and(|previous| previous != digest)
+        });
+        let h = self.home_mut(home);
+        if splits && h.split.is_none() {
+            if let Some(head) = h.ahead.take() {
+                self.read_split(home, head);
+                return Ok(());
+            }
+        }
+        let mut page = Objects {
+            entries,
+            pending: receipts,
+            ..Default::default()
+        };
+        let missing = self.complete_recordings(&mut page)?;
         let before = self.account.head();
         let held_before = self.account.objects().entries.len();
+        let entries = page.entries.clone();
         let none_new = entries.is_empty();
         let stores_before = report.store.len();
-        self.merge_objects(
-            Objects {
-                entries: entries.clone(),
-                pending: receipts,
-                ..Default::default()
-            },
-            report,
-            home,
-        )?;
+        self.merge_objects(page, report, home)?;
         let promoted = report.store.split_off(stores_before);
         let after = self.account.head();
+        let staged = &mut self.exchange.recordings;
+        if !staged.bodies.is_empty() && staged.seq <= after.0 {
+            staged.bodies.clear();
+        }
         // Store what the verifier took (on its branch).
         let branch = self.account.branch_digests().to_vec();
         for e in &entries {
@@ -2254,7 +2933,7 @@ impl<S: RecordSource> Engine<S> {
                 continue;
             };
             if let Some(i) = branch.iter().position(|d| *d == env.digest) {
-                let path = format!("authority/{:08}.json", i + 1);
+                let path = self.entry_path(i as u64 + 1, &env.digest, e);
                 if !self.ix.have.contains_key(&path) {
                     self.ix.have.insert(
                         path.clone(),
@@ -2269,15 +2948,25 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         report.store.extend(promoted);
+        if let Some(fault) = missing {
+            // End this pass before writes or another page. Other homes can
+            // still supply the missing proof at the same verified cursor.
+            bad(self, report, fault);
+            return Ok(());
+        }
         let moved = after.0 > before.0;
         let more = v["more"].as_bool().unwrap_or(false);
-        if (!none_new || more) && !moved && self.account.objects().entries.len() == held_before {
+        let unreadable = !moved && self.account.serves_unreadable(&entries);
+        if unreadable
+            || (!none_new || more) && !moved && self.account.objects().entries.len() == held_before
+        {
             bad(
                 self,
                 report,
                 Fault::NoProgress {
                     home: home.into(),
                     feed: "authority".into(),
+                    code: unreadable.then(|| "newerFormat".into()),
                 },
             );
             return Ok(());
@@ -2305,6 +2994,7 @@ impl<S: RecordSource> Engine<S> {
                     Fault::NoProgress {
                         home: home.into(),
                         feed: "authority".into(),
+                        code: None,
                     },
                 );
             }
@@ -2319,12 +3009,19 @@ impl<S: RecordSource> Engine<S> {
         r: &Response,
         report: &mut Report,
     ) -> Result<()> {
+        if matches!(r.status, 403 | 409 | 422)
+            && self.exchange.unrecorded.front().is_some_and(|(seq, _)| *seq == last)
+        {
+            self.exchange.unrecorded.clear();
+        }
         if r.status != 200 {
             let h = self.home_mut(home);
             // Every later authority batch needs this batch. Record uploads are checked separately
             // against the acknowledged prefix, so they can still run.
-            h.queue.retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
+            h.queue
+                .retain(|(tag, ..)| !matches!(tag, Tag::PushAuthority { .. }));
             h.authority_refused = true;
+            h.authority_conflict = r.status == 409;
         }
         match r.status {
             200 => {
@@ -2332,6 +3029,11 @@ impl<S: RecordSource> Engine<S> {
                     let mut o = Objects::default();
                     if let Ok(rs) = receipt_envelopes(&v["receipts"]) {
                         o.pending = rs;
+                    }
+                    // It has recorded this one, so it is taken in like any the home had.
+                    let recorded = self.exchange.unrecorded.front().is_some_and(|(seq, _)| *seq == last);
+                    if recorded {
+                        o.entries.extend(self.exchange.unrecorded.pop_front().map(|(_, bytes)| bytes));
                     }
                     // A closed source has no current home keys. An upload of its
                     // verified freeze still receives the normal authority acknowledgement.
@@ -2346,8 +3048,15 @@ impl<S: RecordSource> Engine<S> {
                 let verified = self.account.head().0;
                 let h = self.home_mut(home);
                 h.acked = h.acked.max(last.min(verified));
-                if h.deferred_authority.as_ref().is_some_and(|d| h.acked >= d.seq) {
+                if h.deferred_authority
+                    .as_ref()
+                    .is_some_and(|d| h.acked >= d.seq)
+                {
                     h.deferred_authority = None;
+                }
+                let last_batch = !h.queue.iter().any(|(tag, ..)| matches!(tag, Tag::PushAuthority { .. }));
+                if last_batch && !self.exchange.unrecorded.is_empty() {
+                    self.plan_push_authority(home)?;
                 }
             }
             409 => {
@@ -2400,9 +3109,10 @@ impl<S: RecordSource> Engine<S> {
                 let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
                 report.faults.push(Fault::Refused {
                     home: home.into(),
-                    what: entry.map_or_else(|| "authority".into(), |entry| {
-                        format!("authority entry {} ({})", entry.seq, entry.kind)
-                    }),
+                    what: entry.map_or_else(
+                        || "authority".into(),
+                        |entry| format!("authority entry {} ({})", entry.seq, entry.kind),
+                    ),
                     code,
                 });
             }
@@ -2419,7 +3129,11 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
-    fn refused_authority(&mut self, home: &str, r: &Response) -> Option<(crate::v05::history::Entry, bool)> {
+    fn refused_authority(
+        &mut self,
+        home: &str,
+        r: &Response,
+    ) -> Option<(crate::v05::history::Entry, bool)> {
         let (_, _, _, body, _) = self.home_mut(home).last_item.as_ref()?;
         let body: Value = serde_json::from_slice(body).ok()?;
         let entries = body.get("entries")?.as_array()?;
@@ -2435,13 +3149,18 @@ impl<S: RecordSource> Engine<S> {
         let now = self.account.now_ms();
         let verified = self.account.head().0;
         let refused = self.refused_authority(home, r);
-        let version = refused.as_ref().and_then(|(entry, _)| entry_format_version(&entry.kind));
+        // This device read the entry, so a home that can't is behind the release that added it.
+        let version = refused.as_ref().and_then(|(entry, _)| {
+            entry_format_version(&entry.kind).or(entry.is_v1().then_some("0.8.0"))
+        });
         let h = self.home_mut(home);
         if let Some((entry, acknowledged_prefix)) = refused {
             if acknowledged_prefix {
                 h.acked = h.acked.max(entry.seq.saturating_sub(1).min(verified));
             }
-            let previous = h.deferred_authority.as_ref()
+            let previous = h
+                .deferred_authority
+                .as_ref()
                 .filter(|d| d.digest == entry.env.digest)
                 .map_or(0, |d| d.delay_seconds);
             let delay_seconds = previous.saturating_mul(2).clamp(5, 3600);
@@ -2456,18 +3175,27 @@ impl<S: RecordSource> Engine<S> {
                 required_version: version.map(str::to_owned),
             });
         }
-        report.faults.push(self.authority_deferred_fault(home, version));
+        report
+            .faults
+            .push(self.authority_deferred_fault(home, version));
     }
 
     fn authority_deferred_fault(&self, home: &str, version: Option<&str>) -> Fault {
-        let release = version.map_or_else(|| "a newer Colophon".into(), |v| format!("Colophon {v} or later"));
-        let endpoint = self.account.homes().into_iter()
+        let release = version.map_or_else(
+            || "a newer Colophon".into(),
+            |v| format!("Colophon {v} or later"),
+        );
+        let endpoint = self
+            .account
+            .homes()
+            .into_iter()
             .find(|h| h.id == home)
             .and_then(|h| h.endpoints.into_iter().next())
             .unwrap_or_else(|| home.to_string());
-        let origin = endpoint.find("://").and_then(|i| {
-            endpoint[i + 3..].find('/').map(|n| &endpoint[..i + 3 + n])
-        }).unwrap_or(&endpoint);
+        let origin = endpoint
+            .find("://")
+            .and_then(|i| endpoint[i + 3..].find('/').map(|n| &endpoint[..i + 3 + n]))
+            .unwrap_or(&endpoint);
         Fault::AuthorityDeferred {
             home: home.into(),
             detail: format!("Home {origin} needs {release} to read the refused entry. This device will retry the upload."),
@@ -2688,6 +3416,7 @@ impl<S: RecordSource> Engine<S> {
                 report.faults.push(Fault::NoProgress {
                     home: home.into(),
                     feed: "pending".into(),
+                    code: None,
                 });
                 stop = true;
                 break;
@@ -2718,6 +3447,7 @@ impl<S: RecordSource> Engine<S> {
                 report.faults.push(Fault::NoProgress {
                     home: home.into(),
                     feed: "pending".into(),
+                    code: None,
                 });
             } else if capped {
                 report.faults.push(Fault::More {
@@ -2930,6 +3660,7 @@ impl<S: RecordSource> Engine<S> {
             report.faults.push(Fault::NoProgress {
                 home: home.into(),
                 feed: "changes".into(),
+                code: None,
             });
             self.halt(home);
             return Ok(());
@@ -3048,18 +3779,29 @@ impl<S: RecordSource> Engine<S> {
         // A difference from what is held at the path is reported (0.3 §8.4 step 3): another
         // body is a conflict (we keep ours); the same body under another envelope is one object.
         if self.ix.have.contains_key(path) {
-            let held = self.source.read(path).ok();
+            // Unavailable is not junk. Leave the index and remote digest intact
+            // so the next pass retries without overwriting a local operation.
+            let local = self.exchange_record(path).and_then(|(bytes, _)| {
+                let Some(verdict) = self.account.verdict_of(path, &bytes) else {
+                    self.stats.skipped_reads += 1;
+                    return None;
+                };
+                Some((bytes, verdict))
+            });
+            let Some((held, verdict)) = local else {
+                report.faults.push(Fault::More {
+                    home: home.into(),
+                    feed: "records".into(),
+                });
+                return Ok(());
+            };
             let body_of = |b: &[u8]| {
                 crate::v05::records::OperationHeader::parse(b)
                     .ok()
                     .map(|(h, _)| h.digest())
             };
-            let local_is_record = held
-                .as_ref()
-                .and_then(|b| self.account.verdict_of(path, b))
-                .is_some_and(|c| !super::is_not_a_record(&c));
-            if local_is_record {
-                if body_of(body) != held.as_deref().and_then(body_of) {
+            if !super::is_not_a_record(&verdict) {
+                if body_of(body) != body_of(&held) {
                     report.faults.push(Fault::Conflict {
                         home: home.into(),
                         path: path.into(),
@@ -3294,9 +4036,19 @@ impl<S: RecordSource> Engine<S> {
 
     fn on_pull_blob(&mut self, home: &str, path: &str, r: &Response, report: &mut Report) {
         let name = path.strip_prefix("blobs/").unwrap_or_default();
-        if r.status == 404 && !self.home_mut(home).remote.contains_key(path) {
-            // Asked for directly (a namespace-scoped feed lists no chunk): not there yet.
-            return;
+        if r.status == 404 {
+            let scoped = !self.options.namespaces.is_empty();
+            let h = self.home_mut(home);
+            h.lacks.insert(path.into());
+            if scoped {
+                // A namespace-scoped feed lists no chunk, so all that spoke for this one is that it
+                // was sent there once. Whoever still has it sends it again.
+                h.remote.remove(path);
+            }
+            if !h.remote.contains_key(path) {
+                // Asked for directly: not there yet.
+                return;
+            }
         }
         if r.status != 200 {
             report.faults.push(Fault::Status {
@@ -3333,21 +4085,38 @@ impl<S: RecordSource> Engine<S> {
             });
             return Ok(());
         }
-        if super::hex(&super::sha(&r.body)) != sha || r.body.len() > super::MAX_RECORD {
+        if r.body.len() > super::MAX_RECORD {
             report.faults.push(Fault::Mismatch {
                 home: home.into(),
                 path: path.into(),
             });
             return Ok(());
         }
+        // A slot is replaced in place, so a list read in parts can name the value before this one.
+        // What the home holds now is judged by itself below, and is what a newer head replaces.
+        let served = super::hex(&super::sha(&r.body));
+        if served != sha {
+            self.home_mut(home).remote.insert(path.to_string(), served.clone());
+        }
+        let sha = served.as_str();
         let cand = HeldRecord {
             path: path.to_string(),
             bytes: r.body.clone(),
         };
         // Verify before anything else: the value is a valid live record of this account, or it
         // is not a value to compare with.
+        let verdict = self.account.preview_live(cand.clone(), false)?;
+        // A value this library refuses its writer is no fault of the home, and no position.
+        // So is one that turns on a rule this version cannot run: it is held alone.
+        if matches!(
+            verdict,
+            crate::v05::live::LiveVerdict::Refused(_)
+                | crate::v05::live::LiveVerdict::Quarantined("newerFormat")
+        ) {
+            return Ok(());
+        }
         let valid = matches!(
-            self.account.preview_live(cand.clone(), false)?,
+            verdict,
             crate::v05::live::LiveVerdict::Current
                 | crate::v05::live::LiveVerdict::Superseded
                 | crate::v05::live::LiveVerdict::Retained
@@ -3401,7 +4170,7 @@ impl<S: RecordSource> Engine<S> {
 }
 
 /// The path of a pending object, or `None` for what the engine does not store.
-pub(super) fn verified_pending_path(env: &[u8]) -> Option<String> {
+pub fn verified_pending_path(env: &[u8]) -> Option<String> {
     use crate::v05::encoding::bounds;
     if let Some(path) = checked_receipt_path(env) {
         return Some(path);
@@ -3419,6 +4188,33 @@ pub(super) fn verified_pending_path(env: &[u8]) -> Option<String> {
         _ => return None,
     };
     Some(paths::pending_path(veto, &pending.digest))
+}
+
+/// A signed head can name a recording displaced while this page was in flight.
+/// Judge the competing bytes with the same history verifier. Only its chosen
+/// branch advances the cursor or gets stored at numbered paths.
+fn authority_entries(page: &Value) -> std::result::Result<Vec<Vec<u8>>, String> {
+    let mut entries = envelopes(&page["entries"], PAGE)?;
+    if !page["displaced"].is_null() {
+        let mut digests = BTreeSet::new();
+        let mut positions = BTreeSet::new();
+        for e in entries.iter().filter_map(|b| parse_entry(b).ok()) {
+            digests.insert(e.env.digest);
+            positions.insert((e.seq, e.previous));
+        }
+        for bytes in envelopes(&page["displaced"], PAGE)? {
+            let e = parse_entry(&bytes).map_err(|_| "invalid displaced recording")?;
+            if e.env.primary.is_some()
+                || !matches!(e.kind.as_str(), "activate" | "vetoed" | "final")
+                || !positions.contains(&(e.seq, e.previous))
+                || !digests.insert(e.env.digest)
+            {
+                return Err("duplicate or unrelated displaced recording".into());
+            }
+            entries.push(bytes);
+        }
+    }
+    Ok(entries)
 }
 
 fn receipt_envelopes(value: &Value) -> std::result::Result<Vec<Vec<u8>>, String> {
@@ -3453,14 +4249,15 @@ fn refusal_result(body: &[u8]) -> Option<String> {
     let reason = r.strip_prefix("refused:")?;
     let mut chars = reason.chars();
     let first = chars.next()?;
-    (reason.len() <= 48
-        && first.is_ascii_lowercase()
-        && chars.all(|c| c.is_ascii_alphanumeric()))
-    .then(|| r.to_string())
+    (reason.len() <= 48 && first.is_ascii_lowercase() && chars.all(|c| c.is_ascii_alphanumeric()))
+        .then(|| r.to_string())
 }
 
 fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
-    response.headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))
+    response
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.trim())
 }
 
@@ -3483,12 +4280,19 @@ mod intake_tests {
             body: Vec::new(),
         };
         assert_eq!(authority_retry_after(&response("172800")), 86_400);
-        assert_eq!(authority_retry_after(&response("999999999999999999999")), 86_400);
+        assert_eq!(
+            authority_retry_after(&response("999999999999999999999")),
+            86_400
+        );
         assert_eq!(authority_retry_after(&response("120")), 120);
         assert_eq!(authority_retry_after(&response("-1")), 0);
         let deferred = DeferredAuthority {
-            seq: 3, digest: String::new(), refused_at: 100, retry_at: 200,
-            delay_seconds: 5, required_version: None,
+            seq: 3,
+            digest: String::new(),
+            refused_at: 100,
+            retry_at: 200,
+            delay_seconds: 5,
+            required_version: None,
         };
         assert!(!deferred.waiting(99));
         assert!(deferred.waiting(100));

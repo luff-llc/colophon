@@ -433,6 +433,7 @@ fn no_panics_on_hostile_objects() {
             entries: garbage(4),
             pending: garbage(3),
             heads: garbage(3),
+            ..Objects::default()
         };
         assert!(catch_unwind(AssertUnwindSafe(|| verify_history(
             &o,
@@ -535,6 +536,7 @@ fn persisted_folded_state_resumes_suffix_with_replay_equivalent_verdict() {
                 entries: all.entries[split..].to_vec(),
                 pending: all.pending.clone(),
                 heads: all.heads.clone(),
+                ..Objects::default()
             };
             shuffle(&mut rng, &mut suffix.entries);
             shuffle(&mut rng, &mut suffix.pending);
@@ -672,8 +674,10 @@ fn clock_retries_future_genesis_and_immediate_entry_at_sixty_second_boundary() {
 fn an_unchanged_checkpoint_gives_the_full_verdict() {
     use colophon_core::v05::history::{resumes_unchanged, verify_history_in_full, Stop};
     const DAY: i64 = 86_400_000;
-    let mut all: Vec<(PathBuf, Objects, i64)> =
-        cases().into_iter().map(|(d, now)| (d.clone(), objects_of(&d), now)).collect();
+    let mut all: Vec<(PathBuf, Objects, i64)> = cases()
+        .into_iter()
+        .map(|(d, now)| (d.clone(), objects_of(&d), now))
+        .collect();
     all.extend(other_cases());
     let (mut compared, mut resumed, mut cold_equal) = (0usize, 0usize, 0usize);
     let mut cold_differs = Vec::new();
@@ -702,7 +706,12 @@ fn an_unchanged_checkpoint_gives_the_full_verdict() {
             for t in [at - 1, *at, at + 30 * DAY] {
                 let got = full(&verify_history(&none, p, t));
                 let want = full(&verify_history_in_full(&none, p, t));
-                assert_eq!(got, want, "{} checkpointed at {at}, verified at {t}", dir.display());
+                assert_eq!(
+                    got,
+                    want,
+                    "{} checkpointed at {at}, verified at {t}",
+                    dir.display()
+                );
                 compared += 1;
                 if resumes_unchanged(&none, p, t) {
                     resumed += 1;
@@ -716,24 +725,39 @@ fn an_unchanged_checkpoint_gives_the_full_verdict() {
                     if cold == got {
                         cold_equal += 1;
                     } else {
-                        cold_differs.push(format!("{} checkpointed at {at}, verified at {t}", dir.display()));
+                        cold_differs.push(format!(
+                            "{} checkpointed at {at}, verified at {t}",
+                            dir.display()
+                        ));
                     }
                 }
             }
             // Read back from bytes, it is never answered from alone.
             let restored = Persisted::from_bytes(&p.to_bytes().unwrap()).unwrap();
             assert!(!resumes_unchanged(&none, &restored, *at));
-            assert_eq!(full(&verify_history(&none, &restored, *at)), full(&verify_history_in_full(&none, &restored, *at)));
+            assert_eq!(
+                full(&verify_history(&none, &restored, *at)),
+                full(&verify_history_in_full(&none, &restored, *at))
+            );
             // Anything coming in takes the full path.
             assert!(!resumes_unchanged(objects, p, *at) || objects.entries.is_empty());
         }
     }
     eprintln!("{compared} verdicts compared, {resumed} from an unchanged checkpoint, {cold_equal} of those equal to a replay from genesis; histories: {seen:?}");
-    assert!(cold_differs.is_empty(), "a shortcut verdict is not the replay from genesis: {cold_differs:#?}");
+    assert!(
+        cold_differs.is_empty(),
+        "a shortcut verdict is not the replay from genesis: {cold_differs:#?}"
+    );
     for kind in ["ok", "held", "fork", "stopped", "failed"] {
-        assert!(seen.contains(kind), "no {kind} history among the vectors: {seen:?}");
+        assert!(
+            seen.contains(kind),
+            "no {kind} history among the vectors: {seen:?}"
+        );
     }
-    assert!(resumed * 8 > compared, "the shortcut was taken for {resumed} of {compared}");
+    assert!(
+        resumed * 8 > compared,
+        "the shortcut was taken for {resumed} of {compared}"
+    );
 }
 
 /// A checkpoint read from bytes is local memory this verifier did not fold: another verifier (an
@@ -747,9 +771,15 @@ fn a_checkpoint_read_from_bytes_is_never_answered_from_alone() {
     let (dir, objects, now) = other_cases().into_iter().next().unwrap();
     let n = objects.entries.len();
     assert!(n >= 3, "{}", dir.display());
-    let prefix = Objects { entries: objects.entries[..n - 1].to_vec(), ..objects.clone() };
+    let prefix = Objects {
+        entries: objects.entries[..n - 1].to_vec(),
+        ..objects.clone()
+    };
     let p = Persisted::checkpoint(&prefix, &Persisted::default(), now);
-    assert!(resumes_unchanged(&Objects::default(), &p, now), "folded here, it is answered from alone");
+    assert!(
+        resumes_unchanged(&Objects::default(), &p, now),
+        "folded here, it is answered from alone"
+    );
     let mut cp: Value = serde_json::from_slice(&p.to_bytes().unwrap()).unwrap();
     let held = cp["objects"]["entries"].as_array_mut().unwrap();
     assert_eq!(held.len(), n - 1);
@@ -772,7 +802,10 @@ fn a_checkpoint_read_from_bytes_is_never_answered_from_alone() {
     // The same checkpoint, read back unchanged, is not answered from alone either.
     let again = Persisted::from_bytes(&p.to_bytes().unwrap()).unwrap();
     assert!(!resumes_unchanged(&none, &again, now));
-    assert_eq!(full(&verify_history(&none, &again, now)), full(&verify_history_in_full(&none, &again, now)));
+    assert_eq!(
+        full(&verify_history(&none, &again, now)),
+        full(&verify_history_in_full(&none, &again, now))
+    );
     // Rebuilt from its objects, it is folded here again.
     let rebuilt = Persisted::rebuild(&prefix, &p.to_bytes().unwrap(), now);
     assert!(resumes_unchanged(&none, &rebuilt, now));

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ColophonKit
 @testable import ColophonSession
 
 /// The shared catalog: the copy in `LibraryCatalog` matches `kinds/`, and a device holding the library's own key declares
@@ -28,6 +29,21 @@ import Testing
         }
     }
 
+    @Test func anApprovalDropsOnlyAnUndeclaredDeviceRecordsNamespace() throws {
+        let asked = #"{"records":[{"access":"write","namespace":"library.devices"},{"access":"write","namespace":"reading.saved"}]}"#
+        let narrowed = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved"])
+        let object = try #require(try JSONSerialization.jsonObject(with: Data(narrowed.utf8)) as? [String: Any])
+        let records = try #require(object["records"] as? [[String: Any]])
+        let names = records.compactMap { $0["namespace"] as? String }
+        #expect(names == ["reading.saved"])
+        let declared = try SessionWorker.droppingUndeclaredDeviceRecords(asked, declared: ["reading.saved", "library.devices"])
+        #expect(declared == asked)
+        let only = #"{"records":[{"access":"write","namespace":"library.devices"}]}"#
+        #expect(throws: SessionError.notReady) { try SessionWorker.droppingUndeclaredDeviceRecords(only, declared: []) }
+        let service = #"{"records":[{"access":"write","namespace":"library.devices"}],"services":[{"audience":"https://service.test","purposes":["x"]}]}"#
+        #expect(throws: SessionError.notReady) { try SessionWorker.droppingUndeclaredDeviceRecords(service, declared: []) }
+    }
+
     @Test func theOwnersDeviceDeclaresTheCatalogAndCanWriteItOnce() async throws {
         let device = Device(namespaces: ["reading.saved"])
         await device.session.create()
@@ -38,7 +54,7 @@ import Testing
         let grant = try #require(device.session.members.first { $0.id == member }?.grant)
         #expect(grant.namespaces.contains("connections"))
         #expect(grant.namespaces.contains("library"))
-        #expect(grant.access.contains(.write))
+        #expect(Set(LibraryCatalog.defaultNamespaces.map(\.namespace)).isSubset(of: grant.writable))
         let entries = device.medium.snapshot().count
 
         // Opening again writes nothing.
@@ -46,6 +62,99 @@ import Testing
         #expect(device.medium.snapshot().count == entries)
         // A refresh may still be running here (phase .refreshing), so check for an error, not the phase.
         #expect(device.session.lastError == nil, "\(device.session.lastError ?? "")")
+
+        // A new collection appears after the owner has restricted this device.
+        // Keep every current write but exclude future collections. Terms and effective access still look identical.
+        let scope = Dictionary(uniqueKeysWithValues: grant.writable.map { ($0, "write") })
+        let args = try JSONSerialization.data(withJSONObject: ["member": member, "scope": scope])
+        try await device.session.performAct("member.limit", arguments: args) { _ in true }
+        let restricted = try #require(device.session.members.first { $0.id == member }?.grant)
+        #expect(restricted.limited)
+        #expect(restricted.writable == grant.writable)
+        let before = device.medium.snapshot().count
+        try await device.session.ensureCatalog()
+        try await device.session.ensureCatalog([LibraryCatalog.displayNames])
+        #expect(device.medium.snapshot().count == before)
+        #expect(device.session.members.first { $0.id == member }?.grant == restricted)
+    }
+
+    /// Setting up the catalog gives another device its own decisions' collection only where that device asked for it, and
+    /// never lifts a device let in to read.
+    @Test func anotherDeviceGetsOnlyTheDeviceRecordsItAskedFor() async throws {
+        let devices = ColophonSession.deviceNamespace
+        let owner = Device(namespaces: ["reading.saved"])
+        await owner.session.create()
+        try #require(owner.session.phase == .ready)
+        func letIn(asking namespaces: [String], _ access: [AccessKind]) async throws -> String {
+            let device = Device(medium: owner.medium, namespaces: namespaces)
+            await device.session.restore()
+            try await approveByScan(joining: device.session, approving: owner.session,
+                                    grant: RecordGrantOptions(namespaces: ["reading.saved"], access: access, expires: nil, writeBudget: nil))
+            return try #require(device.session.memberID)
+        }
+        let reader = try await letIn(asking: ["reading.saved", devices], [.read])
+        let neverAsked = try await letIn(asking: ["reading.saved"], [.read, .write])
+        let asked = try await letIn(asking: ["reading.saved", devices], [.read, .write])
+
+        try await owner.session.ensureCatalog()
+        await owner.session.refresh()
+        func grant(_ id: String) throws -> AccountGrant { try #require(owner.session.members.first { $0.id == id }?.grant) }
+        #expect(try grant(reader).namespaces == ["reading.saved"] && grant(reader).writable.isEmpty, "let in to read, stays so")
+        #expect(try grant(neverAsked).namespaces == ["reading.saved"], "it never asked for device records")
+        #expect(try grant(asked).writable.contains(devices), "it asked, and may write")
+
+        let entries = owner.medium.snapshot().count
+        try await owner.session.ensureCatalog()
+        #expect(owner.medium.snapshot().count == entries, "opening again writes nothing")
+    }
+
+    /// A device whose access ended can't be given more. It is left alone, and setting up the catalog goes on for the others.
+    @Test func aDeviceWhoseAccessEndedDoesNotStopTheCatalog() async throws {
+        let devices = ColophonSession.deviceNamespace
+        let clock = Clock()
+        let owner = Device(namespaces: ["reading.saved"], clock: { clock.now })
+        await owner.session.create()
+        try #require(owner.session.phase == .ready)
+        func letIn(until expires: Date?) async throws -> String {
+            let device = Device(medium: owner.medium, namespaces: ["reading.saved", devices], clock: { clock.now })
+            await device.session.restore()
+            try await approveByScan(joining: device.session, approving: owner.session,
+                                    grant: RecordGrantOptions(namespaces: ["reading.saved"], access: [.read, .write],
+                                                              expires: expires.map { ISO8601DateFormatter().string(from: $0) }, writeBudget: nil))
+            return try #require(device.session.memberID)
+        }
+        let ended = try await letIn(until: clock.now.addingTimeInterval(3600))
+        clock.advance(by: 7200)
+        let current = try await letIn(until: nil)
+
+        try await owner.session.ensureCatalog()
+        await owner.session.refresh()
+        func grant(_ id: String) throws -> AccountGrant { try #require(owner.session.members.first { $0.id == id }?.grant) }
+        #expect(try grant(current).writable.contains(devices), "the other device still gets its own records")
+        #expect(try grant(ended).namespaces == ["reading.saved"], "its access ended, so nothing is added")
+    }
+
+    /// A change the kind's rules don't take says nothing about the library: the next one is made as before.
+    @Test func aChangeThatBreaksARuleLeavesTheSessionOpen() async throws {
+        let device = Device(namespaces: ["reading.saved", "connections"], libraryNamespaces: ["reading.saved", "connections"])
+        let session = device.session
+        await session.create()
+        try #require(session.phase == .ready)
+        let kinds = ##"[{"name":"task","version":2,"merge":"fields","maxBytes":120,"required":["status"],"fields":{"status":{"type":"string"}},"rules":{"transitions":{"status":{"":["open"],"open":["done"]}}}}]"##
+        try await session.ensureCatalog([CatalogNamespace(namespace: "connections", kindsJSON: kinds)])
+        func put(_ status: String) async throws {
+            try await session.perform(DomainCommand(namespace: "connections", kind: "task", payload: ["id": "x", "status": status]),
+                                      observed: session.observedRevision)
+        }
+        try await put("open")
+        do {
+            try await put("lost")
+            Issue.record("the rule let it through")
+        } catch ColophonError.refused(_, let reason, _) {
+            #expect(reason == "rule")
+        }
+        #expect(session.hasUsableContent)
+        try await put("done")
     }
 
     @Test func aPasskeyOwnerIsNeverAsked() async throws {
@@ -73,8 +182,13 @@ import Testing
 
         let other = LibraryApp(id: "org.example.podcasts", name: "Podcasts", publisher: "Example",
                                link: "examplepodcasts://record/{namespace}/{kind}/{id}?anchor={anchor}")
-        try await device.session.perform(try .libraryApp(other), observed: device.session.observedRevision)
+        // The choice can arrive before the corresponding app description.
         try await device.session.perform(try .libraryDefault(for: "listening.podcasts", app: other.id), observed: device.session.observedRevision)
+        await #expect(throws: SessionError.notReady) {
+            try await device.session.defaultApp(for: "listening.podcasts")
+        }
+        #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts") == false)
+        try await device.session.perform(try .libraryApp(other), observed: device.session.observedRevision)
         #expect(try await device.session.defaultApp(for: "listening.podcasts") == other)
         #expect(try await device.session.isDefault(appID: "org.luff.taupe", for: "listening.podcasts") == false)
         #expect(try await device.session.isDefault(appID: other.id, for: "listening.podcasts"))

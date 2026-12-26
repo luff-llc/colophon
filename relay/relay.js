@@ -2,12 +2,14 @@
 // Uses built-in Node APIs; a home's stream uses Bun's built-in `ws` module, so a relay with home
 // slots runs on Bun only (startRelay refuses another runtime rather than serving no stream).
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { constants as fsc, promises as fsp, writeSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { constants as fsc, promises as fsp, readFileSync, readlinkSync, writeSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
-import { carriesNoBody, HomeKey, HomeModule, HomeSlot, ModuleError, SUSPENSION_FILE, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { carriesNoBody, HomeKey, HomeModule, HomeSlot, JOIN_REQUEST_BYTES, ModuleError, RateLimit, SUSPENSION_FILE, inboxRefusal, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { PushSender, pushConfig } from './push.js';
 import { streamOptions } from './stream.js';
 import {
   ProvisionReplay, ProvisionTable, REPLAY_DIR, TABLE_FILE, clientAddressConfig, tableKind, clientAddressResolver, isJsonType, memberRequest,
@@ -436,7 +438,7 @@ class Slot {
       if (!this.isData(p) || added <= 0 || this.dataBytes + added <= this.limits.slotBytes) return;
       throw new HttpError(507, 'Library slot quota exceeded', {}, { result: 'refused:overQuota' });
     }
-    if (this.bytes + added > this.limits.slotBytes) throw new HttpError(507, 'Library slot quota exceeded');
+    if (this.bytes + added > this.limits.slotBytes) throw new HttpError(507, 'Library slot quota exceeded', {}, { result: 'refused:overQuota' });
   }
 
   async stage(body) {
@@ -565,13 +567,16 @@ async function serveBatch(res, slot, decisions) {
 /** Slot passes a timed scheduler pass keeps in flight at once. */
 const TICK_CONCURRENCY = 16;
 
-export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false }) {
+export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, push, pushHosts, drainMs = DRAIN_MS, metrics, privateApi = false }) {
   if (!dataDir) throw new Error('dataDir is required');
   const metricsToken = metricsConfig(metrics);
   if (cors !== undefined && cors !== null && (typeof cors !== 'object' || Array.isArray(cors))) throw new Error('cors must be an object with origins, an array of origins');
   const origins = corsOrigins(cors?.origins);
   const provisioning = provisionConfig(provision);
   streamOptions(streamOptionsIn);
+  const pushSettings = pushConfig(push);
+  // `pushHosts` is a test's stand-in for Apple's addresses; no setting reaches it.
+  const sender = pushSettings && new PushSender(pushSettings, { clock, ...(pushHosts ? { hosts: pushHosts } : {}) });
   // The address requests count against, for every per-address limit (never for access).
   const clientAddress = clientAddressResolver(clientAddressConfig(addressConfig));
   // Test builds only (tracing needs --test-clock): a marker on stderr, a SIGKILL of this process
@@ -711,7 +716,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         if (isHome) {
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
-            clock, resolve, tracing, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
+            clock, resolve, tracing, sender, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
             deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding,
               // A paid slot's kinds of data (its provisioning row's `by.kinds`); undefined is every kind.
               kinds: () => table.get(name)?.by?.kinds },
@@ -835,6 +840,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       await s.home.replayLock(() => s.home.closeReplay());
       s.home.lock = refuse; s.home.replayLock = refuse; s.exclusive = refuse;
       s.home.stream.closeAll('released');
+      s.home.stop();
       slots.delete(name); opening.delete(name);
       // One rename takes the directory out of the slot's name at once; its contents are removed
       // after the lock (a crash leaves the renamed directory, removed at the next start-up).
@@ -1327,6 +1333,45 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
    * the private listener serves nothing else. Without one, the public listener serves everything. */
   const privatePath = (pathname) => pathname === '/v1/provision' || pathname.startsWith('/v1/operator/');
 
+  // The meeting place (`colophon_core::v05::inbox::Meetings`): a new device with no library address
+  // shows a short code and opens a meeting under its hash; a device of the library answers with the
+  // address; the new device then sends its signed request. Held in memory only: a meeting lasts ten
+  // minutes, and one lost to a restart is asked again. Every rule and bound is the module's.
+  let meetings = null;
+  const meetingRate = new RateLimit(30);
+  async function meeting(req, res, url) {
+    if (!homeModule) throw new HttpError(404, 'Not found');
+    const m = /^\/v1\/meetings\/([0-9a-f]{64})(?:\/(answer|request|close))?$/.exec(url.pathname);
+    if (!m || url.search) throw new HttpError(404, 'Not found');
+    const [, id, part] = m;
+    const action = part === 'answer' ? (req.method === 'POST' ? 'answer' : null)
+      : part === 'request' ? (req.method === 'POST' ? 'deliver' : null)
+        : part === 'close' ? (req.method === 'POST' ? 'close' : null)
+        : { GET: 'read', PUT: 'open', DELETE: 'close' }[req.method] ?? null;
+    if (!action) throw new HttpError(405, 'Method not allowed', { allow: part ? 'POST' : 'GET, PUT, DELETE' });
+    if (!meetingRate.take(clientAddress(req), clock())) throw new HttpError(429, 'Too many requests', { 'retry-after': '60' });
+    let fields = {};
+    if (action === 'open' || action === 'answer' || action === 'deliver') {
+      if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
+      const body = await readBody(req, JOIN_REQUEST_BYTES);
+      if (action === 'deliver') fields = { body: body.toString('base64') };
+      else {
+        let parsed;
+        try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); } catch { throw new HttpError(400, 'Invalid JSON'); }
+        if (!parsed || typeof parsed !== 'object') throw new HttpError(400, 'Invalid JSON');
+        fields = action === 'open' ? { label: String(parsed.label ?? ''), caller: clientAddress(req) }
+          : { account: String(parsed.account ?? ''), home: String(parsed.home ?? ''), from: String(parsed.from ?? '') };
+      }
+    } else if (!await carriesNoBody(req)) {
+      throw new HttpError(400, 'This request takes no body', { connection: 'close' });
+    }
+    const r = homeModule.call({ op: 'meeting', action, id, meetings, now: clock(), ...fields });
+    if (typeof r.meetings === 'string') meetings = r.meetings;
+    if (!r.allowed) throw inboxRefusal(HttpError, r);
+    if (action === 'close') { res.writeHead(204, { 'cache-control': 'no-store' }); res.end(); return undefined; }
+    return send(res, action === 'open' ? 201 : 200, r.meeting, { 'cache-control': 'no-store' });
+  }
+
   function requestUrl(req) {
     try { return new URL(req.url, 'http://relay.invalid'); }
     catch { throw new HttpError(400, 'Invalid request target'); }
@@ -1354,7 +1399,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (scope !== 'all' && (scope === 'private') !== privatePath(url.pathname)) throw new HttpError(404, 'Not found');
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
-    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
+    if (url.pathname.startsWith('/v1/meetings/')) return meeting(req, res, url);
+    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|requests|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const [, name, section, recordPath] = route;
     // The release drains the slot's requests, so it must run outside the slot's work count.
@@ -1369,7 +1415,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     }
     if (!SLOT.test(name)) throw new HttpError(401, 'Unauthorized', { 'www-authenticate': 'Bearer' });
     if (!homeSlots.has(name)) {
-      if (section === 'routes' || section === 'stream') throw new HttpError(404, 'Not found');
+      if (section === 'routes' || section === 'requests' || section === 'stream') throw new HttpError(404, 'Not found');
       authorize(req, name);
     }
     const s = await slot(name);
@@ -1397,7 +1443,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       published.blobBytes = Math.min(published.blobBytes, effective.inFlightBodyBytes);
       const { slotBytes } = effective;
       return send(res, 200, { protocol: PROTOCOL, slot: name, limits: published, ...(slotBytes ? { quotaBytes: slotBytes } : {}),
-        ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}) });
+        ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}),
+        // The apps this home can push to (a `push` route for another app is kept but never sent to).
+        ...(s.home && sender ? { push: { apns: [...sender.topics] } } : {}) });
     }
     if (section === 'changes') return serveChanges(req, res, url, s, recordPath);
     // A home's access decision named the record's kind already.
@@ -1471,21 +1519,28 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (!entry) throw new HttpError(404, 'Not found');
     const etag = `"${entry.sha256}"`;
     const conditional = req.headers['if-none-match'];
-    if (conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)) {
-      res.writeHead(304, { etag, 'cache-control': 'no-store' });
-      return res.end();
-    }
-    if (req.method === 'HEAD') {
+    const known = conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag);
+    // A client may delete its own copy of a file chunk on a 304, so that one is said of bytes just checked.
+    const chunk = known && req.method === 'GET' && recordPath.startsWith('blobs/');
+    if (!chunk && (known || req.method === 'HEAD')) {
       const file = await s.target(recordPath, false);
       const st = file && await fsp.lstat(file).catch((e) => { if (e.code !== 'ENOENT') throw e; });
       if (!st) throw new HttpError(404, 'Not found');
       if (!st.isFile() || st.size !== entry.size) throw new HttpError(500, 'Relay storage does not match index');
+      if (known) {
+        res.writeHead(304, { etag, 'cache-control': 'no-store' });
+        return res.end();
+      }
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': entry.size, etag });
       return res.end();
     }
     const bytes = await s.readFile(recordPath);
     const actual = sha256(bytes);
     if (bytes.length !== entry.size || actual !== entry.sha256) throw new HttpError(500, 'Relay storage does not match index');
+    if (known) {
+      res.writeHead(304, { etag, 'cache-control': 'no-store' });
+      return res.end();
+    }
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length,
       etag, 'cache-control': 'no-store' });
     return res.end(bytes);
@@ -1650,6 +1705,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       s.home?.stop();
       for (const waiter of [...s.waiters]) waiter.wake();
     }
+    sender?.close();
     const drain = async () => {
       await Promise.allSettled([...requests, ...opening.values(), ...releases.values(), provisionTail, expirySweep]);
       // Then each home's own work no request carries (forwarding, its saves, queued lock work).
@@ -1688,6 +1744,63 @@ async function publishLock(file, bytes, replace = false) {
   } finally { await fsp.unlink(tmp).catch((e) => { if (e.code !== 'ENOENT') throw e; }); }
 }
 
+// Local startup probes only. Lock age is not evidence that a process has gone.
+const bootUUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function macValue(tool, args) {
+  return execFileSync(tool, args, {
+    env: { LC_ALL: 'C', TZ: 'UTC0' }, timeout: 1000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+}
+
+function processStart(pid) {
+  try {
+    let start;
+    if (process.platform === 'linux') {
+      // Field 22 counts ticks since boot. The parenthesized command may contain spaces and ')'.
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const end = stat.lastIndexOf(')');
+      if (end < 0 || !stat.startsWith(`${pid} (`)) return;
+      start = Number(stat.slice(end + 2).split(' ')[19]);
+    } else if (process.platform === 'darwin') {
+      const time = macValue('/bin/ps', ['-p', String(pid), '-o', 'lstart=']);
+      start = Date.parse(`${time} UTC`);
+    }
+    if (Number.isSafeInteger(start) && start > 0) return start;
+  } catch { /* A hidden process or unavailable probe cannot establish PID reuse. */ }
+}
+
+let localIdentity;
+function lockIdentity() {
+  if (localIdentity) return localIdentity;
+  const identity = { startTime: processStart(process.pid) };
+  try {
+    let boot;
+    if (process.platform === 'linux') {
+      boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+      identity.pidNamespace = readlinkSync('/proc/self/ns/pid');
+    } else if (process.platform === 'darwin') {
+      boot = macValue('/usr/sbin/sysctl', ['-n', 'kern.bootsessionuuid']);
+    }
+    if (bootUUID.test(boot)) identity.bootId = boot.toLowerCase();
+  } catch { /* Retain PID-only exclusion where the kernel hides its identity. */ }
+  localIdentity = identity;
+  return identity;
+}
+
+function ownerGone(owner) {
+  const local = lockIdentity();
+  const comparable = local.bootId && typeof owner.bootId === 'string' && bootUUID.test(owner.bootId);
+  if (comparable && local.bootId !== owner.bootId.toLowerCase()) return true;
+  // PIDs in another container cannot be checked here. Its volume lease is separate.
+  if (owner.pidNamespace !== undefined && owner.pidNamespace !== local.pidNamespace) return false;
+  try { process.kill(owner.pid, 0); }
+  catch (e) { if (e.code === 'ESRCH') return true; if (e.code === 'EPERM') return false; throw e; }
+  if (!comparable || !Number.isSafeInteger(owner.startTime) || owner.startTime <= 0) return false;
+  if (process.platform === 'linux' && !owner.pidNamespace) return false;
+  const start = owner.pid === process.pid ? local.startTime : processStart(owner.pid);
+  return start !== undefined && start !== owner.startTime;
+}
+
 async function lockSnapshot(file) {
   let handle;
   try { handle = await fsp.open(file, fsc.O_RDONLY | fsc.O_NOFOLLOW); }
@@ -1698,11 +1811,8 @@ async function lockSnapshot(file) {
     const bytes = await handle.readFile('utf8');
     let owner;
     try { owner = JSON.parse(bytes); } catch { /* Legacy empty/torn lock. */ }
-    let stale = false;
-    if (Number.isSafeInteger(owner?.pid) && owner.pid > 0) {
-      try { process.kill(owner.pid, 0); }
-      catch (e) { if (e.code === 'ESRCH') stale = true; else if (e.code !== 'EPERM') throw e; }
-    } else stale = Date.now() - st.mtimeMs > 10_000;
+    const stale = Number.isSafeInteger(owner?.pid) && owner.pid > 0
+      ? ownerGone(owner) : Date.now() - st.mtimeMs > 10_000;
     return { st, bytes, stale };
   } finally { await handle.close(); }
 }
@@ -1714,7 +1824,7 @@ async function sameLock(file, snapshot) {
 
 async function lockDataDir(dataDir, previousLock = null) {
   const file = path.join(dataDir, '.relay.lock');
-  const owner = JSON.stringify({ pid: process.pid, at: new Date().toISOString() }) + '\n';
+  const owner = JSON.stringify({ pid: process.pid, at: new Date().toISOString(), ...lockIdentity() }) + '\n';
   try { await publishLock(file, owner); }
   catch (error) {
     if (error.code !== 'EEXIST') throw error;
@@ -1832,8 +1942,14 @@ async function enableStreams(server, relay) {
       const httpError = error instanceof HttpError;
       if (!httpError) console.error(error);
       const status = httpError ? error.status : 500;
-      const body = JSON.stringify(httpError ? (error.body ?? { error: error.message }) : { error: 'Internal relay error' });
-      const headers = Object.entries(httpError ? error.headers : {}).map(([name, value]) => `${name}: ${value}\r\n`).join('');
+      const answer = httpError ? (error.body ?? { error: error.message }) : { error: 'Internal relay error' };
+      const body = JSON.stringify(answer);
+      const fields = httpError ? { ...error.headers } : {};
+      // URLSession and the JDK expose only the status and headers of a refused upgrade.
+      if (typeof answer.result === 'string' && /^refused:[a-zA-Z]+$/.test(answer.result)) {
+        fields['Colophon-Result'] = answer.result;
+      }
+      const headers = Object.entries(fields).map(([name, value]) => `${name}: ${value}\r\n`).join('');
       socket.end(`HTTP/1.1 ${status} ${http.STATUS_CODES[status]}\r\n${headers}Connection: close\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
     });
   });

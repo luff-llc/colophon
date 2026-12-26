@@ -29,10 +29,12 @@ mod types;
 mod action;
 mod convert;
 mod create;
+mod device;
 mod engine;
 mod fault;
 mod gateway;
 mod join;
+mod offer;
 mod pairing;
 mod session;
 #[macro_use]
@@ -44,12 +46,22 @@ mod verify;
 mod websocket;
 
 pub use action::AccountAction;
-pub use create::{account_check_library_expiry, account_default_policy, AccountCreation};
+pub use create::{
+    account_check_library_expiry, account_controller_json, account_default_policy,
+    account_new_key_statement, account_proven_key_json, AccountCreation,
+};
+pub use device::{
+    device_decisions, device_home_refusal, device_journey_step, device_pair_write,
+    device_reason_info, device_reason_words, device_step,
+};
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
+#[cfg(feature = "native05")]
+pub use engine::{CloseAsideSessionHost, CombineSessionHost};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
 pub use join::*;
 pub use now_playing::*;
+pub use offer::ChangeOffer;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
 pub use sessions::{
     session_clock_sample, session_default_policy, session_validate_policy, SessionAccountView,
@@ -58,10 +70,10 @@ pub use sessions::{
 pub use stream::{stream_default_config, stream_redact_url, HomeStream};
 pub use tools::*;
 pub use types::*;
-#[cfg(feature = "web05")]
-pub(crate) use {convert::authority_objects, session::target_of};
 pub use verify::*;
 pub use websocket::*;
+#[cfg(feature = "web05")]
+pub(crate) use {convert::authority_objects, session::target_of};
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -77,6 +89,11 @@ pub trait HostSource: Send + Sync {
     /// The exact stored bytes at `path`. An error means the path cannot be read now; its
     /// message reaches the caller as `Host`.
     fn read(&self, path: String) -> Result<Vec<u8>, AccountError>;
+    /// The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
+    /// it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
+    /// lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
+    /// whole call fails every path.
+    fn read_many(&self, paths: Vec<String>) -> Result<Vec<HostRead>, AccountError>;
     /// A blob chunk's stored bytes: an empty vector means not held here (missing); an error
     /// means inaccessible.
     fn read_blob(&self, path: String) -> Result<Vec<u8>, AccountError>;
@@ -84,6 +101,7 @@ pub trait HostSource: Send + Sync {
 #[cfg(not(feature = "native05"))]
 pub trait HostSource {
     fn read(&self, path: String) -> Result<Vec<u8>, AccountError>;
+    fn read_many(&self, paths: Vec<String>) -> Result<Vec<HostRead>, AccountError>;
     fn read_blob(&self, path: String) -> Result<Vec<u8>, AccountError>;
 }
 
@@ -163,6 +181,27 @@ impl colophon_core::engine::RecordSource for Source {
             self.note(&e);
             colophon_core::Error(e.detail_text())
         })
+    }
+    fn read_many(&self, paths: &[String]) -> Vec<colophon_core::Result<Vec<u8>>> {
+        let _in = InHost::enter(&self.busy);
+        let failed = |e: &AccountError| colophon_core::Error(e.detail_text());
+        match self.host.read_many(paths.to_vec()) {
+            Ok(answers) => answers
+                .into_iter()
+                .map(|a| match a.error {
+                    None => Ok(a.bytes),
+                    Some(detail) => {
+                        let e = AccountError::host(detail);
+                        self.note(&e);
+                        Err(failed(&e))
+                    }
+                })
+                .collect(),
+            Err(e) => {
+                self.note(&e);
+                paths.iter().map(|_| Err(failed(&e))).collect()
+            }
+        }
     }
     fn content_version(&self, path: &str) -> colophon_core::Result<Option<String>> {
         Ok(self
@@ -253,7 +292,10 @@ impl<T> Cell<T> {
     /// The lock if it is free now: a call from the thread that holds it is `Reentered`
     /// (`reentered`), and a call while another thread holds it is refused with `busy()` instead
     /// of waiting, so two calls never interleave and none is queued behind another.
-    pub(crate) fn lock_now(&self, busy: impl FnOnce() -> AccountError) -> Result<Held<'_, T>, AccountError> {
+    pub(crate) fn lock_now(
+        &self,
+        busy: impl FnOnce() -> AccountError,
+    ) -> Result<Held<'_, T>, AccountError> {
         use std::sync::TryLockError;
         let me = THREAD.with(|t| *t);
         if self.owner.load(Ordering::Acquire) == me {

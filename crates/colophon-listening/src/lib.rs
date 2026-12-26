@@ -94,6 +94,7 @@ impl PodcastsState {
                         author_label: &creation["authorLabel"],
                         origin: text(creation, "origin"),
                         clock: creation["clock"].as_u64().unwrap_or(0),
+                        revision: text(creation, "revision"),
                         at: v.get("created").cloned().unwrap_or(Value::Null),
                     },
                 )
@@ -310,17 +311,13 @@ impl DomainModule for ListeningPodcasts {
         kind == "addNote" || kind == "follow" && payload.get("expect").is_some_and(Value::is_null)
     }
 
-    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
-        use colophon_core::imports::translate_revision_fields;
-        translate_revision_fields(payload, &["expect", "expectedPosition", "expectedState", "resolves"], revisions);
-        for event in payload
-            .get_mut("events")
-            .and_then(Value::as_array_mut)
-            .into_iter()
-            .flatten()
-        {
-            translate_revision_fields(event, &["expectedPosition", "expectedState"], revisions);
-        }
+    // Not the citations: each names its source as it was cited. The answer to a question is bound
+    // to their digest, and the blob digest in each one finds the words.
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &[
+            "expect", "expectedPosition", "expectedState", "resolves", "request", "response", "proposal",
+            "changes.expect", "events.expectedPosition", "events.expectedState", "metadata.expect",
+        ]
     }
 
     fn namespace(&self) -> &'static str {
@@ -1373,8 +1370,12 @@ impl ModuleState for PodcastsState {
         self.identity_exists(category, id)
     }
 
-    fn checkpoint(&self) -> colophon_core::Result<Value> {
-        Ok(serde_json::to_value(self)?)
+    fn conflict_count(&self) -> usize {
+        self.conflicts.values().map(Vec::len).sum()
+    }
+
+    fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {
+        Ok(serde_json::value::to_raw_value(self)?)
     }
 
     fn bind_admitted_prefix(&mut self, digest: [u8; 32]) -> bool {

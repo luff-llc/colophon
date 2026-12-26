@@ -5,7 +5,7 @@ use super::history::{Claim, Principal, State};
 use super::ids::AccountId;
 use super::signature::{verify_authority_signature, AuthorityRule, Checked};
 use super::write::{SignatureResult, SigningStep, StepRole};
-use super::{bad_signature, malformed, require, Failure, Reason, Result};
+use super::{bad_signature, malformed, require, Failure, Result};
 use serde_json::{json, Value};
 
 const PROTOCOL: &str = "colophon/member.link/1";
@@ -17,7 +17,7 @@ const ENVELOPE_BYTES: usize = 20_480;
 pub struct MemberLink {
     /// Account whose controller signed.
     pub person: AccountId,
-    /// Home endpoint named by that controller.
+    /// Home endpoint named by that controller; empty where a library links its own member, which needs none.
     pub home: String,
     /// Project account whose member is linked.
     pub project: AccountId,
@@ -45,7 +45,10 @@ fn read(proof: &Value) -> Result<(MemberLink, AuthEnvelope)> {
     let member = body.key_id("member")?;
     let controller = body.key_id("by")?;
     let home = body.string("home")?;
-    require(valid_home(&home), "member.link: invalid home endpoint")?;
+    require(
+        valid_home(&home) || (home.is_empty() && person == project),
+        "member.link: invalid home endpoint",
+    )?;
     let seq = body.uint("seq")?;
     require(seq >= 1, "member.link: authority sequence starts at 1")?;
     let head = body.digest("head")?;
@@ -65,7 +68,7 @@ fn read(proof: &Value) -> Result<(MemberLink, AuthEnvelope)> {
 }
 
 fn valid_home(home: &str) -> bool {
-    home.starts_with("https://") && super::terms::valid_audience(home) && !home.ends_with('/')
+    super::terms::valid_address(home) && !home.ends_with('/')
 }
 
 impl MemberLink {
@@ -86,7 +89,7 @@ fn controller<'a>(
     };
     match state.current_principal(id, claim, at) {
         Ok(Principal::Controller(c)) => Ok(c),
-        _ => Err(Failure::Refused(Reason::Revoked)),
+        _ => Err(bad_signature("member.link: the signer is not a controller")),
     }
 }
 
@@ -97,7 +100,7 @@ fn verify(proof: &Value, state: &State, now_ms: i64) -> Result<MemberLink> {
         "member.link: foreign person history",
     )?;
     require(
-        state.history().get((link.seq - 1) as usize) == Some(&link.head),
+        crate::v05::encoding::nth(state.history(), link.seq) == Some(&link.head),
         "member.link: the proof does not cite this history",
     )?;
     let signer = controller(state, &link.controller, now_ms)?;
@@ -171,7 +174,15 @@ impl PreparedMemberLink {
             super::ids::is_key_id(member),
             "member.link: invalid member key ID",
         )?;
-        require(valid_home(home), "member.link: invalid home endpoint")?;
+        // An app from before 1.0 refuses a link without an address, and stops at its entry.
+        let nameless = home.is_empty() && project == state.account().as_str();
+        let own = nameless && state.is_v1();
+        require(
+            own || !nameless,
+            "member.link: this library is from before 1.0 and has no home, so a device can't be marked as its \
+             owner's. Give it a home, or move it to 1.0 first (colophon upgrade)",
+        )?;
+        require(own || valid_home(home), "member.link: invalid home endpoint")?;
         let head = state
             .history()
             .last()

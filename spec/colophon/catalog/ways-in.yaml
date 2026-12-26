@@ -44,22 +44,32 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#parseAddress",
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#address"
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#parseAddress",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#address"
         ],
         "tests": [
           "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aLibraryAddressIsItsIDAndItsHomesOrigin"
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryAddress.kt#parse",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryAddress.kt#toString"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#noSecondLibraryBehindThePersonsBack"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/address.ts#parseAddress",
+          "js/src/session/address.ts#libraryAddress"
+        ],
+        "tests": [
+          "js/test05/unit.test.ts#a library address"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -92,6 +102,437 @@
         "given": "An origin with a query or other extra parts",
         "when": "It is parsed",
         "then": "It is refused"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.web-join",
+    "title": "A browser joins an existing library",
+    "summary": "One set of web screens for every LUFF web app (mountWebLibrary): the person pastes the library address, the browser shows its signed request as text and a code with where to approve it (Let a Device In on a device that has the library, or colophon approve on a computer) and when it was asked, checks every few seconds, and opens the library once let in. Every gate state has its buttons; errors are words chosen by kind, never the error's text. The screens are drawn by the renderer the app gives (Typecase Web's libraryRenderer), so the words and the flow stay here. Once open, a quiet line says until when this browser has access and when a test library ends; a test library past its signed end shows its own screen with Start Over. The Library section (WebLibraryHandle.page) shows the address, the devices and access the library has, read-only because a browser's key can't change them, with where to change them, and Leave Library, which asks first.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Paste the library address and choose Ask for Access",
+        "result": "The request is shown with its check, where to approve it and when it was asked"
+      },
+      {
+        "trigger": "Let a Device In or colophon approve lets the request in",
+        "result": "The browser opens the library within a few seconds, and says until when it has access"
+      },
+      {
+        "trigger": "Start Over",
+        "result": "This attempt and what it kept are discarded and the address is asked again"
+      },
+      {
+        "trigger": "Leave Library",
+        "result": "The browser gives up its access, deletes what it kept and shows the first screen"
+      },
+      {
+        "trigger": "Leave Library in the Library section",
+        "result": "The page asks first; Leave gives up this browser's access and shows the first screen, Cancel keeps it"
+      }
+    ],
+    "states": [
+      "address",
+      "waiting",
+      "not let in yet",
+      "can't reach the home",
+      "not at this address",
+      "open",
+      "access ended",
+      "locked",
+      "failed",
+      "different library in this browser",
+      "test library ending",
+      "test library ended",
+      "library section",
+      "confirm leaving"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library ID",
+        "home"
+      ],
+      "writes": [
+        "this browser's request"
+      ]
+    },
+    "copy": [
+      "Library address",
+      "Ask for Access",
+      "Let this browser in",
+      "Copy Request",
+      "Check Now",
+      "Start Over",
+      "Try Again",
+      "Ask Again",
+      "Open Library",
+      "Copy Address",
+      "Devices and access",
+      "Leave Library",
+      "Leave",
+      "Cancel"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "join.address",
+      "notes": [
+        "join.request, join.copy, join.check, join.startOver, join.retry, library.<action>, library.status, library.page, library.copyAddress, library.leave, library.leave.confirm, library.leave.cancel, library.member.<id>"
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "partial",
+        "source": [
+          "js/src/session/web-library.ts#mountWebLibrary",
+          "js/src/session/gate.ts#gateContent",
+          "js/src/session/gate.ts#TestLibraryWords",
+          "js/src/session/worker.ts#testLibraryEnd"
+        ],
+        "tests": [
+          "js/test05/unit.test.ts#the gate",
+          "js/test05/browser/main.ts#the web join screen shows the check of the request it shows"
+        ],
+        "gap": "Not run in a browser against a home in this change. A refused request still looks like a waiting one: Swift's refuse only drops its pairing and publishes nothing a browser can read, so noticing a no needs a published refusal (core and home)."
+      },
+      "cli": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "The address line an iPhone's Library page shows",
+        "when": "It is pasted on the web",
+        "then": "The browser asks the library at <origin>/v1/libraries/<ID>"
+      },
+      {
+        "given": "A request waiting for approval",
+        "when": "The page is shown",
+        "then": "It names Let a Device In and colophon approve and says when it was asked"
+      },
+      {
+        "given": "A request waiting for approval",
+        "when": "The page is shown",
+        "then": "It shows the request's check, the same one the approving device shows"
+      },
+      {
+        "given": "Any library state other than open",
+        "when": "It is shown",
+        "then": "It has a way forward or a way out, and no engine text"
+      },
+      {
+        "given": "A test library whose signed end has passed",
+        "when": "The browser opens it",
+        "then": "\"This test library ended on <day>\" with Start Over, not a sync error"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.device-first-open",
+    "title": "A device's first LUFF app never makes a second library behind the person's back",
+    "summary": "On Android the shared flow makes nothing by itself on a phone with no library: the person starts a new one, or uses the one they have by its address (passkey, or a request another device lets in). A LUFF app installed here that does not answer stops the flow (nothing is made, so one device never holds two libraries) until it answers or the person chooses a separate library. Apps in different libraries are a choice, not a dead end.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "First open, no LUFF app here is in a library",
+        "result": "Start a New Library, Use Passkey or Ask Another Device"
+      },
+      {
+        "trigger": "A LUFF app here does not answer",
+        "result": "Finding your library: open that app once, then Try Again; or Start a Separate Library"
+      },
+      {
+        "trigger": "LUFF apps here are in different libraries",
+        "result": "Choose your library, each named by the apps in it"
+      },
+      {
+        "trigger": "Ask Another Device with a library address",
+        "result": "The request is shown with where to approve it and when it was asked; Check Now opens the library once let in"
+      },
+      {
+        "trigger": "Removed by another device, or Leave Library",
+        "result": "Removed: Ask to Be Let Back In or Leave; after leaving, the first choice again"
+      }
+    ],
+    "states": [
+      "first open",
+      "apps not answering",
+      "choose library",
+      "waiting",
+      "needs passkey",
+      "removed",
+      "unreachable",
+      "open",
+      "test library ended"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "device note",
+        "sibling apps' notes"
+      ],
+      "writes": [
+        "device note",
+        "this app's request"
+      ]
+    },
+    "copy": [
+      "Start a New Library",
+      "Start a Separate Library",
+      "Use Passkey",
+      "Ask Another Device",
+      "Check Now",
+      "Start Over",
+      "Ask to Be Let Back In",
+      "Leave Library",
+      "Open This Library",
+      "Try Again"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": [
+        "No Compose screens yet: LibraryFlowWords holds the words a screen shows."
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#start"
+        ],
+        "tests": [],
+        "gap": "Apple makes the library at once after a quiet passkey check, and offers the library you already have from the Library page."
+      },
+      "kotlin": {
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonDevice.kt#open",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#screen",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#leave"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#noSecondLibraryBehindThePersonsBack",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow"
+        ],
+        "gap": "Compose screens are in Typecase (LibraryScreens, uncompiled here); passkey sign-in needs the address (no discoverable sign-in by user handle); a choice of library names its apps, not the day it was made; removal is noticed when the app calls noticeRemoved or at the next start."
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A new phone with no LUFF library",
+        "when": "The first LUFF app opens",
+        "then": "Nothing is made until the person chooses"
+      },
+      {
+        "given": "A LUFF app installed here that does not answer",
+        "when": "Another LUFF app opens",
+        "then": "No library is made, and the screen names the silent app"
+      },
+      {
+        "given": "Two LUFF apps here in different libraries",
+        "when": "A third opens",
+        "then": "The person chooses one, and that app opens it"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.device-library-page",
+    "title": "Android lets a device in and keeps the library's devices, keys, access and homes",
+    "summary": "The shared Kotlin flow does what Swift's Library page does: reads a request another device shows and lets it in (with an end date the person may move earlier) or turns it down; lists devices, keys, apps and agents with access, and homes, each dated from the verified history; removes a device with its key, changes or ends access, adds a passkey or a security key, removes a key, adds a home, makes one the main home and removes one. Every change that waits out the library's delay says until when. A removed device is told when, and leaving says how many changes never reached a home. A test library shows its end, then a screen that says it ended.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Let a Device In, scan or paste a code",
+        "result": "Who is asking and what it could do, with its end; Let In or Don't Let In; a code that can't be let in says why"
+      },
+      {
+        "trigger": "Remove Device",
+        "result": "Confirm, then the device and its key are removed; a library whose rules hold the change says until when"
+      },
+      {
+        "trigger": "Edit Access",
+        "result": "Reads, suggests and changes widen; a new end date, or none; access that ended starts again"
+      },
+      {
+        "trigger": "Add Passkey or Add Security Key",
+        "result": "Done, or waiting with the date it becomes a key and Finish"
+      },
+      {
+        "trigger": "Remove Key",
+        "result": "Done, or waiting with the date; the last key that changes keys can't be removed"
+      },
+      {
+        "trigger": "Add Home, Make Main Home, Remove Home",
+        "result": "Done, or waiting with the date; the main home can't be removed"
+      },
+      {
+        "trigger": "Leave Library",
+        "result": "Confirm with the number of changes that never reached a home"
+      },
+      {
+        "trigger": "A test library's end passes",
+        "result": "This test library ended on <day>; Leave Library"
+      }
+    ],
+    "states": [
+      "open",
+      "waiting key",
+      "removed",
+      "test library ended"
+    ],
+    "settings": [],
+    "data": {"reads": ["device note", "membership", "library keys", "homes"], "writes": ["device note", "membership", "library keys", "homes"]},
+    "copy": [
+      "Let a Device In",
+      "Let In",
+      "Don’t Let In",
+      "Remove Device",
+      "Edit Access",
+      "End Access",
+      "Add Passkey",
+      "Add Security Key",
+      "Finish",
+      "Remove Key",
+      "Add Home",
+      "Make Main Home",
+      "Remove Home",
+      "Leave Library"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": [
+        "Compose screens in Typecase LibraryScreens carry the labels and test tags; LibraryFlowWords holds the words."
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.device-first-open"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#allow",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#removeDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#changeAccess",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Keys.swift#removeKey",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Homes.swift#addHome"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "partial",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#facts",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#read",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#allow",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#confirmCheck",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#refuse",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#addSecurityKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#addHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#makeMainHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#notice"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#theSharedFlow",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#aCarriedRequestIsLetInByItsCheck"
+        ],
+        "gap": "No journey test yet; changes to keys and homes are signed with this device's key only (no passkey co-signing), so with another key in the library they wait out the delay; replacing a key is not offered."
+      },
+      "js": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "not-applicable",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An Android phone whose key changes the library's keys",
+        "when": "It reads another device's request",
+        "then": "The person sees who asks and what it could do, and lets it in or not"
+      },
+      {
+        "given": "A request that this phone's camera did not read from the other device's screen",
+        "when": "The person chooses Let In",
+        "then": "Nothing is signed until they say both devices show the same check"
+      },
+      {
+        "given": "A change the library's delay holds",
+        "when": "The person makes it",
+        "then": "The screen says the date it takes effect"
+      },
+      {
+        "given": "A test library past its end",
+        "when": "The app opens",
+        "then": "The screen says it ended and offers to leave"
       }
     ]
   },
@@ -233,7 +674,7 @@
       "swift": {
         "status": "implemented",
         "source": [
-          "swift/Sources/ColophonSession/DeviceLibraryFlow.swift#findHostedLibrary",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#findHostedLibrary",
           "swift/Sources/ColophonSession/LibraryFlowWords.swift"
         ],
         "tests": []
@@ -338,6 +779,421 @@
         "given": "That device asks to add a passkey",
         "when": "The request is made",
         "then": "Nothing is added and a notice says a device that can change the library's keys adds them"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.join-keeps-library",
+    "title": "Asking to join never loses the library on this device",
+    "summary": "Every way to another library (address, purchase, passkey) first confirms what the library on this device holds, in every LUFF app on it, then sets it aside. A join that fails, or that the person stops, puts it back as it was and says so. Sweep 02 G1-G3, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Use a Library You Already Have > Ask to Join, Find My Library or Sign in; then a failure, or Stop Asking on the waiting screen",
+        "result": "The library on this device comes back, with a notice that says what failed and that it is as it was"
+      }
+    ],
+    "states": [
+      "confirm set aside",
+      "failed and put back",
+      "stopped and put back",
+      "stopped with nothing to put back"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library records",
+        "device note"
+      ],
+      "writes": [
+        "library records"
+      ]
+    },
+    "copy": [
+      "Set aside the library on this iPhone?",
+      "Couldn’t reach that library’s home. Check the address, or try again later. Your library on this iPhone is as it was.",
+      "Stopped asking. Your library on this iPhone is back as it was.",
+      "Stop asking to join?"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.useExisting.confirmSetAside",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#switchLibrary",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#stopWaiting",
+          "swift/Sources/ColophonSession/LibraryRecords.swift#putBack",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#contentsIfSetAside"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aFailedOrStoppedJoinPutsBackTheLibraryThisDeviceHad"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A device with a library of its own",
+        "when": "It asks to join a library its home doesn't hold",
+        "then": "The join fails with a notice naming the home, and the device's own library is open again"
+      },
+      {
+        "given": "A device waiting to be let in after setting its library aside",
+        "when": "The person chooses Stop Asking",
+        "then": "Its own library is open again and the notice says it is back"
+      },
+      {
+        "given": "The library on this device holds anything",
+        "when": "The person picks any way to another library",
+        "then": "A confirmation names its parts and the other apps that close it too, before anything moves"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.request-ends",
+    "title": "A request to join ends, and says when",
+    "summary": "A device's request to join can be allowed for seven days after it was made (core JOIN_REQUEST_LIFETIME_MS; the Swift flow's requestLifetime). The waiting screen shows the end, stays up with its code while offline, and after the end offers Ask Again and Stop Asking. Let a Device In and `colophon approve` refuse an ended request with its date. A removed or ended device gets its own screen. Sweep 02 G4, G11, G12, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Wait on Bring your library here past the request's end, or offline",
+        "result": "The screen says the request ended and offers a new one; offline it keeps the code and says it keeps asking"
+      }
+    ],
+    "states": [
+      "waiting with an end",
+      "offline while waiting",
+      "ended"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "library records",
+        "device note"
+      ],
+      "writes": [
+        "library records"
+      ]
+    },
+    "copy": [
+      "This request ends on 20 Dec, 21:40.",
+      "Not online. This iPhone keeps asking when it’s back.",
+      "Your other device didn’t let this iPhone in",
+      "Ask Again",
+      "Stop Asking"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.waiting.askAgain",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.address"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/members.rs#join_ends_ms"
+        ],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#requestEnd",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#checkAgain",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#askAgain"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#aFailedOrStoppedJoinPutsBackTheLibraryThisDeviceHad"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs#approve"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A device asked to join a week ago",
+        "when": "Its code is scanned or given to colophon approve",
+        "then": "It is refused with the date it ended, and the device offers Ask Again"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.home-inbox",
+    "title": "A device asking to join waits at the library's home, and hears Don't Allow",
+    "summary": "A device asking to join posts its signed request to the library's home. Every device of the library sees it in Let a Device In and as a notice on the Library page (who asks, what for, when it asked, when it ends) without scanning; one that can change the library's keys offers Allow and Don't Allow. Don't Allow is kept at the home, so the asking device shows \"Not let in on <date>\" with Ask Again and Start Over. The inbox holds no secret, takes only requests for its library signed by the key they name, is capped and rate limited, and forgets a request when it ends (seven days) or its device is let in. The code and copied text still work. Sweep 02 G4, G11 and 03 G10, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Ask to join a library from a new device",
+        "result": "The library's devices list it in Let a Device In and the Library page shows a notice"
+      },
+      {
+        "trigger": "Don't Allow on a waiting request, or `colophon requests decline <id>`",
+        "result": "The asking device shows Not let in on <date>, with Ask Again and Start Over"
+      },
+      {
+        "trigger": "`colophon requests`, or the MCP tool library_requests",
+        "result": "The waiting devices, with what each asks for and when its request ends"
+      }
+    ],
+    "states": [
+      "waiting at the home",
+      "declined",
+      "no inbox at the home (code only)"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "home inbox"
+      ],
+      "writes": [
+        "home inbox"
+      ]
+    },
+    "copy": [
+      "Asking to join",
+      "“Sam’s iPad” is asking to join your library.",
+      "Asked at 09:14. The request ends on 20 Dec, 09:14.",
+      "Not let in on 13 Dec",
+      "Ask Again",
+      "Start Over",
+      "Don’t Allow"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.letIn.waiting.<id>",
+      "notes": [
+        "library.letIn.waiting.<id>.allow, library.letIn.waiting.<id>.dontAllow, library.page.joinRequests, library.waiting.startOver"
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.request-ends"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/inbox.rs#Inbox",
+          "crates/colophon-core/src/v05/inbox.rs#may_answer_requests",
+          "crates/colophon-home-wasm/src/ops.rs#inbox",
+          "relay/home.js#handleRequests"
+        ],
+        "tests": [
+          "crates/colophon-core/src/v05/inbox/tests.rs",
+          "crates/colophon-home-wasm/tests/v05_home_inbox.rs",
+          "crates/colophon-home-wasm/tests/v05_relay_inbox.rs"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/HomeInbox.swift#HomeInbox",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#askAtHome",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#refreshRequests",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#dontAllow"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/requests.rs#run",
+          "crates/colophon-cli/src/mcp.rs#library_requests"
+        ],
+        "tests": [
+          "crates/colophon-cli/tests/requests_relay.rs"
+        ]
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A new device asked to join",
+        "when": "A device of the library opens Let a Device In",
+        "then": "The request is listed with its name, what it asks for, when it asked and when it ends"
+      },
+      {
+        "given": "A request waiting at the home",
+        "when": "A device that can change the keys chooses Don't Allow",
+        "then": "The asking device shows Not let in on that date; replaying the same request does not undo it"
+      },
+      {
+        "given": "A request signed by another key, for another library, from an app or agent, or ended",
+        "when": "It is posted to the home",
+        "then": "The home refuses it and lists nothing"
+      },
+      {
+        "given": "An app, a stranger or the asking device",
+        "when": "It lists or declines requests",
+        "then": "The home refuses"
+      }
+    ]
+  },
+  {
+    "id": "ways-in.short-code",
+    "title": "From Another Device: a short code instead of a scan",
+    "summary": "In Use a Library You Already Have, From Another Device shows a short code (eight letters and digits, ten minutes) and waits. On a device of the library, Let a Device In > Enter a Code takes it: that device tells the new one which library this is through the home's meeting place, the new one asks to join, and its request appears there to Allow without scanning. The meeting place keeps no secret: a library ID, a home address and the signed request. Each code is answered once, and the meeting place is rate limited. Sweep 03 G10, 13 Dec 2026.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Use a Library You Already Have > From Another Device",
+        "result": "A short code with when it ends, and Cancel"
+      },
+      {
+        "trigger": "Let a Device In > Enter a Code on a device of the library",
+        "result": "The new device asks to join and its request shows for Allow or Don't Allow"
+      }
+    ],
+    "states": [
+      "showing a code",
+      "code ended",
+      "waiting for the request",
+      "code not found",
+      "home not reached"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "meeting place"
+      ],
+      "writes": [
+        "meeting place"
+      ]
+    },
+    "copy": [
+      "From Another Device",
+      "The code ends at 09:24.",
+      "Show a New Code",
+      "Enter a Code",
+      "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "library.useExisting.anotherDevice.code",
+      "notes": [
+        "library.letIn.code, library.letIn.code.continue, library.useExisting.anotherDevice.newCode, library.useExisting.anotherDevice.cancel"
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "ways-in.home-inbox"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-core/src/v05/inbox.rs#Meetings",
+          "crates/colophon-core/src/v05/inbox.rs#meeting_id",
+          "relay/relay.js#meeting"
+        ],
+        "tests": [
+          "crates/colophon-core/src/v05/inbox/tests.rs",
+          "crates/colophon-home-wasm/tests/v05_relay_inbox.rs"
+        ]
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#askAnotherDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#watchAnotherDevice",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+LetIn.swift#letIn"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A new device showing a code",
+        "when": "A device of the library enters it",
+        "then": "The new device asks to join that library and the request appears for Allow"
+      },
+      {
+        "given": "A code already answered",
+        "when": "Another device enters it",
+        "then": "It is refused; the new device stays with the first answer"
       }
     ]
   }

@@ -1,0 +1,237 @@
+- id: law.show
+  title: Show the law
+  summary: Read the current grants and revision.
+  surfaces: [library]
+  interactions: [{trigger: Show the law, result: Show the current revision}]
+  control:
+    argv: [--json, --dir, owner, law, show]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: Show the law, identifier: law.show, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
+  acceptance:
+    - {given: A library with an owner, when: Show the law, then: Show the current revision}
+
+- id: law.acts
+  title: List acts
+  summary: Discover named changes to the law.
+  surfaces: [library]
+  interactions: [{trigger: List acts, result: Include adding and removing an agent}]
+  control:
+    argv: [--json, --dir, owner, law, acts]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: List acts, identifier: law.acts, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
+  acceptance:
+    - {given: A library with an owner, when: List acts, then: Include adding and removing an agent}
+
+- id: law.try
+  title: Preview an act
+  summary: Show access changes and the namespaces that will need new keys.
+  surfaces: [library]
+  interactions: [{trigger: Preview an act, result: Keep the revision unchanged}]
+  control:
+    inputs:
+      - {name: act, label: Act, type: string}
+      - {name: payload, label: JSON input, type: string}
+    argv: [--json, --dir, owner, law, try, {input: act}, {input: payload}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: Preview an act, identifier: law.try, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#run]}
+  acceptance:
+    - {given: An active law, when: Preview an act, then: Keep the revision unchanged}
+
+- id: law.do
+  title: Apply an act
+  summary: Sign and sync a named change to the law.
+  surfaces: [library]
+  interactions: [{trigger: Apply an act, result: Record the revision and rotate affected keys when a reader leaves}]
+  control:
+    inputs:
+      - {name: act, label: Act, type: string}
+      - {name: payload, label: JSON input, type: string}
+    argv: [--json, --dir, owner, law, do, {input: act}, {input: payload}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: [law]}
+  copy: []
+  accessibility: {label: Apply an act, identifier: law.do, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/law.rs#do_act]}
+  acceptance:
+    - {given: A previewed change, when: Apply an act, then: Record the revision and rotate affected keys when a reader leaves}
+
+- id: module.read
+  title: Read a module
+  summary: Show what a module brings and asks for before any of it is installed.
+  surfaces: [library]
+  interactions: [{trigger: Read a module, result: List its kinds and rules and what it asks to do}]
+  control:
+    inputs:
+      - {name: file, label: Module file, type: string}
+    argv: [--json, module, read, {input: file}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: Read a module, identifier: module.read, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/module.rs#cli]}
+  acceptance:
+    - {given: A module file, when: Read a module, then: List its kinds and rules and what it asks to do}
+
+- id: module.list
+  title: List modules
+  summary: Show the installed modules and what each may do.
+  surfaces: [library]
+  interactions: [{trigger: List modules, result: Show each module with the keys that do its work}]
+  control:
+    argv: [--json, --dir, owner, module, list]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: List modules, identifier: module.list, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/module.rs#cli]}
+  acceptance:
+    - {given: A library with a module, when: List modules, then: Show each module with the keys that do its work}
+
+- id: module.preview
+  title: Preview a module
+  summary: Show what installing a module would change. Nothing is signed or sent.
+  surfaces: [library]
+  interactions: [{trigger: Preview a module, result: Keep the revision unchanged}]
+  control:
+    inputs:
+      - {name: file, label: Module file, type: string}
+      - {name: member, label: Who does its work, type: string}
+    argv: [--json, --dir, owner, module, install, {input: file}, --for, {input: member}, --dry-run]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: Preview a module, identifier: module.preview, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/module.rs#change]}
+  acceptance:
+    - {given: An agent let in to the library, when: Preview a module, then: Keep the revision unchanged}
+
+- id: module.install
+  title: Install a module
+  summary: Add the kinds a module brings and give a key what it asks for under its rules.
+  surfaces: [library]
+  interactions: [{trigger: Install a module, result: List the module and hold its key to the module rules}]
+  control:
+    inputs:
+      - {name: file, label: Module file, type: string}
+      - {name: member, label: Who does its work, type: string}
+    argv: [--json, --dir, owner, module, install, {input: file}, --for, {input: member}, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: [law]}
+  copy: []
+  accessibility: {label: Install a module, identifier: module.install, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/module.rs#change]}
+  acceptance:
+    - {given: An agent let in to the library, when: Install a module, then: List the module and hold its key to the module rules}
+
+- id: module.upgrade
+  title: Upgrade a module
+  summary: Replace an installed module with a later version done by the same key.
+  surfaces: [library]
+  interactions: [{trigger: Upgrade a module, result: Put the new asks in place of the old}]
+  control:
+    inputs:
+      - {name: file, label: Module file, type: string}
+    argv: [--json, --dir, owner, module, upgrade, {input: file}, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: [law]}
+  copy: []
+  accessibility: {label: Upgrade a module, identifier: module.upgrade, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/module.rs#change]}
+  acceptance:
+    - {given: An installed module, when: Upgrade a module, then: Put the new asks in place of the old}
+
+- id: module.remove
+  title: Remove a module
+  summary: End what a module may do and keep what it recorded.
+  surfaces: [library]
+  interactions: [{trigger: Remove a module, result: End its access and keep its records}]
+  control:
+    inputs:
+      - {name: name, label: Module name, type: string}
+    argv: [--json, --dir, owner, module, remove, {input: name}, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: [law]}
+  copy: []
+  accessibility: {label: Remove a module, identifier: module.remove, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/module.rs#change]}
+  acceptance:
+    - {given: An installed module, when: Remove a module, then: End its access and keep its records}

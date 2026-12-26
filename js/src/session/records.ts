@@ -34,10 +34,12 @@ export interface Controller {
   id: string; label: string; roles: glue.ControllerRole[]; rolesRaw: string[]; key: KeyDescriptor; form: glue.SignForm; verification: boolean;
   holder?: string; hasSlot: boolean; provisional: boolean; suspended: boolean; addedSeq: bigint; addedBy: string[];
 }
-export interface AccountGrant { namespaces: string[]; access: glue.AccessKind[]; expires?: string; writeBudget?: bigint; import: boolean }
+export interface AccountGrant { namespaces: string[]; declaredWritable: string[]; readable: string[]; writable: string[]; proposalOnly: string[]; expires?: string; writeBudget?: bigint; import: boolean;
+  /** An owner lowered it on purpose: automatic setup never widens it. */
+  limited: boolean }
 export interface AccountMember {
   id: string; label: string; kind: glue.AccountMemberKind; kindRaw?: string; grant?: AccountGrant; since: bigint; revokedAt?: bigint;
-  writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[];
+  writes: bigint; expiresMs?: bigint; provisional: boolean; home: boolean; session: bigint; grantedBy: string[]; lastMs?: bigint;
 }
 export interface Standing { kind: glue.StandingKind; controller?: Controller; member?: AccountMember; unknownId?: string }
 export interface Home { id: string; label: string; status: glue.HomeStatus; statusRaw?: string; endpoints: string[]; primary: boolean }
@@ -52,9 +54,24 @@ export interface Pending {
 }
 export interface Receipted { home: string; receivedMs: bigint }
 export interface SeenActivation { seq: bigint; transition: string; signers: string[]; components: string[]; receipted: Receipted[] }
-export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean }
+export interface Owed { member: string; namespace: string; epoch: bigint; provisional: boolean; /** This device holds the epoch's key, and so can pass it on. */ held: boolean }
+/** One change of the library made here that did not happen: what it was (`revoked`, `granted`, `law`), and in words. */
+export interface LostChange { id: string; event: string; text: string }
+/** Changes made on this device that lost to another device's. The person makes one again if they still want it. */
+export interface CameSecond {
+  /** The changes that did not happen and the person has not answered, oldest first. */
+  changes: LostChange[];
+  /** The devices and keys whose reading they ended, and who read on. */
+  stillIn: string[];
+  /** How many records this device wrote since for the sections those read. They go nowhere until the person ends that reading again or lets them stay. */
+  held: bigint;
+  /** How many records this device wrote under such a change that the library can't take. No other device reads them, and this one doesn't show them. */
+  waiting: bigint;
+  /** How many of those are left to write again (`writeAgain`), at the most: 0 when none can be now. Files are not among them, nor what the library refuses. */
+  again: bigint;
+}
 export interface Notices {
-  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean;
+  pending: Pending[]; activations: SeenActivation[]; owed: Owed[]; controllersWithoutSlot: string[]; vaultRetiring: boolean; noHome: boolean; cameSecond?: CameSecond;
 }
 export interface AccountDenial { reason: glue.AccountDenialReason; reasonRaw?: string; detail: string }
 export interface RemovalFollowUp { seq: bigint; anchorSeq: bigint; removed: string[]; members: string[]; controllers: string[] }

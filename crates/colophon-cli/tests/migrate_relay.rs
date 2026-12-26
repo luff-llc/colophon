@@ -10,10 +10,6 @@
 //!   cargo test -p colophon-cli --test migrate_relay -- --ignored
 //! ```
 #![allow(clippy::unwrap_used)]
-#[path = "../examples/rehearsal_owner.rs"]
-#[allow(dead_code)]
-mod owner;
-
 use colophon_cli::args;
 use colophon_cli::commands::Reply;
 use colophon_cli::error::CliResult;
@@ -23,7 +19,7 @@ use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::vault::SoftwareIdentity;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::format_date;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
 
@@ -131,25 +127,30 @@ fn a_key_the_javascript_cli_kept_moves_and_acts_and_an_unknown_one_is_refused() 
     let tmp = std::env::temp_dir().join(format!("colophon-migrate-{tag}"));
     let relay = start(&tmp.join("relay"));
     let (owner_root, new_root) = (tmp.join("owner"), tmp.join("new"));
-    let own = |argv: &[&str]| -> CliResult<Value> {
-        owner::run(&mut env(&owner_root, relay.port), &strs(argv)).map(|r| r.value)
+    let cli = |root: &Path, argv: &[&str]| -> CliResult<Reply> {
+        colophon_cli::commands::run(&mut env(root, relay.port), &args::parse(&strs(argv))?)
     };
-    let cli = |argv: &[&str]| -> CliResult<Reply> {
-        colophon_cli::commands::run(&mut env(&new_root, relay.port), &args::parse(&strs(argv))?)
-    };
+
     std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
-    let invite = own(&["--home", ORIGIN, "create", "--slot", "migrate-relay"]);
+    let invite = cli(
+        &owner_root,
+        &["create", "--home", ORIGIN, "--namespaces", "reading.books"],
+    );
     std::env::remove_var("COLOPHON_PROVISION_TOKEN");
-    let invite = invite.unwrap();
+    let invite = invite.unwrap().value;
     let account = invite["account"].as_str().unwrap().to_string();
     let home = invite["home"].as_str().unwrap().to_string();
 
     // A key the library has not let in: moved, and waiting for approval (exit 3).
     let stranger = tmp.join("stranger");
     old_directory(&stranger, &account, &home, 0x51, false);
-    let e = cli(&["migrate", stranger.to_str().unwrap(), "--as", "stranger"]).unwrap_err();
+    let e = cli(
+        &new_root,
+        &["migrate", stranger.to_str().unwrap(), "--as", "stranger"],
+    )
+    .unwrap_err();
     assert_eq!(e.exit_code(), 3, "{e}");
-    let status = cli(&["status"]).unwrap();
+    let status = cli(&new_root, &["status"]).unwrap();
     assert!(
         !status.value.to_string().contains("\"joined\":true"),
         "{}",
@@ -159,17 +160,18 @@ fn a_key_the_javascript_cli_kept_moves_and_acts_and_an_unknown_one_is_refused() 
     // An approved one moves, and reads at once.
     let old = tmp.join("old");
     let line = old_directory(&old, &account, &home, 0x23, true);
-    own(&[
-        "approve",
-        "--request",
-        &line,
-        "--access",
-        "reading.books:read",
-        "--yes",
-    ])
+    let approved = cli(
+        &owner_root,
+        &["approve", &line, "--read", "reading.books", "--yes"],
+    )
     .unwrap();
+    assert_eq!(approved.exit, 0, "{}", approved.value);
     let before = std::fs::read(old.join("member-keys.bin")).unwrap();
-    let moved = cli(&["migrate", old.to_str().unwrap(), "--as", "moved"]).unwrap();
+    let moved = cli(
+        &new_root,
+        &["migrate", old.to_str().unwrap(), "--as", "moved"],
+    )
+    .unwrap();
     assert_eq!(moved.exit, 0, "{}", moved.value);
     assert_eq!(moved.value["migrated"], true);
     assert_eq!(
@@ -177,10 +179,18 @@ fn a_key_the_javascript_cli_kept_moves_and_acts_and_an_unknown_one_is_refused() 
         before,
         "left unchanged"
     );
-    let books = cli(&["--as", "moved", "query", "reading.books__books"]).unwrap();
+    let books = cli(
+        &new_root,
+        &["--as", "moved", "query", "reading.books__books"],
+    )
+    .unwrap();
     assert_eq!(books.exit, 0, "{}", books.value);
     // A second run names an existing member and changes nothing.
-    assert!(cli(&["migrate", old.to_str().unwrap(), "--as", "moved"]).is_err());
+    assert!(cli(
+        &new_root,
+        &["migrate", old.to_str().unwrap(), "--as", "moved"]
+    )
+    .is_err());
 
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);

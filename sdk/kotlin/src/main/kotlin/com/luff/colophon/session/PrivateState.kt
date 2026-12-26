@@ -1,10 +1,8 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.RefusedChange
 import com.luff.colophon.SavedPart
 import com.luff.colophon.SavedState
-import java.io.ByteArrayOutputStream
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.nio.file.AtomicMoveNotSupportedException
@@ -68,15 +66,28 @@ internal class SessionJournal(
     var seenActivations: Set<ULong> = setOf(),
     /** Homes that hold this host's delivery routes (true), or said they offer no registration (false). */
     var routes: Map<String, Boolean> = mapOf(),
-    /** The change of each transition this device signed, by digest, so a dead one can be signed again. */
-    var signedChanges: Map<String, String> = mapOf(),
     /** Removal follow-ups the person answered, by activation seq. */
     var answeredRemovals: Set<ULong> = setOf(),
+    /** Changes signed here that no home took, the newest: a note for telling the person when one stands after all. */
+    var refused: List<RefusedChange> = listOf(),
+    /** What this device does by itself and the homes refused. */
+    var heldOff: List<HeldOff> = listOf(),
+    /** This host made the library. */
+    var madeHere: Boolean = false,
+    /** The library was made here and its set-up (its homes, this device's member) is not finished: the next create goes on with it. */
+    var setupPending: Boolean = false,
 ) {
+    /** [what] (`upkeep`, or a due change's ID) is not done again on [head] before [until]. */
+    data class HeldOff(val what: String, val head: String, val until: Long, val code: String)
+
+
     fun encode(): ByteArray = Json.write(mapOf(
         "account" to account, "left" to left, "shownSeq" to shownSeq.toString(), "shownTransitions" to shownTransitions,
-        "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes, "signedChanges" to signedChanges,
+        "seenActivations" to seenActivations.map { it.toString() }, "routes" to routes,
         "answeredRemovals" to answeredRemovals.map { it.toString() },
+        "refused" to refused.map { mapOf("seq" to it.seq.toString(), "digest" to it.digest) },
+        "heldOff" to heldOff.map { mapOf("what" to it.what, "head" to it.head, "until" to it.until.toString(), "code" to it.code) },
+        "madeHere" to madeHere, "setupPending" to setupPending,
     )).toByteArray(Charsets.UTF_8)
 
     companion object {
@@ -90,51 +101,71 @@ internal class SessionJournal(
                 shownTransitions = (m.list("shownTransitions") ?: listOf()).filterIsInstance<String>(),
                 seenActivations = (m.list("seenActivations") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
                 routes = (m.obj("routes") ?: mapOf()).mapNotNull { (k, v) -> (v as? Boolean)?.let { k to it } }.toMap(),
-                signedChanges = (m.obj("signedChanges") ?: mapOf()).mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap(),
                 answeredRemovals = (m.list("answeredRemovals") ?: listOf()).mapNotNull { (it as? String)?.toULongOrNull() }.toSet(),
+                refused = (m.list("refused") ?: listOf()).mapNotNull { r ->
+                    val change = r as? Map<String, Any?> ?: return@mapNotNull null
+                    RefusedChange(change.string("seq")?.toULongOrNull() ?: return@mapNotNull null, change.string("digest") ?: return@mapNotNull null)
+                },
+                heldOff = (m.list("heldOff") ?: listOf()).mapNotNull { r ->
+                    val held = r as? Map<String, Any?> ?: return@mapNotNull null
+                    HeldOff(held.string("what") ?: return@mapNotNull null, held.string("head") ?: return@mapNotNull null,
+                        held.string("until")?.toLongOrNull() ?: return@mapNotNull null, held.string("code") ?: return@mapNotNull null)
+                },
+                madeHere = m["madeHere"] as? Boolean ?: false,
+                setupPending = m["setupPending"] as? Boolean ?: false,
             )
         }
+        private const val MAXIMUM_BYTES = 8 * 1024 * 1024
+        fun file(privateDirectory: File) = File(privateDirectory, "session.json")
+        fun read(file: File): SessionJournal? = AtomicFile.read(file, MAXIMUM_BYTES)?.let(::decode)
     }
 }
 
 /**
- * The engine's sealed saved state per account, in the private directory. It is sealed under the device key by the
- * core; a file that fails its seal is ignored by the engine (the history replays), and a file this code cannot parse
- * is ignored here.
+ * The engine's sealed saved state per account, in the private directory: a cache, never an authority. A missing or
+ * wrong one makes the engine replay the history.
+ *
+ * One folder per account, named with this layout's number: `verifier` and `checkpoint` (small, written each save) and
+ * one file per part under `parts/`. A part's name ends in an ID made from its content, so a save writes only the parts
+ * the engine made since the last one and removes those the state no longer names. Parts are written before the header, so
+ * a save cut short leaves a state that still opens. Anything an earlier layout left is deleted, never read.
  */
 internal class SavedStateCache(private val directory: File) {
-    private fun file(account: String): File {
+    private fun folder(account: String): File {
         require(account.length == 64 && account.all { it in '0'..'9' || it in 'a'..'f' }) { "an account ID is 64 hex" }
-        return File(directory, "saved-$account.bin")
+        return File(directory, "saved-$LAYOUT-$account")
     }
+
     fun load(account: String): SavedState? = try {
-        AtomicFile.read(file(account), 64 * 1024 * 1024)?.let { decode(it) }
-    } catch (_: Exception) {
+        val folder = folder(account)
+        directory.listFiles { f -> f.name.startsWith("saved-") && f.name != folder.name && account in f.name }?.forEach { it.deleteRecursively() }
+        val verifier = AtomicFile.read(File(folder, "verifier"), MAXIMUM_BYTES)
+        val checkpoint = AtomicFile.read(File(folder, "checkpoint"), MAXIMUM_BYTES)
+        if (verifier == null || checkpoint == null) null else SavedState(verifier, checkpoint,
+            parts(folder).map { SavedPart(it.name.replace('~', '/'), it.readBytes()) }, listOf())
+    } catch (_: java.io.IOException) {
         null
     }
-    fun save(account: String, state: SavedState) = AtomicFile.write(file(account), encode(state))
 
-    private fun encode(s: SavedState): ByteArray {
-        val out = ByteArrayOutputStream()
-        DataOutputStream(out).use { d ->
-            d.writeInt(1)
-            d.writeInt(s.verifier.size); d.write(s.verifier)
-            d.writeInt(s.checkpoint.size); d.write(s.checkpoint)
-            d.writeInt(s.parts.size)
-            for (p in s.parts) {
-                val ns = p.namespace.toByteArray(Charsets.UTF_8)
-                d.writeInt(ns.size); d.write(ns); d.writeInt(p.bytes.size); d.write(p.bytes)
-            }
-        }
-        return out.toByteArray()
+    /** Stores [state]: the parts it made, then its header, then without the parts it neither made nor kept. */
+    fun save(account: String, state: SavedState) {
+        val folder = folder(account)
+        val made = state.parts.associateBy { fileName(it.namespace) }
+        for ((name, part) in made) AtomicFile.write(File(folder, "parts/$name"), part.bytes)
+        AtomicFile.write(File(folder, "verifier"), state.verifier)
+        AtomicFile.write(File(folder, "checkpoint"), state.checkpoint)
+        val named = made.keys + state.kept.map(::fileName)
+        for (file in parts(folder)) if (file.name !in named) file.delete()
     }
-    private fun decode(bytes: ByteArray): SavedState? {
-        val d = DataInputStream(bytes.inputStream())
-        if (d.readInt() != 1) return null
-        fun field(): ByteArray { val n = d.readInt(); require(n in 0..bytes.size); return ByteArray(n).also { d.readFully(it) } }
-        val verifier = field(); val checkpoint = field()
-        val count = d.readInt(); require(count in 0..4096)
-        val parts = (0 until count).map { SavedPart(field().toString(Charsets.UTF_8), field()) }
-        return SavedState(verifier, checkpoint, parts)
+
+    fun remove(account: String) { folder(account).deleteRecursively() }
+
+    private fun parts(folder: File): List<File> = File(folder, "parts").listFiles()?.filter { !it.name.startsWith(".") }?.sortedBy { it.name } ?: listOf()
+    /** A part's name as a file name: its `/` become `~`, which no part name holds. */
+    private fun fileName(part: String) = part.replace('/', '~')
+
+    private companion object {
+        const val LAYOUT = 2
+        const val MAXIMUM_BYTES = 64 * 1024 * 1024
     }
 }

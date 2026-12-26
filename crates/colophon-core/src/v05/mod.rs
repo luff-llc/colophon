@@ -18,6 +18,7 @@ pub mod history;
 pub mod home_stream;
 pub(crate) mod hpke_wiped;
 pub mod ids;
+pub mod inbox;
 pub mod join;
 pub mod kinds;
 pub mod live;
@@ -30,6 +31,7 @@ pub mod records;
 pub mod replay;
 pub mod signature;
 pub mod slots;
+pub mod suggest;
 pub mod terms;
 pub mod vault;
 /// Builders for 0.5 objects: prepare the exact bytes a host signs, then finish under the verifier.
@@ -78,6 +80,8 @@ pub enum Reason {
     /// §7.1, §7.2, §19: a slot's secret is wrong or missing, or an opened seed does not
     /// derive the keyring's vault.
     VaultLocked,
+    /// The record has changed since the write was decided on (a kind's `basis`): read it again.
+    Outdated,
 }
 impl Reason {
     /// The reason's protocol spelling, without the `refused:` prefix.
@@ -102,6 +106,7 @@ impl Reason {
             Self::InvalidPayload => "invalidPayload",
             Self::CaveatedLive => "caveatedLive",
             Self::VaultLocked => "vaultLocked",
+            Self::Outdated => "outdated",
         }
     }
 }
@@ -119,6 +124,8 @@ pub enum Failure {
     Unavailable(String),
     /// Well-formed and authentic, but not permitted.
     Refused(Reason),
+    /// The payload has the kind's shape, but the write breaks one of the kind's rules. Says which.
+    Rule(String),
 }
 impl Failure {
     /// The exact protocol result code, for example `malformed` or `refused:audience`.
@@ -129,6 +136,7 @@ impl Failure {
             Self::NewerFormat(_) => "newerFormat".into(),
             Self::Unavailable(_) => "unavailable".into(),
             Self::Refused(reason) => format!("refused:{}", reason.as_str()),
+            Self::Rule(_) => "refused:rule".into(),
         }
     }
     /// The diagnostic, when there is one.
@@ -137,7 +145,8 @@ impl Failure {
             Self::Malformed(s)
             | Self::BadSignature(s)
             | Self::NewerFormat(s)
-            | Self::Unavailable(s) => s,
+            | Self::Unavailable(s)
+            | Self::Rule(s) => s,
             Self::Refused(reason) => reason.as_str(),
         }
     }

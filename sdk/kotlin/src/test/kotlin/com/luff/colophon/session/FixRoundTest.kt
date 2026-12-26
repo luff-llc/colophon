@@ -22,6 +22,7 @@ import java.nio.file.Files
 import java.util.Collections
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -173,8 +174,11 @@ class FixRoundTest {
             d.session.create()
             d.session.stopSync()
             d.session.worker.exchangeTimeMs = 1_000
-            val ok = withTimeout(20_000) { d.session.syncNow() }
-            assertTrue(d.session.homeIssues.any { it.problem is HomeProblem.TooSlow }, "the pass is stopped as too slow: ${d.describe()} $ok")
+            val last = d.session.state.value.lastSyncedMs
+            assertFalse(withTimeout(20_000) { d.session.syncNow() })
+            assertTrue(d.session.homeIssues.any { it.problem is HomeProblem.TooSlow }, d.describe())
+            assertEquals(HomeSyncState.Offline(HomeWords.UNAVAILABLE), d.session.state.value.syncState)
+            assertEquals(last, d.session.state.value.lastSyncedMs)
             seen.clear()
             withTimeout(20_000) { d.session.syncNow() }
             assertEquals("${HttpMethod.GET} ${endpoint}head", seen.firstOrNull(), "the next pass starts from the head (the slow one was aborted)")

@@ -17,6 +17,40 @@ One home per account is the supported configuration in 0.5. Several homes for on
 the tests, but exchange between them (forwarding and candidate exchange) is experimental
 (spec §13.1; open issues in `docs/multi-home-open-issues.md`).
 
+## Devices asking to join
+
+A home keeps an inbox of devices asking to join its library (`colophon_core::v05::inbox`), so
+a request no longer travels only as a QR code or copied text:
+
+- `POST {base}/requests`, `Content-Type: application/json`, the device's signed request envelope
+  (at most 16 KiB). Open: the envelope is signed by the key it names. 201 when new, 200 for the
+  same request again; 403 `otherLibrary` or `notADevice`, 409 `ended`, `stale` or
+  `fromTheFuture`, 429 `tooMany` (30 new requests an hour from one address), 507 `full`.
+  It holds 32. When it is full, a request from an address with fewer takes the place of the oldest
+  from the address with the most; between addresses with as many, only one held for 10 minutes goes.
+- `GET {base}/requests/<member ID>`: the asking device's answer, `{"state": "waiting" |
+  "declined", "askedMs", "endsMs", "declinedMs"}`. Open; no label, terms or key.
+- `GET {base}/requests` and `POST {base}/requests/<member ID>/decline`: for the library's own
+  keys (a controller holding `approve` or `control`) and devices only, each with a
+  `colophon.home.read` call by its own key bound to the request (no links).
+
+Every request ends a week after it was made, declined or not; a Don't Allow is never taken back
+by the same request sent again. Allowing is an ordinary grant: the inbox forgets a device once
+it is let in.
+
+A new device that has no library address yet uses the meeting place, `/v1/meetings/<id>` with
+`id` the SHA-256 hex of `colophon/meeting/1\n` and its short code: `PUT` `{"label"}` opens it
+for 10 minutes, `POST …/answer` `{"account","home","from"}` answers it once (a device of the
+library), `POST …/request` takes the new device's request for the answered library, `GET` reads
+it and `DELETE` (or `POST …/close`, for a client with no `DELETE`) closes it. Meetings are held in memory, at most
+1,024 and 20 a minute from one address, and a full meeting place makes room as the inbox does
+(3 minutes). Every limit by address counts an IPv6 address by its /64;
+making room counts it by its /48, and an IPv4 address by its /24, which one customer may hold whole.
+**A home behind a proxy or a tunnel must set `clientAddress`** (see "The client address" below): without it every
+request has the proxy's address, so everyone shares one limit and one sender can use it up. Someone who posts from dozens of
+unrelated networks can still keep a full inbox or meeting place full. Joining by a scanned or copied
+request needs neither.
+
 ## Batch record reads
 
 Home batches implement the [proposed Colophon 0.6 W1 exchange](../docs/colophon-0.6-w1-batch.md).
@@ -140,6 +174,7 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | TLS | `COLOPHON_RELAY_TLS_CERT`, `COLOPHON_RELAY_TLS_KEY`, or `"tls":{…}` | off |
 | CORS origins | `COLOPHON_RELAY_CORS_ORIGINS="https://app.example,…"` or `cors.origins`: each exactly `scheme://host[:port]`, lower case, compared whole; `*`, `null`, a path or a default port refuse start-up | none: no CORS header |
 | Provisioning | config `provision` (below) | off |
+| Push notices | config `push: {"apns": {"keyFile", "keyId", "teamId", "topics"}}`: the path of an Apple push key (`.p8`), its two IDs, and the bundle IDs of the apps to push to. See “Notices” | off |
 | Private listener | `COLOPHON_PRIVATE_LISTEN=unix:/path/to.sock` (preferred) or `host:port`, or config `privateListen: {"path"}` / `{"host","port"}`: serves `/v1/provision` and `/v1/operator/*` only, and the public listener answers 404 for them (below) | none: the public listener serves both |
 | Client address | config `clientAddress`: `{"header": "CF-Connecting-IP", "trustedPeers": ["127.0.0.1", "::1", "172.16.0.0/12"]}` (addresses or CIDR ranges; a `/0` or a range with host bits set refuses start-up) | the socket address |
 
@@ -560,6 +595,13 @@ serving), so an `activate` of a transition whose window fell wholly while it was
 
 ## Storage layout
 
+Run one relay per local data directory. The relay writes `.relay.lock` with its PID and,
+where available on Linux and macOS, the boot ID and process start time. After a crash it
+can reclaim the lock and its `.reclaim` marker when the PID is gone, the machine rebooted,
+or the PID now names a different process. A live PID with missing or inconclusive identity
+information keeps the lock regardless of age. Confirm the old relay is stopped before
+manually removing a lock. Containers also use a [volume lease](../docs/self-hosting/docker.md#one-container-per-volume).
+
 ```
 <dataDir>/<slot>/meta.json        {"instance": "<random>"}: cursors are bound to it
 <dataDir>/<slot>/log.jsonl        append-only change log: {"path","size","sha256"} per line
@@ -573,6 +615,7 @@ serving), so an `activate` of a transition whose window fell wholly while it was
 <dataDir>/<slot>/routes.json      home slots: registered notice routes (includes private addresses)
 <dataDir>/<slot>/notices.jsonl   home slots: durable queue of public notice metadata
 <dataDir>/<slot>/notice-commit.json  home slots: temporary journal for crash recovery of a queue append
+<dataDir>/<slot>/push.json       home slots with a push key: the last notice taken from the queue, and the pushes still to send
 <dataDir>/<slot>/suspended.json   home slots, only while read-only (the operator API)
 ```
 
@@ -702,19 +745,32 @@ name, with no IP literal, port, user information or local-only name. It also req
 acknowledging a change. Routes of a principal that is no longer one are dropped on the next
 authority commit.
 
-**Delivery senders** (none is built in) MUST, for a webhook, resolve the host at delivery time
+**Push to an Apple device.** With `push.apns` set, the home tells the registered devices of a change
+that waits: it runs out a delay, and someone may stop it until then. `GET {base}` names the apps it
+can push to, and each notice goes to the `push` routes registered when it was queued whose address
+is `apns:<production|development>:<bundle ID>:<device token in hex>`. A push is tried again until the
+change's deadline, across restarts. An address Apple calls dead loses its route. The key is read
+from its file at the start and is never logged.
+
+Apple gets the device token, the bundle ID, the kind of event, a readable alert (“A change to your
+library is waiting”), the expiry and the collapse identifier, which is the change's digest. The
+payload holds no library ID, person, key ID or record content. The home knows the account, who
+registered the route, its address and label, and the change's digest and time.
+
+**A webhook sender** (none is built in) MUST resolve the host at delivery time
 and refuse loopback, private, link-local, unique-local, CGNAT, multicast and other non-global
-addresses. They MUST pin the checked address for the request, verify TLS for the host name,
+addresses. It MUST pin the checked address for the request, verify TLS for the host name,
 and follow no redirect. See
 [docs/colophon-0.6-stream.md §6](../docs/colophon-0.6-stream.md#6-notices-and-routes).
 
-When the home admits a suspend or agrees to receipt a new transition or veto, it fsyncs
+When the home admits a suspend, agrees to receipt a new transition that waits or a new veto, or holds
+a new change of law that waits (`proposal`), it fsyncs
 `notices.jsonl` before responding. It writes **one line per notice**:
 `{"seq","account","object","kind","issued","deadline","routes":[…]}`. `seq` is the notice's
 number (increasing, never reused, possibly skipping after a failed commit). `routes` holds the
-IDs of the routes registered when the notice was queued, so a delivery sender keeps a cursor per
-route. Retrying an already-held object does not duplicate notices. The queue survives restarts.
-Delivery providers and signed notice payloads are outside this implementation.
+IDs of the routes registered when the notice was queued; a delivery sender keeps a cursor over the
+file. Retrying an already-held object does not duplicate notices. The queue survives restarts.
+Webhook and email providers and signed notice payloads are outside this implementation.
 
 ## Stream
 
@@ -797,7 +853,9 @@ behave as before.
 An account that finalizes a raise above layout 2 stops a 0.5 home. An authenticated
 authority entry at N+1 on the home's head whose verifier verdict is `newerFormat` also
 stops it: the entry passes the header, signature and control-rule checks before its
-unknown content is judged. The home answers 422 `{"result":"newerFormat"}`, stores none
+unknown content is judged. The home answers 422 `{"result":"newerFormat"}` (with `why` where
+the entry turns on an installed rule this version cannot run; a record or a call that does is
+refused in the same words), stores none
 of that entry, and durably saves the stop before answering. Its verified history ends at N.
 Both causes use the same stopped behavior. The home keeps its stored data.
 Public history and the base endpoint remain readable. The base answer lists

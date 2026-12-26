@@ -10,40 +10,49 @@
 //! moved is refused by the verifier and leaves the account as it was.
 use super::{Account, Changes, Incoming};
 
+mod home_request;
+pub use home_request::HomeRequestFetched;
 mod law;
-pub use law::{LawChange, LawEvidence};
+use law::Admitted;
+pub(super) use law::{Asked, Built};
+pub use law::{
+    admitted_request, check_added_roles, Admission, LawStatement,
+    new_key_statement, proven_key, read_offered_key, LawChange, LawEvidence, UnprovenKey,
+};
+#[cfg(feature = "v5-writers")]
+mod v5;
 use crate::crypto::Entropy;
+use crate::v05::suggest;
 use crate::v05::calls::CallConfig;
 use crate::v05::descriptor::{Controller, MemberRule, Role};
 use crate::v05::encoding::bounds;
 use crate::v05::history::envelope::AuthEnvelope;
-use crate::v05::history::keyring::Keyring;
-use crate::v05::history::{Objects, Stop};
+use crate::v05::history::{Claim, Objects, Stop};
+use colophon_law::rules::Answer;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
 use crate::v05::records::{EpochKeys, HeldRecord, Level};
-use crate::v05::slots::{
-    plan_rotation, PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget,
-};
+use crate::v05::slots::{PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
 use crate::v05::write::authority::{
-    choose_receipts, prepare_end_sessions_by_member, prepare_resolve, prepare_signed,
-    prepare_suspend, prepare_transition, prepare_veto, PendingBatch, TransitionParams,
-    TransitionRule, VerifiedObjects, VetoParams,
+    choose_receipts, prepare_end_sessions_by_member, prepare_resolve, prepare_signed, prepare_veto,
+    PendingBatch, TransitionRule, VerifiedObjects, VetoParams,
 };
 use crate::v05::write::calls::{
-    finish_call, finish_home_batch_call, finish_home_call, finish_link, prepare_call, prepare_link, CallSignerSpec, CallSpec, LinkSpec,
-    PreparedCall, PreparedLink,
+    finish_call, finish_home_batch_call, finish_home_call, finish_link, prepare_call, prepare_link,
+    CallSignerSpec, CallSpec, LinkSpec, PreparedCall, PreparedLink,
 };
 use crate::v05::write::records::{
-    prepare_add_namespaces, prepare_grant, prepare_rekey, prepare_renew, prepare_resolution,
-    prepare_revoke, Keep, NamespaceDeclaration, OperationSpec, PreparedOperation,
+    prepare_add_namespaces, prepare_rekey, prepare_resolution, NamespaceDeclaration, OperationSpec,
+    PreparedOperation,
 };
-use crate::v05::write::{format_date, KeptHead, Kind, SignatureResult, SigningStep};
+use crate::v05::write::{format_date, Kind, SignatureResult, SigningStep};
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
+#[cfg(feature = "v5-writers")]
+pub use v5::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 
 /// Facts about a prepared action a host may need to show or follow up on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -63,96 +72,8 @@ pub struct ActionInfo {
     pub name: String,
 }
 
-/// Which of a revoked member's records the revocation keeps (§9.5).
-#[derive(Clone, Debug)]
-pub enum RevokeKeep {
-    /// Every header this host holds (every fork head, at most 16 per namespace).
-    Everything,
-    /// Nothing.
-    Nothing,
-    /// Exactly these `kept` digests and `(namespace, digest)` heads.
-    Explicit {
-        /// Digests kept by name.
-        kept: Vec<String>,
-        /// Walk starting points.
-        heads: Vec<(String, String)>,
-    },
-}
-
-/// A `change` object of a pending transition (§8.7): a JSON object of components. The
-/// constructors build the common ones; the verifier judges the result at finish.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Change(pub Map<String, Value>);
-impl Change {
-    /// Thresholds: any of `threshold`, `recoverThreshold`, `addThreshold`.
-    pub fn thresholds(threshold: Option<u64>, recover: Option<u64>, add: Option<u64>) -> Self {
-        let mut k = Map::new();
-        if let Some(v) = threshold {
-            k.insert("threshold".into(), json!(v));
-        }
-        if let Some(v) = recover {
-            k.insert("recoverThreshold".into(), json!(v));
-        }
-        if let Some(v) = add {
-            k.insert("addThreshold".into(), json!(v));
-        }
-        Self(Map::from_iter([("keyring".to_string(), Value::Object(k))]))
-    }
-    /// `policy` fields to set (a `null` `primaryHome` clears it).
-    pub fn policy(fields: Value) -> Self {
-        Self(Map::from_iter([("policy".to_string(), fields)]))
-    }
-    /// Add controllers (their protocol JSON).
-    pub fn add_controllers(controllers: Vec<Value>) -> Self {
-        Self(Map::from_iter([(
-            "keyring".to_string(),
-            json!({"add": controllers}),
-        )]))
-    }
-    /// Replace controllers by their changed protocol JSON, for example one with fewer roles
-    /// (a demotion, §8.3: a slot naming a demoted controller is dropped at activation).
-    pub fn update_controllers(controllers: Vec<Value>) -> Self {
-        Self(Map::from_iter([(
-            "keyring".to_string(),
-            json!({"update": controllers}),
-        )]))
-    }
-    /// Remove controllers, optionally keeping some a removed key planted (§8.3).
-    pub fn remove_controllers(ids: Vec<String>, keep: Vec<String>) -> Self {
-        let mut k = Map::new();
-        k.insert("remove".into(), json!(ids));
-        if !keep.is_empty() {
-            k.insert("keep".into(), json!(keep));
-        }
-        Self(Map::from_iter([("keyring".to_string(), Value::Object(k))]))
-    }
-    /// Appoint or revoke homes (`appoint` takes grant-like objects; `revoke` member IDs).
-    pub fn homes(fields: Value) -> Self {
-        Self(Map::from_iter([("homes".to_string(), fields)]))
-    }
-    /// Grant a member by a transition (§8.7, §9.2): the embedded request and the granted
-    /// terms. An import grant (§9.3: `terms.import`) and a home's are transitions. A transition's
-    /// `grant` carries no shares: once it is final, [`Account::begin_renew_shares`] seals the
-    /// epochs the member is owed.
-    pub fn grant(request: &[u8], terms: Value) -> Self {
-        Self(Map::from_iter([(
-            "grant".to_string(),
-            json!({"request": crate::v05::encoding::encode_base64(request), "terms": terms}),
-        )]))
-    }
-    /// Add another component set to this one (components of the same name merge their
-    /// members, the right-hand side winning).
-    pub fn and(mut self, other: Change) -> Self {
-        for (k, v) in other.0 {
-            match (self.0.get_mut(&k), v) {
-                (Some(Value::Object(a)), Value::Object(b)) => a.extend(b),
-                (_, v) => {
-                    self.0.insert(k, v);
-                }
-            }
-        }
-        self
-    }
+fn member_add(request: &[u8], terms: Value) -> Value {
+    json!({"request": crate::v05::encoding::encode_base64(request), "terms": terms})
 }
 
 /// Which rule a set of signers is chosen for (see [`Account::suggest_signers`]).
@@ -171,32 +92,6 @@ pub enum SignerChoice {
     KeyringAdd,
     /// A veto or `suspend`: any one `control` or `recover` controller.
     Veto,
-}
-
-/// How a controller is added (§8.4, §17.3).
-#[derive(Clone, Debug)]
-pub enum AddMode {
-    /// At once by an immediate `keyring` entry: `approve` and `sign` roles only.
-    Immediate {
-        /// The signers.
-        signers: Vec<String>,
-    },
-    /// As a pending transition under `rule`, for `control` and `recover` roles.
-    Transition {
-        /// The signers.
-        signers: Vec<String>,
-        /// The rule they are counted under.
-        rule: TransitionRule,
-    },
-}
-
-/// A controller to add, as its protocol JSON, and how.
-#[derive(Clone, Debug)]
-pub struct AddController {
-    /// The controller object (§6.1). The new key signs a possession proof (a step).
-    pub controller: Value,
-    /// How it is added.
-    pub mode: AddMode,
 }
 
 impl Finished {
@@ -236,7 +131,11 @@ impl Finished {
 /// A prepared action. Its fields are private: a host reads what to do through the accessors
 /// and can change nothing between `begin_*` and [`Account::finish`].
 pub struct PendingAction {
+    /// Exact live heads this write will retain under ops/ (0.3 §5.1).
+    pub(crate) retained: Vec<(String, Vec<u8>)>,
     account: AccountId,
+    /// The entry it was prepared on.
+    on: Option<String>,
     info: ActionInfo,
     stage: Stage,
 }
@@ -254,9 +153,7 @@ struct PrfStage {
 /// What to do with the built slots.
 enum Plan {
     /// A `keyring` entry that appends slots to the current vault.
-    AddSlot {
-        entry_signers: Vec<String>,
-    },
+    AddSlot { entry_signers: Vec<String> },
     /// A vault entry from a new seed.
     VaultEntry {
         new_seed: VaultSeed,
@@ -264,14 +161,8 @@ enum Plan {
         seal: [u8; 32],
     },
     /// A transition that removes controllers and rotates at once.
-    RemoveRotate {
-        new_seed: VaultSeed,
-        seal: [u8; 32],
-        signers: Vec<String>,
-        rule: TransitionRule,
-        remove: Vec<String>,
-        keep: Vec<String>,
-    },
+    #[cfg(feature = "v5-writers")]
+    RemoveRotate(v5::RemoveRotate),
 }
 struct SignStage {
     work: Work,
@@ -280,9 +171,13 @@ struct SignStage {
     keys: EpochKeys,
     /// A seed made by the action (a rotation), held after it is accepted.
     seed: Option<VaultSeed>,
+    /// The held change this enacts, as long as that loses nothing that came in since.
+    keeps: Option<Keeps>,
 }
 enum Work {
-    Batch(PendingBatch),
+    Batch(PendingBatch, Vec<HeldRecord>),
+    /// A batch with its signatures checked, not taken in yet ([`Account::sign_ahead`]).
+    Signed(crate::v05::write::Records, Vec<HeldRecord>),
     Operation(Box<PreparedOperation>),
     Link(Box<PreparedLink>),
     MemberLink(Box<crate::v05::member_link::PreparedMemberLink>),
@@ -302,7 +197,8 @@ pub struct HomeCall {
     pub audience: String,
     /// The HTTP method, upper case.
     pub method: String,
-    /// The path and query relative to the base, exactly as it will be sent.
+    /// The path and query relative to the base, exactly as it will be sent; empty for the base
+    /// itself (`GET {base}`).
     pub path: String,
     /// The lowercase hex SHA-256 of the request body (of the empty string when none).
     pub body_sha256: String,
@@ -359,6 +255,16 @@ pub struct CallTarget {
     pub home_endpoints: Vec<String>,
 }
 
+/// What a change that takes access away says is kept, asked again when it is finished: more
+/// may have come in while someone signed.
+#[derive(Clone)]
+pub(super) enum Keeps {
+    /// What the waiting change says, now put in force.
+    Proposal(String),
+    /// The rows the change itself carries.
+    Listed { removed: Vec<Value>, retained: Vec<Value>, laws: usize },
+}
+
 impl std::fmt::Debug for PendingAction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -374,6 +280,28 @@ impl std::fmt::Debug for PendingAction {
 }
 
 impl PendingAction {
+    /// Finish only where the change still keeps everything held here.
+    pub(super) fn only_if(&mut self, keeps: Keeps) {
+        if let Stage::Sign(stage) = &mut self.stage {
+            stage.keeps = Some(keeps);
+        }
+    }
+
+    /// The entries [`Account::sign_ahead`] checked, by sequence number.
+    pub(crate) fn signed_entries(&self) -> &[(u64, Vec<u8>)] {
+        match &self.stage {
+            Stage::Sign(stage) => match &stage.work {
+                Work::Signed(r, _) => &r.entries,
+                _ => &[],
+            },
+            Stage::Prf(_) => &[],
+        }
+    }
+
+    pub(crate) fn makes_an_entry(&self) -> bool {
+        matches!(&self.stage, Stage::Sign(stage) if matches!(stage.work, Work::Batch(..) | Work::Signed(..)))
+    }
+
     /// What the action is.
     pub fn info(&self) -> &ActionInfo {
         &self.info
@@ -393,6 +321,10 @@ impl PendingAction {
             Stage::Sign(s) => &s.steps,
         }
     }
+    /// Whether the entry to sign has no more than `room` bytes.
+    fn fits(&self, room: u64) -> bool {
+        self.steps().iter().all(|step| step.body().len() as u64 <= room)
+    }
     /// The account this action is for.
     pub fn account(&self) -> &AccountId {
         &self.account
@@ -402,6 +334,9 @@ impl PendingAction {
 /// What a finished action produced: the bytes to store and publish, and what changed.
 #[derive(Clone, Debug)]
 pub struct Finished {
+    /// The entries count only once the home that orders the library's entries has recorded them:
+    /// the account has not taken them in, and does when they come back with the home's receipts.
+    pub unrecorded: bool,
     /// Authority entries with their seq.
     pub entries: Vec<(u64, Vec<u8>)>,
     /// Transitions and vetoes held outside the history.
@@ -435,11 +370,20 @@ impl Account {
             self.refuse_call_if_stopped()
         } else {
             self.refuse_if_stopped()?;
-            if self.is_combined_frozen() {
+            let record = matches!(&action.stage, Stage::Sign(s) if matches!(s.work, Work::Operation(_)));
+            if self.is_combined_frozen() || record && self.is_closing() {
                 return Err(Failure::Refused(Reason::NotGranted));
             }
-            Ok(())
+            self.refuse_if_replaced(action.on.as_ref())
         }
+    }
+
+    /// `fork` when another device's change took the place of the entry something was prepared on (§8.6).
+    pub(crate) fn refuse_if_replaced(&self, on: Option<&String>) -> Result<()> {
+        if on.is_some_and(|on| !self.d.verdict.branch.contains(on)) {
+            return Err(Failure::Refused(Reason::Fork));
+        }
+        Ok(())
     }
 
     pub(super) fn writable_objects(&self) -> std::borrow::Cow<'_, Objects> {
@@ -459,7 +403,7 @@ impl Account {
         Ok(())
     }
 
-    fn me_member(&self) -> Result<String> {
+    pub(super) fn me_member(&self) -> Result<String> {
         match &self.me {
             super::Identity::Member(id) => Ok(id.clone()),
             super::Identity::Controller(_) => Err(malformed("this session is a controller")),
@@ -475,7 +419,9 @@ impl Account {
 
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
+            retained: Vec::new(),
             account: self.d.auth.account().clone(),
+            on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -485,13 +431,23 @@ impl Account {
                 steps,
                 keys: EpochKeys::new(),
                 seed: None,
+                keeps: None,
             })),
         }
     }
 
     pub(super) fn batch_action(&self, name: &str, batch: PendingBatch) -> PendingAction {
+        self.batch_with_records(name, batch, Vec::new())
+    }
+
+    fn batch_with_records(
+        &self,
+        name: &str,
+        batch: PendingBatch,
+        records: Vec<HeldRecord>,
+    ) -> PendingAction {
         let steps = batch.steps().to_vec();
-        self.pending_for(name, Work::Batch(batch), steps)
+        self.pending_for(name, Work::Batch(batch, records), steps)
     }
 
     /// The signers a rule needs, chosen from `available` controller IDs (the keys the host
@@ -501,6 +457,7 @@ impl Account {
         let st = self.d.auth.state();
         if st.adopted() {
             let act = match need {
+                SignerChoice::Member if st.is_v1() => "member.add",
                 SignerChoice::Member => "grant",
                 SignerChoice::Rekey => "rekey",
                 SignerChoice::Control | SignerChoice::Recovery => "transition",
@@ -518,7 +475,7 @@ impl Account {
                 .collect();
             keys.sort();
             keys.dedup();
-            if keys.is_empty() || !st.permits_at(&keys, act, self.now_ms) {
+            if keys.is_empty() || !st.decides_at(&keys, act, self.now_ms)? {
                 return Err(Failure::BadSignature(
                     "no available signers meet the law".into(),
                 ));
@@ -529,7 +486,7 @@ impl Account {
                     break;
                 }
                 let key = keys.remove(i);
-                if !st.permits_at(&keys, act, self.now_ms) {
+                if st.answer_at(&keys, act, self.now_ms) != Answer::Yes {
                     keys.insert(i, key);
                 }
             }
@@ -599,20 +556,21 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
         pairing: ConfirmedPairing,
-    ) -> Result<PendingAction> {
+    ) -> Result<LawEvidence> {
         self.require_writable()?;
-        self.spend_pairing(request, pairing)?;
-        let batch = prepare_grant(
-            &self.writable_objects(),
-            self.now_ms,
-            signers,
-            self.now_ms,
-            request,
-            terms,
-            &self.d.keys,
-            seed,
-        )?;
-        Ok(self.batch_action("approve", batch))
+        let admitted = Admitted::By(vec![Admission::Paired(pairing)]);
+        self.admit_evidence("member.add", &member_add(request, terms), signers, Some(seed), admitted)
+    }
+
+    /// The statement [`Account::begin_approve`]'s signers sign, before the pairing is spent and
+    /// anything is sealed: the same bytes, so a host can collect the signatures first.
+    pub fn approve_statement(
+        &self,
+        request: &[u8],
+        terms: Value,
+        signers: &[String],
+    ) -> Result<LawStatement> {
+        self.admit_statement("member.add", &member_add(request, terms), signers)
     }
 
     /// Spend a confirmed pairing on the request `request` (§9.1): the request must parse and
@@ -620,30 +578,14 @@ impl Account {
     /// `member.signing`, within its lifetime.
     fn spend_pairing(&self, request: &[u8], pairing: ConfirmedPairing) -> Result<()> {
         let req = Request::parse(request, true)?;
+        req.check_names()?;
         pairing.spend_for_grant(self.d.auth.account(), &req.signing, self.now_ms)
     }
 
-    /// Extend a member's expiry (§9.4), sealing the epochs no earlier object sealed to it.
-    pub fn begin_renew(
-        &self,
-        member: &str,
-        expires_ms: i64,
-        signers: &[String],
-        seed: [u8; 32],
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
-        crate::v05::write::check_issued(expires_ms)?;
-        let batch = prepare_renew(
-            &self.writable_objects(),
-            self.now_ms,
-            signers,
-            self.now_ms,
-            member,
-            &format_date(expires_ms),
-            &self.d.keys,
-            seed,
-        )?;
-        Ok(self.batch_action("renew", batch))
+    /// The time an entry made now is given: never before the last entry's, which another device
+    /// may have dated a little ahead of this clock.
+    pub fn issue_ms(&self) -> i64 {
+        self.now_ms.max(self.d.auth.state().last_issued_ms())
     }
 
     /// The shares-only form of `renew` (§9.4, revision 14: `expires` is optional): seal the
@@ -656,90 +598,74 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<PendingAction> {
+        self.renew_shares(member, signers, seed, crate::v05::write::records::SHARES_IN_AN_ENTRY)
+    }
+
+    /// [`Account::begin_renew_shares`] with at most `most` shares.
+    fn renew_shares(
+        &self,
+        member: &str,
+        signers: &[String],
+        seed: [u8; 32],
+        most: usize,
+    ) -> Result<PendingAction> {
         self.require_writable()?;
-        let batch = crate::v05::write::records::prepare_renew_shares(
+        let batch = crate::v05::write::records::prepare_some_shares(
             &self.writable_objects(),
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             member,
             &self.d.keys,
             seed,
+            most,
         )?;
         Ok(self.batch_action("renew", batch))
     }
 
-    /// Widen a current member's record access with the control rule.
-    pub fn begin_widen(
-        &self,
-        member: &str,
-        records: &[Value],
-        signers: &[String],
-        seed: [u8; 32],
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
-        let batch = crate::v05::write::records::prepare_widen(
-            &self.writable_objects(), self.now_ms, signers, member, records, &self.d.keys, seed,
-        )?;
-        Ok(self.batch_action("widen", batch))
+    /// Every epoch a member may read, to seal to it once more where it was given a wrong key
+    /// ([`Account::bad_shares`]): in parts, each an entry of its own that
+    /// [`Account::begin_share_again`] makes. Its access and its end stay as they are.
+    pub fn shares_again(&self, member: &str) -> Result<Vec<Vec<(String, u64)>>> {
+        let auth = &self.d.auth;
+        let m = auth.member(member).ok_or_else(|| malformed("the member does not exist"))?;
+        let epochs: Vec<(String, u64)> = m
+            .terms
+            .records()
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| {
+                let state = auth.state();
+                state.law_allows_records_at(member, &e.namespace, crate::v05::terms::Access::Read, self.issue_ms())
+            })
+            .flat_map(|e| {
+                (1..=auth.latest_epoch(&e.namespace)).map(|no| (e.namespace.clone(), no))
+            })
+            .collect();
+        require(!epochs.is_empty(), "the member reads nothing here")?;
+        Ok(epochs.chunks(crate::v05::write::records::SHARES_IN_AN_ENTRY).map(<[_]>::to_vec).collect())
     }
 
-    /// End a member (§9.5): `kept` and `heads` from the headers this account holds, and, unless
-    /// the vault is retiring, a new epoch sealed without the member. While the vault is
-    /// retiring the entry carries no epochs and the action's [`ActionInfo`] says a `rekey` is
-    /// owed.
-    pub fn begin_revoke(
+    /// Seal these epochs to a member once more: one part of [`Account::shares_again`].
+    pub fn begin_share_again(
         &self,
         member: &str,
-        keep: &RevokeKeep,
+        epochs: &[(String, u64)],
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<PendingAction> {
         self.require_writable()?;
-        let keep = match keep {
-            RevokeKeep::Everything => Keep::Everything,
-            RevokeKeep::Nothing => Keep::Nothing,
-            RevokeKeep::Explicit { kept, heads } => Keep::Explicit {
-                kept: kept.clone(),
-                heads: heads
-                    .iter()
-                    .map(|(n, d)| KeptHead {
-                        namespace: n.clone(),
-                        digest: d.clone(),
-                    })
-                    .collect(),
-            },
-        };
-        let prepared = prepare_revoke(
+        let batch = crate::v05::write::records::prepare_share_again(
             &self.writable_objects(),
-            &self.records,
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             member,
-            &keep,
+            epochs,
+            &self.d.keys,
             seed,
         )?;
-        let info = ActionInfo {
-            rekey_owed: prepared.rekey_owed(),
-            owed_namespaces: prepared.owed_namespaces().to_vec(),
-            walk_incomplete: prepared.walk_incomplete(),
-            kept: prepared.kept().to_vec(),
-            heads: prepared
-                .heads()
-                .iter()
-                .map(|h| (h.namespace.clone(), h.digest.clone()))
-                .collect(),
-            name: "revoke".into(),
-        };
-        let (batch, keys) = prepared.into_parts();
-        let steps = batch.steps().to_vec();
-        let mut a = self.pending_for("revoke", Work::Batch(batch), steps);
-        a.info = info;
-        if let Stage::Sign(s) = &mut a.stage {
-            s.keys = keys;
-        }
-        Ok(a)
+        Ok(self.batch_action("renew", batch))
     }
 
     /// End every link under a member (§9.6), signed by the approvers.
@@ -751,7 +677,7 @@ impl Account {
             Kind::EndSessions {
                 member: member.to_string(),
             },
-            self.now_ms,
+            self.issue_ms(),
             signers,
         )?;
         Ok(self.batch_action("endSessions", batch))
@@ -765,7 +691,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             &me,
-            self.now_ms,
+            self.issue_ms(),
         )?;
         Ok(self.batch_action("endSessions", batch))
     }
@@ -783,7 +709,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             namespaces,
             seed,
         )?;
@@ -794,8 +720,128 @@ impl Account {
         Ok(a)
     }
 
+    /// These namespaces in parts, each few enough for one [`Account::begin_rekey`]: an entry
+    /// holds a seal for every reader of every namespace in it.
+    pub fn rekey_parts(&self, namespaces: &[String]) -> Vec<Vec<String>> {
+        let at = self.issue_ms();
+        let mut parts: Vec<Vec<String>> = Vec::new();
+        let mut room = 0;
+        for ns in namespaces {
+            let seals = self.d.auth.recipients(ns, at, None).len();
+            match parts.last_mut().filter(|_| seals <= room) {
+                Some(part) => part.push(ns.clone()),
+                None => {
+                    parts.push(vec![ns.clone()]);
+                    room = crate::v05::write::records::SHARES_IN_AN_ENTRY;
+                }
+            }
+            room = room.saturating_sub(seals);
+        }
+        parts
+    }
+
+    /// The next thing a library's own key should do unasked, one action at a time until there is
+    /// none: a new epoch where someone who may no longer read still holds the latest
+    /// ([`Account::namespaces_to_rekey`]), then the epochs a member is owed. A host calls it
+    /// after each sync as an owner. `None` too when these signers may not, or for now cannot: a
+    /// day holds only so many entries. Shares leave half of it free and new epochs a quarter, so
+    /// that a member can still be ended.
+    pub fn begin_upkeep(
+        &self,
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> Result<Option<PendingAction>> {
+        let st = self.d.auth.state();
+        if self.require_writable().is_err() || self.d.auth.vault_retiring() {
+            return Ok(None);
+        }
+        let Some(by) = signers.first() else {
+            return Ok(None);
+        };
+        let at = self.issue_ms();
+        let may = |act: &str| st.permits_at(signers, act, at);
+        if may("rekey") {
+            let (epochs, waits) = self.upkeep_rekey(by, at, signers, seed);
+            if epochs.is_some() || waits {
+                return Ok(epochs);
+            }
+        }
+        if !st.renew_act(false, signers, at).is_ok_and(may) {
+            return Ok(None);
+        }
+        let room = st.room_today(by, at, true, 4);
+        // Beside the shares an entry holds its header and the member's ID.
+        let most = usize::try_from(room.saturating_sub(1_024)).unwrap_or(usize::MAX)
+            / crate::v05::write::records::SHARE_BYTES;
+        let most = most.min(crate::v05::write::records::SHARES_IN_AN_ENTRY);
+        if most == 0 {
+            return Ok(None);
+        }
+        // Only a device that opened every epoch a member lacks can pass them on.
+        let owed: BTreeSet<_> = self
+            .owed_shares()
+            .into_iter()
+            .filter(|owed| !owed.provisional)
+            .map(|owed| owed.member)
+            .collect();
+        Ok(owed.iter().find_map(|member| {
+            let action = self.renew_shares(member, signers, seed, most).ok()?;
+            action.fits(room).then_some(action)
+        }))
+    }
+
+    /// The new epochs to make now, and whether some wait for a day with more room. They
+    /// leave a quarter of the signer's day, so that a member can still be ended; only a
+    /// namespace that alone needs more than that may use it. One too large for any day or
+    /// entry holds up nothing else.
+    fn upkeep_rekey(
+        &self,
+        by: &str,
+        at: i64,
+        signers: &[String],
+        seed: [u8; 32],
+    ) -> (Option<PendingAction>, bool) {
+        let st = self.d.auth.state();
+        let stale = self.namespaces_to_rekey();
+        let [room, last] = [6, 8].map(|eighths| st.room_today(by, at, false, eighths));
+        let day = st.signer_day().bytes();
+        let mut waits = false;
+        for part in self.rekey_parts(&stale) {
+            if part.len() > 1 {
+                if let Some(action) = self.begin_rekey(&part, signers, seed).ok().filter(|a| a.fits(room)) {
+                    return (Some(action), false);
+                }
+            }
+            for ns in part {
+                let Ok(action) = self.begin_rekey(&[ns], signers, seed) else {
+                    continue;
+                };
+                if action.fits(room) || (!action.fits(day * 6 / 8) && action.fits(last)) {
+                    return (Some(action), false);
+                }
+                waits |= action.fits(day);
+            }
+        }
+        (None, waits)
+    }
+
+    /// Whether [`Self::begin_upkeep`] leaves something these signers cannot be told they may do:
+    /// a new epoch, or the epochs a member is owed, which turns on an installed rule this version
+    /// cannot run. Another key, or a newer version, does it.
+    pub fn upkeep_waits_on_rule(&self, signers: &[String]) -> bool {
+        let st = self.d.auth.state();
+        let unknown = |act| st.answer_at(signers, act, self.issue_ms()) == Answer::Unknown;
+        let owed = || self.owed_shares().iter().any(|owed| !owed.provisional);
+        self.require_writable().is_ok()
+            && !self.d.auth.vault_retiring()
+            && ((!self.namespaces_to_rekey().is_empty() && unknown("rekey"))
+                || (owed()
+                    && ["renew", "rekey"].iter().any(|act| unknown(act))
+                    && !["renew", "rekey"].iter().any(|act| st.permits_at(signers, act, self.issue_ms()))))
+    }
+
     /// Declare namespaces after the genesis (`namespace.add`): each with its kind documents and
-    /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with widen.
+    /// its epoch 1, sealed to the vault. Open one to an existing member afterwards with `member.access`.
     pub fn begin_add_namespaces(
         &self,
         declarations: &[NamespaceDeclaration],
@@ -803,20 +849,17 @@ impl Account {
         seed: [u8; 32],
     ) -> Result<PendingAction> {
         // Working choice (6 December 2026): one way to open a new namespace to an existing
-        // member, `widen` after the declaration. Readers still accept `namespace.add.v2`
+        // member, `member.access` after the declaration. Readers still accept `namespace.add.v2`
         // entries with members, so a library that holds one keeps working.
         if declarations.iter().any(|d| !d.members.is_empty()) {
             return Err(crate::v05::malformed(
-                "namespace.add: declare the namespace, then open it to a member with widen",
+                "namespace.add: declare the namespace, then open it to a member with member.access",
             ));
         }
-        self.begin_add_namespaces_with_members(declarations, signers, seed)
+        self.add_namespaces(declarations, signers, seed)
     }
 
-    /// `namespace.add.v2` with member grants on the declaration, which apps no longer write.
-    /// Kept for reader vectors and tests of entries already in libraries.
-    #[doc(hidden)]
-    pub fn begin_add_namespaces_with_members(
+    fn add_namespaces(
         &self,
         declarations: &[NamespaceDeclaration],
         signers: &[String],
@@ -827,7 +870,7 @@ impl Account {
             &self.writable_objects(),
             self.now_ms,
             signers,
-            self.now_ms,
+            self.issue_ms(),
             declarations,
             seed,
         )?;
@@ -853,7 +896,7 @@ impl Account {
                 namespace: namespace.into(),
                 document,
             },
-            self.now_ms,
+            self.issue_ms(),
             signers,
         )?;
         Ok(self.batch_action("kind.update", batch))
@@ -886,22 +929,62 @@ impl Account {
         ))
     }
 
-    /// Store a person's attestation under the project control rule.
-    pub fn begin_link_member(&self, proof: Value, signers: &[String]) -> Result<PendingAction> {
-        self.require_writable()?;
-        let batch = prepare_signed(
-            &self.writable_objects(),
-            self.now_ms,
-            Kind::LinkMember { proof },
-            self.now_ms,
-            signers,
-        )?;
-        Ok(self.batch_action("member.link", batch))
-    }
-
     /// An attestation claimed in project history, for verification against the person's history.
     pub fn member_link_proof(&self, member: &str) -> Option<&Value> {
         self.d.auth.state().member_link(member)
+    }
+
+    /// Whether `member` counts as the owner's own, so that it may write what the kinds of `namespace`
+    /// keep for the owner: `notAsked`, where they keep nothing for the owner, as in libraries whose
+    /// kinds are from before 1.0. Else whether the library key `key` can say so (`member.link`): `marked`; `needed`, where
+    /// it was never said or the key that said it no longer changes this library; `elsewhere`, where
+    /// the member is linked to another person's library, which is kept, whichever key asks; or
+    /// `notOwner`, where a link this key signs would not count.
+    pub fn owners_mark(&self, member: &str, key: &str, namespace: &str) -> &'static str {
+        // The same question the history asks of the key that signed a link.
+        let control = Claim::Controller { roles: &[Role::Control], suspended_ok: false };
+        if self.keeps_for_nobody(namespace) {
+            "notAsked"
+        } else if self.is_controller_member(member) {
+            "marked"
+        } else if self.linked_elsewhere(member) {
+            "elsewhere"
+        } else if self.d.auth.state().current_principal(key, control, self.now_ms).is_err() {
+            "notOwner"
+        } else {
+            "needed"
+        }
+    }
+
+    /// The library has `namespace`, and none of its kinds leave a field to the owner's devices.
+    fn keeps_for_nobody(&self, namespace: &str) -> bool {
+        let all = self.declared_namespaces();
+        let declared = all.as_array().and_then(|all| all.iter().find(|d| d["namespace"] == namespace));
+        declared.and_then(|d| d["kinds"].as_array()).is_some_and(|kinds| {
+            !kinds.iter().filter_map(|k| k["rules"]["writers"].as_object()).flat_map(Map::values).any(|who| {
+                who.as_array().is_some_and(|who| who.iter().any(|w| w == "controllers"))
+            })
+        })
+    }
+
+    fn linked_elsewhere(&self, member: &str) -> bool {
+        self.member_link_proof(member).is_some_and(|proof| {
+            crate::v05::member_link::MemberLink::parse(proof).map_or(true, |link| link.person != *self.id())
+        })
+    }
+
+    /// What only some may write is refused by the field's name. A device linked to another person's
+    /// library is refused there for a reason nobody would guess, so it is said with the way out.
+    fn or_linked_elsewhere(&self, refused: Failure, member: &str) -> Failure {
+        match refused {
+            Failure::Rule(why) if why.contains("writers: ") && self.linked_elsewhere(member) => {
+                Failure::Rule(format!(
+                    "{why}. This device is linked to a person's own library, so it doesn't count as this \
+                     library's owner's. The owner can link it to this library instead"
+                ))
+            }
+            other => other,
+        }
     }
 
     // -----------------------------------------------------------------------------------------
@@ -927,70 +1010,6 @@ impl Account {
             list.extend(keyed.into_iter().map(|(_, c)| c));
         }
         Ok(v)
-    }
-
-    /// An immediate `keyring` entry (§8.4): add a controller (`approve` or `sign` only), append
-    /// slots, tighten policy. `edit` names the changes; the verifier judges that they only add
-    /// or tighten.
-    pub fn begin_keyring(&self, edit: &KeyringEdit, signers: &[String]) -> Result<PendingAction> {
-        self.require_writable()?;
-        let new = self.raw_keyring_edit(|m| {
-            if !edit.add_controllers.is_empty() {
-                let list = m
-                    .get_mut("controllers")
-                    .and_then(Value::as_array_mut)
-                    .ok_or_else(|| malformed("controllers"))?;
-                list.extend(edit.add_controllers.iter().cloned());
-            }
-            if !edit.add_slots.is_empty() {
-                let list = m
-                    .get_mut("slots")
-                    .and_then(Value::as_array_mut)
-                    .ok_or_else(|| malformed("slots"))?;
-                list.extend(edit.add_slots.iter().cloned());
-            }
-            if let Some(Value::Object(p)) = &edit.policy {
-                let policy = m
-                    .get_mut("policy")
-                    .and_then(Value::as_object_mut)
-                    .ok_or_else(|| malformed("policy"))?;
-                for (k, v) in p {
-                    policy.insert(k.clone(), v.clone());
-                }
-            }
-            Ok(())
-        })?;
-        let batch = prepare_signed(
-            &self.writable_objects(),
-            self.now_ms,
-            Kind::Keyring { keyring: new },
-            self.now_ms,
-            signers,
-        )?;
-        Ok(self.batch_action("keyring", batch))
-    }
-
-    /// Add a controller (§8.4, §17.3): at once as `approve` or `sign` by an immediate entry, or
-    /// as a pending transition (an `approve`-only add may also be proposed as `control`
-    /// later). The new key signs a possession proof; its slot is a self-slot entry it signs
-    /// after it is in the keyring ([`Account::begin_add_slot`]), on a device that holds the
-    /// seed ([`Account::transfer_seed`], [`Account::accept_seed_transfer`]).
-    pub fn begin_add_controller(&self, add: &AddController) -> Result<PendingAction> {
-        self.refuse_if_stopped()?;
-        match &add.mode {
-            AddMode::Immediate { signers } => self.begin_keyring(
-                &KeyringEdit {
-                    add_controllers: vec![add.controller.clone()],
-                    ..KeyringEdit::default()
-                },
-                signers,
-            ),
-            AddMode::Transition { signers, rule } => self.begin_transition(
-                &Change::add_controllers(vec![add.controller.clone()]),
-                signers,
-                *rule,
-            ),
-        }
     }
 
     /// Build a slot of the current vault for a controller `signer` (a current, non-`sign`
@@ -1089,90 +1108,6 @@ impl Account {
         )
     }
 
-    /// Remove controllers by a pending transition (§8.3, §8.7). Where a removed controller was
-    /// named by a slot and `rotate` carries a new seed's entropy, the transition rotates the
-    /// vault at once: slots are rebuilt for the controllers that remain
-    /// ([`plan_rotation`](crate::v05::slots::plan_rotation)) and `previousVault` carries the
-    /// old seed. Without `rotate` the vault retires at activation and a `vault` entry follows
-    /// ([`Account::begin_rotate_vault`]).
-    pub fn begin_remove_controller(
-        &self,
-        remove: &[String],
-        keep: &[String],
-        signers: &[String],
-        rule: TransitionRule,
-        rotate: Option<([u8; 32], [u8; 32])>,
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
-        self.control_remains(&Change::remove_controllers(remove.to_vec(), keep.to_vec()))?;
-        let Some((new_seed, entropy)) = rotate else {
-            return self.begin_transition(
-                &Change::remove_controllers(remove.to_vec(), keep.to_vec()),
-                signers,
-                rule,
-            );
-        };
-        let st = self.d.auth.state();
-        let before = st.keyring();
-        // The keyring the activation yields, as far as slots go (§8.3).
-        let after = Keyring::parse(
-            {
-                let mut raw = before.raw.clone();
-                let m = raw.as_object_mut().ok_or_else(|| malformed("keyring"))?;
-                if let Some(list) = m.get_mut("controllers").and_then(Value::as_array_mut) {
-                    list.retain(|c| {
-                        Controller::parse(c.clone(), "c")
-                            .map(|c| !remove.contains(&c.id()))
-                            .unwrap_or(true)
-                    });
-                }
-                if let Some(list) = m.get_mut("slots").and_then(Value::as_array_mut) {
-                    list.retain(|s| {
-                        Slot::from_value(s)
-                            .map(|s| !s.controllers().iter().any(|c| remove.contains(c)))
-                            .unwrap_or(true)
-                    });
-                }
-                raw
-            },
-            0,
-        )?;
-        let plan = plan_rotation(before, &after, &[])?;
-        if plan.lost.is_empty() {
-            // No slotted controller is removed: nothing to rotate.
-            return self.begin_transition(
-                &Change::remove_controllers(remove.to_vec(), keep.to_vec()),
-                signers,
-                rule,
-            );
-        }
-        let old = self.current_seed()?;
-        let new = VaultSeed::from_host_random(new_seed);
-        let target = SlotTarget::rotation(st, &new, old)?;
-        let mut e = Entropy::new(entropy);
-        let mut builds = Vec::new();
-        for p in &plan.rebuild {
-            builds.push(SlotBuild::begin(
-                p,
-                &target,
-                e.take::<32>().map_err(|e| malformed(e.to_string()))?,
-            )?);
-        }
-        let seal = e.take::<32>().map_err(|e| malformed(e.to_string()))?;
-        self.start_prf(
-            "removeController",
-            builds,
-            Plan::RemoveRotate {
-                new_seed: new,
-                seal,
-                signers: signers.to_vec(),
-                rule,
-                remove: remove.to_vec(),
-                keep: keep.to_vec(),
-            },
-        )
-    }
-
     fn start_prf(&self, name: &str, builds: Vec<SlotBuild>, plan: Plan) -> Result<PendingAction> {
         let requests: Vec<PrfRequest> = builds
             .iter()
@@ -1184,7 +1119,9 @@ impl Account {
             plan,
         };
         let action = PendingAction {
+            retained: Vec::new(),
             account: self.d.auth.account().clone(),
+            on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
                 name: name.into(),
                 ..ActionInfo::default()
@@ -1228,9 +1165,9 @@ impl Account {
             let mine: Vec<PrfResult> = results.drain(..n).collect();
             let slot = match &plan {
                 Plan::AddSlot { .. } => b.finish(self.current_seed()?, &mine)?,
-                Plan::VaultEntry { new_seed, .. } | Plan::RemoveRotate { new_seed, .. } => {
-                    b.finish(new_seed, &mine)?
-                }
+                Plan::VaultEntry { new_seed, .. } => b.finish(new_seed, &mine)?,
+                #[cfg(feature = "v5-writers")]
+                Plan::RemoveRotate(remove) => b.finish(&remove.new_seed, &mine)?,
             };
             slots.push(slot);
         }
@@ -1250,7 +1187,7 @@ impl Account {
                     &self.writable_objects(),
                     self.now_ms,
                     Kind::Keyring { keyring: new },
-                    self.now_ms,
+                    self.issue_ms(),
                     &entry_signers,
                 )?;
                 self.batch_action("slot", batch)
@@ -1273,7 +1210,7 @@ impl Account {
                             .collect::<std::result::Result<_, _>>()?,
                         previous_vault: previous.to_value(),
                     },
-                    self.now_ms,
+                    self.issue_ms(),
                     &[signer],
                 )?;
                 let mut a = self.batch_action("vault", batch);
@@ -1282,45 +1219,8 @@ impl Account {
                 }
                 a
             }
-            Plan::RemoveRotate {
-                new_seed,
-                seal,
-                signers,
-                rule,
-                remove,
-                keep,
-            } => {
-                let old = self.current_seed()?;
-                let previous = old.seal_previous(&new_seed, &mut Entropy::new(seal))?;
-                let mut change = Change::remove_controllers(remove, keep).0;
-                change.insert(
-                    "vault".into(),
-                    json!({
-                        "vault": new_seed.public()?.to_value(),
-                        "slots": slots
-                            .iter()
-                            .map(Slot::to_value)
-                            .collect::<std::result::Result<Vec<_>, _>>()?,
-                        "previousVault": previous.to_value(),
-                    }),
-                );
-                let batch = prepare_transition(
-                    &self.writable_objects(),
-                    self.now_ms,
-                    &TransitionParams {
-                        anchor: None,
-                        issued_ms: self.now_ms,
-                        signers,
-                        rule,
-                        change: Value::Object(change),
-                    },
-                )?;
-                let mut a = self.batch_action("removeController", batch);
-                if let Stage::Sign(s) = &mut a.stage {
-                    s.seed = Some(new_seed);
-                }
-                a
-            }
+            #[cfg(feature = "v5-writers")]
+            Plan::RemoveRotate(remove) => self.finish_remove_rotate(remove, slots)?,
         };
         out.info.name = action.info.name;
         Ok(out)
@@ -1328,171 +1228,6 @@ impl Account {
 
     // -----------------------------------------------------------------------------------------
     // Pending transitions (§8.7).
-
-    /// Propose a pending transition (§8.7) anchored on the head: thresholds, policy, homes,
-    /// controllers, a vault change. A possession proof is a step for every controller it adds.
-    /// A change with a `grant` component is refused here (`refused:outOfScope`): it spends a
-    /// confirmed pairing, through [`Account::begin_grant_transition`] (§9.1).
-    pub fn begin_transition(
-        &self,
-        change: &Change,
-        signers: &[String],
-        rule: TransitionRule,
-    ) -> Result<PendingAction> {
-        if change.0.contains_key("grant") {
-            return Err(Failure::Refused(Reason::OutOfScope));
-        }
-        self.transition_inner(change, signers, rule)
-    }
-
-    /// Propose a pending transition whose change carries a `grant` component (an import grant,
-    /// §9.3), spending `pairing` on the granted request exactly as [`Account::begin_approve`]
-    /// does (§9.1, §17.1). A change without a `grant` with a request is `malformed` here and no
-    /// signature is asked for.
-    pub fn begin_grant_transition(
-        &self,
-        change: &Change,
-        signers: &[String],
-        rule: TransitionRule,
-        pairing: ConfirmedPairing,
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
-        let request = change
-            .0
-            .get("grant")
-            .and_then(|g| g.get("request"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| malformed("the change has no grant with a request"))?;
-        // The envelope is bounded by its body (16 KiB) and a signature, in base64.
-        let request = crate::v05::encoding::decode_base64(request, 2 * bounds::REQUEST_BODY)?;
-        self.spend_pairing(&request, pairing)?;
-        self.transition_inner(change, signers, rule)
-    }
-
-    fn transition_inner(
-        &self,
-        change: &Change,
-        signers: &[String],
-        rule: TransitionRule,
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
-        self.control_remains(change)?;
-        self.check_grant_component(change)?;
-        self.check_members_against_change_keys(change)?;
-        let batch = prepare_transition(
-            &self.writable_objects(),
-            self.now_ms,
-            &TransitionParams {
-                anchor: None,
-                issued_ms: self.now_ms,
-                signers: signers.to_vec(),
-                rule,
-                change: Value::Object(change.0.clone()),
-            },
-        )?;
-        Ok(self.batch_action("transition", batch))
-    }
-
-    /// A `grant` component and each `homes.appoint` item follow every rule of an immediate
-    /// grant (§9.2, §9.3), by the same function the verifier applies at activation: refused at
-    /// prepare, not found void later.
-    fn check_grant_component(&self, change: &Change) -> Result<()> {
-        crate::v05::history::check_transition_members(self.d.auth.state(), &change.0, self.now_ms)
-    }
-
-    /// L2 (§17.1): each member the change adds (its `grant`, each `homes.appoint`) is judged
-    /// against the state the change's other components produce, not only the old state. A
-    /// member key that is a key of a controller the same change adds or updates, or of the vault
-    /// it puts in place, is void at activation (§3.3), so it is refused here, before any
-    /// signature is asked for. Key IDs are compared as well as points (§3.3).
-    fn check_members_against_change_keys(&self, change: &Change) -> Result<()> {
-        let mut keys: BTreeSet<Vec<u8>> = BTreeSet::new();
-        let mut add = |p: &[u8]| {
-            keys.insert(p.to_vec());
-            keys.insert(crate::v05::ids::key_id(p).into_bytes());
-        };
-        if let Some(k) = change.0.get("keyring") {
-            for field in ["add", "update"] {
-                for v in k.get(field).and_then(Value::as_array).into_iter().flatten() {
-                    let c = Controller::parse(v.clone(), field)?;
-                    add(c.key().signing());
-                    if let Some(a) = c.key().agreement() {
-                        add(a);
-                    }
-                }
-            }
-        }
-        if let Some(v) = change.0.get("vault").and_then(|v| v.get("vault")) {
-            for field in ["signing", "agreement"] {
-                if let Some(s) = v.get(field).and_then(Value::as_str) {
-                    add(&crate::v05::encoding::decode_base64(s, 65)?);
-                }
-            }
-        }
-        if keys.is_empty() {
-            return Ok(());
-        }
-        let appointed = change
-            .0
-            .get("homes")
-            .and_then(|h| h.get("appoint"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten();
-        for item in appointed.chain(change.0.get("grant")) {
-            let Some(text) = item.get("request").and_then(Value::as_str) else {
-                continue;
-            };
-            let raw = crate::v05::encoding::decode_base64(text, 2 * bounds::REQUEST_BODY)?;
-            let req = Request::parse(&raw, true)?;
-            for p in [&req.signing, &req.agreement] {
-                require(
-                    !keys.contains(p.as_slice())
-                        && !keys.contains(crate::v05::ids::key_id(p).as_bytes()),
-                    "a member the change adds uses a key the same change puts in the keyring (§3.3)",
-                )?;
-            }
-        }
-        Ok(())
-    }
-
-    /// §6.2: some controller holds `control`. Refused at prepare when a change removes or
-    /// demotes every one that does (and adds none).
-    fn control_remains(&self, change: &Change) -> Result<()> {
-        let Some(k) = change.0.get("keyring") else {
-            return Ok(());
-        };
-        let mut now: std::collections::BTreeMap<String, bool> = self
-            .d
-            .auth
-            .state()
-            .keyring()
-            .controllers
-            .iter()
-            .map(|(id, c)| (id.clone(), c.has(&Role::Control)))
-            .collect();
-        for id in k
-            .get("remove")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(id) = id.as_str() {
-                now.remove(id);
-            }
-        }
-        for field in ["update", "add"] {
-            for v in k.get(field).and_then(Value::as_array).into_iter().flatten() {
-                if let Ok(c) = Controller::parse(v.clone(), field) {
-                    now.insert(c.id(), c.has(&Role::Control));
-                }
-            }
-        }
-        require(
-            now.values().any(|c| *c),
-            "the change leaves no controller holding control (§6.2)",
-        )
-    }
 
     fn pending_bytes(&self, digest: &str) -> Result<Vec<u8>> {
         self.d
@@ -1548,48 +1283,6 @@ impl Account {
         Ok(self.batch_action("veto", batch))
     }
 
-    /// Suspend `key` while the held transition that removes it is pending (§8.7).
-    pub fn begin_suspend(
-        &self,
-        key: &str,
-        transition: &str,
-        signer: &str,
-    ) -> Result<PendingAction> {
-        self.require_writable()?;
-        // §8.7: T removes or demotes K. Refused here when it certainly does not.
-        let bytes = self.pending_bytes(transition)?;
-        let env = AuthEnvelope::parse(
-            &bytes,
-            bounds::TRANSITION_ENVELOPE,
-            bounds::TRANSITION_ENVELOPE,
-            true,
-        )?;
-        let kc = env.value.get("change").and_then(|c| c.get("keyring"));
-        let named = |field: &str| -> bool {
-            kc.and_then(|k| k.get(field))
-                .and_then(Value::as_array)
-                .is_some_and(|l| {
-                    l.iter().any(|x| {
-                        x.as_str() == Some(key)
-                            || Controller::parse(x.clone(), field).is_ok_and(|c| c.id() == key)
-                    })
-                })
-        };
-        require(
-            named("remove") || named("update"),
-            "the transition does not remove or demote that key",
-        )?;
-        let batch = prepare_suspend(
-            &self.writable_objects(),
-            self.now_ms,
-            key,
-            transition,
-            self.now_ms,
-            signer,
-        )?;
-        Ok(self.batch_action("suspend", batch))
-    }
-
     /// The candidates held at the seq where the history forks: `(seq, body digest, previous)`.
     pub fn fork_candidates(&self) -> Vec<(u64, String, String)> {
         let Some(Stop::Fork { seq }) = &self.d.verdict.stop else {
@@ -1621,7 +1314,9 @@ impl Account {
     }
 
     /// Resolve a fork (§8.6, §8.7): a transition on the branch ending at `anchor` that keeps
-    /// the entry `kept` at the forked seq. Works while the history is stopped at the fork.
+    /// the entry `kept` at the forked seq. Works while the history is stopped at the fork. For
+    /// libraries from before 1.0: a 1.0 library has [`LawChange::Settle`], whose signers sign a
+    /// statement first ([`Account::begin_law_evidence`]).
     pub fn begin_resolve(
         &self,
         anchor: (u64, String),
@@ -1630,6 +1325,10 @@ impl Account {
         rule: TransitionRule,
     ) -> Result<PendingAction> {
         self.refuse_if_stopped()?;
+        require(
+            !self.d.auth.state().is_v1(),
+            "a 1.0 library settles a fork by a change of law: settle",
+        )?;
         if self.d.verdict.rollback {
             return Err(Failure::Refused(Reason::Rollback));
         }
@@ -1827,9 +1526,43 @@ impl Account {
     /// operation's signed `created` (§11.2) is that date instead of the account's clock, so an
     /// app importing old data keeps each item's original date. Only `created` changes: the
     /// clock, the cited authority, the budget and every check run at the real time. A claimed
-    /// date later than the account's clock is refused, and so is a write by a member whose
+    /// date later than the account's clock is refused, in a 1.0 library one before the library's
+    /// last change too, for a record is not older than the entry it cites, and so is a write by a member whose
     /// grant has expired by the real time.
     pub fn begin_write_claimed(
+        &self,
+        namespace: &str,
+        kind: &str,
+        payload: Value,
+        level: Level,
+        claimed_ms: Option<i64>,
+        seed: [u8; 32],
+    ) -> Result<std::result::Result<PendingAction, crate::model::Denial>> {
+        require(
+            kind != super::take_back::KIND,
+            "use the reviewed take-back operation",
+        )?;
+        self.prepare_record(namespace, kind, payload, level, claimed_ms, seed)
+    }
+
+    pub(crate) fn begin_take_back(
+        &self,
+        namespace: &str,
+        source: &str,
+        seed: [u8; 32],
+    ) -> Result<std::result::Result<PendingAction, crate::model::Denial>> {
+        let payload = self.take_back_payload(namespace, source)?;
+        self.prepare_record(
+            namespace,
+            super::take_back::KIND,
+            payload,
+            Level::Write,
+            None,
+            seed,
+        )
+    }
+
+    pub(super) fn prepare_record(
         &self,
         namespace: &str,
         kind: &str,
@@ -1861,7 +1594,7 @@ impl Account {
         }
         let declared = self.d.auth.kinds(namespace).is_some();
         if let Some(module) = self.modules().module(namespace).filter(|_| !declared) {
-            if let Some(spec) = module.operations().iter().find(|s| s.name == kind) {
+            if let Some(spec) = module.operation_spec(kind) {
                 require(
                     module.validate_input(&spec.input_schema, &payload),
                     "the payload does not match the operation schema",
@@ -1878,21 +1611,33 @@ impl Account {
         {
             return Ok(Err(crate::model::Denial {
                 reason: "unavailable".into(),
-                detail: "Unlock the namespace epoch before writing".into(),
+                detail: self
+                    .wrong_share(namespace)
+                    .unwrap_or("Unlock the namespace epoch before writing")
+                    .into(),
             }));
         }
         if declared {
             if namespace == crate::v05::names::NAMESPACE && kind == crate::v05::names::RECORD {
                 crate::v05::names::normalize_payload(&mut payload)?;
             }
-            if kind == "colophon.accept" {
-                let targets = crate::v05::records::resolution_targets(
-                    &json!({"kind": kind, "payload": payload}),
-                )
-                .ok_or_else(|| malformed("invalid proposal targets"))?;
-                self.d.check_kind_acceptance(namespace, &targets)?;
-            } else if !kind.starts_with("colophon.") {
-                self.d.check_kind_write(namespace, kind, &payload, &me)?;
+            // Versions from before 1.0 refuse such a write and go on showing the old value.
+            let clears = |p: &Value| p.as_object().is_some_and(|p| p.values().any(Value::is_null));
+            let brought = payload["children"].as_array().filter(|_| kind == crate::imports::BATCH_KIND);
+            require(
+                self.d.auth.state().is_v1()
+                    || !(clears(&payload) || brought.is_some_and(|all| all.iter().any(|c| clears(&c["payload"])))),
+                "a field can be taken away only in a 1.0 library: older apps would still show it",
+            )?;
+            if kind == suggest::KIND && namespace == crate::v05::names::NAMESPACE {
+                for child in payload["children"].as_array_mut().into_iter().flatten() {
+                    crate::v05::names::normalize_payload(&mut child["payload"])?;
+                }
+            }
+            if !kind.starts_with("colophon.") {
+                self.d
+                    .check_kind_write(namespace, kind, &payload, &me, level)
+                    .map_err(|e| self.or_linked_elsewhere(e, &me))?;
             }
         } else if let Some(crate::domain::ProjectionState::Module(state)) = self
             .d
@@ -1903,6 +1648,23 @@ impl Account {
             state
                 .check_write(kind, &payload)
                 .map_err(|error| malformed(error.0))?;
+        }
+        if kind == suggest::KIND {
+            require(
+                self.d.auth.state().is_v1(),
+                "cannotGroup: suggestions of several records need a 1.0 library, because older apps would not show them",
+            )?;
+            require(level == Level::Propose, "only a suggestion holds several records")?;
+            for child in suggest::read(&payload, declared)? {
+                self.check_module_child(namespace, &child, &member.request.kind, declared)?;
+            }
+            self.d.check_suggestion(namespace, &payload, &me)?;
+        }
+        if kind == "colophon.accept" {
+            let targets =
+                crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
+                    .ok_or_else(|| malformed("invalid proposal targets"))?;
+            self.d.check_acceptance(namespace, &targets, &me)?;
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1941,6 +1703,43 @@ impl Account {
         )))
     }
 
+    /// What a module asks of an operation of its own before it is signed, asked of a suggestion's child.
+    fn check_module_child(
+        &self,
+        namespace: &str,
+        child: &suggest::Child<'_>,
+        member: &crate::v05::members::MemberKind,
+        declared: bool,
+    ) -> Result<()> {
+        require(
+            self.modules().role_allows(namespace, child.kind, super::derived::model_kind(member)),
+            "an authenticated app or device is required for this kind",
+        )?;
+        let Some(module) = self.modules().module(namespace).filter(|_| !declared) else { return Ok(()) };
+        let spec = module.operation_spec(child.kind).ok_or_else(|| malformed("the section has no such kind"))?;
+        require(
+            module.validate_input(&spec.input_schema, child.payload),
+            "the payload does not match the operation schema",
+        )
+    }
+
+    /// Suggest several records that stand or fall together: the payload of [`suggest::KIND`].
+    pub fn begin_suggest(
+        &self,
+        namespace: &str,
+        payload: Value,
+        seed: [u8; 32],
+    ) -> Result<std::result::Result<PendingAction, crate::model::Denial>> {
+        self.begin_write(namespace, suggest::KIND, payload, Level::Propose, seed)
+    }
+
+    /// What a yes to a waiting suggestion of several records would do now: a row for each child, in order, with `id`,
+    /// `kind`, `payload`, its record as it is just before (`before`, for an undo; a module gives none) and `skipped`.
+    /// Where a child can't be, its row is the last and says why in `refused`: `outdated` names what changed.
+    pub fn review_suggestion(&self, namespace: &str, id: &str) -> Result<Vec<Value>> {
+        self.d.review_suggestion(namespace, id, self.identity().id())
+    }
+
     /// Propose a record (§11.6): admitted like a write, folded only if accepted.
     pub fn begin_propose(
         &self,
@@ -1961,6 +1760,9 @@ impl Account {
         seed: [u8; 32],
     ) -> Result<PendingAction> {
         self.require_writable()?;
+        if self.is_closing() {
+            return Err(Failure::Refused(Reason::NotGranted));
+        }
         let me = self.me_member()?;
         let prepared = prepare_resolution(
             &self.writable_objects(),
@@ -1973,9 +1775,10 @@ impl Account {
             proposals,
             None,
             seed,
-        )?;
+        )
+        .map_err(|e| self.or_linked_elsewhere(e, &me))?;
         if accept {
-            self.d.check_kind_acceptance(namespace, proposals)?;
+            self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
         let steps = vec![prepared.step().clone()];
         Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
@@ -2029,6 +1832,37 @@ impl Account {
         Ok(self.pending_for("link", Work::Link(Box::new(prepared)), steps))
     }
 
+    /// Check a signed call as the service `audience` would, over the history this account
+    /// holds: possession, audience, window, the signer's and every link's standing now, and that
+    /// it is for `purpose` (another purpose is `refused:outOfScope`). `replay` is the service's
+    /// own store: a call it has seen is refused. A key of the library may call by its law.
+    pub fn check_call(
+        &self,
+        envelope: &[u8],
+        audience: &str,
+        purpose: &str,
+        replay: &mut dyn crate::v05::replay::ReplayStore,
+    ) -> Result<crate::v05::calls::VerifiedCall> {
+        use crate::v05::calls::{verify_call_parsed, CallConfig, ParsedCall};
+        self.refuse_call_if_stopped()?;
+        let parsed = ParsedCall::parse(envelope)?;
+        if parsed.call().audience != audience {
+            return Err(Failure::Refused(Reason::Audience));
+        }
+        if parsed.call().purpose != purpose {
+            return Err(Failure::Refused(Reason::OutOfScope));
+        }
+        let (audiences, purposes) = ([audience.to_owned()], [purpose.to_owned()]);
+        let config = CallConfig {
+            now_ms: self.now_ms,
+            audiences: &audiences,
+            call_origins: &Default::default(),
+            controller_purposes: &purposes,
+            home_endpoints: &[],
+        };
+        verify_call_parsed(parsed, &self.call_view()?, &config, replay)
+    }
+
     /// A call (§12.2) signed by this session's key (a member's, a link's key if `links` are
     /// given with `key`, or a controller's). `asOf` is the head of the verified history.
     #[allow(clippy::too_many_arguments)]
@@ -2057,8 +1891,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (
@@ -2153,8 +1986,8 @@ impl Account {
             "the method is an upper-case HTTP method",
         )?;
         require(
-            call.path.starts_with('/') && call.path.len() <= 4_096,
-            "the path starts with / and is at most 4,096 bytes",
+            (call.path.is_empty() || call.path.starts_with('/')) && call.path.len() <= 4_096,
+            "the path is empty (the base itself) or starts with /, and is at most 4,096 bytes",
         )?;
         require(
             crate::v05::encoding::is_lower_hex(&call.body_sha256, 64),
@@ -2173,8 +2006,7 @@ impl Account {
             super::Identity::Member(id) => (CallSignerSpec::Member(id.clone()), false),
             super::Identity::Controller(id) => {
                 let c = st
-                    .keyring()
-                    .controllers
+                    .signer_directory()
                     .get(id)
                     .ok_or(Failure::Refused(Reason::Revoked))?;
                 (
@@ -2208,9 +2040,58 @@ impl Account {
     // -----------------------------------------------------------------------------------------
     // Finish.
 
+    fn check_keeps(&self, keeps: Option<&Keeps>) -> Result<()> {
+        match keeps {
+            Some(Keeps::Proposal(id)) => self.keeps_all(id),
+            Some(Keeps::Listed { removed, retained, laws }) => self.keeps(removed, retained, *laws).map(drop),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether entries signed here count only once a home has recorded them. Without a home that
+    /// can, they never would, so that is refused.
+    fn awaits_recording(&self, entries: &[(u64, Vec<u8>)]) -> Result<bool> {
+        let st = self.d.auth.state();
+        if !crate::v05::history::awaits_recording(st, entries, self.now_ms) {
+            return Ok(false);
+        }
+        if self.recording_home().is_none() {
+            return Err(unavailable(
+                "this change is allowed for a time only, or by a rule, so it counts once the library's home has recorded it, and the library has no home that can: add a home first",
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Check the signatures of an authority entry and hold it as it will be sent, without taking it
+    /// in: a home can have it first. [`Account::finish`], with no signatures, then takes it in.
+    pub fn sign_ahead(
+        &self,
+        action: PendingAction,
+        signatures: Vec<SignatureResult>,
+    ) -> Result<PendingAction> {
+        require(
+            &action.account == self.d.auth.account(),
+            "the action is for another account",
+        )?;
+        self.refuse_stale(&action)?;
+        let PendingAction { retained, account, info, stage, on } = action;
+        let Stage::Sign(mut stage) = stage else {
+            return Err(malformed("the PRF assertions have not been provided"));
+        };
+        let Work::Batch(batch, records) = stage.work else {
+            return Err(malformed("only an authority entry can be signed ahead"));
+        };
+        self.check_keeps(stage.keeps.as_ref())?;
+        stage.work = Work::Signed(batch.finish(signatures)?, records);
+        stage.steps.clear();
+        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage), on })
+    }
+
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,
     /// and apply. Nothing changes unless the verifier accepts the result over the account's
-    /// current objects.
+    /// current objects. If another finish or merge advanced this author's chain since
+    /// preparation, a record is refused with `fork`. Prepare and sign it again on the new tip.
     pub fn finish(
         &mut self,
         action: PendingAction,
@@ -2231,9 +2112,10 @@ impl Account {
             return Err(malformed("the PRF assertions have not been provided"));
         };
         let SignStage {
-            work, keys, seed, ..
+            work, keys, seed, keeps, ..
         } = *stage;
         let mut finished = Finished {
+            unrecorded: false,
             entries: Vec::new(),
             pending: Vec::new(),
             records: Vec::new(),
@@ -2242,15 +2124,37 @@ impl Account {
             info,
         };
         let mut extra = Incoming::default();
+        self.check_keeps(keeps.as_ref())?;
         match work {
-            Work::Batch(batch) => {
-                let r = batch.finish(signatures)?;
+            work @ (Work::Batch(..) | Work::Signed(..)) => {
+                let (r, records) = match work {
+                    Work::Batch(batch, records) => (batch.finish(signatures)?, records),
+                    Work::Signed(r, records) => (r, records),
+                    _ => return Err(malformed("not an authority entry")),
+                };
+                // Verify the signed change and any live heads it makes durable together.
+                extra.records = records.clone();
+                finished.records = records;
                 extra.objects.entries = r.entries.iter().map(|(_, e)| e.clone()).collect();
                 extra.objects.pending = r.pending.clone();
                 finished.entries = r.entries;
                 finished.pending = r.pending;
+                if self.awaits_recording(&finished.entries)? {
+                    finished.unrecorded = true;
+                    return Ok(finished);
+                }
             }
             Work::Operation(op) => {
+                // §11.2: never publish a second successor of the same author-chain tip.
+                let tips = self
+                    .d
+                    .windex
+                    .tips
+                    .get(&op.chain())
+                    .map_or(&[][..], Vec::as_slice);
+                if tips != op.previous.as_slice() {
+                    return Err(Failure::Refused(Reason::Fork));
+                }
                 require(signatures.len() == 1, "one signature per step")?;
                 let done = op.finish(
                     signatures
@@ -2353,7 +2257,8 @@ impl Account {
             && !extra.records.is_empty()
             && !finished.records.is_empty();
         if records_only {
-            if let Some(before) = self.extend_records(&extra.records, self.now_ms) {
+            // A copy goes in: `extra` still names what to take back out when the history refuses it.
+            if let Some(before) = self.extend_records(&mut extra.records.clone(), self.now_ms) {
                 let refusal = finished.records.iter().find_map(|r| {
                     match self.judged_exact(&r.path, &r.bytes) {
                         Some(j)
@@ -2533,17 +2438,6 @@ impl Account {
         }
         Ok(d)
     }
-}
-
-/// An immediate `keyring` entry (§8.4): what to add or tighten.
-#[derive(Clone, Debug, Default)]
-pub struct KeyringEdit {
-    /// Controllers to add (`approve` and `sign` only), by their protocol JSON.
-    pub add_controllers: Vec<Value>,
-    /// Slots to append (already built, naming only controllers of the new keyring).
-    pub add_slots: Vec<Value>,
-    /// Policy fields to set (lowering windows, tightening `history` or `memberRule`).
-    pub policy: Option<Value>,
 }
 
 #[cfg(test)]

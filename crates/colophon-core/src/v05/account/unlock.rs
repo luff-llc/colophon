@@ -131,7 +131,7 @@ pub(super) fn vault_chain(
                 publics.push(p);
             }
         }
-        if let Some(b) = prev.and_then(|v| serde_json::from_value::<SealedBox>(v.clone()).ok()) {
+        if let Some(b) = prev.and_then(|v| crate::v05::encoding::from_signed::<SealedBox>(v).ok()) {
             if !boxes.contains(&b) {
                 boxes.push(b);
             }
@@ -238,6 +238,13 @@ pub struct EpochSecret {
 }
 
 impl Account {
+    /// All namespaces need a new epoch when replacing a retiring vault.
+    /// An empty library still needs its vault replaced.
+    pub fn retiring_vault_namespaces(&self) -> Option<&[String]> {
+        let state = self.d.auth.state();
+        state.vault_retiring().then(|| state.namespaces())
+    }
+
     /// The slots of the current vault.
     pub fn slots(&self) -> Result<Vec<SlotOption>> {
         let k = self.d.auth.state().keyring();
@@ -368,6 +375,7 @@ impl Account {
         self.fold_seed.clear();
         // The old derivation's opened plaintext is overwritten before it is freed.
         self.d.wipe_plaintext();
+        self.lost_keys.clear();
         let (o, r, p, n) = (
             self.objects.clone(),
             self.records.clone(),
@@ -396,7 +404,10 @@ impl Account {
                 if self.d.keys.get(auth.account(), ns, epoch).is_some() {
                     continue;
                 }
-                if let Some(req) = auth.epoch_seal_request(ns, epoch, me) {
+                for req in auth.epoch_seal_requests(ns, epoch, me) {
+                    if self.bad_shares.contains(&(ns.clone(), epoch, req.enc.clone())) {
+                        continue;
+                    }
                     out.push(EpochAgreement {
                         namespace: ns.clone(),
                         epoch,
@@ -407,32 +418,71 @@ impl Account {
                 }
             }
         }
+        for step in self.lost_agreements() {
+            if !out.contains(&step) {
+                out.push(step);
+            }
+        }
         out
     }
 
     /// Open shares with the host's ECDH results. Each must answer a step
-    /// [`Account::begin_unlock_epochs`] offers now; a wrong result is `refused:vaultLocked`.
-    /// All or none: one failure leaves every key as it was.
+    /// [`Account::begin_unlock_epochs`] offers now. A share that holds another key than its
+    /// epoch's is set aside ([`Account::bad_shares`]), as is one that does not open while others
+    /// do. When none opens and one of them failed to, the results are wrong:
+    /// `refused:vaultLocked`, and every key stays as it was.
     pub fn finish_unlock_epochs(&mut self, results: Vec<EpochSecret>) -> Result<Changes> {
         let want = self.begin_unlock_epochs();
-        let mut opened = Vec::new();
-        for r in &results {
+        let mut keys = EpochKeys::new();
+        let auth = &self.d.auth;
+        let stands = |s: &EpochAgreement| auth.epoch_seal_requests(&s.namespace, s.epoch, &s.recipient).iter().any(|r| r.enc == s.peer);
+        let lost: Vec<bool> = results.iter().map(|r| !stands(&r.step)).collect();
+        let (mut opened, mut bad, mut locked) = (false, Vec::new(), None);
+        for (r, lost) in results.iter().zip(lost) {
             require(
                 want.contains(&r.step),
                 "an answer for a share this account did not ask for",
             )?;
-            opened.push(self.d.auth.open_epoch(
-                &r.step.namespace,
-                r.step.epoch,
-                &r.step.recipient,
-                &r.shared,
-            )?);
+            let step = &r.step;
+            if lost {
+                if self.open_lost(step, &r.shared)? {
+                    opened = true;
+                } else {
+                    bad.push((step.namespace.clone(), step.epoch, step.peer.clone()));
+                }
+                continue;
+            }
+            match self.d.auth.open_epoch(&step.namespace, step.epoch, &step.recipient, &r.shared) {
+                Ok(key) => {
+                    opened = true;
+                    keys.insert(key)?;
+                    continue;
+                }
+                Err(crate::v05::Failure::Malformed(_)) => {}
+                Err(e) => locked = Some(e),
+            }
+            bad.push((step.namespace.clone(), step.epoch, step.peer.clone()));
         }
-        let mut keys = EpochKeys::new();
-        for k in opened {
-            keys.insert(k)?;
+        if let Some(e) = locked.filter(|_| !opened) {
+            return Err(e);
         }
-        self.install_keys(keys)
+        let changes = self.install_keys(keys)?;
+        self.bad_shares.extend(bad);
+        Ok(changes)
+    }
+
+    /// The epochs this member was given a share of that does not hold their key, and has no
+    /// other for: it reads nothing in a part that has one until an owner shares it again.
+    pub fn bad_shares(&self) -> Vec<(String, u64)> {
+        let auth = &self.d.auth;
+        let mut out: Vec<_> = self
+            .bad_shares
+            .iter()
+            .filter(|(ns, epoch, _)| self.d.keys.get(auth.account(), ns, *epoch).is_none())
+            .map(|(ns, epoch, _)| (ns.clone(), *epoch))
+            .collect();
+        out.dedup();
+        out
     }
 
     /// Seal the current seed to a device the person confirmed by pairing (§7.4). The pairing

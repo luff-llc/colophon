@@ -5,7 +5,7 @@
 //! replaced strings (identity, kinds, verdicts, status, controllers).
 #![allow(clippy::unwrap_used, dead_code)]
 mod v05_support;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 /// The wait limit is process-wide: the two tests that set it take turns.
@@ -17,6 +17,7 @@ fn empty() -> SavedState {
         verifier: vec![],
         checkpoint: vec![],
         parts: vec![],
+        kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {
@@ -56,8 +57,6 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
             }],
             threshold: None,
             recover_threshold: None,
-            add_threshold: None,
-            count_by_holders: false,
             policy_json: String::new(),
             signers: vec![d.clone()],
             rekey_signers: vec![d.clone()],
@@ -97,9 +96,7 @@ fn world(host: &mut Host) -> (MemSource, String, String, String) {
     .unwrap();
     let step = req.step().unwrap();
     let info = req.finish(host.sign_one(&step.body, &m, false)).unwrap();
-    let a = ctl
-        .begin_approve(info.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &info.raw, T0 + 3 * HOUR), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, host, &info.raw, &terms, &d, T0 + 3 * HOUR).unwrap();
     let w = ctl
         .finish(a.clone(), host.sign(&a.steps().unwrap()))
         .unwrap();
@@ -136,6 +133,21 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
     }
     struct Shared(Arc<Waits>);
     impl HostSource for Shared {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            Ok(paths
+                .into_iter()
+                .map(|p| match self.read(p) {
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Err(e) => colophon_ffi::v05::HostRead {
+                        bytes: Vec::new(),
+                        error: Some(format!("{e:?}")),
+                    },
+                })
+                .collect())
+        }
         fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
             let first = std::mem::replace(&mut *self.0.armed.lock().unwrap(), false);
             if first {
@@ -156,6 +168,7 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
         outcome: Mutex::new(None),
         armed: Mutex::new(false),
     });
+    let _limit = CALLBACK_LIMIT.lock().unwrap();
     set_callback_wait_ms(300);
     let e = open_over(
         Box::new(Shared(w.clone())),
@@ -178,21 +191,50 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
 fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the_limit_does() {
     let mut host = Host::new();
     let (src, account, d, _m) = world(&mut host);
-    // Many short callbacks (100 ms each), the whole call longer than the 250 ms limit: the
-    // waiter's clock is the CURRENT callback's, so it is never refused.
-    struct Slow(MemSource);
-    impl HostSource for Slow {
-        fn read(&self, p: String) -> Result<Vec<u8>, AccountError> {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            self.0.read(p)
-        }
-        fn read_blob(&self, p: String) -> Result<Vec<u8>, AccountError> {
-            self.0.read_blob(p)
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct Slow {
+        source: MemSource,
+        armed: Arc<AtomicBool>,
+        entered: mpsc::Sender<()>,
+    }
+    impl Slow {
+        fn pause(&self) {
+            if self.armed.load(Ordering::Acquire) {
+                self.entered.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+            }
         }
     }
+    impl HostSource for Slow {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            // One batch is one callback, however many files it reads.
+            self.pause();
+            self.source.read_many(paths)
+        }
+        fn read(&self, p: String) -> Result<Vec<u8>, AccountError> {
+            self.pause();
+            self.source.read(p)
+        }
+        fn read_blob(&self, p: String) -> Result<Vec<u8>, AccountError> {
+            self.source.read_blob(p)
+        }
+    }
+    let (entered, calls) = mpsc::channel();
+    let armed = Arc::new(AtomicBool::new(false));
+    let _limit = CALLBACK_LIMIT.lock().unwrap();
     set_callback_wait_ms(300);
     let e = open_over(
-        Box::new(Slow(src.clone())),
+        Box::new(Slow {
+            source: src.clone(),
+            armed: armed.clone(),
+            entered,
+        }),
         &src,
         &account,
         &format!("controller:{d}"),
@@ -200,14 +242,21 @@ fn an_honest_slow_source_never_fails_a_waiting_thread_only_one_callback_past_the
     let ins = e.begin_unlock_slot(0).unwrap();
     e.finish_unlock_slot(0, host.answer_slot(&ins)).unwrap();
     let e2 = e.clone();
+    // Apply the authority paths and the notebook batch under one engine lock. Start
+    // the waiter inside the first callback, without counting setup or thread startup.
+    let paths = src.listing();
+    armed.store(true, Ordering::Release);
+    let holder = std::thread::spawn(move || e2.apply_paths(paths).map(|_| ()));
+    calls.recv_timeout(Duration::from_secs(5)).unwrap();
     let started = std::time::Instant::now();
-    // `verify_batch` re-reads every held path from the source: several slow callbacks in a row.
-    let holder = std::thread::spawn(move || e2.verify_batch(1000).map(|_| ()));
-    std::thread::sleep(std::time::Duration::from_millis(60));
     let waited = e.status();
     let total = started.elapsed();
     holder.join().unwrap().unwrap();
     set_callback_wait_ms(30_000);
+    assert!(
+        1 + calls.try_iter().count() >= 3,
+        "expected several distinct callbacks"
+    );
     assert!(waited.is_ok(), "{:?}", waited.err());
     assert!(
         total > std::time::Duration::from_millis(300),
@@ -399,26 +448,20 @@ fn identity_kinds_verdicts_status_and_controllers_are_typed() {
     // A typed controller to add: a passkey is not a base64 JSON document the SDK writes.
     let d2 = host.identity(11);
     let mut spec = host.raw_controller(&d2, "Laptop", &["approve"]);
-    let a = e
-        .begin_add_controller(
-            spec.clone_spec(),
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![],
-        )
-        .unwrap();
-    assert_eq!(a.kind().unwrap(), ActionKind::AddController);
+    let (key, _) = new_key(&host, &account, spec.clone_spec(), &d2);
+    let a = act(
+        &e,
+        &mut host,
+        "device.add",
+        json!({"key": key, "standing": "approve"}),
+        &[&d],
+    )
+    .unwrap();
+    assert_eq!(a.kind().unwrap(), ActionKind::Law);
     // A role this surface does not create is refused before the core is asked.
     spec.roles = vec![ControllerRole::Unknown];
     assert!(matches!(
-        e.begin_add_controller(
-            spec,
-            AddMode::Immediate,
-            vec![d.clone()],
-            RuleKind::Control,
-            vec![]
-        ),
+        account_controller_json(spec),
         Err(AccountError::Malformed { .. })
     ));
 }
@@ -444,5 +487,75 @@ impl CloneSpec for ControllerSpec {
             holder: self.holder.clone(),
             audiences: self.audiences.clone(),
         }
+    }
+}
+
+#[test]
+fn a_chat_app_suggests_a_whole_list_and_the_same_call_again_makes_only_what_is_missing() {
+    let mut host = Host::new();
+    let (src, account, _d, m) = world(&mut host);
+    let open_member = |host: &mut Host| {
+        let me = open(&src, &account, &format!("member:{m}"));
+        me.finish_unlock_epochs(host.answer_epochs(&m, &me.begin_unlock_epochs().unwrap())).unwrap();
+        me
+    };
+    let me = open_member(&mut host);
+    let tools = me.tools_json().unwrap();
+    let message = |method: &str, params: Value| json!({"jsonrpc": "2.0", "id": 9, "method": method, "params": params}).to_string().into_bytes();
+    let said = |text: String| serde_json::from_str::<Value>(&text).unwrap()["result"]["structuredContent"].clone();
+
+    let listed = me.begin_tools(message("tools/list", json!({})), tools.clone(), true).unwrap().answer;
+    assert!(listed.contains("\"notes__suggest\""), "{listed}");
+    assert!(!me.begin_tools(message("tools/list", json!({})), tools.clone(), false).unwrap().answer.contains("notes__suggest"));
+    assert!(!library_tools_begin(message("tools/list", json!({})), tools.clone(), true).unwrap().answer.contains("notes__suggest"));
+
+    let call = |tool: &str| {
+        let group = |id: &str| json!({"calls": [{"tool": tool, "input": {"id": id, "title": id}}]});
+        message("tools/call", json!({"name": "notes__suggest", "arguments":
+            {"requestId": "week", "title": "This week", "groups": [group("a"), group("b")]}}))
+    };
+    let step = me.begin_tools(call("createNotebook"), tools.clone(), true).unwrap();
+    assert!(!step.answered && step.propose && step.list && step.namespace == "notes");
+    let begin = |me: &AccountEngine, step: &ToolsStep| {
+        me.begin_tool_list(step.tool.clone(), step.namespace.clone(), step.input_json.clone(), "ab".repeat(16), "Ch\u{202e}at".into()).unwrap()
+    };
+
+    // A list with one fault signs nothing.
+    let bad = me.begin_tools(call("nope"), tools.clone(), true).unwrap();
+    let refused = begin(&me, &bad);
+    assert!(me.begin_list_group(refused.clone(), host.fresh(32)).unwrap().is_empty());
+    let answer = said(refused.answer(bad.call_id_json, None, None).unwrap());
+    assert_eq!((&answer["reason"], answer["wrong"].as_array().unwrap().len()), (&json!("invalidList"), 2), "{answer}");
+
+    // The first group is kept; the second is signed and lost, as when the storage fails.
+    let list = begin(&me, &step);
+    let steps = me.begin_list_group(list.clone(), host.fresh(32)).unwrap();
+    let written = me.finish_list_group(list.clone(), host.sign(&steps)).unwrap();
+    assert!(me.begin_list_group(list.clone(), host.fresh(32)).is_err(), "the last one isn't stored yet");
+    src.store(&written.stores);
+    list.kept().unwrap();
+    assert!(list.kept().is_err());
+    let steps = me.begin_list_group(list.clone(), host.fresh(32)).unwrap();
+    me.finish_list_group(list.clone(), host.sign(&steps)).unwrap();
+    let half = said(list.answer(step.call_id_json.clone(), Some("unavailable".into()), Some("The disk is full.".into())).unwrap());
+    assert_eq!((&half["ok"], &half["reason"], &half["groups"][1]["proposal"]), (&json!(false), &json!("unavailable"), &Value::Null), "{half}");
+    let first = half["groups"][0]["proposal"].clone();
+    assert!(first.is_string());
+
+    let me = open_member(&mut host);
+    let list = begin(&me, &step);
+    let steps = me.begin_list_group(list.clone(), host.fresh(32)).unwrap();
+    src.store(&me.finish_list_group(list.clone(), host.sign(&steps)).unwrap().stores);
+    list.kept().unwrap();
+    assert!(me.begin_list_group(list.clone(), host.fresh(32)).unwrap().is_empty(), "only one was missing");
+    let whole = said(list.answer(step.call_id_json.clone(), None, None).unwrap());
+    assert_eq!((&whole["ok"], &whole["groups"][0]["proposal"]), (&json!(true), &first), "{whole}");
+    assert_eq!(begin(&me, &step).answer(step.call_id_json, None, None).map(said).unwrap(), whole);
+
+    let rows: Vec<Value> = serde_json::from_str(&me.proposals_json("notes".into()).unwrap()).unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["chatApp"]["callsItself"], "Chat", "{row}");
+        assert_eq!((&row["list"]["title"], &row["list"]["id"]), (&json!("This week"), &whole["list"]));
     }
 }

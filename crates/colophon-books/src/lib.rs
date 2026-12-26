@@ -37,10 +37,7 @@ fn order(op: &AdmittedOperation, id: &str) -> Order {
 fn hash(value: &impl Serialize) -> String {
     // All values here are finite JSON / serializable domain structs.
     let bytes = serde_json::to_vec(value).unwrap_or_default();
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    colophon_core::v05::encoding::hex(&Sha256::digest(bytes))
 }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
@@ -74,6 +71,17 @@ fn patch(v: &mut Value, p: &Value, keys: &[&str]) {
             v[*k] = x.clone();
         }
     }
+}
+/// Whether a note payload carries fields beyond a text-only change.
+fn structured_payload(p: &Value) -> bool {
+    p.as_object().is_some_and(|p| {
+        p.keys().any(|k| !matches!(k.as_str(), "id" | "expect" | "text" | "resolves"))
+    })
+}
+/// A text-only choice could separate a structured note's text from its extensions.
+fn structured_note<'a>(n: &Note, rows: impl IntoIterator<Item = &'a Conflict>) -> bool {
+    n.value["extensions"].as_object().is_some_and(|e| !e.is_empty())
+        || rows.into_iter().any(|c| structured_payload(&c.row["candidate"]))
 }
 fn stale(op: &AdmittedOperation, head: &Value) -> bool {
     op.payload.get("expect").is_some_and(|e| e != head)
@@ -148,14 +156,6 @@ pub struct BooksState {
 /// The `reading.books` domain module.
 pub struct ReadingBooks;
 impl DomainModule for ReadingBooks {
-    fn translate_import_revisions(
-        &self,
-        payload: &mut Value,
-        revisions: &std::collections::BTreeMap<String, String>,
-    ) {
-        colophon_core::imports::translate_revision_fields(payload, &["expect", "resolves"], revisions);
-    }
-
     fn new_state(&self) -> Box<dyn ModuleState> {
         Box::new(BooksState::default())
     }
@@ -207,6 +207,7 @@ impl DomainModule for ReadingBooks {
             "addNote" => "added a book note",
             "editNote" => "edited a book note",
             "resolveNote" => "resolved a book note",
+            "resolvePlan" => "kept one reading plan",
             "deleteNote" => "removed a book note",
             "setCopyLoan" => "updated a copy loan",
             _ => return None,
@@ -232,6 +233,7 @@ impl DomainModule for ReadingBooks {
             ("addNote", Allowed),
             ("editNote", ProposeOnly),
             ("resolveNote", ProposeOnly),
+            ("resolvePlan", ProposeOnly),
             ("deleteBook", Withheld),
             ("deleteNote", Withheld),
             ("setCopyLoan", Withheld),
@@ -269,6 +271,102 @@ impl BooksState {
     fn invalid(&mut self, op: &AdmittedOperation, reason: &str) {
         self.invalid
             .push(json!({"operation":op.id,"reason":reason}));
+    }
+    /// The operations of a book's plan changes that were kept aside and not yet settled, sorted:
+    /// the alternatives a "Keep this plan" names.
+    fn active_plan_alternatives(&self, id: &str) -> Vec<String> {
+        let mut ops: Vec<String> = self
+            .conflicts
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|c| c.active && s(&c.row, "component") == "plan")
+            .map(|c| s(&c.row, "operation").to_owned())
+            .collect();
+        ops.sort();
+        ops.dedup();
+        ops
+    }
+    /// Every object part with alternatives kept aside and not settled, as one row each: the
+    /// book (and its title), the object (a book, or a note of it), the part, its current head,
+    /// the sorted alternative operations a resolve names, each alternative as it was written,
+    /// and the kind that settles it (`resolvePlan`, `resolveNote`) when there is one.
+    pub(crate) fn open_conflicts(&self) -> Vec<Value> {
+        let mut out = Vec::new();
+        for (object, rows) in &self.conflicts {
+            let mut parts: BTreeMap<&str, Vec<&Conflict>> = BTreeMap::new();
+            for c in rows.iter().filter(|c| c.active) {
+                parts.entry(s(&c.row, "component")).or_default().push(c);
+            }
+            for (component, list) in parts {
+                let book = list.first().and_then(|c| c.book.clone());
+                let title = book
+                    .as_deref()
+                    .and_then(|b| self.books.get(b))
+                    .map(|b| b.value["title"].clone());
+                // Book and note identifiers live in separate maps. Only a live target
+                // can accept a resolution, and a note also needs its parent.
+                let mut current = Value::Null;
+                let (head, resolve) = match component {
+                    "text" => self.notes.get(object)
+                        .filter(|n| !n.deleted && self.books.get(s(&n.value, "book")).is_some_and(|b| !b.deleted))
+                        .map(|n| {
+                            current = n.value["text"].clone();
+                            // A text-only choice could separate a reading session's
+                            // summary from its duration or retraction. Leave structured
+                            // notes to a client that understands the extra fields.
+                            let structured = structured_note(n, list.iter().copied());
+                            let action = if structured { Value::Null } else { json!("resolveNote") };
+                            (n.value["revision"].clone(), action)
+                        }),
+                    "parent" => None,
+                    part => self.books.get(object).filter(|b| !b.deleted).map(|b| {
+                        let action = if part == "plan" {
+                            // Only the fields resolvePlan can keep. Unrelated book
+                            // extensions need not fit in a conflict review.
+                            current = json!({});
+                            patch(&mut current, b.current(), &["status", "started", "finished"]);
+                            json!("resolvePlan")
+                        } else {
+                            Value::Null
+                        };
+                        (b.heads[part].clone(), action)
+                    }),
+                }.unwrap_or((Value::Null, Value::Null));
+                let mut alternatives: Vec<Value> = list
+                    .iter()
+                    .map(|c| json!({"operation": c.row["operation"], "candidate": c.row["candidate"],
+                                    "authorLabel": c.row["authorLabel"], "origin": c.row["origin"],
+                                    "clock": c.row["clock"]}))
+                    .collect();
+                alternatives.sort_by(|a, b| s(a, "operation").cmp(s(b, "operation")));
+                alternatives.dedup_by(|a, b| a["operation"] == b["operation"]);
+                let resolves: Vec<Value> = alternatives.iter().map(|a| a["operation"].clone()).collect();
+                out.push(json!({"object": object, "book": book, "title": title, "component": component,
+                                "head": head, "current": current, "resolves": resolves, "alternatives": alternatives,
+                                "resolve": resolve}));
+            }
+        }
+        out
+    }
+    /// Mark the active conflicts of `id` that `which` picks as resolved, and keep the counts.
+    fn settle(&mut self, id: &str, which: impl Fn(&Conflict) -> bool) {
+        let Some(conflicts) = self.conflicts.get_mut(id) else {
+            return;
+        };
+        for c in conflicts.iter_mut().filter(|c| c.active && which(c)) {
+            c.active = false;
+            c.row["resolved"] = json!(true);
+            if let Some(book) = &c.book {
+                if let Some(count) = self.book_conflicts.get_mut(book) {
+                    *count = count.saturating_sub(1);
+                }
+            }
+            self.active_conflicts = self.active_conflicts.saturating_sub(1);
+            if let Some(count) = self.conflict_counts.get_mut(id) {
+                *count = count.saturating_sub(1);
+            }
+        }
     }
     fn conflict(&mut self, op: &AdmittedOperation, component: &str, found: Value) {
         let id = s(&op.payload, "id");
@@ -400,7 +498,7 @@ impl ReadingBooks {
         }
         let component = match op.kind.as_str() {
             "editBook" => "metadata",
-            "setPlan" => "plan",
+            "setPlan" | "resolvePlan" => "plan",
             "setHolding" => "holding",
             "position" => "progress",
             "setCopyLoan" => "loan",
@@ -420,7 +518,14 @@ impl ReadingBooks {
                 return;
             }
         }
-        if book.deleted || stale(op, &book.heads[component]) {
+        // Keeping a plan names exactly the alternatives the person was shown: a set that has
+        // since changed is a conflict of its own, never a silent overwrite.
+        let wrong_set = op.kind == "resolvePlan" && {
+            let shown = state.active_plan_alternatives(id);
+            shown.is_empty() || op.payload["resolves"] != json!(shown)
+        };
+        // A position states none, so one that carries an `expect` of its own means nothing by it.
+        if book.deleted || (op.kind != "position" && stale(op, &book.heads[component])) || wrong_set {
             let head = book.heads[component].clone();
             state.conflict(op, component, head);
             return;
@@ -455,6 +560,13 @@ impl ReadingBooks {
                         extensions(r, op);
                     }
                 }
+                "resolvePlan" => {
+                    if let Some(r) = book.readings.last_mut() {
+                        patch(r, &op.payload, &["status", "started", "finished"]);
+                        r["revision"] = json!(op.id);
+                        extensions(r, op);
+                    }
+                }
                 "position" => {
                     patch(&mut book.value, &op.payload, &["fraction", "page"]);
                 }
@@ -481,6 +593,9 @@ impl ReadingBooks {
             }
             extensions(&mut book.value, op);
             book.heads[component] = json!(op.id);
+        }
+        if op.kind == "resolvePlan" {
+            state.settle(id, |c| s(&c.row, "component") == "plan");
         }
         state.activity(id, op);
         state.index(id, true);
@@ -620,11 +735,11 @@ impl BooksState {
             .map(|(id, n)| {
                 let v = &n.value;
                 let location = v["location"].as_str().filter(|l| !l.is_empty());
-                let mut reference = json!({"namespace": "reading.books", "kind": "book", "id": s(v, "book")});
-                if let Some(location) = location {
-                    reference["anchor"] = json!({"location": location});
-                }
-                mark(
+                // Several notes can share a page. Keep the display location in place, separate from the target.
+                let reference = json!({
+                    "namespace": "reading.books", "kind": "book", "id": s(v, "book"), "anchor": {"note": id}
+                });
+                let mut mark = mark(
                     reference,
                     id,
                     v["quote"].as_str(),
@@ -636,9 +751,13 @@ impl BooksState {
                         author_label: &v["authorLabel"],
                         origin: s(v, "origin"),
                         clock: n.added.0 .0,
+                        revision: &n.added.2 .0,
                         at: v.get("created").cloned().unwrap_or(Value::Null),
                     },
-                )
+                );
+                // By who added it, not by who changed it last.
+                mark.order.1.clone_from(&n.added.1 .0);
+                mark
             })
             .collect()
     }
@@ -668,7 +787,52 @@ impl ModuleState for BooksState {
         self.identity_exists(category, id)
     }
 
-    fn checkpoint(&self) -> colophon_core::Result<Value> {
-        Ok(serde_json::to_value(self)?)
+    fn check_acceptance(&self, proposals: &[(&str, &Value)]) -> colophon_core::Result<()> {
+        for &(kind, payload) in proposals {
+            if !matches!(kind, "editNote" | "resolveNote") {
+                continue;
+            }
+            let id = s(payload, "id");
+            // Check the original target. An add in this same batch cannot supply a
+            // missing target: its fields have never been reviewed as the current note.
+            let Some(n) = self.notes.get(id).filter(|n| !n.deleted) else {
+                return Err(colophon_core::Error("This note is unavailable.".into()));
+            };
+            if self.books.get(s(&n.value, "book")).is_none_or(|b| b.deleted) {
+                return Err(colophon_core::Error("The book is unavailable.".into()));
+            }
+            let rows = self
+                .conflicts
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter(|c| c.active && s(&c.row, "component") == "text");
+            // A second add can introduce an alternative absent from this review.
+            // Settle it separately. Ordinary stale edits still become conflicts.
+            if kind == "resolveNote"
+                && proposals.iter().any(|&(k, p)| k == "addNote" && s(p, "id") == id)
+            {
+                return Err(colophon_core::Error(
+                    "Review the new note before choosing between versions.".into(),
+                ));
+            }
+            if structured_payload(payload)
+                || (kind == "editNote" && payload.get("resolves").is_some())
+                || structured_note(n, rows)
+            {
+                return Err(colophon_core::Error(
+                    "Decline this suggestion or edit the note directly in its original app.".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn conflict_count(&self) -> usize {
+        self.conflicts.values().map(Vec::len).sum()
+    }
+
+    fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {
+        Ok(serde_json::value::to_raw_value(self)?)
     }
 }

@@ -94,6 +94,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addNote", "propose"),
         ("editNote", "propose"),
         ("resolveNote", "propose"),
+        ("resolvePlan", "propose"),
     ]);
     assert_eq!(book_effects(&a), proposed);
     // Write: allowed kinds write, a person's words are only proposed, deletions are withheld.
@@ -107,6 +108,7 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
         ("addNote", "write"),
         ("editNote", "propose"),
         ("resolveNote", "propose"),
+        ("resolvePlan", "propose"),
     ]);
     assert_eq!(book_effects(&a), written);
     // Write restricted by kinds: kinds the grant excludes are not listed.
@@ -119,11 +121,11 @@ fn tool_effects_follow_access_kinds_and_the_domain_policy() {
     // A device is governed by its grant alone.
     let (_f, d) = books_member("device", books_terms("write", None));
     let all = book_effects(&d);
-    assert_eq!(all.len(), 11, "{all:?}");
+    assert_eq!(all.len(), 12, "{all:?}");
     assert!(all.values().all(|e| e == "write"));
     let (_f, d) = books_member("device", books_terms("propose", None));
     assert!(book_effects(&d).values().all(|e| e == "propose"));
-    assert_eq!(book_effects(&d).len(), 11);
+    assert_eq!(book_effects(&d).len(), 12);
 }
 
 #[test]
@@ -522,29 +524,44 @@ fn a_tool_call_prepared_on_a_moved_chain_tip_is_refused_at_finish() {
 }
 
 #[test]
-fn characterise_plain_writes_prepared_on_one_tip() {
-    // Characterisation of the lower-level write path, which the tool-call fix leaves as it is:
-    // two writes prepared from one chain tip both finish, and the member's chain then has two
-    // maximal heads, so the next write is refused `fork` (§11.2: a writer MUST stop).
+fn plain_writes_on_one_tip_refuse_the_stale_finish_in_both_orders() {
     let (mut f, mut a) = books_member("agent", books_terms("write", None));
-    let seed = f.host.fresh();
-    let one = a
-        .begin_write("reading.books", "addBook", book("b1"), Level::Write, seed)
-        .unwrap()
-        .unwrap();
-    let seed = f.host.fresh();
-    let two = a
-        .begin_write("reading.books", "addBook", book("b2"), Level::Write, seed)
-        .unwrap()
-        .unwrap();
-    run(&mut a, &f.host, one);
-    run(&mut a, &f.host, two);
-    let seed = f.host.fresh();
-    let next = a.begin_write("reading.books", "addBook", book("b3"), Level::Write, seed);
-    assert!(
-        matches!(next, Err(Failure::Refused(Reason::Fork))),
-        "{next:?}"
-    );
+    let prepare = |a: &Account, id: &str, seed| {
+        a.begin_write("reading.books", "addBook", book(id), Level::Write, seed)
+            .unwrap()
+            .unwrap()
+    };
+    // Start at the empty tip, then repeat on a populated chain advanced by a replica.
+    for (first, second, synced) in [("b1", "b2", false), ("b3", "b4", true)] {
+        let records = a.records().len();
+        let one = prepare(&a, first, f.host.fresh());
+        let two = prepare(&a, second, f.host.fresh());
+        let (stale, retry) = if synced {
+            let mut replica = reopen(&f, &a, a.records().to_vec());
+            let done = run(&mut replica, &f.host, two);
+            a.merge(
+                Incoming {
+                    records: done.records,
+                    ..Default::default()
+                },
+                a.now_ms(),
+            )
+            .unwrap();
+            (one, first)
+        } else {
+            run(&mut a, &f.host, one);
+            (two, second)
+        };
+        let sigs = f.host.sign(stale.steps());
+        assert_eq!(
+            a.finish(stale, sigs).unwrap_err(),
+            Failure::Refused(Reason::Fork)
+        );
+        assert_eq!(a.records().len(), records + 1);
+        let fresh = prepare(&a, retry, f.host.fresh());
+        run(&mut a, &f.host, fresh);
+        assert_eq!(a.records().len(), records + 2);
+    }
 }
 
 #[test]
@@ -677,7 +694,8 @@ fn a_full_ledger_refuses_new_request_ids_until_the_host_prunes() {
     let more = vec![synthetic_receipt("over", 0, 0)];
     assert!(a.restore_tool_ledger(more).is_err());
     // The host prunes what it no longer needs; receipts kept since are not touched.
-    assert_eq!(a.prune_tool_receipts(1), MAX_LEDGER_ENTRIES - 1);
+    assert_eq!(a.prune_tool_receipts_where(|id, _| id == "old-1"), 1);
+    assert_eq!(a.prune_tool_receipts(1), MAX_LEDGER_ENTRIES - 2);
     assert_eq!(a.tool_ledger().len(), 1);
     let r = answered(call_tool(
         &mut a,
@@ -906,23 +924,89 @@ fn sized(id: &str, size: usize, unit: char, unit_len: usize) -> Value {
 
 #[test]
 fn an_input_at_the_byte_bound_becomes_a_record_that_fits() {
-    let (mut f, mut a) = books_member("agent", books_terms("write", None));
-    // Plain bytes and escaped ones (each U+0001 encodes as six bytes): the bound is on the
-    // encoding the plaintext carries.
-    for (id, unit, len) in [("p1", 'x', 1), ("p2", '\u{1}', 6)] {
+    use colophon_core::domain::{AdmittedOperation, ModuleState, Spec};
+    use colophon_core::model::Outcome;
+
+    // No built-in operation fills both 128-byte fields. Reuse the books projection:
+    // admission is visible in the namespace view even for kinds the projection ignores.
+    struct Wide;
+    impl DomainModule for Wide {
+        fn namespace(&self) -> &'static str {
+            std::str::from_utf8(&[b'n'; 128]).unwrap()
+        }
+        fn display_name(&self) -> &'static str {
+            "Wide"
+        }
+        fn write_phrase(&self, _: &str) -> Option<&'static str> {
+            None
+        }
+        fn contribution_names(&self, _: &str) -> (&'static str, &'static str) {
+            ("item", "items")
+        }
+        fn operations(&self) -> Vec<Spec> {
+            vec![Spec {
+                name: "k".repeat(128),
+                description: String::new(),
+                input_schema: json!({"type":"object"}),
+                effect: None,
+            }]
+        }
+        fn queries(&self) -> Vec<Spec> {
+            vec![]
+        }
+        fn new_state(&self) -> Box<dyn ModuleState> {
+            ReadingBooks.new_state()
+        }
+        fn restore_state(&self, checkpoint: Value) -> colophon_core::Result<Box<dyn ModuleState>> {
+            ReadingBooks.restore_state(checkpoint)
+        }
+        fn fold(&self, ops: &[AdmittedOperation]) -> Value {
+            ReadingBooks.fold(ops)
+        }
+    }
+
+    fn check((mut f, mut a): (Fixture, Account), tool: &str, id: &str, unit: char, len: usize) {
         let records = a.records().len();
         let over = sized(id, MAX_TOOL_INPUT_BYTES + 1, unit, len);
         assert_eq!(
-            refused(call_tool(&mut a, &mut f.host, ADD_BOOK, over, Some(id))),
+            refused(call_tool(&mut a, &mut f.host, tool, over, Some(id))),
             "invalidPayload"
         );
         let at = sized(id, MAX_TOOL_INPUT_BYTES, unit, len);
-        let r = answered(call_tool(&mut a, &mut f.host, ADD_BOOK, at, Some(id)));
-        assert!(matches!(r, CallResult::Written { .. }), "{r:?}");
+        let r = answered(call_tool(&mut a, &mut f.host, tool, at, Some(id)));
+        let CallResult::Written {
+            operation,
+            namespace,
+            ..
+        } = r
+        else {
+            panic!("expected a write: {r:?}");
+        };
         assert_eq!(a.records().len(), records + 1);
-        let record = a.records().last().unwrap();
-        assert!(record.bytes.len() <= colophon_core::v05::account::MAX_RECORD_BYTES);
+        assert!(a.records().last().unwrap().bytes.len() <= MAX_RECORD_BYTES);
+        let Outcome::Success { value, .. } = a.view(&namespace).unwrap() else {
+            panic!("could not read the written namespace");
+        };
+        let [op] = value.admitted.as_slice() else {
+            panic!("expected one admitted operation");
+        };
+        assert_eq!(op.id, operation);
+        assert_eq!(format!("{namespace}__{}", op.kind), tool);
+        assert_eq!(canonical(&op.payload).unwrap().len(), MAX_TOOL_INPUT_BYTES);
     }
+
+    let books = books_member("agent", books_terms("write", None));
+    check(books, ADD_BOOK, "p1", 'x', 1);
+
+    // Each escaped U+0001 consumes six bytes in the canonical plaintext.
+    let ns = Wide.namespace();
+    let kind = &Wide.operations()[0].name;
+    let mut f = create_with_modules(&[ns], 0, ModuleRegistry::default().with(&Wide));
+    let member = f.host.identity(33);
+    let terms = json!({"records":[{"namespace":ns,"access":"write","kinds":[kind]}]});
+    admit(&mut f, &member, "Member", "device", terms.clone(), terms);
+    let a = member_session(&f, &member);
+    check((f, a), &format!("{ns}__{kind}"), "p2", '\u{1}', 6);
 }
 
 #[test]
@@ -933,13 +1017,111 @@ fn every_listed_tool_name_resolves_to_one_tool() {
     assert_eq!(unique.len(), names.len(), "{names:?}");
 }
 
+fn book_with_notes() -> (Fixture, Account, Account) {
+    let (mut f, mut agent) = books_member("agent", books_terms("write", None));
+    let device = f.host.identity(34);
+    let terms = books_terms("write", None);
+    admit(&mut f, &device, "Device", "device", terms.clone(), terms);
+    let mut writer = member_session(&f, &device);
+    for (kind, payload) in [
+        ("addBook", book("b")),
+        ("addNote", json!({"book":"b","id":"n1","text":"A line"})),
+        (
+            "addNote",
+            json!({"book":"b","id":"session","text":"90 seconds","example.session":{"seconds":90}}),
+        ),
+    ] {
+        let write = writer
+            .begin_write("reading.books", kind, payload, Level::Write, f.host.fresh())
+            .unwrap()
+            .unwrap();
+        run(&mut writer, &f.host, write);
+    }
+    agent
+        .merge(
+            Incoming {
+                objects: writer.objects().clone(),
+                records: writer.records().to_vec(),
+            },
+            writer.now_ms(),
+        )
+        .unwrap();
+    (f, agent, writer)
+}
+
+#[test]
+fn accepting_suggested_edits_preserves_structured_notes() {
+    let (mut f, mut agent, mut writer) = book_with_notes();
+    let ns = "reading.books";
+    let mut suggest = |payload| {
+        let CallResult::Proposed { proposal, .. } = answered(call_tool(
+            &mut agent,
+            &mut f.host,
+            "reading.books__editNote",
+            payload,
+            None,
+        )) else {
+            panic!("expected a suggested edit")
+        };
+        proposal
+    };
+    let plain = suggest(json!({"id":"n1","text":"A better line"}));
+    let session = suggest(json!({"id":"session","text":"Changed"}));
+    let extra = suggest(json!({"id":"n1","text":"New","example.session":{"seconds":20}}));
+    writer
+        .merge(
+            Incoming {
+                objects: Objects::default(),
+                records: agent.records().to_vec(),
+            },
+            agent.now_ms(),
+        )
+        .unwrap();
+    let held = writer.records().len();
+    for ids in [
+        vec![session.clone()],
+        vec![plain.clone(), session.clone()],
+        vec![extra.clone()],
+    ] {
+        assert!(
+            matches!(writer.begin_resolution(ns, true, &ids, f.host.fresh()),
+            Err(Failure::Malformed(reason)) if reason.contains("original app"))
+        );
+        assert!(
+            matches!(writer.begin_write(ns, "colophon.accept", json!({"proposals":ids}), Level::Write, f.host.fresh()),
+            Err(Failure::Malformed(reason)) if reason.contains("original app"))
+        );
+    }
+    assert_eq!(writer.records().len(), held);
+    assert_eq!(writer.proposals(ns).len(), 3);
+    assert!(writer.proposals(ns).iter().all(|p| p.state == "pending"));
+    let decline = writer
+        .begin_resolution(ns, false, &[session, extra], f.host.fresh())
+        .unwrap();
+    run(&mut writer, &f.host, decline);
+    let accept = writer
+        .begin_resolution(ns, true, &[plain], f.host.fresh())
+        .unwrap();
+    run(&mut writer, &f.host, accept);
+    let note = |id| match writer.query(ns, "note", json!({"id":id})).unwrap() {
+        colophon_core::model::Outcome::Success { value, .. } => value,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(note("n1")["value"]["text"], "A better line");
+    assert_eq!(note("session")["value"]["text"], "90 seconds");
+    assert_eq!(
+        note("session")["value"]["extensions"]["example.session"]["seconds"],
+        90
+    );
+}
+
 #[test]
 fn characterise_an_agent_accepting_its_own_proposal_through_begin_resolution() {
     // Characterisation only: the tool surface does not offer `colophon.accept` to agents, but
     // the lower-level `begin_resolution` lets an agent with `write` access accept a proposal it
     // made itself, including one of a kind the domain keeps propose-only for agents. Whether
     // that should change is an open decision; this test pins today's behaviour.
-    let (mut f, mut a) = books_member("agent", books_terms("write", None));
+    let (mut f, mut a, _) = book_with_notes();
     let note = json!({"id": "n1", "text": "A better line"});
     let CallResult::Proposed { proposal, .. } = answered(call_tool(
         &mut a,
@@ -982,26 +1164,16 @@ fn a_tool_call_and_a_plain_write_prepared_together_in_both_orders() {
         let records = a.records().len();
         let tool_sigs = f.host.sign(tool.steps());
         let write_sigs = f.host.sign(write.steps());
-        let (first_ok, second_ok) = if tool_first {
-            let t = a.finish_tool_call(tool, tool_sigs).is_ok();
-            (t, a.finish(write, write_sigs).is_ok())
+        let refused = if tool_first {
+            a.finish_tool_call(tool, tool_sigs).unwrap();
+            a.finish(write, write_sigs).unwrap_err()
         } else {
-            let w = a.finish(write, write_sigs).is_ok();
-            (w, a.finish_tool_call(tool, tool_sigs).is_ok())
+            a.finish(write, write_sigs).unwrap();
+            a.finish_tool_call(tool, tool_sigs).unwrap_err()
         };
-        assert!(first_ok, "tool first: {tool_first}");
-        if tool_first {
-            // Known gap, outside the tool-call path: a plain write prepared on the tip the
-            // tool call moved still finishes. The fork guard is the tool call's own; a host
-            // that mixes both must serialize them (the CLI holds one lock per member).
-            assert!(second_ok);
-            assert_eq!(a.records().len(), records + 2);
-        } else {
-            assert!(
-                !second_ok,
-                "the tool call would fork the chain: refused at finish"
-            );
-            assert_eq!(a.records().len(), records + 1);
+        assert_eq!(refused, Failure::Refused(Reason::Fork));
+        assert_eq!(a.records().len(), records + 1);
+        if !tool_first {
             // Refused at finish, it keeps no reservation: the ID can be used again.
             assert!(a.tool_ledger().is_empty());
         }

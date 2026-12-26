@@ -22,7 +22,7 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use colophon_core::v05::account::{CreateProgress, Creation, HomeCall, Identity, RevokeKeep};
+use colophon_core::v05::account::{CreateProgress, HomeCall, Identity, RevokeKeep};
 use colophon_core::v05::calls::{
     home_record_writes, verify_home_request, AccountView, CallConfig, HomeRequest,
 };
@@ -51,7 +51,7 @@ fn fixture_with_namespaces(history: &str, namespaces: &[&str]) -> Fixture {
     let p = host.passkey();
     let mut params = params(&mut host, &d, &p, &k, namespaces);
     params.policy.as_mut().unwrap()["history"] = json!(history);
-    let mut creation = Creation::begin_with_modules(
+    let mut creation = support::found(
         params,
         Identity::Controller(d.clone()),
         T0,
@@ -87,6 +87,8 @@ struct CallingHome {
     public_history: bool,
     accepted: usize,
     refused: Vec<(String, String)>,
+    /// A path this home answers with a fault of its own.
+    fails: Option<&'static str>,
 }
 impl CallingHome {
     fn new(sim: SimHome, public_history: bool) -> Self {
@@ -95,6 +97,7 @@ impl CallingHome {
             public_history,
             accepted: 0,
             refused: Vec::new(),
+            fails: None,
         }
     }
     /// The home's view: what it holds and its own head, now.
@@ -108,7 +111,15 @@ impl CallingHome {
         AccountView::from_history_verifier(&verdict, &objects, now_ms).unwrap()
     }
     /// The home's judgement of `call` for the request `method path` with `body`.
-    fn judge(&self, host: &Host, call: &[u8], method: &str, path: &str, body: &[u8], now_ms: i64) -> Result<(), String> {
+    fn judge(
+        &self,
+        host: &Host,
+        call: &[u8],
+        method: &str,
+        path: &str,
+        body: &[u8],
+        now_ms: i64,
+    ) -> Result<(), String> {
         let view = self.view(host, now_ms);
         let audiences = [BASE.to_string()];
         let origins = Default::default();
@@ -119,7 +130,11 @@ impl CallingHome {
             controller_purposes: &[],
             home_endpoints: &audiences,
         };
-        let record = path.split('?').next().unwrap_or("").strip_prefix("/records/");
+        let record = path
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .strip_prefix("/records/");
         let writes = match (method, record) {
             ("PUT", Some(p)) => home_record_writes(p).unwrap_or_default(),
             _ => Vec::new(),
@@ -142,13 +157,22 @@ impl Wire for CallingHome {
         let path = req.url.strip_prefix(BASE).unwrap().to_string();
         let bare = path.split('?').next().unwrap_or("").to_string();
         let method = req.method.as_str();
+        if self.fails == Some(bare.as_str()) {
+            return Response {
+                status: 500,
+                headers: vec![],
+                body: vec![],
+            };
+        }
         let open = bare == "/head"
             || (method == "POST" && (bare == "/authority" || bare == "/pending"))
             || (method == "PUT" && bare.starts_with("/records/heads/"));
         let history = bare == "/authority" || bare == "/pending" || bare.starts_with("/pending/");
         if !(open || history && self.public_history) {
             let call = req.headers.iter().find_map(|(k, v)| {
-                (k == "Authorization").then(|| v.strip_prefix("Colophon ")).flatten()
+                (k == "Authorization")
+                    .then(|| v.strip_prefix("Colophon "))
+                    .flatten()
             });
             let Some(call) = call else {
                 return Response {
@@ -159,7 +183,8 @@ impl Wire for CallingHome {
             };
             let bytes = URL_SAFE_NO_PAD.decode(call).unwrap();
             if let Err(code) = self.judge(host, &bytes, method, &path, &req.body, now_ms) {
-                self.refused.push((format!("{method} {bare}"), code.clone()));
+                self.refused
+                    .push((format!("{method} {bare}"), code.clone()));
                 return Response {
                     status: 403,
                     headers: vec![],
@@ -184,7 +209,15 @@ struct Pass {
 
 /// One pass of `e` with the home, building every call the engine asks for with
 /// `exchange_begin_call`, signing it with the device's key and finishing it.
-fn pass(e: &mut Engine<MemSource>, src: &MemSource, home: &str, wire: &mut CallingHome, host: &mut Host, me: &str, now: i64) -> Pass {
+fn pass(
+    e: &mut Engine<MemSource>,
+    src: &MemSource,
+    home: &str,
+    wire: &mut CallingHome,
+    host: &mut Host,
+    me: &str,
+    now: i64,
+) -> Pass {
     let mut out = Pass::default();
     e.advance(now).unwrap();
     e.refresh(src.listing()).unwrap();
@@ -195,12 +228,15 @@ fn pass(e: &mut Engine<MemSource>, src: &MemSource, home: &str, wire: &mut Calli
             Step::NeedCall(n) => {
                 assert_eq!(n.url, format!("{}{}", n.audience, n.path));
                 let key = host.ids[me].public().signing;
-                let action = e.exchange_begin_call(home, n.ticket, &key, host.fresh()).unwrap();
+                let action = e
+                    .exchange_begin_call(home, n.ticket, &key, host.fresh())
+                    .unwrap();
                 let sigs = host.sign(action.steps());
                 match e.finish_write(action, sigs) {
                     Ok(w) => {
                         out.calls += 1;
-                        e.exchange_provide_call(home, n.ticket, &w.artifact.unwrap()).unwrap();
+                        e.exchange_provide_call(home, n.ticket, &w.artifact.unwrap())
+                            .unwrap();
                     }
                     Err(x) => {
                         out.unbuilt.push(x.code());
@@ -243,7 +279,14 @@ fn a_member_syncs_the_history_with_calls_when_the_history_is_for_members() {
     let mut f = fixture("members");
     let home = appoint_home(&mut f);
     let a = f.host.identity(30);
-    admit(&mut f, &a, "Mac", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    admit(
+        &mut f,
+        &a,
+        "Mac",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
     let src = MemSource::new();
     src.store_account(&f.account);
     let mut e = member_engine(&f, &f.host, &src, &a, NOW);
@@ -252,23 +295,67 @@ fn a_member_syncs_the_history_with_calls_when_the_history_is_for_members() {
     let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW);
     assert!(p.unbuilt.is_empty(), "the engine built every call: {p:?}");
     assert!(p.faults.is_empty(), "{p:?}");
-    assert!(p.calls >= 2, "the pending and change feed reads each carry a call: {p:?}");
+    assert!(
+        p.calls >= 2,
+        "the pending and change feed reads each carry a call: {p:?}"
+    );
     assert_eq!(home_w.refused, Vec::<(String, String)>::new());
     // The pass's first request is the head, which is public.
-    assert_eq!(home_w.sim.requests.first().map(String::as_str), Some("Get /head"));
+    assert_eq!(
+        home_w.sim.requests.first().map(String::as_str),
+        Some("Get /head")
+    );
 
     // The home moves on (another device is approved): the next pass pulls the history with a call.
     f.host = host;
     let other = f.host.identity(34);
-    admit(&mut f, &other, "Tablet", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    admit(
+        &mut f,
+        &other,
+        "Tablet",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
     let mut host = std::mem::replace(&mut f.host, Host::new());
     home_w.sim = SimHome::new(&f, &home, BASE, NOW);
     let before = e.account().head().0;
+    assert!(e.exchange_history_read(&home));
+    home_w.fails = Some("/authority");
+    pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 500);
+    assert!(
+        !e.exchange_history_read(&home),
+        "the head is ahead of what was read"
+    );
+    home_w.fails = None;
     let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 1_000);
     assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{p:?}");
     assert_eq!(e.account().head().0, before + 1, "the history was pulled");
+    assert!(
+        e.exchange_history_read(&home),
+        "also where reading it needed a call"
+    );
     assert!(home_w.sim.requests.iter().any(|r| r == "Get /authority"));
     assert_eq!(home_w.refused, Vec::<(String, String)>::new());
+
+    // Later its head can't be read, but it answers the upload of what the pass pulled with one.
+    f.host = host;
+    let third = f.host.identity(35);
+    admit(
+        &mut f,
+        &third,
+        "Watch",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
+    let mut host = std::mem::replace(&mut f.host, Host::new());
+    home_w.sim = SimHome::new(&f, &home, BASE, NOW);
+    home_w.fails = Some("/head");
+    pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 1_500);
+    assert_eq!(e.account().head().0, before + 2);
+    assert!(home_w.sim.requests.iter().any(|r| r == "Post /authority"));
+    assert!(e.exchange_history_read(&home));
 }
 
 /// Gap 2. A member writes and pushes its own records with `colophon.home.write` calls although
@@ -280,22 +367,58 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
     let home = appoint_home(&mut f);
     let a = f.host.identity(30);
     let r = f.host.identity(32);
-    admit(&mut f, &a, "Mac", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
-    admit(&mut f, &r, "Reader", "device", terms_for(&[(NS, "read")]), terms_for(&[(NS, "read")]));
+    admit(
+        &mut f,
+        &a,
+        "Mac",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
+    admit(
+        &mut f,
+        &r,
+        "Reader",
+        "device",
+        terms_for(&[(NS, "read")]),
+        terms_for(&[(NS, "read")]),
+    );
     let src = MemSource::new();
     src.store_account(&f.account);
     let mut e = member_engine(&f, &f.host, &src, &a, NOW);
     let mut home_w = CallingHome::new(SimHome::new(&f, &home, BASE, NOW), false);
     let mut host = std::mem::replace(&mut f.host, Host::new());
-    engine_write(&mut e, &mut host, &src, NS, "note.put", json!({"id": "n1", "text": "one"}));
+    engine_write(
+        &mut e,
+        &mut host,
+        &src,
+        NS,
+        "note.put",
+        json!({"id": "n1", "text": "one"}),
+    );
     let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW);
     assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{p:?}");
     assert_eq!(home_w.refused, Vec::<(String, String)>::new());
-    assert_eq!(home_w.sim.files.keys().filter(|k| k.starts_with("ops/")).count(), 1, "the record reached the home");
+    assert_eq!(
+        home_w
+            .sim
+            .files
+            .keys()
+            .filter(|k| k.starts_with("ops/"))
+            .count(),
+        1,
+        "the record reached the home"
+    );
 
     // The engine's own check of a call and the home's rule, for requests the engine would not
     // make: the same verdict both ways.
-    let written = home_w.sim.files.keys().find(|k| k.starts_with("ops/")).unwrap().clone();
+    let written = home_w
+        .sim
+        .files
+        .keys()
+        .find(|k| k.starts_with("ops/"))
+        .unwrap()
+        .clone();
     let own = format!("/records/{written}");
     let other = own.replace(&a, &r);
     let foreign_ns = own.replace(&format!("/{NS}/"), "/elsewhere/");
@@ -306,7 +429,15 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
         ("PUT", foreign_ns.as_str(), a.as_str()),
         ("PUT", own.as_str(), r.as_str()),
         ("GET", "/changes?limit=500", r.as_str()),
-        ("PUT", &format!("/records/blobs/{}", "a".repeat(64)), r.as_str()),
+        (
+            "PUT",
+            &format!("/records/blobs/{}", "a".repeat(64)),
+            r.as_str(),
+        ),
+        // The home's own base, and this key's own notice route: neither needs a write grant.
+        ("GET", "", r.as_str()),
+        ("POST", "/routes", r.as_str()),
+        ("POST", "/routes", a.as_str()),
     ] {
         let msrc = MemSource::new();
         msrc.store_account(&f.account);
@@ -316,25 +447,43 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
         msrc.put(&format!("heads/{home}.json"), head);
         m.refresh(msrc.listing()).unwrap();
         let body = b"{}";
-        let call = HomeCall {
-            audience: BASE.into(),
-            method: method.into(),
-            path: path.into(),
-            body_sha256: hex(&Sha256::digest(body)),
-            as_of: None,
-        };
-        let action = m.account().begin_home_call(&host.ids[member].public().signing, &call, host.fresh()).unwrap();
+        let action = m
+            .begin_home_call(
+                BASE,
+                method,
+                path,
+                body,
+                &host.ids[member].public().signing,
+                host.fresh(),
+            )
+            .unwrap();
         let sigs = host.sign(action.steps());
         let built = m.finish_write(action, sigs);
         let home_said = match &built {
             Ok(w) => home_w.judge(&host, w.artifact.as_ref().unwrap(), method, path, body, NOW),
             Err(_) => Err("not built".into()),
         };
-        let expect_ok = (path == own && member == a) || path.starts_with("/changes");
-        assert_eq!(built.is_ok(), expect_ok, "{method} {path} by {member}: {:?}", built.as_ref().err());
-        assert_eq!(home_said.is_ok(), expect_ok, "{method} {path} by {member}: home {home_said:?}");
+        let expect_ok = (path == own && member == a)
+            || path.starts_with("/changes")
+            || path.is_empty()
+            || path == "/routes";
+        assert_eq!(
+            built.is_ok(),
+            expect_ok,
+            "{method} {path} by {member}: {:?}",
+            built.as_ref().err()
+        );
+        assert_eq!(
+            home_said.is_ok(),
+            expect_ok,
+            "{method} {path} by {member}: home {home_said:?}"
+        );
         if let Err(x) = &built {
-            assert_eq!(x.code(), "refused:outOfScope", "{method} {path} by {member}");
+            assert_eq!(
+                x.code(),
+                "refused:outOfScope",
+                "{method} {path} by {member}"
+            );
         }
     }
 }
@@ -579,7 +728,14 @@ fn a_device_approved_elsewhere_learns_its_approval_through_the_home() {
     let mut f = fixture("members");
     let home = appoint_home(&mut f);
     let a = f.host.identity(30);
-    admit(&mut f, &a, "Mac", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    admit(
+        &mut f,
+        &a,
+        "Mac",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
     // The phone's folder: a copy of the history from before its approval.
     let phone_src = MemSource::new();
     phone_src.store_account(&f.account);
@@ -588,9 +744,23 @@ fn a_device_approved_elsewhere_learns_its_approval_through_the_home() {
     let mut mac_src = MemSource::new();
     mac_src.store_account(&f.account);
     let mut mac = member_engine(&f, &host, &mac_src, &a, NOW);
-    engine_write(&mut mac, &mut host, &mac_src, NS, "note.put", json!({"id": "n1", "text": "one"}));
+    engine_write(
+        &mut mac,
+        &mut host,
+        &mac_src,
+        NS,
+        "note.put",
+        json!({"id": "n1", "text": "one"}),
+    );
     f.host = host;
-    admit(&mut f, &b, "Phone", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    admit(
+        &mut f,
+        &b,
+        "Phone",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
     let mut host = std::mem::replace(&mut f.host, Host::new());
     let mut home_w = CallingHome::new(SimHome::new(&f, &home, BASE, NOW), false);
     let p = pass(&mut mac, &mac_src, &home, &mut home_w, &mut host, &a, NOW);
@@ -609,20 +779,68 @@ fn a_device_approved_elsewhere_learns_its_approval_through_the_home() {
     .unwrap();
     phone.load().unwrap();
     assert!(!is_member(&phone), "the phone does not hold its approval");
-    let p = pass(&mut phone, &phone_src, &home, &mut home_w, &mut host, &b, NOW + 1_000);
-    assert!(p.unbuilt.is_empty(), "the phone asked the home with its own key: {p:?}");
+    let p = pass(
+        &mut phone,
+        &phone_src,
+        &home,
+        &mut home_w,
+        &mut host,
+        &b,
+        NOW + 1_000,
+    );
+    assert!(
+        p.unbuilt.is_empty(),
+        "the phone asked the home with its own key: {p:?}"
+    );
     assert!(p.faults.is_empty(), "{p:?}");
-    assert_eq!(home_w.refused, Vec::<(String, String)>::new(), "the home accepted the phone's calls");
+    assert_eq!(
+        home_w.refused,
+        Vec::<(String, String)>::new(),
+        "the home accepted the phone's calls"
+    );
     assert!(is_member(&phone), "the phone holds its approval now");
     let steps = phone.begin_unlock_epochs();
-    phone.finish_unlock_epochs(host.answer_epochs(&b, steps)).unwrap();
-    let p = pass(&mut phone, &phone_src, &home, &mut home_w, &mut host, &b, NOW + 2_000);
+    phone
+        .finish_unlock_epochs(host.answer_epochs(&b, steps))
+        .unwrap();
+    let p = pass(
+        &mut phone,
+        &phone_src,
+        &home,
+        &mut home_w,
+        &mut host,
+        &b,
+        NOW + 2_000,
+    );
     assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{p:?}");
     assert_eq!(records(&phone), 1, "the phone reads what the Mac wrote");
-    engine_write(&mut phone, &mut host, &phone_src, NS, "note.put", json!({"id": "n2", "text": "two"}));
-    let p = pass(&mut phone, &phone_src, &home, &mut home_w, &mut host, &b, NOW + 3_000);
+    engine_write(
+        &mut phone,
+        &mut host,
+        &phone_src,
+        NS,
+        "note.put",
+        json!({"id": "n2", "text": "two"}),
+    );
+    let p = pass(
+        &mut phone,
+        &phone_src,
+        &home,
+        &mut home_w,
+        &mut host,
+        &b,
+        NOW + 3_000,
+    );
     assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{p:?}");
-    assert_eq!(home_w.sim.files.keys().filter(|k| k.starts_with("ops/")).count(), 2);
+    assert_eq!(
+        home_w
+            .sim
+            .files
+            .keys()
+            .filter(|k| k.starts_with("ops/"))
+            .count(),
+        2
+    );
 }
 
 /// What a signer knows is judged as the home judges it: a device that holds its own revocation
@@ -630,18 +848,36 @@ fn a_device_approved_elsewhere_learns_its_approval_through_the_home() {
 /// that is behind and not a member at all (never approved) may ask; the home refuses it.
 #[test]
 fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
+    support::before_v1();
     let mut f = fixture("members");
     let home = appoint_home(&mut f);
     let a = f.host.identity(30);
-    admit(&mut f, &a, "Mac", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    admit(
+        &mut f,
+        &a,
+        "Mac",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
     let stranger_src = MemSource::new();
     stranger_src.store_account(&f.account);
     let c = f.host.identity(33);
-    admit(&mut f, &c, "Old", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    admit(
+        &mut f,
+        &c,
+        "Old",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
     let src = MemSource::new();
     src.store_account(&f.account);
     let seed = f.host.fresh();
-    let action = f.account.begin_revoke(&c, &RevokeKeep::Everything, &[f.d.clone()], seed).unwrap();
+    let action = f
+        .account
+        .begin_revoke(&c, &RevokeKeep::Everything, &[f.d.clone()], seed)
+        .unwrap();
     run(&mut f.account, &f.host, action);
     let mut home_w = CallingHome::new(SimHome::new(&f, &home, BASE, NOW), false);
     let mut host = std::mem::replace(&mut f.host, Host::new());
@@ -651,8 +887,16 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
     let mut old = member_engine(&f, &host, &src, &c, NOW);
     let p = pass(&mut old, &src, &home, &mut home_w, &mut host, &c, NOW);
     assert!(p.unbuilt.is_empty(), "{p:?}");
-    assert!(p.faults.iter().any(|f| matches!(f, Fault::Unauthorized { .. })), "{p:?}");
-    assert_eq!(home_w.refused.last().map(|r| r.1.as_str()), Some("refused:revoked"));
+    assert!(
+        p.faults
+            .iter()
+            .any(|f| matches!(f, Fault::Unauthorized { .. })),
+        "{p:?}"
+    );
+    assert_eq!(
+        home_w.refused.last().map(|r| r.1.as_str()),
+        Some("refused:revoked")
+    );
 
     // Once it holds its revocation, its own check builds nothing.
     let full = MemSource::new();
@@ -670,9 +914,18 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
         body_sha256: hex(&Sha256::digest(b"")),
         as_of: None,
     };
-    let action = old.account().begin_home_call(&host.ids[&c].public().signing, &call, host.fresh()).unwrap();
+    let action = old
+        .account()
+        .begin_home_call(&host.ids[&c].public().signing, &call, host.fresh())
+        .unwrap();
     let sigs = host.sign(action.steps());
-    assert_eq!(old.finish_write(action, sigs).err().map(|e| e.code()).as_deref(), Some("refused:revoked"));
+    assert_eq!(
+        old.finish_write(action, sigs)
+            .err()
+            .map(|e| e.code())
+            .as_deref(),
+        Some("refused:revoked")
+    );
 
     // A key that was never approved, behind the home: it may ask, the home refuses.
     let x = host.identity(40);
@@ -688,10 +941,21 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
     .unwrap();
     stranger.load().unwrap();
     let before = home_w.refused.len();
-    let p = pass(&mut stranger, &stranger_src, &home, &mut home_w, &mut host, &x, NOW);
+    let p = pass(
+        &mut stranger,
+        &stranger_src,
+        &home,
+        &mut home_w,
+        &mut host,
+        &x,
+        NOW,
+    );
     assert!(p.unbuilt.is_empty(), "{p:?}");
     assert_eq!(home_w.refused.len(), before + 1);
-    assert_eq!(home_w.refused.last().map(|r| r.1.as_str()), Some("refused:revoked"));
+    assert_eq!(
+        home_w.refused.last().map(|r| r.1.as_str()),
+        Some("refused:revoked")
+    );
     assert!(!is_member(&stranger));
     // Not behind the home, the stranger's own check refuses at once.
     let full = MemSource::new();
@@ -707,11 +971,23 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
     )
     .unwrap();
     s2.load().unwrap();
-    full.put(&format!("heads/{home}.json"), home_w.sim.head_env(&host, NOW).unwrap());
+    full.put(
+        &format!("heads/{home}.json"),
+        home_w.sim.head_env(&host, NOW).unwrap(),
+    );
     s2.refresh(full.listing()).unwrap();
-    let action = s2.account().begin_home_call(&host.ids[&x].public().signing, &call, host.fresh()).unwrap();
+    let action = s2
+        .account()
+        .begin_home_call(&host.ids[&x].public().signing, &call, host.fresh())
+        .unwrap();
     let sigs = host.sign(action.steps());
-    assert_eq!(s2.finish_write(action, sigs).err().map(|e| e.code()).as_deref(), Some("refused:revoked"));
+    assert_eq!(
+        s2.finish_write(action, sigs)
+            .err()
+            .map(|e| e.code())
+            .as_deref(),
+        Some("refused:revoked")
+    );
     let _ = Method::Get;
     let _: Value = json!({});
 }
@@ -750,7 +1026,11 @@ fn history_read_reads_the_history_and_not_the_records() {
     let home = appoint_home(&mut f);
     let home_w = CallingHome::new(SimHome::new(&f, &home, BASE, NOW), false);
     let blob = format!("/records/blobs/{}", "ab".repeat(32));
-    let op = format!("/records/ops/{}/{NS}/000000000001-{}.json", "0".repeat(32), "1".repeat(32));
+    let op = format!(
+        "/records/ops/{}/{NS}/000000000001-{}.json",
+        "0".repeat(32),
+        "1".repeat(32)
+    );
     let judge = |id: &str, purpose: &str, path: &str| {
         let call = controller_call(&f, id, purpose, "GET", path);
         home_w.judge(&f.host, &call, "GET", path, b"", NOW)

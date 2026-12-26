@@ -12,8 +12,8 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use colophon_core::v05::{
     calls::{
         check_home_call_as_signer, home_call_args, home_record_writes, verify_call,
-        verify_call_parsed, verify_home_request, verify_membership_call_parsed, ParsedCall,
-        MEMBERSHIP, verify_home_write, AccountView, CallConfig, HomeRequest, HomeWrite,
+        verify_call_parsed, verify_home_request, verify_home_write, verify_membership_call_parsed,
+        AccountView, CallConfig, HomeRequest, HomeWrite, ParsedCall, MEMBERSHIP,
     },
     encoding::{canonical, parse_date},
     history::{verify_history, Objects, Persisted, Verdict},
@@ -175,7 +175,10 @@ fn the_history_stops_at_the_final_layout_raise_and_holds_the_revoke_after_it() {
     assert_eq!(c.view.stopped(), c.verdict.stopped);
     // The verified history runs at most through the entry that made the raise final: the revoke
     // after it (seq 6) is never applied.
-    assert!(c.view.history().len() < 6, "the revoke after the stop was applied");
+    assert!(
+        c.view.history().len() < 6,
+        "the revoke after the stop was applied"
+    );
     // A stopped reader answers no question of currency.
     assert!(c.view.current_homes(c.now_ms).is_empty());
     let b = before();
@@ -217,12 +220,22 @@ fn a_membership_proof_needs_no_grant_and_only_its_own_verifier_takes_it() {
     let (env, _, _) = signed_call(&b, checker, MEMBERSHIP, args.clone(), 21);
     let mut store = MemoryReplayStore::new();
     let config = cfg(b.now_ms, &aud, false);
-    let vc = verify_membership_call_parsed(ParsedCall::parse(&env).unwrap(), &b.view, &config, &mut store)
-        .unwrap();
+    let vc = verify_membership_call_parsed(
+        ParsedCall::parse(&env).unwrap(),
+        &b.view,
+        &config,
+        &mut store,
+    )
+    .unwrap();
     assert_eq!(vc.call.purpose, MEMBERSHIP);
     // The general verifier refuses the reserved purpose.
     let (env, _, _) = signed_call(&b, checker, MEMBERSHIP, args, 22);
-    let got = verify_call_parsed(ParsedCall::parse(&env).unwrap(), &b.view, &config, &mut store);
+    let got = verify_call_parsed(
+        ParsedCall::parse(&env).unwrap(),
+        &b.view,
+        &config,
+        &mut store,
+    );
     assert_eq!(got.unwrap_err().code(), "refused:outOfScope");
     // The membership verifier refuses every other purpose, even one the member is granted.
     let aud = [AUD.to_string()];
@@ -444,7 +457,10 @@ fn the_home_wrappers_judge_in_the_pipeline_order() {
     let args = home_call_args("GET", "/authority", EMPTY_SHA);
     let (good, body, sig) = signed_call(&c, &home[0], "colophon.home.write", args.clone(), 21);
     let bad = forged(&body);
-    for (name, view, now) in [("stopped", &c.view, c.now_ms), ("not stopped", &b.view, b.now_ms)] {
+    for (name, view, now) in [
+        ("stopped", &c.view, c.now_ms),
+        ("not stopped", &b.view, b.now_ms),
+    ] {
         let cf = cfg(now, &home, true);
         let mut store = MemoryReplayStore::new();
         assert_eq!(
@@ -452,12 +468,21 @@ fn the_home_wrappers_judge_in_the_pipeline_order() {
             "badSignature",
             "forged, wrong purpose, {name}"
         );
-        assert_eq!(code(check_home_call_as_signer(&bad, view, &cf, &get)), "badSignature");
+        assert_eq!(
+            code(check_home_call_as_signer(&bad, view, &cf, &get)),
+            "badSignature"
+        );
     }
     let cs = cfg(c.now_ms, &home, true);
     let mut store = MemoryReplayStore::new();
-    assert_eq!(code(verify_home_request(&good, &c.view, &cs, &mut store, &get)), "unavailable");
-    assert_eq!(code(check_home_call_as_signer(&good, &c.view, &cs, &get)), "unavailable");
+    assert_eq!(
+        code(verify_home_request(&good, &c.view, &cs, &mut store, &get)),
+        "unavailable"
+    );
+    assert_eq!(
+        code(check_home_call_as_signer(&good, &c.view, &cs, &get)),
+        "unavailable"
+    );
     let a = agent();
     let spec = CallSpec {
         account: c.view.account(),
@@ -474,7 +499,10 @@ fn the_home_wrappers_judge_in_the_pipeline_order() {
     };
     let prepared = prepare_call(&spec).unwrap();
     assert_eq!(prepared.step().body(), body.as_slice());
-    assert_eq!(code(finish_home_call(&prepared, &sig, &c.view, &cs, &get)), "unavailable");
+    assert_eq!(
+        code(finish_home_call(&prepared, &sig, &c.view, &cs, &get)),
+        "unavailable"
+    );
     let cb = cfg(b.now_ms, &home, true);
     let mut store = MemoryReplayStore::new();
     for _ in 0..2 {
@@ -484,7 +512,10 @@ fn the_home_wrappers_judge_in_the_pipeline_order() {
             "refused:outOfScope"
         );
     }
-    assert_eq!(code(finish_home_call(&prepared, &sig, &b.view, &cb, &get)), "refused:outOfScope");
+    assert_eq!(
+        code(finish_home_call(&prepared, &sig, &b.view, &cb, &get)),
+        "refused:outOfScope"
+    );
 
     // A history read cannot reach a record path.
     let path = format!("/records/blobs/{EMPTY_SHA}");
@@ -519,17 +550,32 @@ fn the_home_wrappers_judge_in_the_pipeline_order() {
         23,
     );
     let bad = forged(&body);
-    for (name, view, now) in [("stopped", &c.view, c.now_ms), ("not stopped", &b.view, b.now_ms)] {
+    for (name, view, now) in [
+        ("stopped", &c.view, c.now_ms),
+        ("not stopped", &b.view, b.now_ms),
+    ] {
         let mut store = MemoryReplayStore::new();
         assert_eq!(
-            code(verify_home_write(&bad, view, &cfg(now, &home, true), &mut store, &[])),
+            code(verify_home_write(
+                &bad,
+                view,
+                &cfg(now, &home, true),
+                &mut store,
+                &[]
+            )),
             "badSignature",
             "forged, no writes, {name}"
         );
     }
     let mut store = MemoryReplayStore::new();
-    assert_eq!(code(verify_home_write(&good, &c.view, &cs, &mut store, &[])), "unavailable");
+    assert_eq!(
+        code(verify_home_write(&good, &c.view, &cs, &mut store, &[])),
+        "unavailable"
+    );
     for _ in 0..2 {
-        assert_eq!(code(verify_home_write(&good, &b.view, &cb, &mut store, &[])), "malformed");
+        assert_eq!(
+            code(verify_home_write(&good, &b.view, &cb, &mut store, &[])),
+            "malformed"
+        );
     }
 }

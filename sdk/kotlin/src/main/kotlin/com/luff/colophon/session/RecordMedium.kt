@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.HostRead
 import com.luff.colophon.HostSource
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +40,8 @@ interface RecordMedium {
     fun listing(): List<MediumEntry>
     /** The exact bytes at `path`. Missing or unreadable throws [StorageException.Unavailable]. */
     fun read(path: String): ByteArray
+    /** Whether `path` is held. Like [listing], a medium that can't answer throws. */
+    fun holds(path: String): Boolean = listing().any { it.path == path }
     /** A blob chunk's ciphertext; empty means "not held here" (the engine fetches it from a home). */
     fun readBlob(path: String): ByteArray
     /**
@@ -67,11 +70,36 @@ object RecordPaths {
     /** Live slots and head marks are replaced by newer bytes; everything else is immutable. */
     fun isReplaceable(path: String) = path.startsWith("state/") || path.startsWith("heads/")
     fun isBlob(path: String) = path.startsWith("blobs/")
+
+    /**
+     * Whether [held] at [path] is a live value newer than [new]: a slot never goes back to a lower clock. Another
+     * session on the same store may have saved a newer position since this one read it.
+     */
+    fun isNewer(path: String, held: ByteArray, new: ByteArray): Boolean {
+        if (!path.startsWith("state/")) return false
+        val a = liveClock(held) ?: return false
+        val b = liveClock(new) ?: return false
+        return a > b
+    }
+
+    private fun liveClock(bytes: ByteArray): Long? {
+        val body = Json.obj(bytes.toString(Charsets.UTF_8))?.get("body") as? String ?: return null
+        val text = try { java.util.Base64.getDecoder().decode(body) } catch (_: IllegalArgumentException) { return null }
+        return (Json.obj(text.toString(Charsets.UTF_8))?.get("clock") as? Number)?.toLong()
+    }
 }
 
 /** The record source the engine reads through: the medium, nothing else. It never calls the engine. */
 class MediumSource(private val medium: RecordMedium) : HostSource {
     override fun read(path: String): ByteArray = medium.read(path)
+    /** One answer per path, in order: a path that can't be read now answers with its error. */
+    override fun readMany(paths: List<String>): List<HostRead> = paths.map { path ->
+        try {
+            HostRead(medium.read(path), null)
+        } catch (e: StorageException) {
+            HostRead(ByteArray(0), e.message ?: e.toString())
+        }
+    }
     override fun readBlob(path: String): ByteArray = medium.readBlob(path)
 }
 
@@ -106,6 +134,7 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
                     val old = files[w.path]
                     if (old != null && old.contentEquals(w.bytes)) continue
                     if (old != null && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
+                    if (old != null && RecordPaths.isNewer(w.path, old, w.bytes)) continue
                     undo.add(w.path to old)
                     files[w.path] = w.bytes
                 }
@@ -140,12 +169,19 @@ class MemoryMedium(files: Map<String, ByteArray> = mapOf()) : RecordMedium {
  * process; one process per folder (Android app-private storage).
  */
 class FolderMedium(val root: File) : RecordMedium {
-    private val lock = Any()
+    /** Shared by every object on this folder, so that a save one of them left is completed before another writes. */
+    private val lock = folders.computeIfAbsent(root.canonicalPath) { Folder() }
+    init { lock.unsettled = true }
     private val control = File(root, ".colophon")
     private val staging = File(control, "staging")
     private val hints = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-    /** True while a committed batch may be waiting (at the first call, and after a failure past the commit point). */
-    @Volatile private var unsettled = true
+    private class Folder {
+        /** True while a committed batch may be waiting (at the first call, and after a failure past the commit point). */
+        @Volatile var unsettled = true
+    }
+    private companion object {
+        val folders = java.util.concurrent.ConcurrentHashMap<String, Folder>()
+    }
     /** Test hook: called before each step (`stage:<path>`, `commit`, `move:<path>`); a throw is an injected failure. */
     internal var fault: ((String) -> Unit)? = null
 
@@ -163,20 +199,22 @@ class FolderMedium(val root: File) : RecordMedium {
 
     /** Completes every committed batch and removes staging that never reached a record. Throws if a batch cannot be completed. */
     private fun settle() {
-        if (!unsettled) return
+        if (!lock.unsettled) return
         synchronized(lock) {
-            if (!unsettled) return
+            if (!lock.unsettled) return
             if (!root.isDirectory && !root.mkdirs()) throw StorageException.Unavailable("cannot create ${root.path}")
             try {
-                control.listFiles()?.filter { it.name.startsWith("commit-") }?.sortedBy { it.lastModified() }?.forEach { applyCommit(it) }
-                staging.listFiles()?.forEach { dir -> if (!File(control, "commit-${dir.name}").exists()) dir.deleteRecursively() }
-                control.listFiles()?.filter { it.name.startsWith(".commit-") }?.forEach { it.delete() }
+                val journal = control.listFiles() ?: if (Files.notExists(control.toPath())) emptyArray()
+                    else throw StorageException.Unavailable("cannot list ${control.path}")
+                journal.filter { it.name.startsWith("commit-") }.sortedBy { it.lastModified() }.forEach { applyCommit(it, late = true) }
+                staging.listFiles()?.forEach { dir -> if (Files.notExists(File(control, "commit-${dir.name}").toPath())) dir.deleteRecursively() }
+                journal.filter { it.name.startsWith(".commit-") }.forEach { it.delete() }
             } catch (e: StorageException) {
                 throw e
             } catch (e: Exception) {
                 throw StorageException.Unavailable("a recorded batch could not be completed: ${e.message}")
             }
-            unsettled = false
+            lock.unsettled = false
         }
     }
 
@@ -190,8 +228,9 @@ class FolderMedium(val root: File) : RecordMedium {
     /**
      * Moves a committed batch's staged files into place (idempotent: an entry whose staged file is gone must already be
      * in place with its bytes), then removes the record and the staging directory. A failure leaves both for the next call.
+     * [late]: a batch an earlier call left, so another session may have saved a newer live value since: that one stays.
      */
-    private fun applyCommit(commit: File) {
+    private fun applyCommit(commit: File, late: Boolean = false) {
         val id = commit.name.removePrefix("commit-")
         val dir = File(staging, id)
         for (e in entries(commit)) {
@@ -203,8 +242,15 @@ class FolderMedium(val root: File) : RecordMedium {
                 continue
             }
             fault?.invoke("move:${e.path}")
+            if (late && target.isFile && RecordPaths.isNewer(e.path, Files.readAllBytes(target.toPath()), Files.readAllBytes(staged.toPath()))) continue
             target.parentFile?.mkdirs()
-            move(staged, target)
+            if (RecordPaths.isReplaceable(e.path)) {
+                // The staged bytes stay until the batch is done: were it left here, they are what a later value is compared with.
+                val moving = File(dir, "${e.staged}.move")
+                Files.copy(staged.toPath(), moving.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                FileOutputStream(moving, true).use { it.fd.sync() }
+                move(moving, target)
+            } else move(staged, target)
         }
         fsyncDir(root)
         commit.delete()
@@ -213,8 +259,8 @@ class FolderMedium(val root: File) : RecordMedium {
     }
 
     override fun listing(): List<MediumEntry> {
-        settle()
         synchronized(lock) {
+            settle()
             val out = ArrayList<MediumEntry>()
             fun walk(dir: File, prefix: String) {
                 val children = dir.listFiles() ?: throw StorageException.Unavailable("cannot list ${dir.path}")
@@ -235,7 +281,9 @@ class FolderMedium(val root: File) : RecordMedium {
         }
     }
 
-    override fun read(path: String): ByteArray {
+    override fun holds(path: String): Boolean = synchronized(lock) { settle(); file(path).isFile }
+
+    override fun read(path: String): ByteArray = synchronized(lock) {
         settle()
         val f = file(path)
         try {
@@ -250,7 +298,7 @@ class FolderMedium(val root: File) : RecordMedium {
         }
     }
 
-    override fun readBlob(path: String): ByteArray {
+    override fun readBlob(path: String): ByteArray = synchronized(lock) {
         settle()
         val f = file(path)
         if (!f.exists()) return ByteArray(0)
@@ -258,9 +306,9 @@ class FolderMedium(val root: File) : RecordMedium {
     }
 
     override fun write(writes: List<MediumWrite>) {
-        settle()
-        if (writes.isEmpty()) return
+        if (writes.isEmpty()) return settle()
         synchronized(lock) {
+            settle()
             for (w in writes) {
                 file(w.path)
                 if (w.bytes.size > RecordPaths.MAXIMUM_BYTES) throw StorageException.LimitExceeded()
@@ -273,6 +321,7 @@ class FolderMedium(val root: File) : RecordMedium {
                 if (existing != null && existing.contentEquals(w.bytes)) continue
                 if (existing != null && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
                 val earlier = changes[w.path]
+                if ((earlier ?: existing)?.let { RecordPaths.isNewer(w.path, it, w.bytes) } == true) continue
                 if (earlier != null && !earlier.contentEquals(w.bytes) && !RecordPaths.isReplaceable(w.path)) throw StorageException.Conflict(w.path)
                 changes[w.path] = w.bytes
             }
@@ -304,7 +353,7 @@ class FolderMedium(val root: File) : RecordMedium {
             try {
                 applyCommit(commit)
             } catch (e: Exception) {
-                unsettled = true
+                lock.unsettled = true
                 throw StorageException.Unavailable("The batch is recorded and will be completed by the next call: ${e.message}")
             }
         }

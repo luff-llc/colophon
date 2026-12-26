@@ -105,6 +105,8 @@ pub fn prepare_request(spec: &RequestSpec<'_>) -> Result<PreparedRequest> {
     point(spec.signing, "member.signing")?;
     point(spec.agreement, "member.agreement")?;
     date(spec.created, "created")?;
+    crate::v05::names::check_shown(spec.label, 200)?;
+    spec.operator.map_or(Ok(()), |operator| crate::v05::names::check_shown(operator, 200))?;
     let mut body = json!({
         "protocol": "colophon/request/5",
         "account": account_text(spec.account),
@@ -498,7 +500,22 @@ impl PreparedHistoryRead {
 /// checks (§14). The same body the account's `begin_home_call` builds for that request, with the
 /// `asOf` given instead of read from a held history.
 pub fn prepare_history_read(spec: &HistoryReadSpec<'_>) -> Result<PreparedHistoryRead> {
-    history_read(spec, false)
+    history_read(spec, HistoryReader::Member)
+}
+
+/// The same history read signed by a library key that is not a passkey: a computer that asked
+/// to be a key of the library reads the history with it, holding only the library's ID and a
+/// home's base, as [`prepare_passkey_history_read`] does.
+pub fn prepare_key_history_read(spec: &HistoryReadSpec<'_>) -> Result<PreparedHistoryRead> {
+    history_read(spec, HistoryReader::Key)
+}
+
+/// Whose key signs a history read made before the history is held.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HistoryReader {
+    Member,
+    Key,
+    Passkey,
 }
 
 /// The same history read signed by a WebAuthn controller instead (Colophon 0.5.7): `signing` is
@@ -509,10 +526,11 @@ pub fn prepare_history_read(spec: &HistoryReadSpec<'_>) -> Result<PreparedHistor
 /// With no entry given out of band, `asOf` is the genesis, `(1, account ID)` (§5.1: the account ID
 /// is the genesis body's digest).
 pub fn prepare_passkey_history_read(spec: &HistoryReadSpec<'_>) -> Result<PreparedHistoryRead> {
-    history_read(spec, true)
+    history_read(spec, HistoryReader::Passkey)
 }
 
-fn history_read(spec: &HistoryReadSpec<'_>, controller: bool) -> Result<PreparedHistoryRead> {
+fn history_read(spec: &HistoryReadSpec<'_>, reader: HistoryReader) -> Result<PreparedHistoryRead> {
+    let controller = reader != HistoryReader::Member;
     use crate::v05::calls::{home_call_args, home_path_serves_history, HISTORY_READ};
     point(
         spec.signing,
@@ -550,7 +568,7 @@ fn history_read(spec: &HistoryReadSpec<'_>, controller: bool) -> Result<Prepared
         args: home_call_args("GET", spec.path, EMPTY_BODY_SHA256),
         request_id: spec.request_id,
         created: spec.created,
-        webauthn: controller,
+        webauthn: reader == HistoryReader::Passkey,
     })?;
     Ok(PreparedHistoryRead {
         call,
@@ -566,7 +584,14 @@ pub fn finish_history_read(
     prepared: &PreparedHistoryRead,
     sig: &SignatureResult,
 ) -> Result<Vec<u8>> {
-    let env = call_envelope(&prepared.call, sig)?;
+    finish_call_unjudged(&prepared.call, sig)
+}
+
+/// [`finish_call`] for a signer that holds no history: a session key signs with only its link
+/// and the head it was given. Parsing and possession are checked here; the service judges the
+/// rest, so nothing about this call says that it will be accepted.
+pub fn finish_call_unjudged(prepared: &PreparedCall, sig: &SignatureResult) -> Result<Vec<u8>> {
+    let env = call_envelope(prepared, sig)?;
     let call = crate::v05::calls::Call::parse(&env)?;
     call.verify_possession()?;
     Ok(env)

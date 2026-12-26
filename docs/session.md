@@ -15,10 +15,23 @@ engine's; the session only chooses what to show and what to call next. The contr
 | Module | What it is |
 | --- | --- |
 | `ColophonFFI` / `ColophonKit` | The XCFramework (built locally, git-ignored) and the generated Swift (committed). Wrappers: `ColophonError` (the typed `AccountError`), `ColophonEngine`, `KeyCustody` (answers the engine's signing steps, PRF requests, unlock inputs and epoch agreements through `AsyncKeyProvider`), `SecretBytes` (secret memory the SDK owns and zeroes) and `withEntropy`. |
-| `ColophonKitStorage` | `RecordMedium`: the synchronous record store the engine reads (`listing()` with versions in one batch, `read`, `readBlob`, `write` all-or-none, `changes()`). `FolderMedium` (private container or iCloud: each `write` is published through a journal in `.colophon.nosync/` (staged and synchronised files, a synchronised batch record as the commit point, then links and renames into place) under an exclusive `flock` inside file coordination, so a batch is all or none across a kill at any step and any process's later open completes or discards it; listings and reads take the same lock shared, so an app extension never lists half a batch; every path is opened component by component with `O_NOFOLLOW` from a directory handle; iCloud placeholders are `unavailable`, never absence) and `MemoryMedium` (tests, with fault injection). |
+| `ColophonKitStorage` | `RecordMedium`: the synchronous record store the engine reads (`listing()` with versions in one batch, `read`, `readBlob`, `write` all-or-none, `changes()`). `FolderMedium` (private container or iCloud: each `write` is published through a journal in `.colophon.nosync/` (two synchronised copies of a batch record that holds every path with its bytes, and every file as it will be moved, so a full disk stops a write before anything is published; one rename as the commit point, then each file moved into place) under an exclusive `flock` inside file coordination, so a batch is all or none across a kill at any step: before the commit point nothing of it is seen, and after it any process's next open completes it from either copy and never takes it back; listings and reads take the same lock shared, so an app extension never lists half a batch; every path is opened component by component with `O_NOFOLLOW` from a directory handle; iCloud placeholders are `downloading`, never absence) and `MemoryMedium` (tests, with fault injection). |
 | `ColophonKeys` | Passkeys (`PasskeyProvider`, `SecurityKeyProvider`) with `authorityOrigins` at registration, the protocol descriptor (`KeyDescriptor.view`), `user.id` per spec §17.4 (`PasskeyProvider.userID(account:)`), Secure Enclave owner keys. |
 | `ColophonSession` | The session, the gate's source, blobs, the in-flight exchange loop, the owner operations. |
 | `ColophonSavedKit`, `ColophonBooksKit`, `ColophonListeningKit`, `ColophonNotesKit` | Typed commands and queries over `session.perform` and `session.query`. Unchanged by 0.5. |
+
+## Shared folders
+
+Each folder lock attempt waits up to one second. If the app or an extension still holds
+the lock, the medium throws `StorageError.busy`. Retry on a later refresh. A busy write did
+not start its batch. `StorageError.recorded` is the only error after which anything of a batch is
+stored: `missing` names the paths where another program's file stayed, and every other write is in
+place or will be at the next open. The bound applies to lock acquisition only.
+
+Keep medium calls synchronous and short. The SDK holds an expiring process activity
+while locking and releases the lock before requesting an iCloud download. Finish work
+before suspension. Extensions should defer a busy operation to the next foreground
+refresh and leave the shared journal intact.
 
 ## Configuration
 
@@ -80,9 +93,10 @@ before any namespace is asked about, so a service or identity-only member, or on
 `libraryNamespaces`, is `denied` too and never `ready`. Then, for each namespace in `libraryNamespaces`, the session asks
 the engine's `access`: no denial, the namespace is readable; `notReadable` or `unavailable`, the phase is
 `unavailable(reason)`; `notGranted` for a namespace that the member's verified grant (`me().member.grant.namespaces`)
-does not name is not this member's namespace and is skipped (neither denied nor published); anything else (`revoked`,
-`expired`, `budgetSpent`, `notGranted` on a granted namespace, or a reason the SDK does not know) is `denied`. Revisions
-are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
+does not name is not this member's namespace and is skipped (neither denied nor published), and so is a granted one that
+an owner has since taken away while others are left; anything else (`revoked`, `expired`, `budgetSpent`, `notGranted` on
+every granted namespace, or a reason the SDK does not know) is `denied`. What a session holds of a namespace that was
+taken away is cleared, and a read of it that is still running is `staleRevision`. Revisions are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
 `GrantedNamespacesTests` and `MemberReadinessTests` (Swift), `LibraryNamespacesTest`, `GrantedNamespacesTest` and
 `MemberReadinessTest` (Kotlin), `library-namespaces.test.ts`, `granted-namespaces.test.ts` and
 `member-readiness.test.ts` (JS).
@@ -102,20 +116,24 @@ that arrive later are not admitted (the engine ignores them as well). The sessio
 state the moment it sees it, so a relaunch whose store has lost the raise is still stopped (see `docs/bindings-05.md`).
 The existing `updateRequired` remains for an account the engine cannot open at all.
 
-**A home's refusals.** A home's error answer is read for its `result` only, validated against the §1 grammar (a named
-result, or `refused:` and a reason of a lower-case letter then letters and digits, at most 48 characters) from a JSON body
-of at most 64 KiB; no other byte of the body is kept (`HomeRefusal`, JS `homeRefusal`). A `refused:<name>` the session does
-not know, the reserved `refused:overQuota`, `refused:noEntitlement`, `refused:closed`, `refused:notProvisioned` and
-`refused:subscriptionLapsed`
-included, is the existing home issue `remoteCallRefused`, now with the name as given and the home's `Retry-After`: it
-refuses only that request (the pass goes on), except a refusal of this device's signed call (403), which ends the pass as
-before; a 403 that names a refusal for a request that carried no call is not retried with a call. It is never a state of
-the account. A `Retry-After` (whole seconds, 1 to 86,400) is honoured, as session policy (0.5 specifies it only for 429 and a home that
-cannot sign a due head): the home is not
-contacted again before then, and its refusal stays shown meanwhile. `503 {"result":"unavailable"}`, which a stopped home
-answers (§13.6), is the issue `homeUnavailable`: the sync state is offline with "The home is not available right now"
-(`HomeWords`), the loop backs off, and the device is not stopped. The retry signal of a refusal body is deferred (§16 of
-the design), so `Retry-After` is the only signal honoured.
+**A home's refusals.** The session reads only a validated `result` from at most 64 KiB of JSON. A refusal has
+the prefix `refused:` and a reason of at most 48 characters beginning with a lower-case letter, followed by
+letters or digits. Unknown and reserved names appear as received in `remoteCallRefused`. A named 403 on a
+PUT or batch rejects that request alone. The engine distinguishes those refusals from a rejected signed
+read, which ends the pass.
+Only verified account history can revoke local access.
+
+**When to retry.** A 401 can request a signed call immediately unless the home supplies a valid `Retry-After`
+(1 through 86,400 whole seconds). During a delay the session preserves the reason and avoids contacting that
+home, including for a public head requested by a peer. An unsigned challenge with a delay leaves a joining
+device waiting for approval. A bare 429 with a delay, a 503 reporting `unavailable`, or a timed-out exchange
+leaves sync incomplete. Verified changes from other homes remain visible and the last successful sync time
+stays unchanged. The loop backs off and tries again.
+
+During ordinary sync an unavailable peer head contributes nothing to a quorum. Other homes can still
+exchange records when enough verified heads remain. An owner narrowing access needs a final exchange
+with every home. A home that requests a delay on an authority upload also pauses, except when it needs
+a newer format. In that case the engine defers only the upload and keeps independent reads and writes running.
 
 **Waiting for approval.** 0.5 keeps `refused:revoked` for a call by a member no grant names (`refused:notGranted` is
 reserved). A device that asked to join and holds no grant for itself (its standing is unknown) shows a home's or its own
@@ -134,54 +152,95 @@ that holds its own verified revocation is `denied`, as before.
   yet is `waitingForApproval` (it carries no code); its engine is loaded without keys so the exchange can bring the approval in.
 * **A device that asks for access** publishes its signed request (`requests/<id>.json` in the library folder) and shows it
   as a QR code (`exportRequest()`, the canonical request envelope). Approving it spends a **confirmed pairing** for exactly its
-  key (spec §7.3, §9.1); no code is derived from a key ID and a listed request cannot be approved by itself. Two ways:
+  key (spec §7.3, §9.1); no code is derived from a key ID and a listed request cannot be approved by itself. Three ways:
   * **Scan:** the owner device's camera reads the request from the joining device's screen; `scanRequest(_:)` returns the
     request and its confirmed pairing (nothing is stored), and `approve(_:pairing:grant:)` spends it.
+  * **Compare:** the request came another way than the camera: from the home, a link, a message or a paste.
+    `relayedRequest(_:)` returns it with a pairing that approves nothing yet and its check, such as `K7QF 9M2T XC4D`. The
+    joining device shows `accountRequestCheck(request:)` of the request it sent (`WaitingForDevice.check`). The same on
+    both: `confirmPairing(_:)`, then `approve`. Different: `rejectPairing(_:)`. The library flow does this with
+    `read(code:from:)`, `confirmCheck(of:)` and `checkDoesNotMatch(of:)`; pass `.camera` only for the camera reading the
+    other screen. Before a host shows a request it asks `accountRequestIsPlain(request:)` and refuses one that isn't, and it shows
+    the name as `accountShownName(name:)` gives it. The check comes first on the screen, without the name.
   * **Six-digit code:** the joining device calls `beginJoinPairing()` and sends `commitment()` (with its request); the owner
     device's person starts the ceremony with `beginApproval(commitment:)` and sends back its `nonce`; the joining device's
     `receiveNonce(na:)` gives the reveal; `approvalCode(pairing:e:nb:)` gives the owner's digits; both screens show the same
-    six digits, the person confirms (`pairing.confirm()`) and the owner calls `approve(_:pairing:grant:)`. Different digits:
+    six digits, the person confirms (`pairing.confirm()`; in JavaScript and Kotlin
+    `confirmPairing(pairing)`, which also keeps the ledger at once) and the owner calls `approve(_:pairing:grant:)`. Different digits:
     `rejectPairing(_:)` on both devices. `abandonApproval(_:)` ends a ceremony the person cancelled.
+  * **Check (JavaScript and Kotlin):** a request that came any other way than from the owner device's camera (a home, a
+    message, a link, a pasted line) goes to `relayedRequest(bytes)`. It returns the request, its pairing and its `check`,
+    twelve characters in three groups. The joining device shows the same for its own request (`requestCheck(bytes)`,
+    `accountRequestCheck(bytes)`); the person compares them, then `confirmPairing(pairing)` and `approve`, or `rejectPairing`.
   * **One ceremony at a time, five failures an hour.** The core keeps the owner device's ledger: while one ceremony is live
     (not confirmed, rejected or abandoned, and younger than ten minutes) another start is refused (`pairing:busy`), and every
     start counts toward five an hour until it confirms (`pairing:limit`). A ceremony starts only when the person starts it;
-    traffic alone burns nothing. The session keeps the ledger sealed under the device key (`pairing-ledger.bin`, its
-    generation in `pairing-ledger.generation`) and persists it before the nonce exists: if it cannot, no nonce is produced. A
-    missing, edited or older ledger opens as a spent budget. Every session and process over the same private container takes one lock
-    (`flock` on `pairing-ledger.lock`) and reloads the ledger under it, so two instances never hold two live ceremonies.
+    traffic alone burns nothing. Each library has its own ledger, which stays when the device leaves
+    the library. The session keeps it sealed under the device key (`pairing-ledger-<library ID>.bin`, its generation in the
+    `.generation` file beside it) and persists it before the nonce exists: if it cannot, no nonce is produced. A missing,
+    edited or older ledger, or one under another device key (the app forgot its keys and joined this library again), opens as a
+    spent budget, which is kept and clears after an hour. Every session and process over the same private container takes one lock
+    (`flock` on `pairing-ledger.lock`) and reloads the ledger under it, so two instances never start a second ceremony while
+    one is live. A ceremony that an app was closed in ends when that app next uses the ledger (the `.run` file names the run
+    that started it); it stays counted. One that an extension started ends after its ten minutes. A Mac app that was opened
+    twice on purpose counts as an app that was closed: the second one ends the first one's ceremony in the ledger, but the
+    first can still finish it.
     A clock outside 1970 to 9999 starts nothing (`pairing:clock`); a forward clock mistake clears an hour after the
     clock is corrected. **Residual limit:** a host or backup that restores the whole
     private container (the ledger and its recorded generation together) restores the budget; the device key in the Keychain
     is not a counter, so this cannot be detected.
-* **Adding a device by pairing and seed transfer** (a second controller): `addController(_:label:roles:immediate:)` names the new
+* **Adding a device by pairing and seed transfer** (a second controller): `addController(_:label:roles:)` names the new
   key; both screens run the ceremony (`AccountPairing`, six digits); the existing device calls `transferSeed(pairing:)`; the new
   device calls `acceptSeedTransfer(key:pairing:sealed:label:)`, which opens a controller engine from the seed and builds its own
   slot, so it unlocks alone afterwards.
-* **Appointing homes later, with a new controller** (`appointHomes(_:adding:)`): an account created with `createWithoutHome`
-  (its one controller the device's owner key) gets its homes, and optionally a second controller such as a passkey, in **one**
-  transition (spec §8.7): `try await session.appointHomes([home], adding: (key: passkey, label: "Passkey", roles: [.control, .recover]))`.
-  For each home not yet current it calls `HomeConfiguration.request(account)` and requires exactly `{"serves":["home"]}` as its terms, as at account creation, before signing the appointment; the
-  owner signs under the control rule, and the added key signs its own possession proof (one assertion for a passkey). With no
-  home in the state before it the transition is due at `issued` and recorded at once, final (§13.1); the added controller then
-  builds its own slot (a PRF slot for a passkey), so it unlocks alone, and the running session starts its exchange and sync
-  loop with the homes at once (no relaunch; pass the same homes in `SessionConfiguration.homes` from the next launch). The
-  answer is `HomesAppointment.done`.
-  * **With a home already current** the transition has a delay: the call submits it like `proposeTransition` and answers
-    `.pending(transitions:)` with the digests of every pending transition of this owner that carries what was asked
-    (sorted; each is submitted). Call it again with the same arguments after they activate to build the slot.
+* **Appointing homes later, with a new key** (`appointHomes(_:adding:)`): an account created with `createWithoutHome`
+  (its one key the device's owner key) gets its homes, and optionally a second key such as a passkey, in **one** change of
+  law: `try await session.appointHomes([home], adding: (key: passkey, label: "Passkey", roles: [.approve, .control]))`.
+  For each home not yet current it calls `HomeConfiguration.request(account)` and requires exactly `{"serves":["home"]}` as its
+  terms, as at account creation, before signing. The owner signs, and the added key signs its own possession proof (one
+  assertion for a passkey). Where the library's law makes no change wait, it takes effect at once: the added key builds its
+  own slot (a PRF slot for a passkey), so it unlocks alone, and the running session starts its exchange and sync loop with
+  the homes (no relaunch; pass the same homes in `SessionConfiguration.homes` from the next launch). The answer is
+  `HomesAppointment.done`.
+  * **Where the law makes changes wait** the call answers `.pending(changes:)` with the sorted IDs of this owner's waiting
+    changes that carry what was asked (`notices.waiting` says until when). A device key gets its slot by itself
+    after a sync once the change is due. For a passkey, and after a relaunch, call it again with the same arguments: nothing
+    asks a person in the background.
   * **Idempotent, and bound to what was asked.** What is done is read from the account, never from local memory: a call
     after a crash between any two steps, or after `.pending`, finishes the rest and never signs any part twice. A home is
-    done when a current home, or an appointment in a pending transition of this owner, names its configured endpoint,
-    whatever member the home answers with later; its `request` is called only while none does, and a request that names
-    another account or does not name the configured endpoint is refused before anything is signed. The controller is done
-    when the keyring, or a pending transition of this owner, holds exactly the requested one: the same key with another
-    label or roles is refused, not skipped. The slot is done when a slot has exactly the new key as its holder (a combined
-    slot does not count). `insecureHome` for a home that is not `https`; `invalidCommand` for a home that is not current
-    and has no `request`, for a request bound elsewhere, and for a key already present with another label or roles.
-  * The controller JSON in the change comes from the export `accountControllerJson(controller:)`, the same JSON
-    `beginAddController` uses. The Kotlin session has the same call, taking an `AdditionalController`
-    (`appointHomes(homes, AdditionalController(passkey, "Passkey", listOf(CONTROL, RECOVER)))`) and answering
-    `HomesAppointment.Done` or `HomesAppointment.Pending(transitions)`. Not in the JS session yet.
+    done when a current home, or one a waiting change of this owner lets in, names its configured endpoint, whatever member
+    the home answers with later; its `request` is called only while none does, and a request that names another account or
+    does not name the configured endpoint is refused before anything is signed. The key is done when the library, or a
+    waiting change of this owner, has it: the same key with another label or standing (`WaitingChange.addsOwners`) is refused,
+    not skipped. The slot is
+    done when a slot has exactly the new key as its holder (a combined slot does not count). `insecureHome` for a home that
+    is not `https`; `invalidCommand` for a home that is not current and has no `request`, for a request bound elsewhere, and
+    for a key already present with another label or standing.
+  * The Kotlin session has the same call, taking an `AdditionalController`
+    (`appointHomes(homes, AdditionalController(passkey, "Passkey", listOf(APPROVE, CONTROL)))`) and answering
+    `HomesAppointment.Done` or `HomesAppointment.Pending(changes)`.
+* **Every other change of keys, homes and access** is one signed change of law too: `performAct(_:arguments:)` takes an act of
+  the library's law and its arguments, such as `performAct("home.remove", arguments:)` with `{"home": id}`.
+  * **A change that waited** is put in force by the device that signed it, with everything it leaves owed (new epochs, the
+    keys of whoever may now read, a new vault after a removed key), in one save. One that needs a person to confirm a
+    passkey stays in `notices.waiting` until `enactChange(_:keeping:)` is called with the library's other passkeys. One that
+    gives what this device's key can't open stays there too, for a device whose key can (at once, such a change is refused).
+  * **A device key that may change the library** has its own slot from the save that brings it in. A passkey's is made with
+    the person there, by `appointHomes`.
+  * **Every change that waited** takes in what every home holds before it takes effect, whatever it does: someone let in
+    meanwhile, or whose access changed by itself, may have written what it would take back. While a home can't be heard it
+    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: `cancelChanges()` and make it again to keep that, or
+    `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
+    way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
+  * **What the core refuses** while it plans an act or puts a change in force was never signed. The call throws
+    `invalidCommand` with the core's own words and the session stays as it was. `enactChange` throws
+    `SessionError.wouldTakeBack` (Kotlin: `SessionError.WouldTakeBack`) when only `asSigned` would do it.
+  * **For a screen**, the library flow lists the same changes with all each does (`waitingChanges`, in words by
+    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges()` for all.
+  * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
+    the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
+    epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave
+    the member in.
 
 ## Refresh and the exchange with each home
 
@@ -199,19 +258,26 @@ head (at `headQuorum` above 1 also the other homes' heads, each sent to the home
 the history from before its approval learns the approval through the home even under `policy.history: members`: its call is
 judged at what it holds, and the home decides. A brand-new device with nothing can fetch only the head under `members` (it
 cannot name an `asOf`): it needs the history from the shared folder or another source. `More` and every other fault are the engine's: faults are published as `homeFaults`.
-A transport failure aborts the pass (`exchange_abort`) and the loop backs off (capped, jittered); a local change or
-`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four), because the engine plans the next
-stage from what the home just said.
+A connection failure aborts that pass (`exchange_abort`). Ordinary multi-home sync tries the other homes.
+An unreachable peer can still prevent a required quorum. Records verified during a partial sync remain
+available, but `syncNow()` returns false and `lastSynced` stays unchanged. An owner collecting the final
+edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. A local change or
+`requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four).
 
-`record_due` runs on every refresh and on a 60-second schedule. The background loop polls every 20 s on success (spec §17.5:
-at least every `recoveryDelay / 6`).
+`record_due` runs on every refresh and whenever the next waiting change comes due. A device whose owner key signed a waiting change
+puts it in force itself once it is due. The background loop polls every `recoveryDelay / 6` (at least a minute apart) and every
+15 s while a change waits (spec §17.5).
 
 ## Writes, reads, blobs
 
 `perform(_:observed:)` refreshes and requires `observed == revision`, then prepares, signs and finishes the action, **writes the stores all
 or none**, and publishes the new state. `.saved(operationID:)` means durable in this device's medium; homes receive it on the next
 exchange. If the disk refuses the stores, the engine is ahead of the disk: it is discarded and reopened from what is really
-stored, and the error is thrown. Reads are `query(namespace:name:arguments:)` and the typed stores of the domain kits.
+stored, and the error is thrown: the change is not stored. A change whose own record the disk took is saved, also when the disk
+failed later or another program's file is at a path beside it. A change from the ingress inbox or the outbox is noted in the
+private container before it is stored, with a hash of its bytes, so after a stop the next drain finds it in the folder and
+doesn't write it again, and never takes another program's file at its path for it.
+Reads are `query(namespace:name:arguments:)` and the typed stores of the domain kits.
 
 **A claimed date.** `perform(_:observed:claimed:)` takes an optional `claimed: Date` (Kotlin: `perform(command, observed,
 claimedMs)`, milliseconds since the Unix epoch; core and bindings: `begin_write_claimed`). When given, the operation's signed
@@ -225,7 +291,18 @@ readers need nothing new.
 
 The blob API includes `putBlob`, `blobAvailability`, `blobData`, `blobFile`, `blobStream`, `prefetchBlob`,
 `downloadRequiredBlobs` and `setBlobReference`. Chunks are written before the manifest is published; a required blob arrives with
-the exchange, an optional one on `prefetchBlob`. `collectBlobGarbage` does nothing: the core collects none.
+the exchange, an optional one on `prefetchBlob`. When a file is published already and some of its chunks are not on this
+device, `putBlob` stores those before it adds the reference, and once more afterwards if freeing space took some
+meanwhile.
+
+`collectBlobGarbage()` frees the space of files nothing in the library uses any more, and returns the chunks and bytes it
+deleted. Nothing calls it by itself. It syncs with every home and asks each which of the unused chunks it holds; then, under
+the store's exclusive lock (`RecordMedium.removeBlobs`), it lists the store, asks the core which of them may go and deletes
+exactly those ([the rules](bindings-05.md#freeing-the-space-of-unused-files)). It repeats that until nothing more goes. A
+chunk that one of the homes lacks stays, a home that can't be reached frees nothing, and a file used again is downloaded again. A deletion
+cut short leaves a library that opens; the next call finishes it. In an iCloud folder the chunks leave every device that
+shares the folder. The homes must run this version's relay: an earlier one answers that it holds a chunk from its index
+alone, also when the file is lost. A medium of your own that doesn't implement `removeBlobs` can't free space.
 
 No file work runs on the main actor or inside the session's gate. `putBlob(contentsOf:)` reads the file twice, 64 KiB at a
 time, on a background executor (once to address it, once to encrypt and store each chunk); only `begin_blob` and the final
@@ -241,14 +318,24 @@ growth about 35 MiB), and the blob executor stops on `dispatchPrecondition` if i
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [ServiceTerms(audience:
 purposes:)]` in `SessionConfiguration`. Its member request then carries them (`records` too when `namespaces` is not
-empty; a rig that only signs calls passes `namespaces: []`). The stock Swift approval sheet lists each audience and purpose from `AccessRequest.services`. Each purpose starts off.
-The sheet shows access and kinds for each namespace, requested expiry, write limits and conditions, and refuses requests with fields it cannot display.
-The default session approval omits services. A custom approver can grant
-them with `approve(_:pairing:services:grant:)` and a `ServiceGrant`: the services granted (each an audience the request
-names, with purposes it asks; nil: as requested), `expires`, and `conditionsJSON` (a JSON array of §10.4 predicates).
+empty; a rig that only signs calls passes `namespaces: []`).
+
+In `LibraryFlow`, `read(code:from:)` lists them as `DeviceAsking.services`, and `allow(_:)` gives only the ones the screen puts in
+`allowedServices`: those it showed the person, with the purposes it showed. It starts empty, so a screen that shows no services
+gives none. Naming one the request doesn't hold is refused. `LibraryFlowWords.letIn(_:)` says which services the request gets and
+which it doesn't, so set `allowedServices` before asking for those words. A notice says when a request got less than it asked for
+(`letInWithLess`), or nothing because it asks only for services and none was allowed (`noServiceAllowed`). Allow never gives
+sessions of the asker's own (`terms.depth`), importing or serving the library; `DeviceAsking.asksForMore` says when a request asks
+for one of those. The services a device, app or agent holds are listed on its row (`LibraryDevice.services`, `LibraryAccess.services`).
+
+`ColophonSession.approve(_:pairing:grant:)` omits services. A custom approver can grant
+them with `approve(_:pairing:services:grant:)` and a `ServiceGrant`: `services` (each an audience the request names, with
+purposes it asks), `sessions: false` (the services without sessions of the member's own), `expires`, and `conditionsJSON`
+(a JSON array of §10.4 predicates). Only services it names are given. Records come as asked when it names no service; once
+it names one, only when the `RecordGrantOptions` name `namespaces` or an `access`.
 A grant wider than the request is `SessionError.invalidCommand`, and the pairing is not spent. The `RecordGrantOptions`
-given with it are checked against the request as signed first: an expiry later than a requested one, or a write budget
-larger than a requested one, is refused the same way (the core does not compare these with the request: the approver
+given with it are checked against the request as signed first: an expiry later than a requested one, a write budget
+larger than a requested one, or a namespace it doesn't ask for is refused the same way (the core does not compare these with the request: the approver
 sets them).
 
 `signCall(audience:purpose:argsJSON:)` returns a call (§12.2) signed by this device's member key, base64url, for
@@ -283,21 +370,69 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 
 `session.notices` (`SessionNotices`):
 
-* `pending`: each transition not yet shown, with its signers' labels and key IDs, first-seen seq, veto deadline, and
-  `vetoable` (this device holds an owner key that may veto and the engine's deadline has not passed). `veto(_:)` is the one call:
-  the owner signs, the veto is stored, and the session submits it to every home, retrying until each has receipted it or 300 s
+* `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
+  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
+  off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
+  force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here on the device whose own
+  bring-in it allows.
+* `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
+  `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s
   have passed.
 * `unseenActivations`: every activation since this host last showed the history that no key on this device signed, with when
-  each home receipted it. `acknowledgeActivation(seq:)` records that the person saw that one activation (kept in the private journal); it never dismisses a pending transition, which stays until it is vetoed, activates or is dead.
+  each home receipted it. `acknowledgeActivation(seq:)` records that the person saw that one activation (kept in the private journal); it never dismisses a waiting change, which stays until it is cancelled or takes effect.
 * `noHome`: the warning of guide §5. `NoticeWords` holds the words the specification asks for.
-* `duties.removals` (§17.5 removal follow-up): when a controller's removal activates, what it admitted since the transition's
+* `duties.removals` (§17.5 removal follow-up): when a controller's removal activates, what it admitted since the change's
   anchor and the removal did not remove (members whose grant it signed, `approve`/`sign` keys it added by immediate entries),
   from the core's `removal_follow_up`. `removeFollowUp(seq:)` revokes and removes them in one action (signed by the owner);
   `keepFollowUp(seq:)` keeps them. Either is remembered in the private journal and the card goes.
-* `pending` carries `dueMs`: the session rebuilds `notices` after every sync, so each pending change is shown with its
-  due time on every sync (spec §17.5 "Showing on sync"). 0.5 defines no notice delivery.
+* The session rebuilds `notices` after every sync, so each waiting change is shown with its due time on every sync (spec §17.5
+  "Showing on sync"). 0.5 defines no notice delivery.
+
+`ColophonHosts.Library` also tells of `waiting` and `pending` by a local notification, on the device itself. When a sync has
+read all the history one of the homes shows and the app is not in front, each change is told of once, unless this app's own session signed it. A change signed
+elsewhere with a key this device also holds, such as a synced passkey, is told of. What the app's coming to the front held back is tried again when it leaves it, or at the next sync. The text names no device or key, since it
+can show on a locked screen. For this an app asks for the permission for notifications itself and calls
+`Library.backgroundRefresh()` from a `BGAppRefreshTask`. iOS decides when that runs, so nothing here promises that the person
+hears of a change before it takes effect. Two apps on one device share nothing about this: each tells of the same change once.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
+
+### Pushes of waiting changes
+
+A home with an Apple push key tells a device through Apple's push service that a change waits, also while the app isn't
+running ([colophon-0.6-stream.md §6](colophon-0.6-stream.md#6-notices-and-routes)). It is opt-in for an app:
+
+1. The app has the Push Notifications capability (the `aps-environment` entitlement), and the home's settings hold a push key and
+   list the app's bundle ID.
+2. The app asks for the permission for notifications itself, and calls `registerForRemoteNotifications()` **at every launch**.
+3. It hands over the token of that launch, from its delegate:
+
+```swift
+func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
+    library.registerForPush(token: token)
+}
+```
+
+`Library.registerForPush(token:)` returns at once and works before the library is open. The session asks each home's base, with
+no call, which apps it can push to. Only a home that names this bundle ID gets a signed request with the address, and addresses
+this app registered at earlier launches are then deleted there. The token is kept in memory only: an app never stores it, and
+hands over none from an earlier launch. A home that can't be asked is asked again after the next sync; one that refuses twice, or doesn't name the app,
+is left alone until the next launch. `duties.routes` shows a home that holds the address as `registered`. The
+address names Apple's development or production service, as the app's provisioning profile says.
+
+`Library.turnOffPush()` deletes this app's addresses at every home, and returns false when a home couldn't be asked. Call
+`unregisterForRemoteNotifications()` too: Apple then refuses the old token, and the home drops it. After that, don't register at
+the next launch until the person turns the pushes on again. Leaving the library also deletes the address, but waits at most 5
+seconds for the homes. The device's own key does all this, so other apps of the same publisher on the device keep theirs.
+
+A home pushes to every device registered there, also to the one that made the change: a change signed with the person's key
+is what they should hear of, wherever it was signed.
+
+A push is only a hint, and may never come. The app reads the change itself when it syncs, and a notification it shows by itself stays needed.
+Its request identifier must be the change's digest alone (`notices.pending[].digest`, `notices.waiting[].id`), which is what the
+home gives Apple as the collapse identifier: then one replaces the other.
+
+An app with its own `HomeTransport` implements `delete(url:headers:)` as well, or it can register but not turn pushes off.
 
 ## Lock
 
@@ -336,8 +471,8 @@ operation (nothing cached).
 temporary data directory, on loopback, the home module in WebAssembly) as one home, and as two homes at `headQuorum` 2, and run
 two devices of one person through it under `policy.history: members` and `public`: creation with the home, a second device
 approved and syncing, writes and reads through `ColophonSavedKit` with a required and an optional blob, a third device
-approved then revoked and refused, and a pending change shown on the other device and vetoed. The relay requires a call for
+approved then revoked and refused, and a waiting change shown on the other device and cancelled. The relay requires a call for
 everything §13.4 and §14 say needs one. `scripts/test-swift.sh` builds the home module first; without Bun or the module these
 tests fail. `SimHome` remains only for unit tests that need a home the test controls (offline, over its bound, not `https`,
-route registration, a change that goes dead). The same journey through the Rust exports is
+route registration). The same journey through the Rust exports is
 `crates/colophon-ffi/tests/v05_relay_journey.rs`.

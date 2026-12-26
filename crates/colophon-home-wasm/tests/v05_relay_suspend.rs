@@ -9,12 +9,8 @@
 #[path = "../../colophon-core/tests/v05_engine_support/mod.rs"]
 mod support;
 mod support_relay;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Change;
 use colophon_core::v05::engine::exchange::Fault;
-use colophon_core::v05::write::authority::TransitionRule;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -98,19 +94,8 @@ fn start_with(
 
 /// Appoint the home with exactly the member request bytes the door answered.
 fn appoint_with(f: &mut Fixture, request: &[u8]) {
-    let change = Change::homes(
-        json!({"appoint": [{"request": STANDARD.encode(request), "terms": {"serves": ["home"]}}]}),
-    );
-    let action = f
-        .account
-        .begin_transition(
-            &change,
-            &[f.d.clone(), f.k.clone()],
-            TransitionRule::Control,
-        )
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-    assert_eq!(f.account.record_due().unwrap().len(), 1);
+    let_homes_in(f, &[(PREFIX, request)]);
+    assert_eq!(f.account.homes().len(), 1);
 }
 
 fn q(e: &colophon_core::v05::engine::Engine<MemSource>, name: &str, args: Value) -> Value {

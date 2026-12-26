@@ -1,8 +1,9 @@
+import type { LibraryScheduler } from './scheduler.js';
 import type { SessionError } from './errors.js';
 import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
-import type { AccountMember, ExchangeFault, Home, Notices, Owed, Pending, SeenActivation } from './records.js';
+import type { AccountMember, CameSecond, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 
@@ -45,6 +46,10 @@ export interface ObservedRevision { context: string; revision: number }
 /** One write: the namespace, the record kind and the JSON object payload, passed to the engine as written. */
 export interface DomainCommand { namespace: string; kind: string; payloadJson: string }
 
+/** A record someone suggested (`propose`), which waits until a person who may write there accepts or declines it (spec §11.6).
+ * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
+export interface Suggestion { id: string; namespace: string; kind: string; proposer: string; payloadJson: string }
+
 export type WriteReceipt =
   /** The signed record is durable in this device's store. Homes receive it on the next exchange. */
   | { kind: 'saved'; operationId: string }
@@ -56,7 +61,7 @@ export interface InvalidOperation {
   record: string | null;
   author: string;
   kind: string;
-  reason: { code: 'rule' | 'payload'; detail: string } | { code: 'unknownKind' };
+  reason: { code: 'rule' | 'payload' | 'outdated'; detail: string } | { code: 'unknownKind' };
 }
 
 /** A delivery route a host registers with each home (§17.5: at least two, on different devices or services). */
@@ -103,12 +108,14 @@ export class ConfiguredHome {
 export interface ServiceTerms { audience: string; purposes: string[] }
 
 /**
- * What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3): `services` keeps
- * entries for audiences the request names with purposes it asks (absent: as requested); `expires` (a §2.2 date) and
- * `conditions` (§10.4 predicates, such as `{"prefix":["args.slot","ci-"]}`) are added. Everything else in the request
- * (its `records`) is kept as asked. `narrowedTerms` makes the terms; a grant wider than the request is `invalidCommand`.
+ * What an approver grants of a request, narrowing it (spec §10.1, §10.3). `services` names the services given, each an
+ * audience the request names with purposes it asks; absent: none. `records` names the namespaces given, at the level the
+ * request asks; absent: the records as asked, or none once a service is named. `sessions: false` gives the services without
+ * letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditions`
+ * (§10.4 predicates, such as `{"prefix":["args.slot","ci-"]}`) are added. Importing or serving the library is never given.
+ * A grant wider than the request is `invalidCommand`, and nothing is signed.
  */
-export interface ServiceGrant { services?: ServiceTerms[]; expires?: string; conditions?: unknown[] }
+export interface ServiceGrant { services?: ServiceTerms[]; records?: string[]; sessions?: boolean; expires?: string; conditions?: unknown[] }
 
 /** Who may read an account's history at its homes (`policy.history`, spec §13.4). */
 export type HistoryAccess = 'public' | 'members';
@@ -159,16 +166,22 @@ export interface SessionConfiguration {
   now?: () => number;
   /** The longest one exchange with one home may take (default `HomeLimits.exchangeTimeMs`). */
   exchangeTimeMs?: number;
+  /** The staging home's address prefix (`COLOPHON_STAGING_PREFIX`): besides loopback, the only home that may keep a test library (`create({ expiresMs })`). */
+  stagingPrefix?: string;
+  /** Who runs this session's background work. Default: a scheduler of its own that follows the page. */
+  scheduler?: LibraryScheduler;
 }
 
 /**
  * A member's request for access, as an approver sees it. It carries no code: approving it spends a confirmed pairing for
- * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`) or from scanning the request on the
- * joining device's screen (`scanRequest`).
+ * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`), from scanning the request on the
+ * joining device's screen (`scanRequest`), or from comparing the check of a request that came any other way (`relayedRequest`).
  */
 export interface AccessRequest {
   /** The member's key ID. */
-  id: string; label: string; kind: glue.AccountMemberKind; termsJson: string;
+  id: string;
+  /** The member's own text, whoever signed it: it can hold line breaks and characters that hide or turn text, so clean and cut it before showing it, and never put it before a check. */
+  label: string; kind: glue.AccountMemberKind; termsJson: string;
   /** The request exactly as signed (the canonical envelope); the joining device shows it as a QR code (`exportRequest()`). */
   record: Uint8Array;
   namespaces: string[];
@@ -180,27 +193,84 @@ export interface AccessRequest {
 export interface ApprovalStart { pairing: glue.AccountPairing; nonce: Uint8Array }
 /** A request scanned from the joining device's screen, with the confirmed pairing that scan made (§7.3, §9.1). Nothing is stored for it. */
 export interface ScannedRequest { request: AccessRequest; pairing: glue.AccountPairing }
+/**
+ * A request that someone else carried (a home, a message, a link, a pasted line), with its `check`: twelve characters in
+ * three groups that the joining device shows too (`requestCheck`). `approve` refuses `pairing` until `confirmPairing(pairing)`,
+ * called only when the person says both screens show the same; otherwise `rejectPairing(pairing)`.
+ */
+export interface RelayedRequest extends ScannedRequest { check: string }
+
+/** A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect (`cancelChanges`). */
+export interface WaitingChange {
+  /** What `enactChange` takes once `dueMs` has passed. */
+  id: string;
+  /** The key that signed it. */
+  by: string;
+  issuedMs: bigint;
+  /** A home recorded it, which is what its delay counts from: `dueMs` is exact. Before that it is the earliest it can be. */
+  recorded: boolean;
+  /** When it can take effect. */
+  dueMs: bigint;
+  /** A recovery: it waits the recovery delay. */
+  recovery: boolean;
+  /** The members it lets in. */
+  admits: { id: string; label: string }[];
+  /** The members whose access it ends. */
+  removes: string[];
+  /** It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`). */
+  endsWriting: boolean;
+  /** The members it gives more. */
+  widens: string[];
+  /** The library's own keys it adds. */
+  addsKeys: { id: string; label: string }[];
+  /** Those of `addsKeys` that may change the library's rules; the others only let someone in. */
+  addsOwners: string[];
+  /** Those of `addsKeys` that may let others in only within limits of their own. */
+  addsLimited: string[];
+  /** The library's own keys it removes. */
+  dropsKeys: string[];
+  /** It takes that one key out and does nothing beside it. */
+  removesKeyOnly: boolean;
+  /** It changes which homes keep the library, or which one orders it. */
+  homes: boolean;
+  /** The addresses of the homes it lets in. */
+  homeEndpoints: string[];
+}
+/** `law_waiting_json`'s rows. */
+export interface WaitingRow {
+  id: string; by: string; issued_ms: number; recorded: boolean; due_ms: number; recovery: boolean; admits: [string, string][];
+  removes: string[]; ends_writing: boolean; widens: string[]; adds_keys: [string, string][]; adds_owners: string[]; adds_limited: string[]; drops_keys: string[]; removes_key_only: boolean; homes: boolean; home_endpoints: string[];
+}
+const named = (rows: [string, string][]): { id: string; label: string }[] => rows.map(([id, label]) => ({ id, label }));
+export const waitingChange = (r: WaitingRow): WaitingChange => ({ id: r.id, by: r.by, issuedMs: BigInt(r.issued_ms), recorded: r.recorded, dueMs: BigInt(r.due_ms),
+  recovery: r.recovery, admits: named(r.admits), removes: r.removes, endsWriting: r.ends_writing, widens: r.widens, addsKeys: named(r.adds_keys), addsOwners: r.adds_owners, addsLimited: r.adds_limited, dropsKeys: r.drops_keys, removesKeyOnly: r.removes_key_only, homes: r.homes, homeEndpoints: r.home_endpoints });
 
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 export interface SessionNotices {
   /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
   pending: Pending[];
-  /** Activations no key on this device signed that the person has not seen. */
+  /** Changes of law waiting out the library's delay. */
+  waiting: WaitingChange[];
+  /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
   unseenActivations: SeenActivation[];
   /** The account names no home: warn (spec §18). */
   noHome: boolean;
   owed: Owed[];
   controllersWithoutSlot: string[];
   vaultRetiring: boolean;
+  /** Changes made on this device that lost to another device's, and what it wrote under them. */
+  cameSecond?: CameSecond;
+  /** Changes the homes refused (`ChangeRefused`) that were made after all. Nobody should make them again. Answered as `cameSecond` is. */
+  madeAfterAll: LostChange[];
+  /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, when the library changes, or with `retryHeldOff`. */
+  heldOff?: string;
 }
-export const emptyNotices: SessionNotices = { pending: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
-export const noticesFrom = (n: Notices): SessionNotices => ({ pending: n.pending, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring });
+export const emptyNotices: SessionNotices = { madeAfterAll: [], pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
+export const noticesFrom = (n: Notices, waiting: WaitingChange[], madeAfterAll: LostChange[], heldOff?: string): SessionNotices => ({ madeAfterAll, ...(heldOff !== undefined ? { heldOff } : {}), pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
 
 export interface RouteState { home: string; label: string; registered: boolean; detail: string }
-/** The outcome of submitting a transition, veto or `suspend` to every current home (§17.5). */
-export interface Submission { object: string; kind: 'transition' | 'veto' | 'suspend'; receipted: number; homes: number; finished: boolean }
-/** A transition fewer than `headQuorum` homes receipted within 300 s of its `issued`: dead (§17.5). */
-export interface DeadTransition { digest: string; receipted: number; quorum: number; canResign: boolean }
+/** The outcome of submitting a veto to every current home (§17.5). */
+export interface Submission { object: string; kind: 'veto'; receipted: number; homes: number; finished: boolean }
 /** The removal follow-up of one activation that removed controllers (§17.5), as the person is shown it. */
 export interface RemovalCard { seq: bigint; removed: string[]; members: { id: string; label: string }[]; controllers: { id: string; label: string }[] }
 
@@ -210,13 +280,12 @@ export interface HostDuties {
   soleDevice: boolean;
   routes: RouteState[];
   submissions: Submission[];
-  deadTransitions: DeadTransition[];
   removals: RemovalCard[];
   homeLabels: Record<string, string>;
   /** How often the session polls the homes: `recoveryDelay` / 6, or 15 s while something is pending. */
   pollIntervalMs: number;
 }
-export const noDuties: HostDuties = { soleDevice: false, routes: [], submissions: [], deadTransitions: [], removals: [], homeLabels: {}, pollIntervalMs: 600_000 };
+export const noDuties: HostDuties = { soleDevice: false, routes: [], submissions: [], removals: [], homeLabels: {}, pollIntervalMs: 600_000 };
 
 /** A fault a home raised that the engine did not follow, for the person (or the log) to see. */
 export interface HomeFault { home: string; fault: ExchangeFault }
@@ -257,12 +326,18 @@ export interface SessionState {
   homeIssues: HomeIssue[];
   /** This device created the account and its first setup was interrupted: `retry()` finishes it. */
   setupPending: boolean;
+  /**
+   * The signed end of a test library (`colophon create --expires`, a rehearsal copy), in milliseconds since the epoch;
+   * absent for a lasting library. From the history this device verified, never from a home's word.
+   */
+  testLibraryEndsMs?: number;
 }
 
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
   members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
+  testLibraryEndsMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 export class SessionRefusal extends Error {

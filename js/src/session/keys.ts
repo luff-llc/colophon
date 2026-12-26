@@ -115,9 +115,10 @@ export interface HostUnlockSecret { kind: glue.UnlockKind; secret: SecretBytes }
 export interface HostEpochAnswer { namespace: string; epoch: bigint; secret: SecretBytes }
 export interface HostSignature { signature: Uint8Array; authenticatorData?: Uint8Array; clientData?: Uint8Array }
 
-const base64url = (bytes: Uint8Array): string => {
+/** Unpadded base64url, as the core reads challenges, calls and requests. */
+export const base64url = (bytes: Uint8Array): string => {
   let s = '';
-  for (const b of bytes) s += String.fromCharCode(b);
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 
@@ -142,7 +143,7 @@ export class KeyCustody {
   merging(id: string, provider: AsyncKeyProvider): KeyCustody { return new KeyCustody(new Map([...this.providers, [id, provider]])); }
 
   /** One signature per step, in order: raw `r||s`, or the WebAuthn assertion for the step's challenge. */
-  async sign(steps: readonly SigningStep[], signal?: AbortSignal): Promise<HostSignature[]> {
+  async sign(steps: readonly Pick<SigningStep, 'signer' | 'form' | 'body' | 'challenge'>[], signal?: AbortSignal): Promise<HostSignature[]> {
     const out: HostSignature[] = [];
     for (const step of steps) {
       throwIfAborted(signal);

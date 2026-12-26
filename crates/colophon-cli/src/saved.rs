@@ -298,7 +298,8 @@ impl Import<'_> {
             article.insert("content_md".into(), json!(markdown));
         }
         let metadata = Blob::new(
-            serde_json::to_vec(&Value::Object(article)).map_err(json_error)?,
+            // Sorted, so one article is one blob however its export ordered the fields.
+            colophon_core::v05::encoding::canonical(&Value::Object(article))?,
             "application/json",
             if original.is_some() {
                 16 * 1024 * 1024
@@ -474,7 +475,7 @@ pub fn run(env: &mut Env, s: &mut Session, path: &str, dry_run: bool) -> CliResu
     }
     let wrote = run.wrote;
     let published = if wrote {
-        match s.sync(env) {
+        match s.publish(env) {
             Ok(_) => true,
             Err(e) => {
                 env.say(&format!(

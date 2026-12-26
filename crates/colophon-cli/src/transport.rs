@@ -4,7 +4,7 @@
 //! for the whole request.
 use colophon_core::v05::engine::exchange::{Method, Response};
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most bytes of an answer read (the engine's own bound).
 pub const MAX_BODY: u64 = colophon_core::v05::engine::exchange::MAX_BODY as u64;
@@ -33,6 +33,9 @@ impl std::fmt::Debug for HttpRequest {
 pub trait Transport {
     /// Send `req` and return the answer, whatever its status.
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String>;
+
+    /// From now on no request goes on past `end`, for whoever waits for it no longer than that; None lifts it.
+    fn until(&mut self, _end: Option<Instant>) {}
 }
 
 /// Whether `url` may be sent to: `https`, or plain `http` to a literal loopback address when
@@ -71,17 +74,109 @@ pub fn allowed_url(url: &str, loopback_http: bool) -> Result<(), String> {
     }
 }
 
+/// Whether `url`'s host is this machine: a loopback address, `localhost` or a name under
+/// `.localhost` (RFC 6761), or a name this machine resolves only to loopback addresses (a test
+/// home's name in the hosts file).
+pub fn loopback_host(url: &str) -> bool {
+    let Some((_, rest)) = url.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let (host, port) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, tail) = v6.split_once(']').unwrap_or((v6, ""));
+        (h, tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, p.parse::<u16>().ok()),
+            None => (authority, None),
+        }
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return ip.is_loopback();
+    }
+    if host == "localhost" || host.ends_with(".localhost") {
+        return true;
+    }
+    use std::net::ToSocketAddrs;
+    match (host.as_str(), port.unwrap_or(443)).to_socket_addrs() {
+        Ok(addrs) => {
+            let addrs: Vec<_> = addrs.collect();
+            !addrs.is_empty() && addrs.iter().all(|a| a.ip().is_loopback())
+        }
+        Err(_) => false,
+    }
+}
+
 /// The transport over the network.
 pub struct HttpTransport {
     agent: ureq::Agent,
     loopback_http: bool,
+    /// For homes on this machine only: an agent that trusts a test root
+    /// (`COLOPHON_LOOPBACK_ROOT_PEM`) instead of the platform's store. Never used for any other host.
+    loopback_tls: Option<ureq::Agent>,
+    /// When the one who asked stops waiting ([`Transport::until`]).
+    end: Option<Instant>,
 }
 
 impl HttpTransport {
     /// A transport with the platform's TLS and trust store.
     pub fn new(loopback_http: bool) -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(Self::config_builder().build()),
+            loopback_http,
+            loopback_tls: None,
+            end: None,
+        }
+    }
+
+    /// The same with another deadline, for an answer that takes thought.
+    pub(crate) fn with_deadline(loopback_http: bool, deadline: Duration) -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(Self::config_builder().timeout_global(Some(deadline)).build()),
+            loopback_http,
+            loopback_tls: None,
+            end: None,
+        }
+    }
+
+    /// The same, and homes on this machine (`loopback_host`) are trusted by `roots_pem` alone: a
+    /// test home with its own certificate authority (the release gate, device walks). Every other
+    /// host keeps the platform's store, so a test root can never vouch for a home elsewhere.
+    pub fn with_loopback_roots(loopback_http: bool, roots_pem: &[u8]) -> Result<Self, String> {
+        use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig, TlsProvider};
+        let mut roots = Vec::new();
+        for item in parse_pem(roots_pem) {
+            if let PemItem::Certificate(c) = item.map_err(|e| format!("the test root: {e}"))? {
+                roots.push(c);
+            }
+        }
+        if roots.is_empty() {
+            return Err("the test root holds no certificate".into());
+        }
+        let config = Self::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::new_with_certs(&roots))
+                    .build(),
+            )
+            .build();
+        Ok(Self {
+            loopback_tls: Some(ureq::Agent::new_with_config(config)),
+            ..Self::new(loopback_http)
+        })
+    }
+
+    fn config_builder() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-        let config = ureq::Agent::config_builder()
+        ureq::Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
             .timeout_global(Some(DEADLINE))
@@ -93,15 +188,53 @@ impl HttpTransport {
                     .root_certs(RootCerts::PlatformVerifier)
                     .build(),
             )
-            .build();
-        Self {
-            agent: ureq::Agent::new_with_config(config),
-            loopback_http,
-        }
     }
 }
 
+/// Send only this test home's requests directly to a local relay. The signed HTTPS
+/// audience stays intact. Only the destination of the outgoing copy changes.
+#[cfg(feature = "test-hooks")]
+pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn Transport> {
+    struct Local {
+        inner: HttpTransport,
+        origin: &'static str,
+        port: std::num::NonZeroU16,
+    }
+
+    impl Transport for Local {
+        fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+            let path = req
+                .url
+                .strip_prefix(self.origin)
+                .filter(|s| s.starts_with('/'))
+                .ok_or_else(|| format!("expected test home {}", self.origin))?;
+            let mut local = req.clone();
+            local.url = format!("http://127.0.0.1:{}{path}", self.port);
+            self.inner.send(&local)
+        }
+        fn until(&mut self, end: Option<Instant>) {
+            self.inner.until(end);
+        }
+    }
+
+    let config = HttpTransport::config_builder().proxy(None).build();
+    Box::new(Local {
+        inner: HttpTransport {
+            agent: ureq::Agent::new_with_config(config),
+            loopback_http: true,
+            loopback_tls: None,
+            end: None,
+        },
+        origin,
+        port,
+    })
+}
+
 impl Transport for HttpTransport {
+    fn until(&mut self, end: Option<Instant>) {
+        self.end = end;
+    }
+
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
         allowed_url(&req.url, self.loopback_http)?;
         let mut b = ureq::http::Request::builder()
@@ -111,10 +244,20 @@ impl Transport for HttpTransport {
             b = b.header(k.as_str(), v.as_str());
         }
         let r = b.body(req.body.clone()).map_err(|e| e.to_string())?;
-        let resp = self
-            .agent
-            .run(r)
-            .map_err(|e| format!("{} {}: {e}", req.method.as_str(), host_of(&req.url)))?;
+        let agent = match &self.loopback_tls {
+            Some(test) if loopback_host(&req.url) => test,
+            _ => &self.agent,
+        };
+        let late = || format!("{} didn't answer in time.", host_of(&req.url));
+        let r = match self.end.map(|end| end.saturating_duration_since(Instant::now()).min(DEADLINE)) {
+            None => r,
+            Some(left) if left.is_zero() => return Err(late()),
+            Some(left) => agent.configure_request(r).timeout_global(Some(left)).build(),
+        };
+        let resp = agent.run(r).map_err(|e| match e {
+            ureq::Error::Timeout(_) => late(),
+            e => format!("{} can't be reached ({e}).", host_of(&req.url)),
+        })?;
         let status = resp.status().as_u16();
         let headers: Vec<(String, String)> = resp
             .headers()
@@ -126,7 +269,7 @@ impl Transport for HttpTransport {
             .into_reader()
             .take(MAX_BODY + 1)
             .read_to_end(&mut body)
-            .map_err(|e| format!("reading the answer: {e}"))?;
+            .map_err(|e| format!("The answer of {} broke off ({e}).", host_of(&req.url)))?;
         if body.len() as u64 > MAX_BODY {
             return Err("the home's answer exceeds its bound".into());
         }
@@ -154,6 +297,11 @@ pub fn retry_after(r: &Response) -> Option<u64> {
         .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
         .and_then(|(_, v)| v.trim().parse::<u64>().ok())
         .filter(|s| (1..=86_400).contains(s))
+}
+
+/// A home that answered 429 or 503: busy, and when to try again (its `Retry-After`, or 5 s).
+pub fn busy(now_ms: i64, r: &Response) -> crate::error::CliError {
+    crate::error::CliError::wait("The library's home is busy.", now_ms, retry_after(r).unwrap_or(5))
 }
 
 /// The `result` of a home's error answer (`{"result":"refused:…"}`), validated as §1 names it.
@@ -191,6 +339,20 @@ mod tests {
     }
 
     #[test]
+    fn a_test_root_is_only_for_this_machine() {
+        assert!(loopback_host("https://127.0.0.1:443/v1"));
+        assert!(loopback_host("https://[::1]/v1"));
+        assert!(loopback_host("https://localhost/v1"));
+        assert!(loopback_host("https://home.gate.localhost:8443/v1"));
+        assert!(!loopback_host("https://127.0.0.1.example/v1"));
+        assert!(!loopback_host("https://localhost.example/v1"));
+        assert!(!loopback_host("https://user@localhost/v1"));
+        assert!(!loopback_host("https://10.0.0.1/v1"));
+        assert!(!loopback_host("not a url"));
+        assert!(HttpTransport::with_loopback_roots(false, b"nothing here").is_err());
+    }
+
+    #[test]
     fn refusals_and_waits_are_read_strictly() {
         let r = |status, headers: Vec<(&str, &str)>, body: &str| Response {
             status,
@@ -224,8 +386,7 @@ mod tests {
     #[test]
     fn a_home_that_does_not_speak_tls_is_not_trusted() {
         // A local listener answering in plain HTTP on an https URL: the handshake fails and
-        // nothing of its answer is taken. (A certificate the platform rejects needs a TLS
-        // server, which this crate has no dependency to stand up.)
+        // nothing of its answer is taken. scripts/test-cli.sh also checks an untrusted certificate.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {

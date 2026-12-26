@@ -191,11 +191,8 @@ export class FileMedium implements RecordMedium {
         fs.renameSync(staged, target);
         parents.add(dirname(target));
       } else if (!fs.existsSync(target) || sha256(new Uint8Array(fs.readFileSync(target))) !== item.sha256) {
-        // The staged file is gone and the target is not what the batch holds. A replaceable path may have been
-        // replaced again by a later batch; anything else is damage, and the journal stays for repair.
-        if (!RecordPaths.isReplaceable(item.path) || !fs.existsSync(target)) {
-          throw StorageError.unavailable(`a committed batch cannot be completed at ${item.path}; its journal is kept`);
-        }
+        // All writers recover first. Older bytes at a replaceable path do not prove this move succeeded.
+        throw StorageError.unavailable(`a committed batch cannot be completed at ${item.path}; its journal is kept`);
       }
       this.onStep('applied', index);
     });
@@ -282,6 +279,7 @@ export class FilePrivateStore implements PrivateStore {
     syncDirectory(this.directory);
   }
   async remove(name: string): Promise<void> { fs.rmSync(this.path(name), { force: true }); }
+  async list(prefix: string): Promise<string[]> { return fs.readdirSync(this.directory, { withFileTypes: true }).map(file => file.name).filter(name => !name.startsWith('.') && name.startsWith(prefix)).sort(); }
 }
 
 function hasCode(error: unknown, code: string): boolean {

@@ -13,22 +13,31 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use colophon_core::v05::account::{AccessRequest, Change};
+use colophon_core::v05::encoding::canonical;
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::pairing::{
-    scanned_request, ConfirmedPairing, ExistingWaiting, FailureLimiter, Joiner, PairingAbort,
+    check_of_request, relayed_request, request_check, request_is_plain, scanned_request, ConfirmedPairing, ExistingWaiting, FailureLimiter, Joiner, PairingAbort,
     PermitRefused, QrJoiner, QrPayload, ScannedQr, CONFIRMED_PAIRING_LIFETIME_MS,
 };
 use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::{format_date, SignatureResult};
-use serde_json::json;
+use serde_json::{json, Value};
 use support::*;
 
 /// A fixture with one requesting device `m` (not yet a member) and its signed request.
 fn with_request() -> (Fixture, String, AccessRequest) {
     let mut f = create(&["notes"]);
     let m = f.host.identity(40);
-    let req = request_for(&f, &f.host, &m, "Phone", "device", terms("write"), f.account.now_ms());
+    let req = request_for(
+        &f,
+        &f.host,
+        &m,
+        "Phone",
+        "device",
+        terms("write"),
+        f.account.now_ms(),
+    );
     (f, m, req)
 }
 
@@ -39,15 +48,26 @@ fn code_pairing(account: &AccountId, e: &[u8], now: i64) -> (ConfirmedPairing, C
     let h = ExistingWaiting::receive_commitment(account, c, lim.permit(now).unwrap());
     let (h, na) = h.send_nonce([9; 32]);
     let (reveal, j_code) = j.reveal(na).unwrap();
-    let h_code = h.finish_limited(&reveal.e, &reveal.nb, &mut lim, now).unwrap();
-    assert_eq!(h_code.digits(), j_code.digits(), "both screens show one code");
+    let h_code = h
+        .finish_limited(&reveal.e, &reveal.nb, &mut lim, now)
+        .unwrap();
+    assert_eq!(
+        h_code.digits(),
+        j_code.digits(),
+        "both screens show one code"
+    );
     assert_eq!(h_code.digits().len(), 6);
     (h_code.confirm(), j_code.confirm())
 }
 
 /// The request scanned from J's screen on H at `now`.
 fn scan(account: &AccountId, req: &AccessRequest, now: i64) -> ConfirmedPairing {
-    scanned_request(account, &req.raw, FailureLimiter::new().permit(now).unwrap()).unwrap()
+    scanned_request(
+        account,
+        &req.raw,
+        FailureLimiter::new().permit(now).unwrap(),
+    )
+    .unwrap()
 }
 
 fn signing(f: &Fixture, id: &str) -> Vec<u8> {
@@ -58,7 +78,7 @@ fn is_member(f: &Fixture, id: &str) -> bool {
     f.account.members().iter().any(|m| m.member.id == id)
 }
 
-fn refused(r: colophon_core::v05::Result<colophon_core::v05::account::PendingAction>) -> String {
+fn refused<T>(r: colophon_core::v05::Result<T>) -> String {
     match r {
         Ok(_) => panic!("the approval was prepared"),
         Err(e) => e.code(),
@@ -89,7 +109,10 @@ fn the_scanned_request_issues_a_pairing_that_approves_the_request() {
     let now = f.account.now_ms();
     let token = scan(&f.account.id().clone(), &req, now);
     assert!(token.may_approve());
-    assert!(!token.can_move_seed(), "a scanned request carries no nonces");
+    assert!(
+        !token.can_move_seed(),
+        "a scanned request carries no nonces"
+    );
     let seed = f.host.fresh();
     let action = f
         .account
@@ -106,14 +129,18 @@ fn the_pairing_qr_does_not_approve_even_with_the_member_key() {
     let (mut f, m, req) = with_request();
     let now = f.account.now_ms();
     let acct = f.account.id().clone();
-    let qr = QrJoiner::begin(&acct, &signing(&f, &m), [3; 32]).unwrap().payload();
+    let qr = QrJoiner::begin(&acct, &signing(&f, &m), [3; 32])
+        .unwrap()
+        .payload();
     let qr = QrPayload::from_bytes(&qr.to_bytes().unwrap()).unwrap();
     let (token, _na) = ScannedQr::scan(&acct, &qr, FailureLimiter::new().permit(now).unwrap())
         .unwrap()
         .send_nonce([4; 32]);
     assert!(!token.may_approve() && token.can_move_seed());
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, token);
+    let r = f
+        .account
+        .begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, token);
     assert_eq!(refused(r), "refused:outOfScope");
     assert!(!is_member(&f, &m));
 }
@@ -128,17 +155,33 @@ fn the_pairing_qr_does_not_approve_even_with_the_member_key() {
 fn a_pairing_for_another_key_is_refused() {
     let (mut f, m, _real) = with_request();
     let attacker = f.host.identity(41);
-    let substituted = request_for(&f, &f.host, &attacker, "Phone", "device", terms("write"), f.account.now_ms());
+    let substituted = request_for(
+        &f,
+        &f.host,
+        &attacker,
+        "Phone",
+        "device",
+        terms("write"),
+        f.account.now_ms(),
+    );
     let now = f.account.now_ms();
     let (h, _) = code_pairing(&f.account.id().clone(), &signing(&f, &m), now);
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&substituted.raw, terms("write"), &[f.d.clone()], seed, h);
+    let r = f
+        .account
+        .begin_approve(&substituted.raw, terms("write"), &[f.d.clone()], seed, h);
     assert_eq!(refused(r), "refused:outOfScope");
     assert!(!is_member(&f, &attacker));
     // The scan path binds the same way.
     let token = scan(&f.account.id().clone(), &_real, now);
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&substituted.raw, terms("write"), &[f.d.clone()], seed, token);
+    let r = f.account.begin_approve(
+        &substituted.raw,
+        terms("write"),
+        &[f.d.clone()],
+        seed,
+        token,
+    );
     assert_eq!(refused(r), "refused:outOfScope");
 }
 
@@ -149,7 +192,9 @@ fn a_pairing_for_another_account_is_refused() {
     let now = f.account.now_ms();
     let (h, _) = code_pairing(&other.account.id().clone(), &signing(&f, &m), now);
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, h);
+    let r = f
+        .account
+        .begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, h);
     assert_eq!(refused(r), "refused:outOfScope");
     assert!(!is_member(&f, &m));
 }
@@ -161,13 +206,19 @@ fn the_joining_sides_pairing_does_not_approve() {
     let (_h, j) = code_pairing(&f.account.id().clone(), &signing(&f, &m), now);
     assert!(!j.may_approve());
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, j);
+    let r = f
+        .account
+        .begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, j);
     assert_eq!(refused(r), "refused:outOfScope");
     // Nor does the QR joiner's.
     let acct = f.account.id().clone();
-    let jq = QrJoiner::begin(&acct, &signing(&f, &m), [5; 32]).unwrap().receive_nonce([6; 32]);
+    let jq = QrJoiner::begin(&acct, &signing(&f, &m), [5; 32])
+        .unwrap()
+        .receive_nonce([6; 32]);
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, jq);
+    let r = f
+        .account
+        .begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, jq);
     assert_eq!(refused(r), "refused:outOfScope");
 }
 
@@ -178,7 +229,9 @@ fn an_expired_pairing_is_refused_and_one_at_its_limit_approves() {
     let acct = f.account.id().clone();
     let old = scan(&acct, &req, now - CONFIRMED_PAIRING_LIFETIME_MS - 1);
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, old);
+    let r = f
+        .account
+        .begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, old);
     assert_eq!(refused(r), "refused:expired");
     let (h, _) = code_pairing(&acct, &signing(&f, &m), now - CONFIRMED_PAIRING_LIFETIME_MS);
     let seed = f.host.fresh();
@@ -197,21 +250,39 @@ fn an_expired_pairing_is_refused_and_one_at_its_limit_approves() {
 fn a_grant_component_without_a_pairing_is_refused() {
     let (f, _m, req) = with_request();
     let change = Change::grant(&req.raw, terms("write"));
-    let r = f.account.begin_transition(&change, &[f.d.clone(), f.k.clone()], TransitionRule::Control);
+    let r = f.account.begin_transition(
+        &change,
+        &[f.d.clone(), f.k.clone()],
+        TransitionRule::Control,
+    );
     assert_eq!(refused(r), "refused:outOfScope");
 }
 
 #[test]
 fn a_grant_transition_spends_a_pairing_for_exactly_its_request() {
+    support::before_v1();
     let (mut f, m, req) = with_request();
     let now = f.account.now_ms();
     let acct = f.account.id().clone();
     let attacker = f.host.identity(42);
-    let substituted = request_for(&f, &f.host, &attacker, "Phone", "device", terms("write"), now);
+    let substituted = request_for(
+        &f,
+        &f.host,
+        &attacker,
+        "Phone",
+        "device",
+        terms("write"),
+        now,
+    );
     // A pairing for the real key does not carry the substituted request.
     let change = Change::grant(&substituted.raw, terms("write"));
     let (h, _) = code_pairing(&acct, &signing(&f, &m), now);
-    let r = f.account.begin_grant_transition(&change, &[f.d.clone(), f.k.clone()], TransitionRule::Control, h);
+    let r = f.account.begin_grant_transition(
+        &change,
+        &[f.d.clone(), f.k.clone()],
+        TransitionRule::Control,
+        h,
+    );
     assert_eq!(refused(r), "refused:outOfScope");
     // A change without a grant spends nothing and is malformed.
     let r = f.account.begin_grant_transition(
@@ -225,7 +296,12 @@ fn a_grant_transition_spends_a_pairing_for_exactly_its_request() {
     let change = Change::grant(&req.raw, terms("write"));
     let action = f
         .account
-        .begin_grant_transition(&change, &[f.d.clone(), f.k.clone()], TransitionRule::Control, scan(&acct, &req, now))
+        .begin_grant_transition(
+            &change,
+            &[f.d.clone(), f.k.clone()],
+            TransitionRule::Control,
+            scan(&acct, &req, now),
+        )
         .unwrap();
     let done = run(&mut f.account, &f.host, action);
     assert_eq!(done.pending.len(), 1, "a pending transition was made");
@@ -240,18 +316,33 @@ fn a_scanned_request_must_verify_and_name_the_account() {
     let other = create_v(&["notes"], 4);
     let now = f.account.now_ms();
     assert_eq!(
-        scanned_request(other.account.id(), &req.raw, FailureLimiter::new().permit(now).unwrap()).unwrap_err(),
+        scanned_request(
+            other.account.id(),
+            &req.raw,
+            FailureLimiter::new().permit(now).unwrap()
+        )
+        .unwrap_err(),
         PairingAbort::WrongAccount
     );
     let mut tampered = req.raw.clone();
     let at = tampered.len() / 2;
     tampered[at] ^= 1;
     assert_eq!(
-        scanned_request(f.account.id(), &tampered, FailureLimiter::new().permit(now).unwrap()).unwrap_err(),
+        scanned_request(
+            f.account.id(),
+            &tampered,
+            FailureLimiter::new().permit(now).unwrap()
+        )
+        .unwrap_err(),
         PairingAbort::InvalidRequest
     );
     assert_eq!(
-        scanned_request(f.account.id(), b"not a request", FailureLimiter::new().permit(now).unwrap()).unwrap_err(),
+        scanned_request(
+            f.account.id(),
+            b"not a request",
+            FailureLimiter::new().permit(now).unwrap()
+        )
+        .unwrap_err(),
         PairingAbort::InvalidRequest
     );
     // The one payload is the canonical envelope (§9.1): the same envelope with a space added
@@ -259,9 +350,68 @@ fn a_scanned_request_must_verify_and_name_the_account() {
     let mut spaced = b" ".to_vec();
     spaced.extend_from_slice(&req.raw);
     assert_eq!(
-        scanned_request(f.account.id(), &spaced, FailureLimiter::new().permit(now).unwrap()).unwrap_err(),
+        scanned_request(
+            f.account.id(),
+            &spaced,
+            FailureLimiter::new().permit(now).unwrap()
+        )
+        .unwrap_err(),
         PairingAbort::InvalidRequest
     );
+}
+
+#[test]
+fn a_relayed_request_approves_only_once_its_check_is_confirmed() {
+    let (f, _m, req) = with_request();
+    let now = f.account.now_ms();
+    let permit = || FailureLimiter::new().permit(now).unwrap();
+    let code = relayed_request(f.account.id(), &req.raw, permit()).unwrap();
+    // The joining device makes the same of its own key and the library it was told.
+    assert_eq!(code.digits(), check_of_request(&req.raw).unwrap());
+    // A home that swaps in its own request, or answers for another library, shows another check.
+    let other = create_v(&["notes"], 4);
+    let signing = colophon_core::v05::members::Request::parse(&req.raw, true).unwrap().signing;
+    assert_eq!(code.digits(), request_check(f.account.id(), &signing).unwrap());
+    assert_ne!(code.digits(), request_check(other.account.id(), &signing).unwrap());
+    assert_eq!(
+        relayed_request(other.account.id(), &req.raw, permit()).unwrap_err(),
+        PairingAbort::WrongAccount
+    );
+    let scanned = scanned_request(f.account.id(), &req.raw, permit()).unwrap();
+    assert_eq!(code.confirm(), scanned);
+}
+
+/// The asker writes the label, and the approving screen shows it beside the check.
+#[test]
+fn a_request_is_read_only_if_its_words_are_plain_lines() {
+    let (f, m, asked) = with_request();
+    let permit = || FailureLimiter::new().permit(f.account.now_ms()).unwrap();
+    let body = colophon_core::v05::members::Request::parse(&asked.raw, true).unwrap().body;
+    // No app of ours signs such words: the asker here writes its request itself.
+    let own_words = |label: &str, purpose: &str| {
+        let mut body: Value = serde_json::from_slice(&body).unwrap();
+        body["label"] = json!(label);
+        body["terms"]["conditions"] = json!([{"eq": ["args.purpose", purpose]}]);
+        let body = canonical(&body).unwrap();
+        let mut envelope: Value = serde_json::from_slice(&asked.raw).unwrap();
+        envelope["signature"] = json!(b64(&f.host.ids[&m].sign(&body)));
+        envelope["body"] = json!(b64(&body));
+        canonical(&envelope).unwrap()
+    };
+    for (label, purpose, plain) in [
+        ("Zoë’s 👩‍💻 iPad", "sync", true),
+        ("iPad\nK7QF 9M2T XC4D", "sync", false),
+        ("iPad\u{2028}K7QF 9M2T XC4D", "sync", false),
+        ("iPad \u{202e}D4CX", "sync", false),
+        ("iPad", "sync\nK7QF 9M2T XC4D", false),
+    ] {
+        let raw = own_words(label, purpose);
+        let answer = if plain { Ok(()) } else { Err(PairingAbort::InvalidRequest) };
+        assert_eq!(request_is_plain(&raw), plain);
+        assert!(check_of_request(&raw).is_ok(), "signed as it should be: {label:?}");
+        assert_eq!(relayed_request(f.account.id(), &raw, permit()).map(|_| ()), answer, "{label:?}");
+        assert_eq!(scanned_request(f.account.id(), &raw, permit()).map(|_| ()), answer, "{label:?}");
+    }
 }
 
 #[test]
@@ -297,17 +447,27 @@ fn l2_a_member_with_a_key_the_same_change_adds_is_refused_at_preparation() {
         assertion: None,
     };
     let req = colophon_core::v05::account::finish_request(&prepared, &sig).unwrap();
-    let change = Change::add_controllers(vec![f.host.raw_controller(&x, "Spare", &["approve"])]).and(
-        Change::homes(json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]})),
+    let change = Change::add_controllers(vec![f.host.raw_controller(&x, "Spare", &["approve"])])
+        .and(Change::homes(
+            json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
+        ));
+    let r = f.account.begin_transition(
+        &change,
+        &[f.d.clone(), f.k.clone()],
+        TransitionRule::Control,
     );
-    let r = f.account.begin_transition(&change, &[f.d.clone(), f.k.clone()], TransitionRule::Control);
     match r {
         Ok(_) => panic!("a doomed composite was prepared for signing"),
         Err(e) => assert_eq!(e.code(), "malformed", "{e}"),
     }
     // Each component alone prepares.
-    let alone = Change::homes(json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}));
-    assert!(f.account.begin_transition(&alone, &[f.d.clone(), f.k.clone()], TransitionRule::Control).is_ok());
+    let alone = Change::homes(
+        json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
+    );
+    assert!(f
+        .account
+        .begin_transition(&alone, &[f.d.clone(), f.k.clone()], TransitionRule::Control)
+        .is_ok());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -338,7 +498,9 @@ fn many_attacker_sessions_beside_an_honest_one_get_no_second_nonce() {
     // The honest ceremony goes on and confirms; the budget is given back.
     let (h, na) = h.send_nonce([9; 32]);
     let (reveal, j) = honest.reveal(na).unwrap();
-    let code = h.finish_limited(&reveal.e, &reveal.nb, &mut lim, now + 1).unwrap();
+    let code = h
+        .finish_limited(&reveal.e, &reveal.nb, &mut lim, now + 1)
+        .unwrap();
     assert_eq!(code.digits(), j.digits());
     let token = code.confirm();
     lim.release(&token);
@@ -358,19 +520,30 @@ fn every_start_counts_until_it_confirms() {
     lim.permit(now).unwrap().abandon(&mut lim, now);
     // Rejected code.
     let (j, c) = Joiner::begin(&acct, &e, [1; 32]).unwrap();
-    let (h, na) = ExistingWaiting::receive_commitment(&acct, c, lim.permit(now).unwrap()).send_nonce([2; 32]);
+    let (h, na) =
+        ExistingWaiting::receive_commitment(&acct, c, lim.permit(now).unwrap()).send_nonce([2; 32]);
     let (r, _) = j.reveal(na).unwrap();
-    h.finish_limited(&r.e, &r.nb, &mut lim, now).unwrap().reject(&mut lim, now);
+    h.finish_limited(&r.e, &r.nb, &mut lim, now)
+        .unwrap()
+        .reject(&mut lim, now);
     // Mismatch.
     let (_, c) = Joiner::begin(&acct, &e, [3; 32]).unwrap();
-    let (h, _) = ExistingWaiting::receive_commitment(&acct, c, lim.permit(now).unwrap()).send_nonce([4; 32]);
-    assert_eq!(h.finish_limited(&e, &[0; 32], &mut lim, now).unwrap_err(), PairingAbort::CommitmentMismatch);
+    let (h, _) =
+        ExistingWaiting::receive_commitment(&acct, c, lim.permit(now).unwrap()).send_nonce([4; 32]);
+    assert_eq!(
+        h.finish_limited(&e, &[0; 32], &mut lim, now).unwrap_err(),
+        PairingAbort::CommitmentMismatch
+    );
     // Timed out: the reveal after ten minutes aborts, and the slot is free again.
     let (j, c) = Joiner::begin(&acct, &e, [5; 32]).unwrap();
-    let (h, na) = ExistingWaiting::receive_commitment(&acct, c, lim.permit(now).unwrap()).send_nonce([6; 32]);
+    let (h, na) =
+        ExistingWaiting::receive_commitment(&acct, c, lim.permit(now).unwrap()).send_nonce([6; 32]);
     let (r, _) = j.reveal(na).unwrap();
     let late = now + colophon_core::v05::pairing::CEREMONY_TIMEOUT_MS + 1;
-    assert_eq!(h.finish_limited(&r.e, &r.nb, &mut lim, late).unwrap_err(), PairingAbort::Timeout);
+    assert_eq!(
+        h.finish_limited(&r.e, &r.nb, &mut lim, late).unwrap_err(),
+        PairingAbort::Timeout
+    );
     // A confirmed scan gives its reservation back.
     let mut other = FailureLimiter::new();
     let token = scanned_request(f.account.id(), &req.raw, other.permit(late).unwrap());
@@ -379,7 +552,10 @@ fn every_start_counts_until_it_confirms() {
     // Four counted here; the fifth start closes the hour.
     assert!(lim.may_start(late));
     lim.permit(late).unwrap().abandon(&mut lim, late);
-    assert_eq!(lim.permit(late + 1).unwrap_err(), PermitRefused::LimitReached);
+    assert_eq!(
+        lim.permit(late + 1).unwrap_err(),
+        PermitRefused::LimitReached
+    );
 }
 
 /// A ceremony left live (the host never ended it) blocks a second one only until its timeout.
@@ -396,7 +572,10 @@ fn a_forgotten_ceremony_ends_by_its_timeout_counted() {
     for t in 0..3 {
         lim.permit(after + t).unwrap().abandon(&mut lim, after + t);
     }
-    assert_eq!(lim.permit(after + 5).unwrap_err(), PermitRefused::LimitReached);
+    assert_eq!(
+        lim.permit(after + 5).unwrap_err(),
+        PermitRefused::LimitReached
+    );
 }
 
 /// The ledger is sealed under the device key for the account. An edited, foreign, older or
@@ -414,17 +593,35 @@ fn a_rolled_back_or_edited_ledger_opens_spent() {
     let floor = lim.generation();
     assert!(lim.sealed_since(floor));
     let open = |b: &[u8], a: &AccountId, k: &[u8; 32], f: u64| FailureLimiter::open(b, a, k, f, 10);
-    assert!(!open(&late, &acct, &KEY, floor).may_start(10), "the real ledger is spent");
+    assert!(
+        !open(&late, &acct, &KEY, floor).may_start(10),
+        "the real ledger is spent"
+    );
     assert_eq!(open(&late, &acct, &KEY, floor).generation(), floor);
-    assert!(!open(&early, &acct, &KEY, floor).may_start(10), "an older ledger opens spent");
-    assert!(!open(&[], &acct, &KEY, floor).may_start(10), "a missing ledger with a floor opens spent");
+    assert!(
+        !open(&early, &acct, &KEY, floor).may_start(10),
+        "an older ledger opens spent"
+    );
+    assert!(
+        !open(&[], &acct, &KEY, floor).may_start(10),
+        "a missing ledger with a floor opens spent"
+    );
     let mut edited = late.clone();
     let n = edited.len() - 1;
     edited[n] ^= 1;
     assert!(!open(&edited, &acct, &KEY, 0).may_start(10));
-    assert!(!open(&late, &other, &KEY, 0).may_start(10), "another account's ledger");
-    assert!(!open(&late, &acct, &[0x45; 32], 0).may_start(10), "another device key");
-    assert!(open(&[], &acct, &KEY, 0).may_start(10), "no ledger, no floor: a new device");
+    assert!(
+        !open(&late, &other, &KEY, 0).may_start(10),
+        "another account's ledger"
+    );
+    assert!(
+        !open(&late, &acct, &[0x45; 32], 0).may_start(10),
+        "another device key"
+    );
+    assert!(
+        open(&[], &acct, &KEY, 0).may_start(10),
+        "no ledger, no floor: a new device"
+    );
     // The early ledger opens as it was when no floor says otherwise (the residual limit: a host
     // that restores both the ledger and its recorded generation restores the budget).
     assert!(open(&early, &acct, &KEY, 0).may_start(10));
@@ -437,7 +634,9 @@ fn a_pairing_is_refused_before_its_session_began() {
     let now = f.account.now_ms();
     let (h, _) = code_pairing(&f.account.id().clone(), &signing(&f, &m), now + 60_000);
     let seed = f.host.fresh();
-    let r = f.account.begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, h);
+    let r = f
+        .account
+        .begin_approve(&req.raw, terms("write"), &[f.d.clone()], seed, h);
     assert_eq!(refused(r), "refused:expired");
 }
 
@@ -446,7 +645,10 @@ fn a_pairing_is_refused_before_its_session_began() {
 fn an_implausible_clock_starts_nothing() {
     use colophon_core::v05::pairing::MAX_CLOCK_MS;
     let mut lim = FailureLimiter::new();
-    assert_eq!(lim.permit(i64::MAX).unwrap_err(), PermitRefused::ClockImplausible);
+    assert_eq!(
+        lim.permit(i64::MAX).unwrap_err(),
+        PermitRefused::ClockImplausible
+    );
     assert_eq!(lim.permit(-1).unwrap_err(), PermitRefused::ClockImplausible);
     assert!(lim.may_start(1_000), "a refused clock left nothing behind");
     // The latest accepted clock still times out.
@@ -461,12 +663,20 @@ fn a_forward_clock_mistake_clears_after_an_hour_of_the_corrected_clock() {
     let future = t + 10 * 365 * 24 * 3_600_000;
     let mut lim = FailureLimiter::new();
     for i in 0..5 {
-        lim.permit(future + i).unwrap().abandon(&mut lim, future + i);
+        lim.permit(future + i)
+            .unwrap()
+            .abandon(&mut lim, future + i);
     }
-    assert_eq!(lim.permit(future + 10).unwrap_err(), PermitRefused::LimitReached);
+    assert_eq!(
+        lim.permit(future + 10).unwrap_err(),
+        PermitRefused::LimitReached
+    );
     // Corrected: still floored for an hour of the corrected clock (a rollback gains nothing sooner).
     assert_eq!(lim.permit(t).unwrap_err(), PermitRefused::LimitReached);
-    assert_eq!(lim.permit(t + 30 * 60_000).unwrap_err(), PermitRefused::LimitReached);
+    assert_eq!(
+        lim.permit(t + 30 * 60_000).unwrap_err(),
+        PermitRefused::LimitReached
+    );
     // An hour later the ledger re-anchors at the corrected clock and the future entries go.
     assert!(lim.permit(t + 3_600_000).is_ok());
 }
@@ -484,5 +694,8 @@ fn a_wholesale_restore_of_ledger_and_generation_restores_the_budget() {
     }
     assert!(!lim.may_start(10));
     let restored = FailureLimiter::open(&early, &acct, &KEY, early_floor, 10);
-    assert!(restored.may_start(10), "the residual limit: a wholesale restore restores the budget");
+    assert!(
+        restored.may_start(10),
+        "the residual limit: a wholesale restore restores the budget"
+    );
 }

@@ -4,12 +4,15 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  HomeWords,
   attachPageLifecycle, FetchHomeTransport, gateContent, glue, HomeLimits, HomeTransportError, init, KeyCustody, KeyCustodyError, MemoryDeviceSecrets, MemoryMedium,
-  MemoryPrivateStore, PasskeyProvider, plain, putBlob, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
-  type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RequestInfo, type UnlockInput,
+  ColophonSession, MemoryPrivateStore, PasskeyProvider, plain, putBlob, blobData, requestCheck, SecretBytes, SessionError, StorageError, WebCryptoKeyProvider,
+  type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RecordMedium, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
-import { decodeSaved, encodeSaved, SessionJournal } from '../src/session/private.js';
+import { libraryAddress, parseAddress } from '../src/session/address.js';
+import { keyIdOf } from '../src/session/keys.js';
+import { decodeSavedHeader, encodeSavedHeader, SavedStateCache, SessionJournal } from '../src/session/private.js';
 import { raceAbort } from '../src/session/errors.js';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, Device, note, pairByCode, RelayHome, sleep } from './support.ts';
@@ -194,6 +197,20 @@ describe('stores are all or none', () => {
     expect(new TextDecoder().decode(medium.read('state/x.json'))).toBe('x2');
   });
 
+  test('a slot never goes back to an older position', async () => {
+    const at = (clock: number): Uint8Array => bytes(JSON.stringify({ body: btoa(JSON.stringify({ clock })), signature: '' }));
+    const root = temporary();
+    const memory = new MemoryMedium();
+    for (const [one, other] of [[memory, memory], [new FileMedium(root), new FileMedium(root)]] as const) {
+      const write = (medium: RecordMedium, clock: number) => medium.write([{ path: 'state/x.json', bytes: at(clock) }, { path: `ops/${clock}.json`, bytes: bytes('a') }]);
+      await write(one, 5); await write(other, 9); await write(one, 7);
+      expect(one.read('state/x.json')).toEqual(at(9));
+      expect(one.read('ops/7.json')).toEqual(bytes('a'));
+      await write(one, 10);
+      expect(other.read('state/x.json')).toEqual(at(10));
+    }
+  });
+
   test('a file batch interrupted at any step is whole or absent after the next open', async () => {
     const points: [FileMediumStep, number | undefined, 'none' | 'all'][] = [
       ['staged', undefined, 'none'], ['committed', undefined, 'all'], ['applied', 0, 'all'], ['applied', 1, 'all'], ['applied', 2, 'all'], ['cleaned', undefined, 'all'],
@@ -222,14 +239,17 @@ describe('stores are all or none', () => {
   }, 60_000);
 
   test('a committed batch that cannot be completed is kept, never dropped, and the store says so', async () => {
-    const root = temporary();
-    const crashing = new FileMedium(root, { onStep: step => { if (step === 'committed') throw new Error('crash'); } });
-    await expect(crashing.write(batch)).rejects.toThrow();
-    const journal = join(root, '.colophon.nosync');
-    const commit = readdirSync(journal).find(n => n.startsWith('commit-'))!;
-    rmSync(join(journal, commit, '1.bin'));
-    expect(() => new FileMedium(root)).toThrow(/cannot be completed/);
-    expect(existsSync(join(journal, commit))).toBe(true);
+    for (const missing of ['1.bin', '2.bin']) {
+      const root = temporary();
+      await new FileMedium(root).write([{ path: 'state/x.json', bytes: bytes('old') }]);
+      const crashing = new FileMedium(root, { onStep: step => { if (step === 'committed') throw new Error('crash'); } });
+      await expect(crashing.write(batch)).rejects.toThrow();
+      const journal = join(root, '.colophon.nosync');
+      const commit = readdirSync(journal).find(n => n.startsWith('commit-'))!;
+      rmSync(join(journal, commit, missing));
+      expect(() => new FileMedium(root)).toThrow(/cannot be completed/);
+      expect(existsSync(join(journal, commit))).toBe(true);
+    }
   });
 
   test('a reader never sees a file batch half applied: while one is being published it waits or fails, never part', async () => {
@@ -267,13 +287,23 @@ describe('stores are all or none', () => {
     expect(() => medium.listing()).toThrow(/in use by another process/);
     expect(new TextDecoder().decode(readFileSync(lock))).toBe(`${process.pid}:another-live-holder`);
     rmSync(lock);
-    // A fresh lock that names no process is waited for (its holder may still be writing); an old one is taken over.
+    // An empty lock becomes stale after five seconds. Drive its age explicitly:
+    // on a slow disk the real retries alone can take longer than that.
     writeFileSync(lock, '');
-    expect(() => medium.listing()).toThrow(/in use by another process/);
+    const created = Math.floor(Date.now() / 1000) * 1000;
+    utimesSync(lock, new Date(created), new Date(created));
+    const now = Date.now;
+    try {
+      Date.now = () => created + 4_000;
+      expect(() => medium.listing()).toThrow(/in use by another process/);
+      expect(existsSync(lock)).toBe(true);
+      Date.now = () => created + 6_000;
+      expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
+      expect(existsSync(lock)).toBe(false);
+    } finally {
+      Date.now = now;
+    }
     const old = new Date(Date.now() - 60_000);
-    utimesSync(lock, old, old);
-    expect(medium.listing().map(e => e.path)).toEqual(['ops/a.json']);
-    expect(existsSync(lock)).toBe(false);
     writeFileSync(lock, 'garbled');
     utimesSync(lock, old, old);
     await medium.write([{ path: 'ops/c.json', bytes: bytes('c') }]);
@@ -299,17 +329,34 @@ describe('stores are all or none', () => {
 });
 
 describe('private state', () => {
-  test('the journal and the saved state round trip, and garbage is refused or ignored', () => {
+  test('the journal and the saved state round trip, and garbage is refused or ignored', async () => {
     const j = new SessionJournal();
     j.account = 'a'.repeat(64); j.shownSeq = 18446744073709551615n; j.seenActivations.add(9007199254740993n); j.routes.set('h', true);
-    j.signedChanges.set('d', '{"policy":{}}'); j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
+    j.answeredRemovals.add(4n); j.shownTransitions = ['t'];
     const back = SessionJournal.decode(j.encode());
-    expect([back.account, back.shownSeq, [...back.seenActivations], back.routes.get('h'), back.signedChanges.get('d'), [...back.answeredRemovals], back.shownTransitions])
-      .toEqual([j.account, j.shownSeq, [9007199254740993n], true, '{"policy":{}}', [4n], ['t']]);
+    expect([back.account, back.shownSeq, [...back.seenActivations], back.routes.get('h'), [...back.answeredRemovals], back.shownTransitions])
+      .toEqual([j.account, j.shownSeq, [9007199254740993n], true, [4n], ['t']]);
     expect(() => SessionJournal.decode(bytes('[1]'))).toThrow(StorageError);
     const saved = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }] };
-    expect(decodeSaved(encodeSaved(saved))).toEqual(saved);
-    expect(() => decodeSaved(encodeSaved(saved).slice(0, 9))).toThrow();
+    const header = { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', file: 'f' }] };
+    expect(decodeSavedHeader(encodeSavedHeader(header))).toEqual(header);
+    expect(() => decodeSavedHeader(encodeSavedHeader(header).slice(0, 9))).toThrow();
+    const store = new MemoryPrivateStore();
+    const cache = new SavedStateCache(store);
+    const books = { namespace: 'reading.books', bytes: bytes('books') };
+    const discarded = { namespace: 'reading.saved', bytes: bytes('old') };
+    await cache.save(j.account, { ...saved, parts: [...saved.parts, books, discarded], kept: [] });
+    const updated = { namespace: 'notes', bytes: bytes('updated') };
+    const files = await store.list('saved-');
+    await cache.save(j.account, { ...saved, checkpoint: bytes('next'), parts: [updated], kept: ['notes', 'reading.books'] });
+    expect(await cache.load(j.account)).toEqual({ ...saved, checkpoint: bytes('next'), parts: [updated, books] });
+    // The kept part was not written again, and the parts nothing names are gone.
+    expect((await store.list('saved-')).filter(name => files.includes(name) && name.endsWith('.part')).length).toBe(1);
+    expect((await store.list('saved-')).length).toBe(3);
+    // A saved state of another layout is a cache of nothing: it opens cold and leaves no file.
+    await store.write(`saved-${j.account}.bin`, new Uint8Array([0, 0, 0, 1, 9]));
+    expect(await new SavedStateCache(store).load(j.account)).toBeUndefined();
+    expect(await store.list('saved-')).toEqual([]);
   });
 });
 
@@ -327,17 +374,45 @@ describe('the engine boundary', () => {
   });
 });
 
+describe('a library address', () => {
+  const id = 'ab'.repeat(32);
+  test('an origin names the library by its ID, as Swift and the CLI read it', () => {
+    expect(parseAddress(`${id.toUpperCase()}  https://home.example/`)).toEqual({ libraryId: id, home: `https://home.example/v1/libraries/${id}` });
+    expect(parseAddress(`${id} https://home.example/named/place`)).toEqual({ libraryId: id, home: 'https://home.example/named/place' });
+    expect(libraryAddress(id, `https://home.example/v1/libraries/${id}`)).toBe(`${id} https://home.example`);
+  });
+  test('anything else is refused', () => {
+    for (const text of [id, `${id} http://home.example`, `${id} https://home.example/?a`, `${id} https://home.example#x`, `${id.slice(1)} https://home.example`]) {
+      expect(parseAddress(text)).toBeUndefined();
+    }
+  });
+});
+
 describe('the gate', () => {
   test('content is shown only while usable; every other phase is a screen', () => {
     expect(gateContent({ phase: { kind: 'ready' } }, true)).toEqual({ kind: 'content', actions: [] });
     expect(gateContent({ phase: { kind: 'ready' } }, false).kind).toBe('screen');
-    expect(gateContent({ phase: { kind: 'retry' } }, true)).toMatchObject({ kind: 'content', status: 'Refresh failed' });
+    const retry = gateContent({ phase: { kind: 'retry' } }, true);
+    expect(retry.kind).toBe('content');
+    expect(retry.kind === 'content' && retry.status).toContain('Not syncing');
     expect(gateContent({ phase: { kind: 'locked' } }, true)).toMatchObject({ kind: 'screen', id: 'library.locked', actions: ['unlock'] });
     expect(gateContent({ phase: { kind: 'denied' } }, true)).toMatchObject({ kind: 'screen', id: 'library.denied' });
     expect(gateContent({ phase: { kind: 'waitingForApproval' } }, false)).toMatchObject({ kind: 'screen', id: 'library.waiting' });
-    // The joining device shows no code of its own (spec §9.1): the six digits appear only while it pairs.
-    expect((gateContent({ phase: { kind: 'waitingForApproval' } }, false) as { message: string }).message).toContain('same code');
+    // The waiting screen says where to approve; it promises no code of its own (spec §9.1).
+    expect((gateContent({ phase: { kind: 'waitingForApproval' } }, false) as { message: string }).message).toContain('Let a Device In');
+    // An engine's reason is detail, never the message a person reads.
+    expect(gateContent({ phase: { kind: 'unavailable', reason: 'refused:revoked' } }, false)).toMatchObject({ detail: 'refused:revoked', actions: ['retry', 'rejoin'] });
+    expect((gateContent({ phase: { kind: 'unavailable', reason: 'refused:revoked' } }, false) as { message: string }).message).not.toContain('refused');
     expect(gateContent({ phase: { kind: 'updateRequired' } }, false)).toMatchObject({ id: 'library.updateRequired', actions: [] });
+  });
+  test('a test library past its signed end says so and offers Start Over; before it, the library shows', () => {
+    const ends = Date.UTC(2026, 11, 14, 18);
+    expect(gateContent({ phase: { kind: 'ready' }, testLibraryEndsMs: ends }, true, ends - 1)).toEqual({ kind: 'content', actions: [] });
+    const ended = gateContent({ phase: { kind: 'ready' }, testLibraryEndsMs: ends }, true, ends);
+    expect(ended).toMatchObject({ kind: 'screen', id: 'library.testEnded', actions: ['cancelPairing'] });
+    expect((ended as { title: string }).title).toContain('This test library ended on');
+    // A locked library stays locked: unlocking comes first.
+    expect(gateContent({ phase: { kind: 'locked' }, testLibraryEndsMs: ends }, false, ends + 1)).toMatchObject({ id: 'library.locked' });
   });
 });
 
@@ -410,6 +485,65 @@ describe('a session without a home', () => {
     again.close();
   });
 
+  test('a waiting change goes in without what came late only when that is asked', async () => {
+    const device = await Device.make();
+    await device.session.create();
+    const worker = device.session.worker;
+    const asked: (boolean | undefined)[] = [];
+    worker.enactChange = (_id, _keeping, _signal, asSigned) => { asked.push(asSigned); return worker.currentSnapshot(); };
+    await device.session.enactChange('change');
+    await device.session.enactChange('change', [], true);
+    expect(asked).toEqual([false, true]);
+    device.close();
+  });
+
+  test('a due change takes effect only after a sync with the home since it was due', async () => {
+    const relay = await RelayHome.make(host, `https://wait.test/v1/accounts/js-${crypto.randomUUID().slice(0, 8)}`);
+    const direct = relay.transport(); let offline = false;
+    const transport: HomeTransport = { send: (request, signal) => offline ? Promise.reject(new HomeTransportError('offline', 'no network')) : direct.send(request, signal) };
+    const device = await Device.make({ homes: [{ endpoint: `${relay.base}/`, label: 'Relay', transport,
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    const { session } = device;
+    const synced = async (): Promise<void> => { expect([await settle(device), device.describe()]).toEqual([true, device.describe()]); };
+    const add = async (label: string): Promise<string> => {
+      await session.addController(await WebCryptoKeyProvider.generate(), label, [glue.ControllerRole.Approve, glue.ControllerRole.Control]);
+      await synced();
+      const [change] = session.notices.waiting;
+      expect(change?.addsKeys[0]?.label).toBe(label);
+      await sleep(Math.max(0, Number(change!.dueMs) - Date.now()) + 1_500);
+      return change!.id;
+    };
+    try {
+      await session.create();
+      session.stopSync();
+      await synced();
+      await session.performAct('delay.set', { seconds: 2, veto: { key: await keyIdOf(await WebCryptoKeyProvider.generate()) } });
+      await synced();
+
+      await add('First');
+      offline = true;
+      expect(await session.syncNow()).toBe(false);
+      expect((await session.worker.recordDue()).notices.waiting.length).toBe(1);
+      offline = false;
+      expect((await session.worker.recordDue()).notices.waiting.length).toBe(0);
+      await synced();
+
+      const second = await add('Second');
+      offline = true;
+      await expect(session.enactChange(second)).rejects.toThrow('no network');
+      expect(session.notices.waiting.length).toBe(1);
+      offline = false;
+      await session.enactChange(second);
+      expect(session.notices.waiting.length).toBe(0);
+      await synced();
+
+      const third = await add('Third');
+      offline = true;
+      await session.enactChange(third, [], true);
+      expect(session.notices.waiting.length).toBe(0);
+    } finally { device.close(); }
+  }, 60_000);
+
   test('a store that refuses a finished write leaves nothing half applied and the session recovers', async () => {
     const device = await Device.make();
     await device.session.create();
@@ -424,6 +558,40 @@ describe('a session without a home', () => {
     await note(device.session, 'two');
     expect(await admitted(device.session)).toBe(2);
     device.close();
+  });
+
+  test('a file is saved once more when another app wrote while its chunks were stored', async () => {
+    const mine = new Uint8Array(70_000).fill(8), another = new Uint8Array(70_000).fill(9);
+    for (const theirs of [mine, another]) {
+      const device = await Device.make();
+      await device.session.create();
+      const medium = device.medium as MemoryMedium;
+      // The other app works on a copy of the store, so that its records arrive at once, at the moment this test picks.
+      const copy = medium.copy();
+      const app = await Device.make({ medium: copy, owner: device.owner });
+      await app.session.restore();
+      await approveByScan(app.session, device.session);
+      await copy.write([...medium.snapshot()].map(([path, bytes]) => ({ path, bytes })));
+      await app.session.refresh();
+      expect(app.session.phase.kind).toBe('ready');
+      const before = copy.snapshot();
+      const file = await putBlob(app.session, theirs, { namespace: 'notes', mediaType: 'text/plain', reference: 'theirs' });
+      const records = [...copy.snapshot()].filter(([path]) => !before.has(path)).map(([path, bytes]) => ({ path, bytes }));
+      const real = medium.write.bind(medium);
+      let chunks = 0;
+      medium.write = async writes => {
+        await real(writes);
+        if (writes.some(w => w.path.startsWith('blobs/')) && ++chunks === 2) await real(records);
+      };
+      const saved = await putBlob(device.session, mine, { namespace: 'notes', mediaType: 'text/markdown', reference: 'mine' });
+      // The same file: the second try found it published. Another file: the second try stored the chunks again.
+      expect(saved.mediaType).toBe(theirs === mine ? 'text/plain' : 'text/markdown');
+      expect(chunks).toBe(theirs === mine ? 2 : 4);
+      expect(device.session.state.lastError).toBeUndefined();
+      expect(await blobData(device.session, 'notes', saved.digest)).toEqual(mine);
+      expect(await blobData(device.session, 'notes', file.digest)).toEqual(theirs);
+      app.close(); device.close();
+    }
   });
 
   test('locking while a blob is being stored ends its writer: no chunk is encrypted after lock', async () => {
@@ -705,18 +873,19 @@ describe('bounded sync', () => {
     }
   }, 60_000);
 
-  test('the limit is per home and a later transport failure keeps the earlier home’s more result', async () => {
+  test('the limit is per home and a transport failure keeps the other home’s more result', async () => {
     const tag = crypto.randomUUID().slice(0, 8);
     const first = await RelayHome.make(host, `https://first.test/v1/accounts/pass-limit-${tag}`);
     const second = await RelayHome.make(host, `https://second.test/v1/accounts/pass-limit-${tag}`);
     const pulls: string[] = [];
     let offline: string | undefined;
+    let reason: 'offline' | 'timeout' = 'offline';
     const homes = [first, second].map((relay, index, peers): HomeConfiguration => {
       const inner = relay.transport();
       return {
         endpoint: `${relay.base}/`,
         transport: { send: async (request, signal) => {
-          if (offline === relay.id) throw new HomeTransportError('offline', 'second home went offline');
+          if (offline === relay.id) throw new HomeTransportError(reason, 'one home did not respond');
           if (request.url.startsWith(`${relay.base}/changes?`) && request.headers.some(h => h.name.toLowerCase() === 'authorization')) {
             pulls.push(relay.id);
           }
@@ -725,7 +894,8 @@ describe('bounded sync', () => {
         request: async account => { await relay.start(account, peers.filter((_, i) => i !== index)); return relay.memberRequest(account); },
       };
     });
-    const device = await Device.make({ homes, history: 'members' });
+    const device = await Device.make({ homes, history: 'members', headQuorum: 1 });
+    let writer: Device | undefined;
     try {
       await device.session.create();
       device.session.stopSync();
@@ -737,14 +907,43 @@ describe('bounded sync', () => {
       expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: true, more: true });
       expect(pulls).toEqual(homeIds);
 
+      for (const missing of [...homeIds].reverse()) {
+        offline = undefined;
+        expect(await settle(device)).toBe(true);
+        const last = device.session.state.lastSyncedMs;
+        await note(device.session, `one-home-${missing}`);
+        offline = missing;
+        pulls.length = 0;
+        expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: true });
+        expect(pulls).toEqual(homeIds.filter(id => id !== missing));
+        expect(device.session.homeIssues).toEqual([{ home: missing, problem: { kind: 'offline' } }]);
+        expect(device.session.state.syncState.kind).toBe('offline');
+        expect(device.session.state.lastSyncedMs).toBe(last);
+      }
+
+      // A timeout on the first home still lets us publish a note fetched from the second.
+      offline = undefined;
+      writer = await Device.make({
+        medium: authorityOnly(device.medium as MemoryMedium),
+        homes: [first, second].map(relay => ({ endpoint: relay.base + '/', transport: relay.transport() })),
+      });
+      await writer.session.restore();
+      writer.session.stopSync();
+      await approveByScan(writer.session, device.session);
       expect(await settle(device)).toBe(true);
-      await note(device.session, 'first-home');
-      offline = homeIds[1];
-      pulls.length = 0;
-      expect(await device.session.syncNow({ maxPasses: 1 })).toEqual({ ok: false, more: true });
-      expect(pulls).toEqual(homeIds.slice(0, 1));
+      await untilApproved(writer);
+      await note(writer.session, 'through-the-other-home');
+      expect(await settle(writer)).toBe(true);
+      const before = await admitted(device.session);
+      const last = device.session.state.lastSyncedMs;
+      offline = homeIds[0];
+      reason = 'timeout';
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.homeIssues.map(i => [i.home, i.problem.kind])).toEqual([[offline, 'tooSlow']]);
       expect(device.session.state.syncState.kind).toBe('offline');
-    } finally { device.close(); }
+      expect(device.session.state.lastSyncedMs).toBe(last);
+      expect(await admitted(device.session)).toBe(before + 1);
+    } finally { writer?.close(); device.close(); }
   }, 60_000);
 
   test('a stopped exchange keeps more already reported by the worker', async () => {
@@ -762,18 +961,35 @@ describe('bounded sync', () => {
   });
 });
 
+/** The entry after the device's own last one, as the owner's key signs it on a later version. */
+async function laterEntry(device: Device): Promise<{ body: string; signature: string }> {
+  const b64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes));
+  const path = device.medium.listing().map(e => e.path).filter(p => p.startsWith('authority/')).sort().at(-1)!;
+  const last = JSON.parse(new TextDecoder().decode(device.medium.read(path)!)) as { body: string };
+  const bytes = Uint8Array.from(atob(last.body), c => c.charCodeAt(0));
+  const { protocol, account, seq } = JSON.parse(new TextDecoder().decode(bytes)) as { protocol: string; account?: string; seq: number };
+  const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const body = new TextEncoder().encode(JSON.stringify({ ...(account === undefined ? {} : { account }), by: await keyIdOf(device.owner), issued: new Date().toISOString().slice(0, 19) + 'Z',
+    kind: 'law', operation: 'later', previous: digest, protocol, seq: seq + 1 }));
+  return { body: b64(body), signature: b64(await device.owner.sign(body)) };
+}
+
 describe('a cancelled or broken pass never leaves the engine waiting', () => {
+  type Mode = 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' | 'moreHistory';
   /** One device with the real relay as its home, and a switch on its transport. */
-  async function withHome(exchangeTimeMs?: number): Promise<{ device: Device; mode: { value: 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' }; stop: AbortController[] }> {
+  async function withHome(exchangeTimeMs?: number): Promise<{ device: Device; mode: { value: Mode }; stop: AbortController[]; served: { history: string } }> {
     const relay = await RelayHome.make(host, `https://home.test/v1/accounts/unit-${crypto.randomUUID().slice(0, 8)}`);
     const inner = relay.transport();
-    const mode = { value: 'pass' as 'pass' | 'hang' | 'hangDeaf' | 'abortAfter' | 'offline' };
+    const mode = { value: 'pass' as Mode };
+    const served = { history: '' };
     const stop: AbortController[] = [];
     const transport: HomeTransport = {
       send: async (request, signal) => {
         if (mode.value === 'offline') throw new HomeTransportError('offline', 'no network');
         if (mode.value === 'hang') return new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(new HomeTransportError('offline', 'aborted'))); });
         if (mode.value === 'hangDeaf') return new Promise(() => {});
+        if (mode.value === 'moreHistory' && request.url.endsWith('/head')) return { status: 404, headers: [], body: new Uint8Array() };
+        if (mode.value === 'moreHistory' && request.url.includes('/authority?')) return { status: 200, headers: [], body: new TextEncoder().encode(served.history) };
         const answer = await inner.send(request, signal);
         // The caller is cancelled after the home answered and before the engine is given the answer.
         if (mode.value === 'abortAfter') stop.at(-1)?.abort();
@@ -784,7 +1000,7 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
     const device = await Device.make({ homes, exchangeTimeMs });
     await device.session.create();
     device.session.stopSync();
-    return { device, mode, stop };
+    return { device, mode, stop, served };
   }
   const settled = async (device: Device): Promise<boolean> => {
     for (let n = 0; n < 40; n++) {
@@ -833,6 +1049,65 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
     }
   }, 120_000);
 
+  // Nothing is sent to a home whose history the engine can't take. The pass was called a complete sync before. The Swift
+  // and Kotlin sessions have the same test.
+  test('a sync that stops at history it cannot take is no sync, and only an entry of a later version asks for an update', async () => {
+    const { device, mode, served } = await withHome();
+    expect(await settled(device)).toBe(true);
+    const last = device.session.state.lastSyncedMs;
+    await sleep(5);
+    mode.value = 'moreHistory';
+    await note(device.session, 'held here');
+    for (const [entries, more, reason] of [
+      [[], true, 'A home exchange could not finish.'],
+      [[await laterEntry(device)], false, HomeWords.cannotRead],
+    ] as const) {
+      served.history = JSON.stringify({ entries, receipts: [], more });
+      expect(await device.session.syncNow()).toBe(false);
+      expect(device.session.homeFaults.map(f => [f.fault.kind, f.fault.feed])).toEqual([[glue.ExchangeFaultKind.NoProgress, 'authority']]);
+      expect(device.session.state.syncState).toEqual({ kind: 'error', reason });
+      expect(device.session.state.lastSyncedMs).toBe(last!);
+    }
+    mode.value = 'pass';
+    expect(await settled(device)).toBe(true);
+    expect(device.session.state.lastSyncedMs).toBeGreaterThan(last!);
+    device.close();
+  }, 60_000);
+
+  // What is written reaches only the other home, so the library is not synced and the person is told what helps.
+  test('one home of two with an entry of a later version makes the sync ask for an update', async () => {
+    const tag = crypto.randomUUID().slice(0, 8);
+    const relays = [await RelayHome.make(host, `https://first.test/v1/accounts/later-${tag}`), await RelayHome.make(host, `https://second.test/v1/accounts/later-${tag}`)];
+    let later: { at: string; page: string } | undefined;
+    const homes = relays.map((relay, index): HomeConfiguration => {
+      const inner = relay.transport();
+      return { endpoint: `${relay.base}/`, transport: { send: async (request, signal) => {
+        if (later?.at === relay.id && request.url.endsWith('/head')) return { status: 404, headers: [], body: new Uint8Array() };
+        if (later?.at === relay.id && request.url.includes('/authority?')) return { status: 200, headers: [], body: new TextEncoder().encode(later.page) };
+        return inner.send(request, signal);
+      } }, request: async account => { await relay.start(account, relays.filter((_, i) => i !== index)); return relay.memberRequest(account); } };
+    });
+    const device = await Device.make({ homes, history: 'members', headQuorum: 1 });
+    try {
+      await device.session.create();
+      device.session.stopSync();
+      expect(await settled(device)).toBe(true);
+      const page = JSON.stringify({ entries: [await laterEntry(device)], receipts: [], more: false });
+      for (const relay of relays) {
+        later = undefined;
+        expect(await settled(device)).toBe(true);
+        const last = device.session.state.lastSyncedMs;
+        await sleep(5);
+        await note(device.session, `held from ${relay.id}`);
+        later = { at: relay.id, page };
+        expect(await device.session.syncNow()).toBe(false);
+        expect(device.session.homeFaults.some(f => f.home === relay.id && f.fault.code === 'newerFormat')).toBe(true);
+        expect(device.session.state.syncState).toEqual({ kind: 'error', reason: HomeWords.cannotRead });
+        expect(device.session.state.lastSyncedMs).toBe(last!);
+      }
+    } finally { device.close(); }
+  }, 120_000);
+
   // An engine that answers `Waiting` again after the one recovery: the pass cannot finish. Before the fix the loop ended on
   // the second `Waiting` with no fault and `syncNow()` returned true. The Swift and Kotlin sessions have the same test.
   test('a pass that still waits after its recovery is a failed sync', async () => {
@@ -857,10 +1132,12 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
       mode.value = failure;
       const controller = new AbortController(); stop.push(controller);
       if (failure === 'hang') setTimeout(() => controller.abort(), 150);
-      const ok = await device.session.syncNow(controller.signal);
-      expect([failure, ok && device.session.homeIssues.length === 0]).toEqual([failure, false]);
+      const last = device.session.state.lastSyncedMs;
+      expect(await device.session.syncNow(controller.signal)).toBe(false);
+      expect(device.session.state.lastSyncedMs).toBe(last);
       if (failure === 'hangDeaf') expect(device.session.homeIssues.map(i => i.problem.kind)).toEqual(['tooSlow']);
-      if (failure === 'offline') expect(device.session.state.syncState.kind).toBe('offline');
+      if (failure === 'offline' || failure === 'hangDeaf') expect(device.session.state.syncState.kind).toBe('offline');
+      else expect(device.session.state.syncState.kind).toBe('idle');
       // The engine is not left waiting for an answer nobody will give: the very next step is a fresh request.
       expect([failure, waiting(device, home)]).toEqual([failure, false]);
       device.session.worker.engineForTests()!.run(e => e.exchange_abort(home)).free();
@@ -943,6 +1220,30 @@ describe('approval and pairing', () => {
     first.close(); second.close(); attacker.close();
   });
 
+  // One put in its place shows another check, whatever name it gives itself, and turning it down approves nothing.
+  test("a request someone else carried needs its check compared with the joining device's own", async () => {
+    const [first, second] = await world();
+    const other = await Device.make({ medium: first.medium });
+    await other.session.restore();
+    const shown = requestCheck(await second.session.exportRequest());
+    expect(/^[2-9A-HJ-NP-Z]{4}( [2-9A-HJ-NP-Z]{4}){2}$/.test(shown)).toBe(true);
+    const swapped = await first.session.relayedRequest(await other.session.exportRequest());
+    expect(swapped.check).not.toBe(shown);
+    await expect(first.session.approve(swapped.request, swapped.pairing)).rejects.toThrow();
+    await first.session.rejectPairing(swapped.pairing);
+    await expect(first.session.approve(swapped.request, swapped.pairing)).rejects.toThrow();
+    expect(await isMember(other, first)).toBe(false);
+
+    const carried = await first.session.relayedRequest(await second.session.exportRequest());
+    expect(carried.check).toBe(shown);
+    await expect(first.session.approve(carried.request, carried.pairing)).rejects.toThrow();
+    expect(await isMember(second, first)).toBe(false);
+    await first.session.confirmPairing(carried.pairing);
+    await first.session.approve(carried.request, carried.pairing);
+    expect(await isMember(second, first)).toBe(true);
+    first.close(); second.close(); other.close();
+  });
+
   test('one pairing approves once', async () => {
     const [first, second] = await world();
     const scanned = await first.session.scanRequest(await second.session.exportRequest());
@@ -963,6 +1264,20 @@ describe('approval and pairing', () => {
     await expect(first.session.approve(request, j)).rejects.toThrow();
     expect(await isMember(second, first)).toBe(false);
     first.close(); second.close();
+  });
+
+  test('a joining app that holds no owner key confirms its own side', async () => {
+    const [first, second] = await world();
+    const member = new ColophonSession({
+      memberLabel: 'Member only', namespaces: ['notes'], medium: first.medium, privateStore: new MemoryPrivateStore(),
+      keys: await WebCryptoKeyProvider.generate(), deviceSecrets: new MemoryDeviceSecrets(),
+    });
+    await member.restore();
+    const j = await member.beginJoinPairing();
+    j.receive_nonce((await first.session.beginApproval(j.commitment())).nonce);
+    await member.confirmPairing(j);
+    expect(j.stage()).toBe(glue.PairingStage.Confirmed);
+    member.shutdown(); first.close(); second.close();
   });
 
   test('scanning a request stores nothing', async () => {
@@ -1013,7 +1328,7 @@ describe('approval and pairing', () => {
   class FlakyStore extends MemoryPrivateStore {
     failLedger = false;
     override async write(name: string, bytes: Uint8Array): Promise<void> {
-      if (this.failLedger && name === 'pairing-ledger.bin') throw new Error('disk full');
+      if (this.failLedger && name.startsWith('pairing-ledger-')) throw new Error('disk full');
       return super.write(name, bytes);
     }
   }
@@ -1026,6 +1341,7 @@ describe('approval and pairing', () => {
     await second.session.restore();
     return { first, second, store, secrets, member, owner };
   }
+  const ledger = (device: Device, part: string) => `pairing-ledger-${device.session.libraryId!}.${part}`;
   const commitment = async (s: Device) => (await s.session.beginJoinPairing()).commitment();
 
   test('a second commitment while one ceremony is live is refused and yields no nonce', async () => {
@@ -1034,6 +1350,25 @@ describe('approval and pairing', () => {
     await expect(first.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:busy' });
     await first.session.abandonApproval(live.pairing);
     await first.session.beginApproval(await commitment(second));
+    first.close(); second.close();
+  });
+
+  test('a confirmed pairing frees the next, also after the page closes', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    const raw = await second.session.exportRequest();
+    const left = await first.session.relayedRequest(raw);
+    const again = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await again.session.restore();
+    await expect(again.session.relayedRequest(raw)).rejects.toMatchObject({ code: 'pairing:busy' });
+    await first.session.confirmPairing(left.pairing);
+    await again.session.rejectPairing((await again.session.relayedRequest(raw)).pairing);
+    first.close(); second.close(); again.close();
+  });
+
+  test('a request that cannot be read holds up no other', async () => {
+    const { first, second } = await ledgerWorld();
+    for (let n = 0; n < 6; n++) await expect(first.session.relayedRequest(new TextEncoder().encode('{}'))).rejects.toThrow();
+    await first.session.rejectPairing((await first.session.relayedRequest(await second.session.exportRequest())).pairing);
     first.close(); second.close();
   });
 
@@ -1053,6 +1388,73 @@ describe('approval and pairing', () => {
     first.close(); second.close();
   });
 
+  test('each library has its own count, also in one private store', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    for (let i = 0; i < 5; i++) await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
+    const kept = (await store.read('session.json'))!;
+    await store.remove('session.json');
+    const next = await Device.make({ privateStore: store, secrets, member, owner });
+    await next.session.create();
+    expect(next.session.libraryId).not.toBe(first.session.libraryId);
+    await next.session.abandonApproval((await next.session.beginApproval(await commitment(second))).pairing);
+    await store.write('session.json', kept);
+    const back = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await back.session.restore();
+    await expect(back.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+    back.close(); next.close(); first.close(); second.close();
+  });
+
+  test('a lost ledger closes one hour: later looks and relaunches do not start it again', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
+    await store.remove(ledger(first, 'bin'));
+    let ahead = 0;
+    const look = async (minutes: number): Promise<Device> => {
+      ahead += minutes * 60_000;
+      const device = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner, now: () => Date.now() + ahead });
+      await device.session.restore();
+      return device;
+    };
+    for (const minutes of [0, 30, 25]) {
+      const again = await look(minutes);
+      await expect(again.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+      again.close();
+    }
+    const later = await look(10);
+    await later.session.abandonApproval((await later.session.beginApproval(await commitment(second))).pairing);
+    later.close(); first.close(); second.close();
+  });
+
+  test('a lost ledger first seen by a clock that ran ahead opens an hour after the clock is corrected', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
+    await store.remove(ledger(first, 'bin'));
+    const at = async (minutes: number): Promise<Device> => {
+      const device = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner, now: () => Date.now() + minutes * 60_000 });
+      await device.session.restore();
+      return device;
+    };
+    for (const minutes of [24 * 60, 0, 55]) {
+      const again = await at(minutes);
+      await expect(again.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+      again.close();
+    }
+    const later = await at(65);
+    await later.session.abandonApproval((await later.session.beginApproval(await commitment(second))).pairing);
+    later.close(); first.close(); second.close();
+  });
+
+  test('the one ledger an earlier version kept for every library is not looked at, and the count then holds', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await store.write('pairing-ledger.bin', new TextEncoder().encode("an earlier version's ledger"));
+    await store.write('pairing-ledger.generation', new TextEncoder().encode('5'));
+    const updated = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await updated.session.restore();
+    for (let i = 0; i < 5; i++) await updated.session.abandonApproval((await updated.session.beginApproval(await commitment(second))).pairing);
+    await expect(updated.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+    updated.close(); first.close(); second.close();
+  });
+
   test('when the ledger cannot be persisted, no nonce is produced', async () => {
     const { first, second, store } = await ledgerWorld();
     store.failLedger = true;
@@ -1063,14 +1465,14 @@ describe('approval and pairing', () => {
   test('the ledger alone rolled back (its recorded generation kept), or deleted, does not restore the budget after a relaunch', async () => {
     const { first, second, store, secrets, member, owner } = await ledgerWorld();
     await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    const early = (await store.read('pairing-ledger.bin'))!;
+    const early = (await store.read(ledger(first, 'bin')))!;
     for (let i = 0; i < 4; i++) await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    await store.write('pairing-ledger.bin', early);
+    await store.write(ledger(first, 'bin'), early);
     const relaunched = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
     await relaunched.session.restore();
     await expect(relaunched.session.beginApproval(await commitment(second))).rejects.toThrow();
     relaunched.close();
-    await store.remove('pairing-ledger.bin');
+    await store.remove(ledger(first, 'bin'));
     const again = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
     await again.session.restore();
     await expect(again.session.beginApproval(await commitment(second))).rejects.toThrow();
@@ -1092,11 +1494,11 @@ describe('approval and pairing', () => {
   test('the residual limit: a wholesale restore of the ledger and its generation restores the budget', async () => {
     const { first, second, store, secrets, member, owner } = await ledgerWorld();
     await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    const early = (await store.read('pairing-ledger.bin'))!;
-    const earlyFloor = (await store.read('pairing-ledger.generation'))!;
+    const early = (await store.read(ledger(first, 'bin')))!;
+    const earlyFloor = (await store.read(ledger(first, 'generation')))!;
     for (let i = 0; i < 4; i++) await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    await store.write('pairing-ledger.bin', early);
-    await store.write('pairing-ledger.generation', earlyFloor);
+    await store.write(ledger(first, 'bin'), early);
+    await store.write(ledger(first, 'generation'), earlyFloor);
     const relaunched = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
     await relaunched.session.restore();
     await relaunched.session.beginApproval(await commitment(second));

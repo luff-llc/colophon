@@ -148,11 +148,7 @@ fn predicate(v: &Value, depth: usize, out: &mut Unknown) {
 }
 
 fn records(value: Option<&Value>, out: &mut Unknown) {
-    for r in value
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
+    for r in value.and_then(Value::as_array).into_iter().flatten() {
         if let Some(e) = r.as_object() {
             extra(e, &["namespace", "access", "kinds"], "terms.records[]", out);
             value_in(
@@ -215,7 +211,7 @@ pub fn terms(v: &Value, out: &mut Unknown) {
 fn epochs(v: Option<&Value>, path: &str, out: &mut Unknown) {
     for e in v.and_then(Value::as_array).into_iter().flatten() {
         if let Some(m) = e.as_object() {
-            extra(m, &["namespace", "epoch", "seals"], path, out);
+            extra(m, &["namespace", "epoch", "seals", "check"], path, out);
             for s in m
                 .get("seals")
                 .and_then(Value::as_object)
@@ -245,7 +241,9 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
         "genesis" => &["label", "namespaces", "keyring"],
         _ => return None,
     };
-    let all: Vec<&str> = HEADER.iter().chain(known.iter()).copied().collect();
+    // A 1.0 entry after the first may name the recording of the one before it.
+    let named = m.get("protocol").is_some_and(|v| v == crate::v05::history::law::PROTOCOL) && m.get("seq").is_some_and(|v| v != 1);
+    let all: Vec<&str> = HEADER.iter().chain(known.iter()).copied().chain(named.then_some("recorded")).collect();
     extra(m, &all, "", &mut out);
     match kind {
         "grant" => {

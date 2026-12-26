@@ -17,8 +17,6 @@ mod support_relay;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{Change, RevokeKeep};
-use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::format_date;
 use serde_json::{json, Value};
 use sha2::Digest as _;
@@ -397,9 +395,9 @@ impl World {
     }
     /// Make the operator account's next entry (a revoke, an endSessions) at the relay's clock,
     /// and upload it.
-    fn operator_entry(
+    fn operator_entry<S: Signed>(
         &mut self,
-        make: impl FnOnce(&mut Fixture) -> colophon_core::v05::account::PendingAction,
+        make: impl FnOnce(&mut Fixture) -> S,
     ) {
         let now = self.now;
         self.op.f.account.advance(now).unwrap();
@@ -419,19 +417,8 @@ fn q(e: &colophon_core::v05::engine::Engine<MemSource>, name: &str, a: Value) ->
 
 /// Appoint the home with exactly the member request bytes the door answered.
 fn appoint_with(f: &mut Fixture, request: &[u8]) {
-    let change = Change::homes(
-        json!({"appoint": [{"request": STANDARD.encode(request), "terms": {"serves": ["home"]}}]}),
-    );
-    let action = f
-        .account
-        .begin_transition(
-            &change,
-            &[f.d.clone(), f.k.clone()],
-            TransitionRule::Control,
-        )
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-    assert_eq!(f.account.record_due().unwrap().len(), 1);
+    let_homes_in(f, &[(PREFIX, request)]);
+    assert_eq!(f.account.homes().len(), 1);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -808,7 +795,7 @@ fn revocation_ended_sessions_expiry_and_links_and_a_revoked_grants_slots_are_lef
     // Revoke M (the entry uploaded to the home): its next call, and its link's, are refused.
     w.operator_entry(|f| {
         f.account
-            .begin_revoke(&m, &RevokeKeep::Nothing, &[f.d.clone()], [9; 32])
+            .begin_act("device.remove", &json!({"key": m}), vec![], &[f.d.clone()], Some([9; 32]))
             .unwrap()
     });
     assert_eq!(w.grant(&m, "ci-u2", &acct), (403, "refused:revoked".into()));
@@ -997,12 +984,7 @@ fn a_revocation_uploaded_during_an_admitted_provision_waits_for_it_under_the_loc
     let now = w.now;
     w.op.f.account.advance(now).unwrap();
     let from = latest_seq(&w.op.f) + 1;
-    let action =
-        w.op.f
-            .account
-            .begin_revoke(&m, &RevokeKeep::Nothing, &[w.op.f.d.clone()], [9; 32])
-            .unwrap();
-    run(&mut w.op.f.account, &w.op.f.host, action);
+    act(&mut w.op.f, "device.remove", json!({"key": m}));
     let entry = entries_json(&w.op.f)
         .into_iter()
         .find(|(s, _)| *s == from)
@@ -1125,12 +1107,7 @@ fn a_provision_arriving_while_a_revocation_holds_the_lock_waits_for_it_and_is_re
     let now = w.now;
     w.op.f.account.advance(now).unwrap();
     let from = latest_seq(&w.op.f) + 1;
-    let action =
-        w.op.f
-            .account
-            .begin_revoke(&m, &RevokeKeep::Nothing, &[w.op.f.d.clone()], [9; 32])
-            .unwrap();
-    run(&mut w.op.f.account, &w.op.f.host, action);
+    act(&mut w.op.f, "device.remove", json!({"key": m}));
     let entry = entries_json(&w.op.f)
         .into_iter()
         .find(|(s, _)| *s == from)

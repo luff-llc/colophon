@@ -334,9 +334,9 @@ pub fn parse(source: Source, body: &[u8]) -> Result<Vec<Candidate>, String> {
                         .and_then(|y| y.parse().ok()),
                     pages: i["pageCount"].as_i64().filter(|p| *p > 0),
                     language: text(&i["language"]),
-                    cover: image.map(|u| Cover {
+                    cover: image.and_then(|u| google_image(&u)).map(|url| Cover {
                         source,
-                        url: google_image(&u),
+                        url,
                         cover_id: None,
                     }),
                     rank,
@@ -364,11 +364,13 @@ pub fn parse(source: Source, body: &[u8]) -> Result<Vec<Candidate>, String> {
                         .and_then(|y| y.parse().ok()),
                     pages: None,
                     language: Some("zh".into()),
-                    cover: text(&b["cover"]).map(|u| Cover {
-                        source,
-                        url: weread_cover(&u),
-                        cover_id: None,
-                    }),
+                    cover: text(&b["cover"])
+                        .and_then(|u| weread_cover(&u))
+                        .map(|url| Cover {
+                            source,
+                            url,
+                            cover_id: None,
+                        }),
                     rank,
                 });
             }
@@ -391,12 +393,17 @@ fn weread_books<'a>(v: &'a Value, out: &mut Vec<&'a Value>, depth: usize) {
     }
 }
 
+/// A catalogue's image address over https (`http://` becomes `https://`); `None` for anything else.
+fn https(url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    Some(format!("https://{rest}"))
+}
+
 /// WeRead's cover over https, at its larger size (`t9_` rather than the list's `s_`).
-fn weread_cover(url: &str) -> String {
-    let url = url
-        .strip_prefix("http://")
-        .map_or(url.to_string(), |r| format!("https://{r}"));
-    url.replace("/s_", "/t9_")
+fn weread_cover(url: &str) -> Option<String> {
+    Some(https(url)?.replace("/s_", "/t9_"))
 }
 
 fn with_subtitle(title: &str, subtitle: Option<String>) -> String {
@@ -426,11 +433,8 @@ fn dedup(mut v: Vec<String>) -> Vec<String> {
 }
 
 /// Google's image link over https, without the page-curl effect.
-fn google_image(url: &str) -> String {
-    let url = url
-        .strip_prefix("http://")
-        .map_or(url.to_string(), |r| format!("https://{r}"));
-    url.replace("&edge=curl", "")
+fn google_image(url: &str) -> Option<String> {
+    Some(https(url)?.replace("&edge=curl", ""))
 }
 
 /// How sure a match is.
@@ -836,6 +840,156 @@ pub struct FillOptions {
     pub sources: Sources,
 }
 
+fn has_cover(book: &Value) -> bool {
+    book["coverID"].as_i64().is_some_and(|c| c > 0) || book["cover"].is_object()
+}
+
+/// Whether an automatic pass looks this book up (`detail` is the `book` query's value): it has a
+/// title and no cover yet, or `check_filled` asks about the covers already there.
+pub fn wants_lookup(detail: &Value, check_filled: bool) -> bool {
+    let book = &detail["book"];
+    (check_filled || !has_cover(book))
+        && book["title"].as_str().is_some_and(|t| !t.trim().is_empty())
+}
+
+/// What an automatic pass does with one book.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Fill {
+    /// Write `input` with `editBook`; `entry` is its line in the report.
+    Write {
+        /// The `editBook` payload: blanks only, against the head it was decided on.
+        input: Value,
+        /// The write's request ID.
+        request: String,
+        /// The report's line.
+        entry: Value,
+    },
+    /// No edition is sure enough: a person decides.
+    NeedsALook(Value),
+    /// The cover already there matches none of the sure or likely editions.
+    Doubtful(Value),
+    /// The cover already there still matches.
+    Settled,
+}
+
+/// Decide one book from its detail and its ranked editions (`Edition::to_json`, best first).
+/// Only blanks are filled, and only from a `sure` or `likely` edition that has a cover.
+pub fn fill_book(detail: &Value, editions: &[Value]) -> Fill {
+    let book = &detail["book"];
+    let id = &book["id"];
+    let trusted = |e: &Value| e["confidence"] == "sure" || e["confidence"] == "likely";
+    let covers = |e: &Value| e["covers"].as_array().cloned().unwrap_or_default();
+    let open_library = Source::OpenLibrary.name();
+    if has_cover(book) {
+        // Is the edition behind this cover still a sure or likely match?
+        let (key, cover, linked) = (&book["catalogKey"], &book["coverID"], &book["cover"]);
+        let ok = editions.iter().any(|e| {
+            trusted(e)
+                && ((key.is_string() && e["ids"][open_library] == *key)
+                    || covers(e).iter().any(|c| {
+                        (cover.is_i64() && c["coverID"] == *cover)
+                            || (linked["url"].is_string() && c["url"] == linked["url"])
+                    })
+                    || linked["source"].as_str().is_some_and(|s| {
+                        linked["id"].is_string() && e["ids"][s] == linked["id"]
+                    }))
+        });
+        return if ok {
+            Fill::Settled
+        } else {
+            Fill::Doubtful(json!({"id": id, "title": book["title"], "creator": book["creator"], "coverID": cover, "catalogKey": key, "best": editions.first()}))
+        };
+    }
+    let Some(e) = editions
+        .first()
+        .filter(|e| trusted(e) && !covers(e).is_empty())
+    else {
+        return Fill::NeedsALook(
+            json!({"id": id, "title": book["title"], "creator": book["creator"], "options": editions.iter().take(3).collect::<Vec<_>>()}),
+        );
+    };
+    let mut patch = edition_fields(e, None);
+    // The book has no cover (checked above); every other field is written only where it is blank.
+    patch.retain(|field, value| {
+        !value.is_null()
+            && (matches!(field.as_str(), "coverID" | "cover") || book[field.as_str()].is_null())
+    });
+    if e["confidence"] == "sure" {
+        // A sure match already shares the book's ISBN.
+        patch.remove("isbn");
+    }
+    let mut input = Value::Object(patch.clone());
+    input["id"] = id.clone();
+    let head = detail["heads"]["metadata"].as_str();
+    if let Some(head) = head {
+        input["expect"] = json!(head);
+    }
+    Fill::Write {
+        input,
+        request: format!(
+            "lookup-fill-{}-{}",
+            id.as_str().unwrap_or(""),
+            head.unwrap_or("")
+        ),
+        entry: json!({"id": id, "title": book["title"], "set": patch, "confidence": e["confidence"], "edition": e["ids"][open_library]}),
+    }
+}
+
+/// The `editBook` payload for the edition a person picked: its cover (`cover_url` when they chose
+/// among several), catalogue key, ISBN, year and pages replace the book's. What the edition does
+/// not say stays, and the title and author are always the person's own.
+pub fn pick_edition(detail: &Value, edition: &Value, cover_url: Option<&str>) -> Value {
+    let mut fields = edition_fields(edition, cover_url);
+    let own = detail["book"]["isbn"].as_str().and_then(isbn13);
+    if own.is_some_and(|i| strings(&edition["isbns"]).contains(&i)) {
+        // The edition carries the book's own ISBN among others: that one stays.
+        fields.remove("isbn");
+    }
+    let mut input = Value::Object(fields);
+    input["id"] = detail["book"]["id"].clone();
+    if let Some(head) = detail["heads"]["metadata"].as_str() {
+        input["expect"] = json!(head);
+    }
+    input
+}
+
+/// The book fields an edition gives. A cover is Open Library's `coverID`, or another source's by
+/// address (`cover`, never a copy); the one not used is null, so a book has one cover.
+fn edition_fields(e: &Value, cover_url: Option<&str>) -> Map<String, Value> {
+    let mut out = Map::new();
+    let covers = e["covers"].as_array().map_or(&[][..], Vec::as_slice);
+    let cover = match cover_url {
+        Some(url) => covers.iter().find(|c| c["url"] == url),
+        None => covers
+            .iter()
+            .find(|c| c["coverID"].is_i64())
+            .or(covers.first()),
+    };
+    if let Some(c) = cover {
+        let mut linked = Value::Null;
+        if !c["coverID"].is_i64() {
+            linked = json!({"url": c["url"], "source": c["source"]});
+            if let Some(id) = c["source"].as_str().and_then(|s| e["ids"][s].as_str()) {
+                linked["id"] = json!(id);
+            }
+        }
+        out.insert("coverID".into(), c["coverID"].clone());
+        out.insert("cover".into(), linked);
+    }
+    let key = &e["ids"][Source::OpenLibrary.name()];
+    for (field, value) in [
+        ("catalogKey", key),
+        ("isbn", &e["isbn"]),
+        ("publicationYear", &e["year"]),
+        ("pages", &e["pages"]),
+    ] {
+        if !value.is_null() {
+            out.insert(field.into(), value.clone());
+        }
+    }
+    out
+}
+
 /// Fill blank cover, ISBN, catalogue key, year and pages from the automatic edition, for books
 /// with no cover. A value the library already has is never replaced. Returns the report: every
 /// write (so it can be undone), every book left for a person (`needsALook`) and, with
@@ -872,101 +1026,46 @@ pub fn fill(
         }
         let detail = read(host, "book", json!({"id": id}))?;
         let book = &detail["book"];
-        let has_cover =
-            book["coverID"].as_i64().is_some_and(|c| c > 0) || book["cover"].is_object();
-        if has_cover && !options.check_filled {
+        if !wants_lookup(&detail, options.check_filled) {
             continue;
         }
         let q = Query::from_book(book);
-        if q.title.trim().is_empty() {
-            continue;
-        }
         looked += 1;
         let (editions, failed) = search(fetch, &q, &options.sources);
         failures.extend(failed.into_iter().map(|f| json!({"id": id, "detail": f})));
-        let summary = |e: &Edition| e.to_json();
-        if has_cover {
-            // Is the edition behind this cover still a sure or likely match?
-            let key = book["catalogKey"].as_str();
-            let cover = book["coverID"].as_i64();
-            let linked = &book["cover"];
-            let ok = editions.iter().any(|e| {
-                e.confidence >= Confidence::Likely
-                    && (key.is_some_and(|k| e.id(Source::OpenLibrary) == Some(k))
-                        || (cover.is_some() && e.open_library_cover() == cover)
-                        || linked["url"]
-                            .as_str()
-                            .is_some_and(|u| e.covers().iter().any(|c| c.url == u))
-                        || linked["source"]
-                            .as_str()
-                            .and_then(Source::from_name)
-                            .zip(linked["id"].as_str())
-                            .is_some_and(|(s, i)| e.id(s) == Some(i)))
-            });
-            if !ok {
-                doubtful.push(json!({"id": id, "title": q.title, "creator": q.creator, "coverID": cover, "catalogKey": key, "best": editions.first().map(summary)}));
+        let editions: Vec<Value> = editions.iter().map(Edition::to_json).collect();
+        let (input, request, mut entry) = match fill_book(&detail, &editions) {
+            Fill::Write {
+                input,
+                request,
+                entry,
+            } => (input, request, entry),
+            Fill::NeedsALook(row) => {
+                looks.push(row);
+                continue;
             }
-            continue;
-        }
-        let Some(e) = automatic(&editions) else {
-            looks.push(json!({"id": id, "title": q.title, "creator": q.creator, "options": editions.iter().take(3).map(summary).collect::<Vec<_>>()}));
-            continue;
+            Fill::Doubtful(row) => {
+                doubtful.push(row);
+                continue;
+            }
+            Fill::Settled => continue,
         };
-        let mut patch = Map::new();
-        let blank = |f: &str| book[f].is_null();
-        if let Some(c) = e.open_library_cover() {
-            patch.insert("coverID".into(), json!(c));
-        } else if let Some(c) = e.covers().first() {
-            // Another source's cover, referred to by address (`cover`); never a copy.
-            let mut cover = json!({"url": c.url, "source": c.source.name()});
-            if let Some(i) = e.id(c.source) {
-                cover["id"] = json!(i);
-            }
-            patch.insert("cover".into(), cover);
-        }
-        if blank("catalogKey") {
-            if let Some(k) = e.id(Source::OpenLibrary) {
-                patch.insert("catalogKey".into(), json!(k));
-            }
-        }
-        let j = e.to_json();
-        if blank("isbn") && j["isbn"].is_string() && e.confidence == Confidence::Likely {
-            // Only a likely match brings an ISBN; a sure one already shares the book's.
-            patch.insert("isbn".into(), j["isbn"].clone());
-        }
-        if blank("publicationYear") && j["year"].is_i64() {
-            patch.insert("publicationYear".into(), j["year"].clone());
-        }
-        if blank("pages") && j["pages"].is_i64() {
-            patch.insert("pages".into(), j["pages"].clone());
-        }
-        let mut input = Value::Object(patch.clone());
-        input["id"] = json!(id);
-        if let Some(head) = detail["heads"]["metadata"].as_str() {
-            input["expect"] = json!(head);
-        }
-        let entry = json!({"id": id, "title": q.title, "set": Value::Object(patch), "confidence": e.confidence.name(), "edition": e.id(Source::OpenLibrary)});
-        if !options.dry_run {
-            let request = format!(
-                "lookup-fill-{id}-{}",
-                detail["heads"]["metadata"].as_str().unwrap_or("")
-            );
-            match host.call(&format!("{BOOKS}__editBook"), input, Some(&request)) {
-                Ok(CallResult::Written { operation, .. }) => {
-                    wrote = true;
-                    let mut entry = entry;
-                    entry["operation"] = json!(operation);
-                    writes.push(entry);
-                }
-                Ok(_) => failures.push(json!({"id": id, "detail": "editBook was not written"})),
-                Err(err) => failures
-                    .push(json!({"id": id, "detail": format!("{}: {}", err.reason, err.detail)})),
-            }
-            if writes.len() % 50 == 0 {
-                host.checkpoint()?;
-            }
-        } else {
+        if options.dry_run {
             writes.push(entry);
+            continue;
+        }
+        match host.call(&format!("{BOOKS}__editBook"), input, Some(&request)) {
+            Ok(CallResult::Written { operation, .. }) => {
+                wrote = true;
+                entry["operation"] = json!(operation);
+                writes.push(entry);
+            }
+            Ok(_) => failures.push(json!({"id": id, "detail": "editBook was not written"})),
+            Err(err) => failures
+                .push(json!({"id": id, "detail": format!("{}: {}", err.reason, err.detail)})),
+        }
+        if writes.len() % 50 == 0 {
+            host.checkpoint()?;
         }
     }
     if wrote {
@@ -1121,6 +1220,33 @@ mod tests {
         assert_eq!(e[0].confidence, Confidence::Likely);
     }
 
+    #[test]
+    fn a_cover_is_an_https_address_or_none() {
+        let cover = |source, url: &str| {
+            let body = match source {
+                Source::WeRead => json!({"books": [{"bookId": "1", "title": "T", "cover": url}]}),
+                _ => {
+                    json!({"items": [{"id": "1", "volumeInfo": {"title": "T", "imageLinks": {"thumbnail": url}}}]})
+                }
+            };
+            let mut found = parse(source, body.to_string().as_bytes()).unwrap();
+            found.remove(0).cover.map(|c| c.url)
+        };
+        for source in [Source::GoogleBooks, Source::WeRead] {
+            let kept = Some("https://cdn.example/a.jpg".to_string());
+            assert_eq!(cover(source, "http://cdn.example/a.jpg"), kept);
+            assert_eq!(cover(source, "https://cdn.example/a.jpg"), kept);
+            for url in [
+                "//cdn.example/a.jpg",
+                "data:image/png;base64,AA",
+                "ftp://cdn.example/a.jpg",
+                "a.jpg",
+            ] {
+                assert_eq!(cover(source, url), None, "{url}");
+            }
+        }
+    }
+
     struct WeReadOnly;
     impl Fetch for WeReadOnly {
         fn get(&mut self, url: &str) -> Result<(u16, Vec<u8>), String> {
@@ -1199,9 +1325,6 @@ mod tests {
                 _ => unreachable!(),
             };
             Ok(CallResult::Read { value })
-        }
-        fn prune_receipts(&mut self) -> Result<(), HostError> {
-            Ok(())
         }
     }
     struct Canned;

@@ -10,11 +10,7 @@
 #[path = "../../colophon-core/tests/v05_engine_support/mod.rs"]
 mod support;
 mod support_relay;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Change;
-use colophon_core::v05::write::authority::TransitionRule;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
@@ -98,19 +94,8 @@ fn start_with(
 
 /// Appoint the home with exactly the member request bytes the door answered.
 fn appoint_with(f: &mut Fixture, request: &[u8]) {
-    let change = Change::homes(
-        json!({"appoint": [{"request": STANDARD.encode(request), "terms": {"serves": ["home"]}}]}),
-    );
-    let action = f
-        .account
-        .begin_transition(
-            &change,
-            &[f.d.clone(), f.k.clone()],
-            TransitionRule::Control,
-        )
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-    assert_eq!(f.account.record_due().unwrap().len(), 1);
+    let_homes_in(f, &[(PREFIX, request)]);
+    assert_eq!(f.account.homes().len(), 1);
 }
 
 fn q(e: &colophon_core::v05::engine::Engine<MemSource>, name: &str, args: Value) -> Value {
@@ -253,25 +238,10 @@ fn the_account_revokes_its_hosted_home_the_home_reports_it_and_the_suspended_slo
     );
     assert_eq!(generation(private), g, "appointing changes no generation");
 
-    // The account's controllers remove this home: a `homes.revoke` transition signed by the full
-    // set, recorded with no receipt (an app's owner alone submits it to the home for its receipt
-    // first), and uploaded to it.
+    // The account removes this home by a change of law, made while the home still holds the
+    // library, and uploads it.
     let from = entries_json(&f).last().unwrap().0 + 1;
-    let change = Change::homes(json!({"revoke": [keys.id]}));
-    let action = f
-        .account
-        .begin_transition(
-            &change,
-            &[f.d.clone(), f.p.clone(), f.k.clone()],
-            TransitionRule::Control,
-        )
-        .unwrap();
-    run(&mut f.account, &f.host, action);
-    assert_eq!(
-        f.account.record_due().unwrap().len(),
-        1,
-        "the full set's activation"
-    );
+    act(&mut f, "home.remove", json!({"home": keys.id}));
     assert!(f.account.homes().is_empty(), "the account names no home");
     let now = f.account.now_ms() + 1_000;
     upload_from(&relay, &f, from, now);

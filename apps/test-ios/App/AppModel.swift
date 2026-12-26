@@ -106,7 +106,7 @@ struct SyncOutcome: Sendable {
     private func logChanges() {
         guard let session else { return }
         let now = ("\(session.phase)", session.lastError, "\(session.syncState)", session.homeFaults.count, session.homeIssues.count,
-                   session.notices.pending.count, session.members.count, session.requests.count)
+                   session.notices.waiting.count, session.members.count, session.requests.count)
         let before = seen
         seen = now
         if before?.phase != now.0 { record("phase \(now.0)") }
@@ -135,6 +135,18 @@ struct SyncOutcome: Sendable {
     enum Words {
         static let stopped = "This account was moved to a newer format; update the app. What this device holds is still readable here."
         static let waitingForApproval = "Waiting for approval: this device asked to join and is not approved yet (the home answers refused:revoked until then)."
+    }
+    /// What a waiting change would do, by the parts it has.
+    static func describe(_ change: WaitingChange) -> String {
+        var parts: [String] = []
+        if change.recovery { parts.append("recovery") }
+        if !change.admits.isEmpty { parts.append("lets in \(change.admits.map(\.label).joined(separator: ", "))") }
+        if !change.removes.isEmpty { parts.append("removes \(change.removes.count) member(s)") }
+        if !change.widens.isEmpty { parts.append("gives \(change.widens.count) member(s) more") }
+        if !change.addsKeys.isEmpty { parts.append("adds key \(change.addsKeys.map(\.label).joined(separator: ", "))") }
+        if !change.dropsKeys.isEmpty { parts.append("removes \(change.dropsKeys.count) key(s)") }
+        if change.homes { parts.append("changes the homes") }
+        return parts.isEmpty ? "changes the rules" : parts.joined(separator: ", ")
     }
     static func describe(_ fault: HomeFault) -> String {
         let f = fault.fault
@@ -200,10 +212,7 @@ struct SyncOutcome: Sendable {
 
     func updateHome(prefix: String, reach: String, provisioner: String, token: String) {
         guard session == nil, waiting == nil else { return }
-        settings.provisionerToken = token.trimmingCharacters(in: .whitespaces)
-        settings.homePrefix = prefix.trimmingCharacters(in: .whitespaces)
-        settings.reachPrefix = reach.trimmingCharacters(in: .whitespaces)
-        settings.provisioner = provisioner.trimmingCharacters(in: .whitespaces)
+        settings.setHome(prefix: prefix, reach: reach, provisioner: provisioner, token: token)
         try? Paths.save(settings)
     }
 
@@ -235,22 +244,53 @@ struct SyncOutcome: Sendable {
     struct PendingInvite: Equatable {
         let text: String
         let invite: PairingPayload.Invite
+        /// The setup form as it stood, when it was on screen: joining starts from it, cancelling stores none of it.
+        var form: Settings?
         /// The home's host, and the account ID in short form, as the confirmation screen shows them.
         var host: String { URL(string: invite.homePrefix)?.host ?? invite.homePrefix }
         var accountShort: String { String(invite.account.prefix(8)) + "…" + String(invite.account.suffix(4)) }
     }
     private(set) var pendingInvite: PendingInvite?
-    /// A request scanned from the joining device's screen, with the confirmed pairing the scan made (spec §7.3, §9.1),
-    /// shown in Devices until the person approves or rejects it. Nothing is stored for it.
-    private(set) var scanned: ScannedRequest?
+    /// What the setup screen shows, saved or not, so that a link, a scan and a paste all join from the same settings.
+    @ObservationIgnored var form: Settings?
+    /// One join at a time: an older one that fails late would save its settings over the newer one's.
+    @ObservationIgnored private var joining = false
+    /// A request scanned from the joining device's screen, with the confirmed pairing the scan made (spec §7.3, §9.1), or
+    /// one that was pasted, whose pairing is confirmed once its check was compared. Shown in Devices until the person approves or rejects it. Nothing is stored for it.
+    private(set) var scanned: Asking?
+    struct Asking: Identifiable {
+        let id = UUID()
+        let request: AccessRequest
+        let pairing: AccountPairing
+        /// What both devices show for this request.
+        let check: String
+        /// It was pasted or came as a link: approving waits until the person has compared the check.
+        var comparesCheck: Bool
+        /// What Approve gives, from the signed request.
+        var grants: [String] {
+            var lines: [String] = []
+            if !request.namespaces.isEmpty { lines.append("Reads " + request.namespaces.joined(separator: ", ")) }
+            if !request.writeNamespaces.isEmpty { lines.append("Changes " + request.writeNamespaces.joined(separator: ", ")) }
+            if !request.proposeNamespaces.isEmpty { lines.append("Suggests changes to " + request.proposeNamespaces.joined(separator: ", ")) }
+            // An agent's request names the operations it may make: approving gives all of them.
+            let terms = (try? JSONSerialization.jsonObject(with: Data(request.termsJSON.utf8))) as? [String: Any]
+            for record in terms?["records"] as? [[String: Any]] ?? [] {
+                guard let kinds = record["kinds"] as? [String], let namespace = record["namespace"] as? String else { continue }
+                lines.append("Only these operations in \(namespace): " + kinds.joined(separator: ", "))
+            }
+            lines.append(request.requestedEnd.map { "Until \($0.formatted())" } ?? "With no end")
+            return lines
+        }
+    }
 
     /// Decodes an invite (bounded) and shows it for confirmation. Stores nothing.
     func prepareJoin(_ text: String) async {
+        guard !joining else { actionError = "A join is still running: try the invite again when it has finished."; return }
         await perform("Read invite") {
             try checkAttempts()
             do {
                 let invite = try PairingPayload.decodeInvite(text)
-                pendingInvite = PendingInvite(text: text, invite: invite)
+                pendingInvite = PendingInvite(text: text, invite: invite, form: form)
                 record("invite read: home \(pendingInvite?.host ?? "-"), account \(pendingInvite?.accountShort ?? "-"); waiting for confirmation")
             } catch { countFailure(); throw error }
         }
@@ -259,7 +299,9 @@ struct SyncOutcome: Sendable {
 
     /// Verify the test invite in memory, then join using its account and home.
     func confirmJoin() async {
-        guard let pending = pendingInvite else { return }
+        guard let pending = pendingInvite, !joining else { return }
+        joining = true
+        defer { joining = false }
         await perform("Join account") {
             try checkAttempts()
             let invite = pending.invite
@@ -274,10 +316,15 @@ struct SyncOutcome: Sendable {
                 countFailure()
                 throw Provisioner.Failure(text: "the invite's history does not verify as account \(pending.accountShort); nothing was stored")
             }
-            var next = settings
-            next.homePrefix = invite.homePrefix; next.slot = invite.slot; next.owner = OwnerChoice.none
+            var next = pending.form ?? settings
+            next.failures = settings.failures
+            next.join(homePrefix: invite.homePrefix, slot: invite.slot)
             guard let base = next.homeBase, let home = URL(string: base + "/") else { throw SessionError.invalidCommand }
             let app = try deviceApp(next)
+            // A join that failed part way opens again at the home it was asked at, whatever the new invite names.
+            if let begun = try app.keychain.account(), begun.account == invite.account, begun.home != home {
+                throw Provisioner.Failure(text: "this device already asked to join this account at \(begun.home?.host() ?? "no home"); reset it to ask at another home")
+            }
             do {
                 accept(try await ColophonDevice.join(app, account: invite.account, home: home, homeLabel: "Test home"))
             } catch {
@@ -349,25 +396,100 @@ struct SyncOutcome: Sendable {
         await perform("Scan request") {
             guard let session else { throw SessionError.notReady }
             let request = try PairingPayload.decodeRequest(text)
-            scanned = try await session.scanRequest(request)
-            record("scanned a request from \(scanned?.request.label ?? "-") \(scanned?.request.id ?? "-")")
+            await dropScanned()
+            try refuseWhatCannotBeAllowed(request)
+            let scan = try await session.scanRequest(request)
+            scanned = Asking(request: scan.request, pairing: scan.pairing, check: try accountRequestCheck(request: request), comparesCheck: false)
+            record("scanned a request from \(accountShownName(name: scan.request.label)) \(scan.request.id)")
         }
     }
 
-    /// The person does not want this device: the scanned request and its pairing are dropped. Nothing was stored.
-    func rejectScanned() {
-        if let s = scanned { record("rejected the request \(s.request.label) \(s.request.id)") }
+    /// A request that was pasted or came as a link: it can be approved only after the person compared its check with the
+    /// joining device's.
+    func readRequest(_ text: String) async {
+        await perform("Read request") {
+            guard let session else { throw SessionError.notReady }
+            let request = try PairingPayload.decodeRequest(text)
+            await dropScanned()
+            try refuseWhatCannotBeAllowed(request)
+            let relayed = try await session.relayedRequest(request)
+            scanned = Asking(request: relayed.request, pairing: relayed.pairing, check: relayed.check, comparesCheck: true)
+            record("read a request from \(accountShownName(name: relayed.request.label)) \(relayed.request.id)")
+        }
+    }
+
+    /// Approving gives the records on screen and leaves services out. A request for services alone, or for something the
+    /// screen doesn't show (serving the library, importing, a write budget, conditions) or can't show as it is, is turned
+    /// away before it is read, so it doesn't count toward the five an hour. So is a device's request that ended.
+    private func refuseWhatCannotBeAllowed(_ envelope: Data) throws {
+        guard accountRequestIsPlain(request: envelope) else { throw SessionError.invalidCommand }
+        let info = try accountRequestInfo(raw: envelope)
+        let request = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
+        let terms = (try? JSONSerialization.jsonObject(with: Data(request.termsJSON.utf8))) as? [String: Any]
+        let shown: Set = ["records", "expires", "services"]
+        if !request.namespaces.isEmpty || !request.writeNamespaces.isEmpty || !request.proposeNamespaces.isEmpty,
+           let terms, shown.isSuperset(of: terms.keys), !hasEnded(request) { return }
+        throw SessionError.invalidCommand
+    }
+
+    /// A device's request can be allowed for seven days after it was made.
+    private func hasEnded(_ request: AccessRequest) -> Bool {
+        guard request.kind == .device else { return false }
+        let envelope = (try? JSONSerialization.jsonObject(with: request.record)) as? [String: Any]
+        let body = (envelope?["body"] as? String).flatMap { Data(base64Encoded: $0) }
+        let value = body.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        guard let made = (value?["created"] as? String).flatMap({ try? Date($0, strategy: .iso8601) }) else { return true }
+        return made.addingTimeInterval(7 * 86_400) <= Date()
+    }
+
+    /// They Match: the other device shows the same check.
+    func confirmCheck(of id: UUID) async {
+        await perform("Compare check") {
+            guard let session, let asking = scanned, asking.id == id, asking.comparesCheck else { return }
+            try await session.confirmPairing(asking.pairing)
+            guard scanned?.id == id else { return }
+            scanned?.comparesCheck = false
+            record("the check matches for \(accountShownName(name: asking.request.label))")
+        }
+    }
+
+    /// They Don't Match: the request is dropped, and counted.
+    func checkDoesNotMatch(of id: UUID) async {
+        var rejected = false
+        await perform("Compare check") {
+            guard let session, let asking = scanned, asking.id == id else { return }
+            scanned = nil
+            try await session.rejectPairing(asking.pairing)
+            record("the check does not match for \(accountShownName(name: asking.request.label))")
+            rejected = true
+        }
+        if rejected { actionError = TrustWords.differs }
+    }
+
+    /// The person does not want this device: the request and its pairing are dropped. Nothing was stored.
+    func rejectScanned() async {
+        if let s = scanned { record("rejected the request \(accountShownName(name: s.request.label)) \(s.request.id)") }
+        await dropScanned()
+    }
+    private func dropScanned() async {
+        guard let asking = scanned else { return }
         scanned = nil
+        try? await session?.abandonApproval(asking.pairing)
     }
 
     /// Approves the scanned request, spending its pairing (the core refuses any other).
     func approveScanned() async {
-        guard let s = scanned else { return }
-        await perform("Approve \(s.request.label)") {
+        guard let s = scanned, !s.comparesCheck else { return }
+        await perform("Approve \(accountShownName(name: s.request.label))") {
             guard let session else { throw SessionError.notReady }
             scanned = nil
+            // It can end while it is on screen.
+            do { try refuseWhatCannotBeAllowed(s.request.record) } catch {
+                try? await session.abandonApproval(s.pairing)
+                throw error
+            }
             try await session.approve(s.request, pairing: s.pairing)
-            record("approved \(s.request.label) \(s.request.id)")
+            record("approved \(accountShownName(name: s.request.label)) \(s.request.id)")
             await sync()
         }
     }
@@ -381,11 +503,11 @@ struct SyncOutcome: Sendable {
         }
     }
 
-    func veto(_ pending: Pending) async {
-        await perform("Veto") {
+    func cancelChanges() async {
+        await perform("Cancel changes") {
             guard let session else { throw SessionError.notReady }
-            try await session.veto(pending.digest)
-            record("vetoed \(pending.digest)")
+            try await session.cancelChanges()
+            record("cancelled the waiting changes")
         }
     }
 
@@ -525,9 +647,8 @@ struct SyncOutcome: Sendable {
         // A link only fills a screen the person must confirm: it never joins or approves by itself.
         case "join" where session == nil && waiting == nil: await prepareJoin(p)
         #if DEBUG
-        // Scripted runs only: the test harness stands in for the camera that reads the joining device's screen. A release
-        // build takes no request by link: a request is approved only from a scan (spec §9.1).
-        case "request" where isOwner: await scanRequest(p)
+        // Scripted runs only. A link is not a scan: the person compares the check before the request can be approved.
+        case "request" where isOwner: await readRequest(p)
         #endif
         default: actionError = "This link does not fit this device's state (\(url.host ?? "-"))."
         }

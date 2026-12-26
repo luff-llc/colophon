@@ -100,9 +100,8 @@ cenum! {
 cenum! {
     /// What kind of action a prepared action is.
     pub enum ActionKind {
-        Approve, Renew, RenewShares, Revoke, EndSessions, EndMySessions, Rekey, Keyring,
-        AddController, AddSlot, RotateVault, RemoveController, Transition, Veto, Suspend, Resolve,
-        Write, Propose, Resolution, Import, Link, Call, AddNamespaces, Widen, UpdateKind, MemberLinkProof, LinkMember, Law
+        Approve, RenewShares, EndSessions, EndMySessions, Rekey, AddSlot, RotateVault, Veto, Resolve,
+        Write, Propose, Resolution, Import, Link, Call, AddNamespaces, UpdateKind, MemberLinkProof, Law, Upkeep
     }
 }
 cenum! {
@@ -174,10 +173,6 @@ cenum! {
     pub enum StandingKind { Controller, Member, Unknown }
 }
 cenum! {
-    /// Which of a revoked member's records a revocation keeps.
-    pub enum KeepMode { Everything, Nothing, Explicit }
-}
-cenum! {
     /// The route of a slot an unlock needs the host to answer.
     pub enum UnlockKind { Ecdh, Prf }
 }
@@ -194,10 +189,6 @@ cenum! {
 cenum! {
     /// The rule a transition is counted under.
     pub enum RuleKind { Control, Recovery }
-}
-cenum! {
-    /// How a controller is added.
-    pub enum AddMode { Immediate, Transition }
 }
 cenum! {
     /// Which rule a set of signers is chosen for.
@@ -447,10 +438,14 @@ record! {
     }
 }
 record! {
-    /// What a grant allows (the 0.4 shape).
+    /// Declared namespaces and the permissions in force under the current law.
     pub struct AccountGrant {
         pub namespaces: Vec<String>,
-        pub access: Vec<AccessKind>,
+        pub declared_writable: Vec<String>,
+        pub limited: bool,
+        pub readable: Vec<String>,
+        pub writable: Vec<String>,
+        pub proposal_only: Vec<String>,
         pub expires: Option<String>,
         pub write_budget: Option<u64>,
         pub import: bool,
@@ -473,6 +468,8 @@ record! {
         pub session: u64,
         /// The controllers that signed the entry that granted it (empty for a recording entry).
         pub granted_by: Vec<String>,
+        /// The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
+        pub last_ms: Option<i64>,
     }
 }
 record! {
@@ -565,6 +562,38 @@ record! {
         pub namespace: String,
         pub epoch: u64,
         pub provisional: bool,
+        /// This device holds the epoch's key, and so can pass it on.
+        pub held: bool,
+    }
+}
+record! {
+    /// One change of the library made here that did not happen, or that did although the homes refused it.
+    pub struct LostChange {
+        pub id: String,
+        /// What it was, as the library's story names it (`revoked`, `granted`, `law`).
+        pub event: String,
+        /// The same in words, with names.
+        pub text: String,
+    }
+}
+record! {
+    /// What came of changes made here that lost to another device's. The person makes a change again if they still
+    /// want it.
+    pub struct CameSecond {
+        /// The changes that did not happen and the person has not answered, oldest first.
+        pub changes: Vec<LostChange>,
+        /// The members and keys whose reading these changes ended, and who read on.
+        pub still_in: Vec<String>,
+        /// How many records written since are on this device only, for the sections those read. None goes out until the person
+        /// ends that reading again, or answers with `answer_came_second`.
+        pub held: u64,
+        /// How many records this device wrote under a change that came second and that the library can't take. No
+        /// other device reads them, and this one doesn't show them.
+        pub waiting: u64,
+        /// How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+        /// now. Not among them are files, what names one, what the library refuses, and a section where someone
+        /// reads on that a change would have ended.
+        pub again: u64,
     }
 }
 record! {
@@ -576,6 +605,7 @@ record! {
         pub controllers_without_slot: Vec<String>,
         pub vault_retiring: bool,
         pub no_home: bool,
+        pub came_second: Option<CameSecond>,
     }
 }
 record! {
@@ -602,6 +632,7 @@ record! {
     /// Work the engine did.
     pub struct EngineStats {
         pub records_read: u64,
+        pub skipped_reads: u64,
         pub signatures_verified: u64,
         pub payloads_decrypted: u64,
         pub walked_last: u64,
@@ -609,11 +640,21 @@ record! {
         pub ignored_paths: u64,
         pub held_paths: u64,
         pub unread_paths: u64,
+        /// Saved parts the open refused (failed their seal or did not parse): log it, what they covered opened cold.
+        pub refused_parts: u64,
     }
 }
 record! {
     /// How the open treated saved state: `mode`, and why when it was invalidated.
     pub struct OpenInfo { pub mode: OpenMode, pub reason: Option<String> }
+}
+record! {
+    /// One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
+    /// `Host`). `bytes` is empty when `error` is set.
+    pub struct HostRead {
+        pub bytes: Vec<u8>,
+        pub error: Option<String>,
+    }
 }
 record! {
     /// One sealed part of saved state.
@@ -625,7 +666,11 @@ record! {
     pub struct SavedState {
         pub verifier: Vec<u8>,
         pub checkpoint: Vec<u8>,
+        /// From a save: only the parts it made. To an open: every part the host holds.
         pub parts: Vec<SavedPart>,
+        /// From a save: the parts from before that it still names. Keep those files; write `parts`, then the
+        /// checkpoint, and only then delete the part files named in neither. Ignored on an open.
+        pub kept: Vec<String>,
     }
 }
 record! {
@@ -675,8 +720,28 @@ record! {
     pub struct HttpAnswer { pub status: u32, pub headers: Vec<Header>, pub body: Vec<u8> }
 }
 record! {
+    /// A home, and the seq up to which it is known to hold this device's history of the library.
+    pub struct HomeHolds { pub home: String, pub seq: u64 }
+}
+record! {
+    /// A change of the library signed here that no home took, so that nothing here kept it. A home
+    /// can have it all the same: keep these, and tell the person when `refused_stands` says so.
+    pub struct RefusedChange { pub seq: u64, pub digest: String }
+}
+record! {
+    /// How an offer ended. `stores` is what to store, whatever became of it. With `refused` (the
+    /// home's code, or `fork` where another device's change came first) the engine holds what
+    /// `dropped` names and the device does not keep it: open the engine again.
+    pub struct OfferResult {
+        pub refused: Option<String>,
+        pub stores: Vec<Store>,
+        pub dropped: Vec<RefusedChange>,
+    }
+}
+record! {
     /// A fault of a home. Which fields are set depends on `kind`: `path` (Mismatch, Conflict,
-    /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused), `what` (Refused), `why`
+    /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused, and NoProgress when an entry signed by the library's own
+    /// keys can't be read: `newerFormat`), `what` (Refused), `why`
     /// (Malformed), `purpose` and `audience` (Unauthorized), `endpoints` (Redirect), `status`
     /// (Status).
     pub struct ExchangeFault {
@@ -751,10 +816,6 @@ record! {
     pub struct VerifyProgress { pub checked: u64, pub remaining: u64 }
 }
 record! {
-    /// Which of a revoked member's records a revocation keeps (§9.5).
-    pub struct RevokeKeep { pub mode: KeepMode, pub kept: Vec<String>, pub heads: Vec<HeadRef> }
-}
-record! {
     /// A deadline in milliseconds since the Unix epoch for a library on a test home.
     pub struct LibraryExpirySpec {
         pub home: String,
@@ -772,8 +833,6 @@ record! {
         pub slots: Vec<SlotPlan>,
         pub threshold: Option<u64>,
         pub recover_threshold: Option<u64>,
-        pub add_threshold: Option<u64>,
-        pub count_by_holders: bool,
         pub policy_json: String,
         pub signers: Vec<String>,
         pub rekey_signers: Vec<String>,
@@ -857,9 +916,10 @@ record! {
     }
 }
 record! {
-    /// One page of a home's history: entries as canonical bytes, and whether more follow.
+    /// Advance by entries only. Include both arrays in the bounded history for verification.
     pub struct HistoryPage {
         pub entries: Vec<ByteString>,
+        pub receipts: Vec<ByteString>,
         pub more: bool,
     }
 }

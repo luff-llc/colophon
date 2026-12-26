@@ -2,8 +2,8 @@
 // handles kept across a reload, a real WebAuthn ceremony with the PRF extension). The relays are started by the test
 // server on request and reached through its same-origin proxy (the relay sends no CORS headers).
 import {
-  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, MemoryMedium, PasskeyProvider,
-  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor,
+  ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, Library, LibraryOutbox, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
+  WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type WebLibraryScreen,
 } from '../../src/session/index.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
@@ -85,6 +85,49 @@ async function main(): Promise<void> {
     equal(again.readBlob('blobs/none').length, 0, 'a chunk not held is empty');
     again.close();
     await IndexedDBMedium.destroy(name);
+  });
+
+  await run('a store made by an earlier page opens, and a tab reads only what was written since it last looked', async () => {
+    const name = `colophon-test-${crypto.randomUUID()}`;
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open(name, 1);
+      open.onupgradeneeded = () => { for (const store of ['records', 'meta']) open.result.createObjectStore(store); };
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const tx = open.result.transaction(['records', 'meta'], 'readwrite');
+        tx.objectStore('records').put({ b: text('old'), v: 1 }, 'ops/old.json'); tx.objectStore('meta').put(1, 'generation');
+        tx.oncomplete = () => { open.result.close(); resolve(); };
+      };
+    });
+    const a = await IndexedDBMedium.open(name), b = await IndexedDBMedium.open(name);
+    equal(new TextDecoder().decode(a.read('ops/old.json')), 'old', 'what it held is held');
+    await b.write([{ path: 'ops/new.json', bytes: text('new') }]);
+    const read = new Set<unknown>();
+    const all = IDBIndex.prototype.getAllKeys;
+    IDBIndex.prototype.getAllKeys = function (this: IDBIndex, ...args: Parameters<IDBIndex['getAllKeys']>) {
+      const request = all.apply(this, args);
+      request.addEventListener('success', () => { for (const path of request.result) read.add(path); });
+      return request;
+    };
+    try { await a.reload(); } finally { IDBIndex.prototype.getAllKeys = all; }
+    equal([...read].join(), 'ops/new.json', 'only the new row is read');
+    equal(a.listing().map(e => e.path).join(), 'ops/new.json,ops/old.json', 'and it holds both');
+    a.close(); b.close();
+    await IndexedDBMedium.destroy(name);
+  });
+
+  await run('a change kept by one page is read by the next, sealed on disk', async () => {
+    const name = `colophon-outbox-${crypto.randomUUID()}`;
+    const first = new LibraryOutbox(new IndexedDBPrivateStore(name), new WebCryptoDeviceSecrets(`${name}-key`));
+    const ticket = await first.add({ namespace: 'notes', kind: 'note.put', payloadJson: '{"id":"a","text":"a private line"}' });
+    equal(ticket.fate.kind, 'waiting', 'it is kept');
+    first.close();
+    const store = new IndexedDBPrivateStore(name);
+    const [file] = await store.list('outbox-');
+    assert(file !== undefined && !new TextDecoder('latin1').decode(await store.read(file)).includes('private line'), 'nothing readable is on disk');
+    const second = new LibraryOutbox(store, new WebCryptoDeviceSecrets(`${name}-key`));
+    equal((await second.waiting()).map(item => item.id).join(), ticket.id, 'the next page has it');
+    second.close();
   });
 
   await run('a claim save is a compare-and-set across IndexedDB clients: of many racing from one fence, exactly one is stored', async () => {
@@ -205,6 +248,90 @@ async function main(): Promise<void> {
     asking.close();
     await again.close();
     for (const name of Object.values(names)) await new Promise<void>(resolve => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
+  });
+
+  await run('the web join screen shows the check of the request it shows', async () => {
+    const prefix = `check-${crypto.randomUUID().slice(0, 8)}`;
+    const main = document.createElement('main');
+    const views: WebLibraryScreen[] = [];
+    await mountWebLibrary(main, {
+      appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes',
+      wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+      renderer: {
+        screen: view => { views.push(view); return document.createElement('div'); },
+        status: () => document.createElement('div'), page: () => document.createElement('div'),
+      },
+      content: () => { throw new Error('nothing was let in'); },
+    });
+    views.at(-1)!.address!.onSubmit(`${'a'.repeat(64)} https://home.example`);
+    for (let n = 0; n < 200 && views.at(-1)!.id !== 'join.waiting'; n++) await sleep(25);
+    const waiting = views.at(-1)!;
+    equal(waiting.id, 'join.waiting', 'the request is made');
+    const signed = Uint8Array.from(atob(waiting.request!.text.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+    const check = requestCheck(signed);
+    assert(waiting.lines.some(line => line.includes(check)), () => `no line shows ${check}: ${waiting.lines.join(' | ')}`);
+    localStorage.removeItem(`${prefix}.library`);
+  });
+
+  await run('starting over asks first while changes wait in this browser', async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    const owner = await Device.make({ history: 'public', homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `over-${crypto.randomUUID().slice(0, 8)}`;
+    const views: WebLibraryScreen[] = [];
+    let opened = false;
+    await mountWebLibrary(document.createElement('main'), {
+      appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes',
+      wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+      renderer: {
+        screen: view => { views.push(view); return document.createElement('div'); },
+        status: () => document.createElement('div'), page: () => document.createElement('div'),
+      },
+      content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
+    });
+    const at = async (id: string): Promise<WebLibraryScreen> => {
+      for (let n = 0; n < 400 && views.at(-1)?.id !== id; n++) await sleep(25);
+      equal(views.at(-1)?.id, id, 'the screen shown');
+      return views.at(-1)!;
+    };
+    const press = (view: WebLibraryScreen, id: string): void => view.actions.find(a => a.id === id)!.run();
+    const change = (id: string) => ({ namespace: 'notes', kind: 'note.put', payloadJson: JSON.stringify({ id, text: id }) });
+    views.at(-1)!.address!.onSubmit(`${owner.session.libraryId} ${relay.base}`);
+
+    // While it waits to be let in.
+    const waiting = await at('join.waiting');
+    const library = Library.shared!;
+    const early = await library.write(change('early'));
+    press(waiting, 'join.startOver');
+    const asked = await at('library.startOver');
+    assert(asked.lines[0]!.startsWith('One change waits'), () => asked.lines.join(' | '));
+    press(asked, 'library.startOver.cancel');
+    await at('join.waiting');
+    equal(library.outbox.fate(early.id)?.kind, 'waiting', 'the change is still kept');
+
+    // After its access ended.
+    const shown = waiting.request!.text.replaceAll('-', '+').replaceAll('_', '/');
+    const scanned = await owner.session.scanRequest(Uint8Array.from(atob(shown), c => c.charCodeAt(0)));
+    await owner.session.approve(scanned.request, scanned.pairing);
+    assert(await settle(owner), () => owner.describe());
+    for (let n = 0; n < 400 && !opened; n++) { if (n % 40 === 0) press(views.at(-1)!, 'join.check'); await sleep(50); }
+    assert(opened, 'let in');
+    equal((await library.outbox.settled(early.id))?.kind, 'applied', 'the change went in');
+    await owner.session.revoke(library.session!.memberId!);
+    assert(await settle(owner), () => owner.describe());
+    for (let n = 0; n < 40 && views.at(-1)!.id !== 'library.denied'; n++) { await library.session!.syncNow(); await sleep(100); }
+    const denied = await at('library.denied');
+    const late = await library.write(change('late'));
+    press(denied, 'library.rejoin');
+    press(await at('library.startOver'), 'library.startOver.cancel');
+    await at('library.denied');
+    equal(library.outbox.fate(late.id)?.kind, 'waiting', 'nothing was dropped');
+    library.close();
+    owner.close();
+    localStorage.removeItem(`${prefix}.library`);
   });
 
   await run('a passkey without PRF is refused: there is no fallback secret', async () => {

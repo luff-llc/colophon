@@ -9,7 +9,17 @@ import ColophonSession
 @Suite struct StreamHostTests {
     static let base = "https://home.test/v1/accounts/x"
 
+    /// Record what actually reaches the core, only for the lifetime of a test.
+    final class RecordingStream: HomeStream, @unchecked Sendable {
+        let applied = Log<UInt64>()
+        override func onHistory(seq: UInt64) throws {
+            try super.onHistory(seq: seq)
+            applied.append(seq)
+        }
+    }
+
     struct Rig {
+        let applied: Log<UInt64>
         let clock = ManualClock()
         let sockets = Sockets()
         let transport = TicketTransport()
@@ -22,9 +32,10 @@ import ColophonSession
         init(cursor: String? = nil) async throws {
             account = ScriptedAccount(clock: clock)
             let cursors = cursors
+            let client = try RecordingStream(home: "h", base: StreamHostTests.base, config: streamDefaultConfig(), cursor: cursor)
+            applied = client.applied
             host = try await HomeStreamHost(source: account, home: "h", transport: transport, socket: sockets.factory, clock: clock,
-                                            saveCursor: { cursors.append($0) },
-                                            client: try HomeStream(home: "h", base: StreamHostTests.base, config: streamDefaultConfig(), cursor: cursor))
+                                            saveCursor: { cursors.append($0) }, client: client)
             let events = events
             _ = host.on { events.append($0) }
         }
@@ -182,14 +193,18 @@ import ColophonSession
         try r.socket.handlers.refused(answer(403, ["result": "refused:revoked"]))
         await settle()
         #expect(await r.status()?.blocked == .accessEnded)
-        // What URLSession can report of a refused upgrade: the status and headers, no body. A 403 without its body is an
-        // unrecognised refusal: backed off, not blocked.
+        // URLSession exposes the status and headers, without the body.
         let s = try await Rig()
         s.host.start()
         await settle()
         try s.socket.handlers.refused(HttpAnswer(status: 403, headers: [], body: Data()))
         await settle()
         #expect(await s.status()?.kind == .backoff)
+        await s.clock.advance(await s.until() - s.clock.mono)
+        let revoked = Header(name: "colophon-result", value: "refused:revoked")
+        try s.socket.handlers.refused(HttpAnswer(status: 403, headers: [revoked], body: Data()))
+        await settle()
+        #expect(await s.status()?.blocked == .accessEnded)
         r.host.stop(); s.host.stop()
     }
 
@@ -366,32 +381,37 @@ import ColophonSession
         // The app's own poll moved the history to 9 while the pass is under way: applied.
         r.account.head.set(9)
         r.host.historyChanged()
-        await settle()
+        await eventually("the app’s newer head") { r.applied.all == [9] }
         // The pass finishes and reads an older head (its read raced the newer one): discarded.
         r.account.head.set(7)
         await gate.release()
-        await settle()
-        #expect(r.events.all.contains { if case .pass(7, nil) = $0 { true } else { false } })
-        #expect(await r.host.historyApplied == [9])
+        await eventually("the older pass finished") {
+            r.events.all.contains { if case .pass(7, nil) = $0 { true } else { false } }
+        }
+        #expect(r.applied.all == [9])
         // A newer one still goes through.
         r.account.head.set(10)
         r.host.historyChanged()
-        await settle()
-        #expect(await r.host.historyApplied == [9, 10])
+        await eventually("the next head") { r.applied.all == [9, 10] }
         r.host.stop()
     }
 
     @Test func historyReadsAreCoalescedOneAtATime() async throws {
+        // Queue the entire burst in one actor turn. Otherwise a fast read can finish
+        // between sends and a later notification legitimately starts a new burst.
+        func enqueueBurst(_ host: isolated HomeStreamHost) {
+            for _ in 0..<20 { host.historyChanged() }
+        }
         let r = try await Rig()
         r.host.start()
-        await settle()
         let before = r.account.head.reads
-        for _ in 0..<20 { r.host.historyChanged() }
-        await settle()
-        let reads = r.account.head.reads - before
-        #expect(reads >= 1 && reads <= 2, "twenty requests in a row: one read, and one more after it (\(reads))")
-        let applied = await r.host.historyApplied
-        #expect(applied == applied.sorted(), "never backwards: \(applied)")
+        await enqueueBurst(r.host)
+        await eventually("the burst drained") {
+            guard r.applied.count >= 2 else { return false }
+            return await !r.host.reading
+        }
+        #expect(r.account.head.reads - before == 2)
+        #expect(r.applied.all == [5, 5])
         r.host.stop()
     }
 

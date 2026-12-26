@@ -39,27 +39,45 @@ record! {
 }
 cenum! {
     /// What a `GatewayNotice` reports.
-    pub enum GatewayNoticeKind { SelectionCode, PairingRequested, Used }
+    pub enum GatewayNoticeKind { SelectionCode, PairingRequested, Used, CodeUnavailable, Access }
+}
+cenum! {
+    /// Whether the relay serves chat apps for this library (`GatewayNotice.access`): covered (or a
+    /// relay that does not charge, `Free`), or why not.
+    pub enum GatewayAccessState { Covered, NotCovered, OtherKind, Unchecked, Unnamed, BadProof, Free }
 }
 record! {
     /// Something the host shows or logs: the relay's selection code (`code`); a chat app asking
-    /// to pair (`name`, `client` and the `code` the person matches); a pairing that called the
-    /// library (`pairing`).
+    /// to pair (`name`, `client`, the site or app it returns to in `returns_to`, and the `code` the person matches); a pairing that called the
+    /// library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
+    /// word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
+    /// in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
+    /// proof for in `checker`).
     pub struct GatewayNotice {
         pub kind: GatewayNoticeKind,
         pub code: Option<String>,
         pub name: Option<String>,
         pub client: Option<String>,
+        pub returns_to: Option<String>,
         pub pairing: Option<String>,
+        pub access: Option<GatewayAccessState>,
+        pub by: Option<String>,
+        pub until_ms: Option<i64>,
+        pub kinds: Vec<String>,
+        pub checker: Option<String>,
     }
 }
 record! {
     /// A tool call for the host to answer with `answer(call, …)`: the JSON-RPC message (`body`),
-    /// the pairing that made it, and whether that pairing may suggest changes.
+    /// the pairing that made it with the name its chat app gave, whether that pairing may suggest
+    /// changes, and the namespaces it may save in: there, what the person asked for in that chat is
+    /// done at once (`agent_rule`, with their words and what was there before), and nothing else.
     pub struct GatewayToolCall {
         pub call: u64,
         pub pairing: String,
+        pub name: String,
         pub propose: bool,
+        pub save: Vec<String>,
         pub body: Vec<u8>,
     }
 }
@@ -155,22 +173,46 @@ fn notice(e: gw::GatewayEvent) -> GatewayNotice {
         code: None,
         name: None,
         client: None,
+        returns_to: None,
         pairing: None,
+        access: None,
+        by: None,
+        until_ms: None,
+        kinds: Vec::new(),
+        checker: None,
     };
     match e {
         gw::GatewayEvent::SelectionCode(c) => GatewayNotice {
             code: Some(c),
             ..blank(GatewayNoticeKind::SelectionCode)
         },
-        gw::GatewayEvent::PairingRequested { name, client, code } => GatewayNotice {
+        gw::GatewayEvent::PairingRequested { name, client, returns_to, code } => GatewayNotice {
             code: Some(code),
             name: Some(name),
             client: Some(client),
+            returns_to: Some(returns_to),
             ..blank(GatewayNoticeKind::PairingRequested)
         },
         gw::GatewayEvent::Used { id } => GatewayNotice {
             pairing: Some(id),
             ..blank(GatewayNoticeKind::Used)
+        },
+        gw::GatewayEvent::CodeUnavailable => blank(GatewayNoticeKind::CodeUnavailable),
+        gw::GatewayEvent::Access(a) => GatewayNotice {
+            access: Some(match a.state {
+                gw::AccessState::Covered => GatewayAccessState::Covered,
+                gw::AccessState::NotCovered => GatewayAccessState::NotCovered,
+                gw::AccessState::OtherKind => GatewayAccessState::OtherKind,
+                gw::AccessState::Unchecked => GatewayAccessState::Unchecked,
+                gw::AccessState::Unnamed => GatewayAccessState::Unnamed,
+                gw::AccessState::BadProof => GatewayAccessState::BadProof,
+                gw::AccessState::Free => GatewayAccessState::Free,
+            }),
+            by: a.by,
+            until_ms: a.until,
+            kinds: a.kinds,
+            checker: a.checker,
+            ..blank(GatewayNoticeKind::Access)
         },
     }
 }
@@ -184,12 +226,24 @@ pub struct LibraryGateway {
 }
 
 impl LibraryGateway {
-    fn new_inner(origin: String, app: Option<String>, entries: Vec<GatewayEntry>, random: Vec<u8>) -> R<Self> {
+    fn new_inner(
+        origin: String,
+        app: Option<String>,
+        entries: Vec<GatewayEntry>,
+        random: Vec<u8>,
+    ) -> R<Self> {
         guard(|| {
             let origin = gw::relay_origin(&origin).map_err(gateway_error)?;
             if let Some(a) = &app {
-                if a.is_empty() || a.len() > 32 || !a.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
-                    return Err(AccountError::bad("the app name is lower-case letters, digits and hyphens"));
+                if a.is_empty()
+                    || a.len() > 32
+                    || !a
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+                {
+                    return Err(AccountError::bad(
+                        "the app name is lower-case letters, digits and hyphens",
+                    ));
                 }
             }
             let store = Store::default();
@@ -201,7 +255,8 @@ impl LibraryGateway {
                 }
             }
             let mut rng = gw::Drbg::new(seed(&random)?);
-            let identity = gw::Identity::load_or_create(&store, &origin, &mut rng).map_err(gateway_error)?;
+            let identity =
+                gw::Identity::load_or_create(&store, &origin, &mut rng).map_err(gateway_error)?;
             let device = gw::GatewayDevice::new(&identity, app.as_deref());
             Ok(Self {
                 s: Cell::new(Inner {
@@ -269,7 +324,12 @@ impl LibraryGateway {
         })
     }
     /// One text frame from the relay.
-    pub fn receive(&self, text: String, now_ms: i64, random: Vec<u8>) -> Result<GatewayStep, AccountError> {
+    pub fn receive(
+        &self,
+        text: String,
+        now_ms: i64,
+        random: Vec<u8>,
+    ) -> Result<GatewayStep, AccountError> {
         self.with(|s| {
             if text.len() > MAX_FRAME {
                 return Err(AccountError::bound("a relay frame larger than 4 MiB"));
@@ -285,8 +345,10 @@ impl LibraryGateway {
                     .into_iter()
                     .map(|c| GatewayToolCall {
                         call: c.call,
-                        pairing: c.pairing,
-                        propose: c.propose,
+                        pairing: c.from.id,
+                        name: c.from.name,
+                        propose: c.from.allowed.propose,
+                        save: c.from.allowed.save,
                         body: c.body,
                     })
                     .collect(),
@@ -296,7 +358,12 @@ impl LibraryGateway {
     }
     /// The answer to a tool call (the JSON-RPC response, or none for a notification): the frame
     /// to send.
-    pub fn answer(&self, call: u64, reply_json: Option<String>, random: Vec<u8>) -> Result<String, AccountError> {
+    pub fn answer(
+        &self,
+        call: u64,
+        reply_json: Option<String>,
+        random: Vec<u8>,
+    ) -> Result<String, AccountError> {
         self.with(|s| {
             let reply = match reply_json {
                 None => None,
@@ -304,23 +371,42 @@ impl LibraryGateway {
                     if j.len() > MAX_FRAME {
                         return Err(AccountError::bound("a tool answer larger than 4 MiB"));
                     }
-                    Some(serde_json::from_str::<Value>(&j).map_err(|_| AccountError::bad("the tool answer is not JSON"))?)
+                    Some(
+                        serde_json::from_str::<Value>(&j)
+                            .map_err(|_| AccountError::bad("the tool answer is not JSON"))?,
+                    )
                 }
             };
-            s.device.answer(call, reply, seed(&random)?).map_err(gateway_error)
+            s.device
+                .answer(call, reply, seed(&random)?)
+                .map_err(gateway_error)
         })
     }
-    /// Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
-    /// lastUsed}]`.
+    /// Pending and approved pairings, as JSON: `[{id, name, client, clientId, state, …}]`: `client`
+    /// is what the relay says to the person, `clientId` the sign-in's client ID. A pending one
+    /// has `code` (made here from the sign-in's details, never one that was sent), `returnsTo` (the site or
+    /// app the sign-in returns to), `redirect`, `asks` and `wants` (the access and end asked for): show the
+    /// name, `returnsTo` and what the person gives beside the code. An approved one has `propose`, `save`,
+    /// `ends` and `lastUsed`.
     pub fn pairings_json(&self, now_ms: i64) -> Result<String, AccountError> {
         self.with(|s| Ok(Value::Array(gw::Pairings::new(&s.store).list(now_ms)).to_string()))
     }
-    /// The person approves (with `propose` and an end, never past the device's own) or denies the
-    /// pending pairing showing `code`. Save `entries` after.
-    pub fn decide(&self, code: String, approve: bool, propose: bool, ends_ms: i64, now_ms: i64) -> Result<String, AccountError> {
+    /// The person approves (with `propose`, the namespaces it may `save` in, and an end, never past the
+    /// device's own) or denies the pending pairing showing `code`. Pass only namespaces the person
+    /// was shown and this device writes. Save `entries` after.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide(
+        &self,
+        code: String,
+        approve: bool,
+        propose: bool,
+        save: Vec<String>,
+        ends_ms: i64,
+        now_ms: i64,
+    ) -> Result<String, AccountError> {
         self.with(|s| {
             gw::Pairings::new(&s.store)
-                .decide(&code, approve, propose, ends_ms, now_ms)
+                .decide(&code, approve, &gw::Allowed { propose, save }, ends_ms, now_ms)
                 .map(|v| v.to_string())
                 .map_err(gateway_error)
         })
@@ -330,6 +416,16 @@ impl LibraryGateway {
         self.with(|s| {
             gw::Pairings::new(&s.store)
                 .revoke(&id, now_ms)
+                .map(|v| v.to_string())
+                .map_err(gateway_error)
+        })
+    }
+    /// Moves an approved pairing's end to `ends_ms` (never past the device's own access: the host
+    /// passes the earlier of the two). Save `entries` after.
+    pub fn extend(&self, id: String, ends_ms: i64, now_ms: i64) -> Result<String, AccountError> {
+        self.with(|s| {
+            gw::Pairings::new(&s.store)
+                .extend(&id, ends_ms, now_ms)
                 .map(|v| v.to_string())
                 .map_err(gateway_error)
         })
@@ -368,7 +464,12 @@ impl LibraryGateway {
     /// the relay's paths (`/taupe/mcp`); `entries` is the store the host saved (empty the first
     /// time: the identity is made then); `random` is 32 random bytes.
     #[uniffi::constructor]
-    pub fn new(origin: String, app: Option<String>, entries: Vec<GatewayEntry>, random: Vec<u8>) -> Result<std::sync::Arc<Self>, AccountError> {
+    pub fn new(
+        origin: String,
+        app: Option<String>,
+        entries: Vec<GatewayEntry>,
+        random: Vec<u8>,
+    ) -> Result<std::sync::Arc<Self>, AccountError> {
         Self::new_inner(origin, app, entries, random).map(std::sync::Arc::new)
     }
 }
@@ -377,7 +478,12 @@ impl LibraryGateway {
 impl LibraryGateway {
     /// A gateway (see the native constructor).
     #[wasm_bindgen::prelude::wasm_bindgen(constructor)]
-    pub fn new(origin: String, app: Option<String>, entries: Vec<GatewayEntry>, random: Vec<u8>) -> Result<LibraryGateway, AccountError> {
+    pub fn new(
+        origin: String,
+        app: Option<String>,
+        entries: Vec<GatewayEntry>,
+        random: Vec<u8>,
+    ) -> Result<LibraryGateway, AccountError> {
         Self::new_inner(origin, app, entries, random)
     }
 }

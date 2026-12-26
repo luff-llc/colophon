@@ -26,7 +26,8 @@ const READER_SESSION_SCALAR: [u8; 32] = [0x14; 32];
 const OTHER_EPOCH_KEY: [u8; 32] = [0x24; 32];
 
 fn path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../conformance/0.6-sessions/wire/vectors.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../conformance/0.6-sessions/wire/vectors.json")
 }
 fn s(b: &[u8]) -> String {
     String::from_utf8(b.to_vec()).unwrap()
@@ -35,27 +36,172 @@ fn s(b: &[u8]) -> String {
 fn bodies(w: &World) -> Vec<(&'static str, Body, Option<String>, bool)> {
     let c = claim(3, &w.a);
     let passed = Claim::passed(4, &w.b.id, &w.a.id);
-    let anchor = bytes(r#"{"at":98765432,"episode":"ep-1","playing":true,"positionMs":1234567,"ratePermille":1250,"show":"show-1"}"#);
+    let anchor = bytes(
+        r#"{"at":98765432,"episode":"ep-1","playing":true,"positionMs":1234567,"ratePermille":1250,"show":"show-1"}"#,
+    );
     let b = Some(w.b.id.clone());
     vec![
-        ("hello", Body::Hello { fresh: id("fresh-1"), echo: vec![id("fresh-0")], seen: Some(Seen { claim: c.clone(), seq: Some(7) }), heard: None, lapsed: false }, None, false),
-        ("hello-unsynced", Body::Hello { fresh: id("fresh-2"), echo: vec![], seen: Some(Seen { claim: passed.clone(), seq: None }), heard: None, lapsed: true }, b.clone(), false),
-        ("state", Body::State { claim: c.clone(), seq: 7, snapshot: anchor.clone() }, None, true),
-        ("beat", Body::Beat { claim: c.clone(), seq: 7 }, None, true),
-        ("msg", Body::Msg { claim: c.clone(), seq: 8, origin: w.b.id.clone(), id: id("submit-1"), payload: anchor.clone() }, None, false),
-        ("submit", Body::Submit { id: id("submit-1"), payload: Bytes(vec![0, 1, 2, 0xfe, 0xff]) }, None, false),
-        ("refuse", Body::Refuse { id: id("submit-1"), reason: "busy".into() }, b.clone(), false),
-        ("presence", Body::Presence { payload: bytes(r#"{"label":"Kitchen iPad","playing":false}"#) }, None, false),
+        (
+            "hello",
+            Body::Hello {
+                fresh: id("fresh-1"),
+                echo: vec![id("fresh-0")],
+                seen: Some(Seen {
+                    claim: c.clone(),
+                    seq: Some(7),
+                }),
+                heard: None,
+                lapsed: false,
+            },
+            None,
+            false,
+        ),
+        (
+            "hello-unsynced",
+            Body::Hello {
+                fresh: id("fresh-2"),
+                echo: vec![],
+                seen: Some(Seen {
+                    claim: passed.clone(),
+                    seq: None,
+                }),
+                heard: None,
+                lapsed: true,
+            },
+            b.clone(),
+            false,
+        ),
+        (
+            "state",
+            Body::State {
+                claim: c.clone(),
+                seq: 7,
+                snapshot: anchor.clone(),
+            },
+            None,
+            true,
+        ),
+        (
+            "beat",
+            Body::Beat {
+                claim: c.clone(),
+                seq: 7,
+            },
+            None,
+            true,
+        ),
+        (
+            "msg",
+            Body::Msg {
+                claim: c.clone(),
+                seq: 8,
+                origin: w.b.id.clone(),
+                id: id("submit-1"),
+                payload: anchor.clone(),
+            },
+            None,
+            false,
+        ),
+        (
+            "submit",
+            Body::Submit {
+                id: id("submit-1"),
+                payload: Bytes(vec![0, 1, 2, 0xfe, 0xff]),
+            },
+            None,
+            false,
+        ),
+        (
+            "refuse",
+            Body::Refuse {
+                id: id("submit-1"),
+                reason: "busy".into(),
+            },
+            b.clone(),
+            false,
+        ),
+        (
+            "presence",
+            Body::Presence {
+                payload: bytes(r#"{"label":"Kitchen iPad","playing":false}"#),
+            },
+            None,
+            false,
+        ),
         ("ask", Body::Ask { claim: c.clone() }, None, false),
-        ("pass", Body::Pass { claim: c.clone(), next: passed.clone(), seq: 9, snapshot: anchor }, None, false),
-        ("decline", Body::Decline { claim: c.clone() }, b.clone(), false),
-        ("take", Body::Take { claim: claim(5, &w.a) }, None, false),
+        (
+            "pass",
+            Body::Pass {
+                claim: c.clone(),
+                next: passed.clone(),
+                seq: 9,
+                snapshot: anchor,
+            },
+            None,
+            false,
+        ),
+        (
+            "decline",
+            Body::Decline { claim: c.clone() },
+            b.clone(),
+            false,
+        ),
+        (
+            "take",
+            Body::Take {
+                claim: claim(5, &w.a),
+            },
+            None,
+            false,
+        ),
         ("ping", Body::Ping { t: 1_000 }, b.clone(), false),
-        ("pong", Body::Pong { t: 2_040, echo: 1_000, hold: 3 }, b.clone(), false),
-        ("yielded", Body::Yielded { claim: c.clone(), seq: 9, snapshot: Bytes::default() }, b.clone(), false),
-        ("ack", Body::Ack { yielded: None, passed: Some(passed) }, b, false),
-        ("bye-release", Body::Bye { claim: Some(c), leaving: false }, None, false),
-        ("bye-leave", Body::Bye { claim: None, leaving: true }, None, false),
+        (
+            "pong",
+            Body::Pong {
+                t: 2_040,
+                echo: 1_000,
+                hold: 3,
+            },
+            b.clone(),
+            false,
+        ),
+        (
+            "yielded",
+            Body::Yielded {
+                claim: c.clone(),
+                seq: 9,
+                snapshot: Bytes::default(),
+            },
+            b.clone(),
+            false,
+        ),
+        (
+            "ack",
+            Body::Ack {
+                yielded: None,
+                passed: Some(passed),
+            },
+            b,
+            false,
+        ),
+        (
+            "bye-release",
+            Body::Bye {
+                claim: Some(c),
+                leaving: false,
+            },
+            None,
+            false,
+        ),
+        (
+            "bye-leave",
+            Body::Bye {
+                claim: None,
+                leaving: true,
+            },
+            None,
+            false,
+        ),
     ]
 }
 
@@ -82,8 +228,16 @@ fn build() -> Value {
     let mut sealed = Vec::new();
     for (name, body, to, retain) in bodies(&w) {
         let plaintext = encode_body(&body).unwrap();
-        let attach = if name == "ping" { Attach::Never } else if name.starts_with("hello") { Attach::Always } else { Attach::IfFits };
-        let bytes = tx.seal_plaintext(to.as_deref(), retain, &plaintext, attach, &ep, t0()).unwrap();
+        let attach = if name == "ping" {
+            Attach::Never
+        } else if name.starts_with("hello") {
+            Attach::Always
+        } else {
+            Attach::IfFits
+        };
+        let bytes = tx
+            .seal_plaintext(to.as_deref(), retain, &plaintext, attach, &ep, t0())
+            .unwrap();
         let wf = WireFrame::parse(&bytes).unwrap();
         frames.push(json!({
             "name": name,
@@ -106,9 +260,15 @@ fn build() -> Value {
     let rkey = SessionKey::generate(&mut READER_SESSION_SCALAR.clone()).unwrap();
     let mut rtx = Sender::new(cell(), &w.r.id, rkey);
     let rbody = rtx.delegation_body(0, t0(), t0() + 3_600_000).unwrap();
-    rtx.install(&rbody, &host_sign(&w.r, &rbody), &v, t0()).unwrap();
-    let rplain = encode_body(&Body::Take { claim: claim(6, &w.r) }).unwrap();
-    let rbytes = rtx.seal_plaintext(None, false, &rplain, Attach::Always, &ep, t0()).unwrap();
+    rtx.install(&rbody, &host_sign(&w.r, &rbody), &v, t0())
+        .unwrap();
+    let rplain = encode_body(&Body::Take {
+        claim: claim(6, &w.r),
+    })
+    .unwrap();
+    let rbytes = rtx
+        .seal_plaintext(None, false, &rplain, Attach::Always, &ep, t0())
+        .unwrap();
     let rwf = WireFrame::parse(&rbytes).unwrap();
     frames.push(json!({
         "name": "take-from-reader",
@@ -138,41 +298,180 @@ fn build() -> Value {
         }
         neg.push(o);
     };
-    push("replay", vec![first.clone()], sealed[0].clone(), "replay", json!({}));
-    push("ciphertext-bit", vec![], edit(&beat, |m| flip_b64(m.get_mut("ciphertext").unwrap(), 3)), "signature", json!({}));
-    push("signature-bit", vec![], edit(&beat, |m| flip_b64(m.get_mut("signature").unwrap(), 9)), "signature", json!({}));
-    push("n-changed", vec![], edit(&beat, |m| { m.insert("n".into(), json!(99)); }), "signature", json!({}));
-    push("to-added", vec![], edit(&beat, |m| { m.insert("to".into(), json!(w.c.id)); }), "signature", json!({}));
-    push("retain-removed", vec![], edit(&beat, |m| { m.remove("retain"); }), "signature", json!({}));
-    push("delegation-body-bit", vec![], edit(&beat, |m| flip_b64(m.get_mut("delegation").unwrap().get_mut("body").unwrap(), 20)), "delegation", json!({}));
-    push("delegation-stripped", vec![], edit(&beat, |m| { m.remove("delegation"); }), "noKey", json!({}));
-    push("unknown-field", vec![], edit(&beat, |m| { m.insert("hint".into(), json!("x")); }), "malformed", json!({}));
-    push("not-canonical", vec![], s(&beat).replacen(",", ", ", 1).into_bytes(), "malformed", json!({}));
-    push("retain-false", vec![], edit(&beat, |m| { m.insert("retain".into(), json!(false)); }), "malformed", json!({}));
+    push(
+        "replay",
+        vec![first.clone()],
+        sealed[0].clone(),
+        "replay",
+        json!({}),
+    );
+    push(
+        "ciphertext-bit",
+        vec![],
+        edit(&beat, |m| flip_b64(m.get_mut("ciphertext").unwrap(), 3)),
+        "signature",
+        json!({}),
+    );
+    push(
+        "signature-bit",
+        vec![],
+        edit(&beat, |m| flip_b64(m.get_mut("signature").unwrap(), 9)),
+        "signature",
+        json!({}),
+    );
+    push(
+        "n-changed",
+        vec![],
+        edit(&beat, |m| {
+            m.insert("n".into(), json!(99));
+        }),
+        "signature",
+        json!({}),
+    );
+    push(
+        "to-added",
+        vec![],
+        edit(&beat, |m| {
+            m.insert("to".into(), json!(w.c.id));
+        }),
+        "signature",
+        json!({}),
+    );
+    push(
+        "retain-removed",
+        vec![],
+        edit(&beat, |m| {
+            m.remove("retain");
+        }),
+        "signature",
+        json!({}),
+    );
+    push(
+        "delegation-body-bit",
+        vec![],
+        edit(&beat, |m| {
+            flip_b64(
+                m.get_mut("delegation").unwrap().get_mut("body").unwrap(),
+                20,
+            )
+        }),
+        "delegation",
+        json!({}),
+    );
+    push(
+        "delegation-stripped",
+        vec![],
+        edit(&beat, |m| {
+            m.remove("delegation");
+        }),
+        "noKey",
+        json!({}),
+    );
+    push(
+        "unknown-field",
+        vec![],
+        edit(&beat, |m| {
+            m.insert("hint".into(), json!("x"));
+        }),
+        "malformed",
+        json!({}),
+    );
+    push(
+        "not-canonical",
+        vec![],
+        s(&beat).replacen(",", ", ", 1).into_bytes(),
+        "malformed",
+        json!({}),
+    );
+    push(
+        "retain-false",
+        vec![],
+        edit(&beat, |m| {
+            m.insert("retain".into(), json!(false));
+        }),
+        "malformed",
+        json!({}),
+    );
     let mut big = vec![b' '; MAX_FRAME_BYTES + 1];
     big[0] = b'{';
     big[MAX_FRAME_BYTES] = b'}';
     push("oversize", vec![], big, "oversize", json!({}));
-    push("other-cell", vec![], edit(&beat, |m| { m.insert("cell".into(), json!("up-next")); }), "cell", json!({}));
-    push("other-account", vec![], edit(&beat, |m| { m.insert("account".into(), json!(OTHER_ACCOUNT)); }), "account", json!({}));
-    push("clock-past-window", vec![first.clone()], beat.clone(), "keyWindow", json!({"clockMs": t0() + 86_400_000 + 60_001}));
-    push("clock-before-window", vec![first.clone()], beat.clone(), "keyWindow", json!({"clockMs": t0() - 60_001}));
-    push("payload-over-max", vec![], sealed[7].clone(), "range", json!({"maxPayload": 8}));
+    push(
+        "other-cell",
+        vec![],
+        edit(&beat, |m| {
+            m.insert("cell".into(), json!("up-next"));
+        }),
+        "cell",
+        json!({}),
+    );
+    push(
+        "other-account",
+        vec![],
+        edit(&beat, |m| {
+            m.insert("account".into(), json!(OTHER_ACCOUNT));
+        }),
+        "account",
+        json!({}),
+    );
+    push(
+        "clock-past-window",
+        vec![first.clone()],
+        beat.clone(),
+        "keyWindow",
+        json!({"clockMs": t0() + 86_400_000 + 60_001}),
+    );
+    push(
+        "clock-before-window",
+        vec![first.clone()],
+        beat.clone(),
+        "keyWindow",
+        json!({"clockMs": t0() - 60_001}),
+    );
+    push(
+        "payload-over-max",
+        vec![],
+        sealed[7].clone(),
+        "range",
+        json!({"maxPayload": 8}),
+    );
     // Correctly signed frames with bad plaintexts or keys.
-    let mut bad = |plain: &[u8], table: &EpochTable| tx.seal_plaintext(None, false, plain, Attach::Always, table, t0()).unwrap();
+    let mut bad = |plain: &[u8], table: &EpochTable| {
+        tx.seal_plaintext(None, false, plain, Attach::Always, table, t0())
+            .unwrap()
+    };
     let wrong_key = EpochTable::new().with(NS, 1, OTHER_EPOCH_KEY);
     let epoch2 = EpochTable::new().with(NS, 2, OTHER_EPOCH_KEY);
     let p_unknown_field = bad(br#"{"kind":"ping","t":1,"x":true}"#, &ep);
     let p_unknown_kind = bad(br#"{"kind":"wave"}"#, &ep);
     let p_big_int = bad(br#"{"kind":"ping","t":9007199254740992}"#, &ep);
     let p_null_claim = bad(br#"{"claim":null,"kind":"bye","leaving":true}"#, &ep);
-    let p_heard = bad(&encode_body(&Body::Hello { fresh: id("x"), echo: vec![], seen: None, heard: Some(Heard::Live), lapsed: false }).unwrap(), &ep);
+    let p_heard = bad(
+        &encode_body(&Body::Hello {
+            fresh: id("x"),
+            echo: vec![],
+            seen: None,
+            heard: Some(Heard::Live),
+            lapsed: false,
+        })
+        .unwrap(),
+        &ep,
+    );
     let p_wrong_key = bad(br#"{"kind":"ping","t":1}"#, &wrong_key);
     let p_epoch2 = bad(br#"{"kind":"ping","t":1}"#, &epoch2);
     // Too old: the highest n accepted, then one 129 below it.
     let mut old = Vec::new();
     for i in 0..200u64 {
-        let b = tx.seal_plaintext(None, false, format!(r#"{{"kind":"ping","t":{i}}}"#).as_bytes(), Attach::IfFits, &ep, t0()).unwrap();
+        let b = tx
+            .seal_plaintext(
+                None,
+                false,
+                format!(r#"{{"kind":"ping","t":{i}}}"#).as_bytes(),
+                Attach::IfFits,
+                &ep,
+                t0(),
+            )
+            .unwrap();
         old.push(b);
     }
     let n_of = |b: &[u8]| json(b)["n"].as_u64().unwrap();
@@ -180,11 +479,41 @@ fn build() -> Value {
     let top = n_of(&hi);
     let lo = old.iter().find(|b| n_of(b) == top - 129).unwrap().clone();
     let edge = old.iter().find(|b| n_of(b) == top - 128).unwrap().clone();
-    push("plaintext-unknown-field", vec![], p_unknown_field, "plaintext", json!({}));
-    push("plaintext-unknown-kind", vec![], p_unknown_kind, "unknownKind", json!({}));
-    push("plaintext-integer-over-2^53-1", vec![], p_big_int, "range", json!({}));
-    push("plaintext-bye-claim-null", vec![], p_null_claim, "plaintext", json!({}));
-    push("plaintext-hello-heard", vec![], p_heard, "plaintext", json!({}));
+    push(
+        "plaintext-unknown-field",
+        vec![],
+        p_unknown_field,
+        "plaintext",
+        json!({}),
+    );
+    push(
+        "plaintext-unknown-kind",
+        vec![],
+        p_unknown_kind,
+        "unknownKind",
+        json!({}),
+    );
+    push(
+        "plaintext-integer-over-2^53-1",
+        vec![],
+        p_big_int,
+        "range",
+        json!({}),
+    );
+    push(
+        "plaintext-bye-claim-null",
+        vec![],
+        p_null_claim,
+        "plaintext",
+        json!({}),
+    );
+    push(
+        "plaintext-hello-heard",
+        vec![],
+        p_heard,
+        "plaintext",
+        json!({}),
+    );
     push("wrong-epoch-key", vec![], p_wrong_key, "open", json!({}));
     push("missing-epoch", vec![], p_epoch2, "noEpoch", json!({}));
     push("more-than-128-below", vec![s(&hi)], lo, "tooOld", json!({}));
@@ -244,8 +573,17 @@ fn view_of(v: &Value, ns: &str, account: &str) -> SessionAccount {
     let mut view = SessionAccount::new(account);
     for m in v.as_array().unwrap() {
         let signing = STANDARD.decode(m["signing"].as_str().unwrap()).unwrap();
-        let access = if m["access"] == "write" { Access::Write } else { Access::Read };
-        view = view.with_member(&signing, m["session"].as_u64().unwrap(), None, &[(ns, access)]);
+        let access = if m["access"] == "write" {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        view = view.with_member(
+            &signing,
+            m["session"].as_u64().unwrap(),
+            None,
+            &[(ns, access)],
+        );
     }
     view
 }
@@ -260,11 +598,17 @@ fn keyed(m: &Member, scalar: u8, session: u64, nb: i64, ex: i64) -> Sender {
     let key = SessionKey::generate(&mut [scalar; 32]).unwrap();
     let mut tx = Sender::new(cell(), &m.id, key);
     let body = tx.delegation_body(session, nb, ex).unwrap();
-    tx.install(&body, &host_sign(m, &body), &view, t0()).unwrap();
+    tx.install(&body, &host_sign(m, &body), &view, t0())
+        .unwrap();
     tx
 }
 fn ping(tx: &mut Sender, from: &Member, t: u64) -> String {
-    let f = Frame { from: from.id.clone(), to: None, retain: false, body: Body::Ping { t } };
+    let f = Frame {
+        from: from.id.clone(),
+        to: None,
+        retain: false,
+        body: Body::Ping { t },
+    };
     s(&tx.seal(&f, &epochs(), t0()).unwrap())
 }
 fn open(frame: &str, expect: Value) -> Value {
@@ -284,10 +628,18 @@ fn scenarios(w: &World) -> Value {
     // Probes: a frame without a delegation from an entitled member asks for a hello; the same
     // from a fake member ID or a member without the namespace does not.
     let mut tx = keyed(&w.a, 0x40, 0, t0(), day);
-    let stripped = edit(&ping(&mut tx, &w.a, 1).into_bytes(), |m| { m.remove("delegation"); });
-    let fake = edit(&stripped, |m| { m.insert("from".into(), json!(member(77).id)); });
-    let other_ns = edit(&stripped, |m| { m.insert("from".into(), json!(w.x.id)); });
-    let reader = edit(&stripped, |m| { m.insert("from".into(), json!(w.r.id)); });
+    let stripped = edit(&ping(&mut tx, &w.a, 1).into_bytes(), |m| {
+        m.remove("delegation");
+    });
+    let fake = edit(&stripped, |m| {
+        m.insert("from".into(), json!(member(77).id));
+    });
+    let other_ns = edit(&stripped, |m| {
+        m.insert("from".into(), json!(w.x.id));
+    });
+    let reader = edit(&stripped, |m| {
+        m.insert("from".into(), json!(w.r.id));
+    });
     out.push(json!({"name": "probe-only-entitled", "steps": [
         open(&s(&stripped), json!({"drop": "noKey", "helloTo": w.a.id})),
         open(&s(&fake), json!({"drop": "noKey", "helloTo": null})),
@@ -300,12 +652,39 @@ fn scenarios(w: &World) -> Value {
     let max = Claim::new(MAX_TERM, 0, &w.r.id);
     let mut rsteps = Vec::new();
     for body in [
-        Body::Hello { fresh: id("r"), echo: vec![], seen: Some(Seen { claim: max.clone(), seq: Some(0) }), heard: None, lapsed: false },
-        Body::Bye { claim: Some(max.clone()), leaving: false },
-        Body::Yielded { claim: max.clone(), seq: 0, snapshot: bytes("x") },
+        Body::Hello {
+            fresh: id("r"),
+            echo: vec![],
+            seen: Some(Seen {
+                claim: max.clone(),
+                seq: Some(0),
+            }),
+            heard: None,
+            lapsed: false,
+        },
+        Body::Bye {
+            claim: Some(max.clone()),
+            leaving: false,
+        },
+        Body::Yielded {
+            claim: max.clone(),
+            seq: 0,
+            snapshot: bytes("x"),
+        },
         Body::Take { claim: max.clone() },
     ] {
-        let f = rtx.seal(&Frame { from: w.r.id.clone(), to: None, retain: false, body }, &epochs(), t0()).unwrap();
+        let f = rtx
+            .seal(
+                &Frame {
+                    from: w.r.id.clone(),
+                    to: None,
+                    retain: false,
+                    body,
+                },
+                &epochs(),
+                t0(),
+            )
+            .unwrap();
         rsteps.push(open(&s(&f), json!({"drop": null, "writer": false})));
     }
     out.push(json!({"name": "reader-claims", "steps": rsteps}));
@@ -319,9 +698,12 @@ fn scenarios(w: &World) -> Value {
     let f1 = ping(&mut tx, &w.a, 1);
     let f2 = ping(&mut tx, &w.a, 2);
     let f3 = ping(&mut tx, &w.a, 3);
-    let body = s(&tx.delegation_body(0, t0(), day).unwrap()).replace("\"session\":0", "\"session\":1");
+    let body =
+        s(&tx.delegation_body(0, t0(), day).unwrap()).replace("\"session\":0", "\"session\":1");
     let d1 = Delegation::assemble(body.as_bytes(), &host_sign(&w.a, body.as_bytes())).unwrap();
-    let f4 = s(&edit(&ping(&mut tx, &w.a, 4).into_bytes(), |m| { m.insert("delegation".into(), json(&d1.envelope)); }));
+    let f4 = s(&edit(&ping(&mut tx, &w.a, 4).into_bytes(), |m| {
+        m.insert("delegation".into(), json(&d1.envelope));
+    }));
     out.push(json!({"name": "entitlement-change", "steps": [
         open(&f1, json!({"drop": null, "writer": true})),
         {"setView": "aRead", "expect": {"forgottenMembers": [], "closedKeys": []}},
@@ -340,9 +722,26 @@ fn scenarios(w: &World) -> Value {
     let nb = t0() + 1_000;
     let body = tx.delegation_body(0, nb, nb + 86_400_000).unwrap();
     let w0 = world();
-    tx.install(&body, &host_sign(&w.a, &body), &w0.view(), nb).unwrap();
-    let renewed = s(&tx.seal(&Frame { from: w.a.id.clone(), to: None, retain: false, body: Body::Ping { t: 2 } }, &epochs(), nb).unwrap());
-    let rewrapped = s(&edit(old.as_bytes(), |m| { m.insert("delegation".into(), json(renewed.as_bytes())["delegation"].clone()); }));
+    tx.install(&body, &host_sign(&w.a, &body), &w0.view(), nb)
+        .unwrap();
+    let renewed = s(&tx
+        .seal(
+            &Frame {
+                from: w.a.id.clone(),
+                to: None,
+                retain: false,
+                body: Body::Ping { t: 2 },
+            },
+            &epochs(),
+            nb,
+        )
+        .unwrap());
+    let rewrapped = s(&edit(old.as_bytes(), |m| {
+        m.insert(
+            "delegation".into(),
+            json(renewed.as_bytes())["delegation"].clone(),
+        );
+    }));
     out.push(json!({"name": "delegation-renewal", "steps": [
         open(&old, json!({"drop": null})),
         {"open": renewed, "clockMs": nb, "expect": {"drop": null}},
@@ -351,14 +750,31 @@ fn scenarios(w: &World) -> Value {
 
     // Pass acknowledgement on the wire: `ack {passed}` from the member the pass named.
     let mut btx = keyed(&w.b, 0x44, 0, t0(), day);
-    let ack = Body::Ack { yielded: None, passed: Some(Claim::passed(4, &w.b.id, &w.a.id)) };
-    let f = btx.seal(&Frame { from: w.b.id.clone(), to: Some(w.a.id.clone()), retain: false, body: ack }, &epochs(), t0()).unwrap();
+    let ack = Body::Ack {
+        yielded: None,
+        passed: Some(Claim::passed(4, &w.b.id, &w.a.id)),
+    };
+    let f = btx
+        .seal(
+            &Frame {
+                from: w.b.id.clone(),
+                to: Some(w.a.id.clone()),
+                retain: false,
+                body: ack,
+            },
+            &epochs(),
+            t0(),
+        )
+        .unwrap();
     out.push(json!({"name": "pass-ack", "receiver": w.a.id, "steps": [open(&s(&f), json!({"drop": null, "writer": true}))]}));
     Value::Array(out)
 }
 
 fn keys_id(scalar: u8) -> String {
-    SessionKey::generate(&mut [scalar; 32]).unwrap().id().to_owned()
+    SessionKey::generate(&mut [scalar; 32])
+        .unwrap()
+        .id()
+        .to_owned()
 }
 
 /// Check a vector file from its JSON alone.
@@ -366,7 +782,10 @@ fn check(v: &Value) {
     let st = |x: &Value| x.as_str().unwrap().to_owned();
     let unhex = |x: &Value| -> Vec<u8> {
         let t = x.as_str().unwrap();
-        (0..t.len()).step_by(2).map(|i| u8::from_str_radix(&t[i..i + 2], 16).unwrap()).collect()
+        (0..t.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&t[i..i + 2], 16).unwrap())
+            .collect()
     };
     let account = st(&v["account"]);
     let ns = st(&v["namespace"]);
@@ -374,8 +793,17 @@ fn check(v: &Value) {
     let mut view = SessionAccount::new(&account);
     for m in v["members"].as_array().unwrap() {
         let signing = STANDARD.decode(st(&m["signing"])).unwrap();
-        let access = if m["access"] == "write" { Access::Write } else { Access::Read };
-        view = view.with_member(&signing, m["session"].as_u64().unwrap(), None, &[(&ns, access)]);
+        let access = if m["access"] == "write" {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        view = view.with_member(
+            &signing,
+            m["session"].as_u64().unwrap(),
+            None,
+            &[(&ns, access)],
+        );
     }
     let mut table = EpochTable::new();
     for e in v["epochs"].as_array().unwrap() {
@@ -388,8 +816,14 @@ fn check(v: &Value) {
     // Intermediate values.
     let sk = &v["sessionKey"];
     let epoch_key: [u8; 32] = unhex(&v["epochs"][0]["key"]).try_into().unwrap();
-    assert_eq!(st(&sk["info"]).into_bytes(), frame_key_info(&c, &st(&sk["id"])));
-    assert_eq!(hex(&*frame_key(&epoch_key, &c, &st(&sk["id"]))), st(&sk["frameKey"]));
+    assert_eq!(
+        st(&sk["info"]).into_bytes(),
+        frame_key_info(&c, &st(&sk["id"]))
+    );
+    assert_eq!(
+        hex(&*frame_key(&epoch_key, &c, &st(&sk["id"]))),
+        st(&sk["frameKey"])
+    );
     let mut scalar: [u8; 32] = unhex(&sk["privateKey"]).try_into().unwrap();
     let key = SessionKey::generate(&mut scalar).unwrap();
     assert_eq!(key.id(), st(&sk["id"]));
@@ -402,8 +836,13 @@ fn check(v: &Value) {
         assert_eq!(w.outer.aad(), st(&f["aad"]).into_bytes(), "{}", f["name"]);
         assert_eq!(w.signed_body(), st(&f["signedBody"]).into_bytes());
         assert_eq!(hex(&nonce(w.outer.n)), st(&f["nonce"]));
-        let o = rx.open(&bytes, &view, clock, &table, max).unwrap_or_else(|d| panic!("{}: {d:?}", f["name"]));
-        assert_eq!(encode_body(&o.frame.body).unwrap(), st(&f["plaintext"]).into_bytes());
+        let o = rx
+            .open(&bytes, &view, clock, &table, max)
+            .unwrap_or_else(|d| panic!("{}: {d:?}", f["name"]));
+        assert_eq!(
+            encode_body(&o.frame.body).unwrap(),
+            st(&f["plaintext"]).into_bytes()
+        );
         assert_eq!(o.writer, f["writer"].as_bool().unwrap(), "{}", f["name"]);
     }
     // Scenarios, each against a fresh receiver (by default the file's `receiver`).
@@ -419,15 +858,28 @@ fn check(v: &Value) {
             if let Some(vn) = step.get("setView") {
                 view = view_of(&views[vn.as_str().unwrap()], &ns, &account);
                 let gone = rx.set_account(&view, clock);
-                let members: Vec<String> = ex["forgottenMembers"].as_array().unwrap().iter().map(st).collect();
-                let keys: Vec<(String, String)> = ex["closedKeys"].as_array().unwrap().iter().map(|p| (st(&p[0]), st(&p[1]))).collect();
+                let members: Vec<String> = ex["forgottenMembers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(st)
+                    .collect();
+                let keys: Vec<(String, String)> = ex["closedKeys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|p| (st(&p[0]), st(&p[1])))
+                    .collect();
                 assert_eq!(gone.members, members, "{what}");
                 assert_eq!(gone.keys, keys, "{what}");
                 continue;
             }
             let at = step.get("clockMs").and_then(Value::as_i64).unwrap_or(clock);
             let before = rx.clone();
-            match (rx.open(st(&step["open"]).as_bytes(), &view, at, &table, max), ex["drop"].as_str()) {
+            match (
+                rx.open(st(&step["open"]).as_bytes(), &view, at, &table, max),
+                ex["drop"].as_str(),
+            ) {
                 (Ok(o), None) => {
                     if let Some(wr) = ex.get("writer") {
                         assert_eq!(o.writer, wr.as_bool().unwrap(), "{what}");
@@ -450,7 +902,8 @@ fn check(v: &Value) {
         let at = n.get("clockMs").and_then(Value::as_i64).unwrap_or(clock);
         let maxp = n.get("maxPayload").and_then(Value::as_u64).unwrap_or(max);
         for a in n["accept"].as_array().unwrap() {
-            rx.open(st(a).as_bytes(), &view, clock, &table, max).unwrap();
+            rx.open(st(a).as_bytes(), &view, clock, &table, max)
+                .unwrap();
         }
         let before = rx.clone();
         let got = rx.open(st(&n["frame"]).as_bytes(), &view, at, &table, maxp);
@@ -479,7 +932,13 @@ fn wire_vectors() {
     }
     let old = std::fs::read_to_string(&p)
         .unwrap_or_else(|_| panic!("missing {p:?}; run with COLOPHON_REGEN_VECTORS=1"));
-    assert_eq!(old, text, "vectors changed; run with COLOPHON_REGEN_VECTORS=1 and review");
+    // As values: the order of fields in the text depends on what else is in the build.
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+    assert_eq!(
+        read(&old),
+        read(&text),
+        "vectors changed; run with COLOPHON_REGEN_VECTORS=1 and review"
+    );
     check(&serde_json::from_str(&old).unwrap());
     // EpochKeys is object safe for hosts.
     let _: &dyn EpochKeys = &epochs();

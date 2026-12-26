@@ -63,7 +63,7 @@ impl Transport for SimTransport {
                 .iter()
                 .any(|entry| {
                     let bytes = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
-                    serde_json::from_slice::<Value>(&bytes).unwrap()["kind"] == "namespace.add.v2"
+                    serde_json::from_slice::<Value>(&bytes).unwrap()["kind"] == "namespace.add"
                 })
         {
             return Ok(Response {
@@ -84,7 +84,7 @@ impl Transport for SimTransport {
         if req.method == Method::Get && req.url == format!("{BASE}/head") {
             response.headers.push((
                 "Colophon-Version".into(),
-                if w.old_home { "0.5.2" } else { "0.6.0" }.into(),
+                if w.old_home { "0.7.0" } else { "0.8.0" }.into(),
             ));
         }
         Ok(response)
@@ -105,8 +105,9 @@ impl Drop for Rig {
 }
 
 impl Rig {
-    fn new() -> Self {
-        let mut f = create(&[NS]);
+    fn new() -> Self { Self::with_namespaces(&[NS]) }
+    fn with_namespaces(namespaces: &[&str]) -> Self {
+        let mut f = create(namespaces);
         let home = appoint_home(&mut f);
         let now = f.account.now_ms() + 60 * SEC;
         f.account.advance(now).unwrap();
@@ -220,7 +221,7 @@ impl Rig {
 fn run_action(
     a: &mut colophon_core::v05::account::Account,
     host: &Host,
-    action: colophon_core::v05::account::PendingAction,
+    action: impl support::Signed,
 ) -> colophon_core::v05::account::Finished {
     support::run(a, host, action)
 }
@@ -250,7 +251,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
         .diag
         .borrow()
         .iter()
-        .any(|l| l.contains("taken from the home on first use")));
+        .any(|l| l.contains("not a library's")));
     assert!(r.value["requestEnvelope"].is_object());
     let request = r.value["request"].as_str().unwrap().to_string();
     let key = rig
@@ -485,7 +486,7 @@ fn an_agent_joins_writes_repeats_and_proposes() {
     assert!(left["revoke"]
         .as_str()
         .unwrap()
-        .contains("must still revoke"));
+        .contains("still lets"));
     assert_eq!(rig.ok(&["status"])["members"].as_array().unwrap().len(), 1);
     // With one member left, --as may be omitted.
     rig.ok(&["tools"]);
@@ -593,8 +594,9 @@ fn a_rate_limited_home_is_left_alone_until_it_says() {
 
 impl Rig {
     /// A member `name` joined with `access`, approved on the device.
-    fn joined(&self, name: &str, access: &str) {
-        let ask = format!("{NS}:{access}");
+    fn joined(&self, name: &str, access: &str) { self.joined_to(NS, name, access) }
+    fn joined_to(&self, ns: &str, name: &str, access: &str) {
+        let ask = format!("{ns}:{access}");
         let join = [
             "join",
             BASE,
@@ -672,10 +674,12 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         let wrote = rig.ok(&["--as", "helper", "call", "addBook", "--input", &input]);
         assert_eq!(wrote["published"], true);
     }
-    let synced = rig.ok(&["--as", "helper", "sync"]);
+    let reply = rig.cli(&["--as", "helper", "sync"]).unwrap();
+    assert!(reply.text.as_deref().is_some_and(|t| t.starts_with("Synced, but not everything went through")), "{:?}", reply.text);
+    let synced = reply.value;
     assert_eq!(synced["faults"], json!([]));
     assert_eq!(synced["warnings"], json!([
-        "Home https://home.example needs Colophon 0.6.0 or later to read the refused entry. This device will retry the upload."
+        "Home https://home.example needs Colophon 0.8.0 or later to read the refused entry. This device will retry the upload."
     ]));
     assert_eq!(rig.home_ops().len(), 2);
     assert!(!rig.world.borrow().sim.entries.contains_key(&seq));
@@ -694,7 +698,7 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     let raw = {
         let world = rig.world.borrow();
         colophon_core::v05::encoding::canonical(&json!({
-            "protocol": "colophon/authority/5", "kind": "synthetic.futureGrant",
+            "protocol": colophon_core::v05::write::AUTHORITY_PROTOCOL, "kind": "synthetic.futureGrant",
             "seq": seq + 1, "previous": world.f.account.head().1,
             "by": world.f.d, "issued": format_date(rig.clock.get()),
         }))
@@ -709,6 +713,23 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     }))
     .unwrap();
     rig.world.borrow_mut().sim.entries.insert(seq + 1, envelope);
+    // The home changed after our last catch-up. The shared CLI/MCP call stores
+    // the write locally, then discovers the stop while trying to publish it.
+    let pending = colophon_cli::commands::call_tool(
+        &mut rig.env(),
+        &mut rig.session("helper"),
+        "reading.books__addBook",
+        json!({"id": "pending", "title": "Pending", "creator": "Test writer"}),
+        None,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(pending.value["result"]["effect"], "written");
+    assert_eq!(pending.value["published"], false);
+    assert_eq!(pending.value["sync"]["reason"], "newerFormat");
+    assert_eq!(pending.exit, colophon_cli::error::EXIT_REFUSED);
+
     let stopped = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
     assert_eq!(stopped.reason(), "newerFormat");
     assert!(stopped
@@ -719,10 +740,9 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         .ok(&["--as", "helper", "read", NS])
         .to_string()
         .contains("second"));
-    assert!(rig
-        .ok(&["--as", "helper", "call", "books"])
-        .to_string()
-        .contains("second"));
+    let books = rig.ok(&["--as", "helper", "call", "books"]).to_string();
+    assert!(books.contains("second"));
+    assert!(books.contains("Pending"), "the local write must survive the stop");
     assert_eq!(rig.ok(&["--as", "helper", "inbox"])["ok"], true);
     let refused = rig
         .cli(&[
@@ -738,6 +758,20 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
     assert!(refused
         .detail()
         .starts_with("Update to a newer Colophon to keep writing to this library"));
+    // Observe the in-memory ledger before dropping the stopped engine.
+    let mut helper = rig.session("helper");
+    let before = helper.engine.account().tool_ledger();
+    let blocked = helper.engine.begin_tool_call(
+        "reading.books__addBook",
+        json!({"id": "third", "title": "Third", "creator": "Test writer"}),
+        Some("after-stop"),
+        colophon_cli::host::fresh().unwrap(),
+    );
+    assert!(matches!(
+        blocked,
+        Err(colophon_core::v05::Failure::NewerFormat(_))
+    ));
+    assert_eq!(helper.engine.account().tool_ledger(), before);
     assert_eq!(rig.sent.borrow().len(), contacted);
 }
 
@@ -790,6 +824,14 @@ fn an_interrupted_call_resumes_from_the_ledger() {
         ])
         .unwrap_err();
     assert_eq!((busy.exit_code(), busy.reason()), (2, "inFlight"));
+    // A failed exchange cannot establish absence or advance the last good sync.
+    let last_sync = rig.session("worker").state.last_sync_ms;
+    rig.later(SEC);
+    let failed = Box::new(Fixed(500, vec![], "{}"));
+    let failure = rig.run_with(failed, &["--as", "worker", "sync"]).unwrap_err();
+    assert_eq!((failure.exit_code(), failure.reason()), (4, "transport"));
+    assert_eq!(entry("r-a").unwrap()["state"], "inFlight");
+    assert_eq!(rig.session("worker").state.last_sync_ms, last_sync);
     // With a sync: the record is absent after syncing this member's own records, so the
     // reservation is released and the call is made once.
     rig.later(5 * SEC);
@@ -1158,7 +1200,7 @@ fn a_bare_home_url_is_trusted_only_when_the_person_accepts() {
         .diag
         .borrow()
         .iter()
-        .any(|l| l.starts_with("The home names account ")));
+        .any(|l| l.starts_with("The home names library ")));
     // Asked on a terminal: no is no, yes goes on.
     for (answer, joined) in [(false, false), (true, true)] {
         let a = args::parse(&bare.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
@@ -1324,6 +1366,7 @@ fn an_agent_uses_its_tools_over_mcp() {
         env: &mut env,
         session,
         synced_ms: None,
+        agent: None, hears: false,
     });
     let mut ask = |line: Value| server.handle(line.to_string().as_bytes());
     let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1362,8 +1405,8 @@ fn an_agent_uses_its_tools_over_mcp() {
     assert_eq!(first["structuredContent"]["result"]["effect"], "written");
     assert_eq!(first["structuredContent"]["published"], true);
     assert_eq!(
-        first["content"][0]["text"].as_str().unwrap(),
-        first["structuredContent"].to_string()
+        serde_json::from_str::<Value>(first["content"][0]["text"].as_str().unwrap()).unwrap(),
+        first["structuredContent"]
     );
     let ops = rig.home_ops();
     assert_eq!(ops.len(), 1, "{ops:?}");
@@ -1422,7 +1465,7 @@ fn an_agent_uses_its_tools_over_mcp() {
 
     // While the server runs, it holds the member: another process is refused.
     let busy = rig.cli(&["--as", "helper", "tools"]).unwrap_err();
-    assert!(busy.detail().contains("in use"), "{busy}");
+    assert!(busy.detail().contains("is using `helper` right now"), "{busy}");
     drop(server);
     for (name, input, reply) in [
         ("reading.books__deleteBook", r#"{"id":"b1"}"#, withheld),
@@ -1450,6 +1493,68 @@ fn an_agent_uses_its_tools_over_mcp() {
         first["structuredContent"].to_string()
     );
     assert_eq!(rig.home_ops(), ops);
+
+    // Reopen the same writer for each chat request. The two pairings and the
+    // direct call above use the same request ID but have separate receipts.
+    let paired = |pairing: &str, propose, body: Value| {
+        rig.later(5 * SEC);
+        let mut env = rig.env();
+        let mut tools = MemberTools {
+            env: &mut env,
+            session: rig.session("helper"),
+            synced_ms: None,
+            agent: None, hears: false,
+        };
+        let request = colophon_core::gateway::GatewayCall {
+            call: 1,
+            from: colophon_core::gateway::Paired {
+                id: pairing.into(),
+                name: "Chat".into(),
+                allowed: colophon_core::gateway::Allowed { propose, save: vec!["reading.books".into()] },
+            },
+            body: serde_json::to_vec(&body).unwrap(),
+        };
+        colophon_cli::relay::answer_call(&mut tools, &request, None).unwrap()
+    };
+    let list = paired(
+        "a",
+        true,
+        json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list"}),
+    );
+    let add = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "reading_books__addBook")
+        .unwrap();
+    assert_eq!(add["_meta"]["colophon/effect"], "propose");
+    let suggest = |pairing: &str, propose, input| {
+        paired(pairing, propose, call(10, input, "mcp-1"))["result"]["structuredContent"].clone()
+    };
+    let emma = json!({"id": "b2", "title": "Emma", "creator": "Jane Austen"});
+    let contacts = rig.sent.borrow().len();
+    assert_eq!(suggest("a", false, emma.clone())["reason"], "outOfScope");
+    assert_eq!(rig.sent.borrow().len(), contacts);
+    let a = suggest("a", true, emma.clone());
+    assert_eq!(a["result"]["effect"], "proposed", "{a}");
+    assert_eq!(a["published"], true);
+    assert_eq!(suggest("a", false, emma.clone())["reason"], "outOfScope");
+    assert_eq!(suggest("a", true, emma.clone()), a);
+    assert_eq!(suggest("a", true, book)["reason"], "conflict");
+    let b = suggest("b", true, emma);
+    assert_eq!(b["result"]["effect"], "proposed", "{b}");
+    assert_ne!(a["result"]["proposal"], b["result"]["proposal"]);
+    assert_eq!(rig.home_ops().len(), 3);
+    let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
+    assert!(books.contains("Dune") && !books.contains("Emma"), "{books}");
+
+    // A key that may write can hold back and only suggest.
+    rig.later(5 * SEC);
+    let persuasion = json!({"id": "b3", "title": "Persuasion", "creator": "Jane Austen"}).to_string();
+    let c = rig.ok(&["--as", "helper", "call", "reading.books__addBook", "--input", &persuasion, "--propose"]);
+    assert_eq!(c["result"]["effect"], "proposed", "{c}");
+    let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
+    assert!(!books.contains("Persuasion"), "{books}");
 }
 
 #[test]
@@ -1509,12 +1614,17 @@ fn a_reading_history_imports_once_and_never_overwrites() {
 
     // The person changes a plan; a second import adds nothing and leaves the change alone.
     rig.later(5 * SEC);
-    rig.ok(&[
+    let change = [
         "call",
         "setPlan",
         "--input",
         r#"{"id":"booklist:3","status":"reading"}"#,
-    ]);
+        "--request-id",
+        "import:outside",
+    ];
+    let receipt = rig.ok(&change);
+    let prior = rig.ledger_on_disk("helper");
+    assert_eq!(prior.len(), 1);
     rig.later(5 * SEC);
     let again = rig.ok(&["import", "books", path]);
     assert_eq!(again["books"]["added"], 0, "{again}");
@@ -1522,9 +1632,11 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     assert_eq!(again["plans"]["set"], 0);
     assert_eq!(again["holdings"]["set"], 0);
     let edited = rig.ok(&["call", "book", "--input", r#"{"id":"booklist:3"}"#]);
+    let edited = &edited["result"]["value"]["value"];
+    assert_eq!(edited["currentReading"]["status"], "reading");
     assert_eq!(
-        edited["result"]["value"]["value"]["currentReading"]["status"],
-        "reading"
+        edited["holding"],
+        json!({"ownership":"owned","place":"atHand"})
     );
     let all = rig.ok(&["call", "books", "--input", "{}"]);
     assert_eq!(all["result"]["value"]["value"]["total"], 4);
@@ -1546,6 +1658,8 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     let wish = rig.ok(&["import", "books", page.to_str().unwrap()]);
     assert_eq!(wish["source"]["format"], "amazon-wishlist-html", "{wish}");
     assert_eq!(wish["books"]["added"], 1);
+    assert_eq!(rig.ledger_on_disk("helper"), prior);
+    assert_eq!(rig.ok(&change), receipt);
     assert_eq!(wish["books"]["matched"], 1);
     assert_eq!(wish["matched"][0]["inLibrary"], "booklist:1");
     assert_eq!(wish["issues"][0]["reason"], "notABookLeftOut");
@@ -1555,4 +1669,54 @@ fn a_reading_history_imports_once_and_never_overwrites() {
     let new = &new["result"]["value"]["value"];
     assert_eq!(new["currentReading"]["status"], "wantToRead", "{new}");
     assert_eq!(new["extensions"]["source"]["added"], "December 1, 2026");
+}
+
+#[test]
+fn a_waiting_agent_gets_a_server_that_says_what_it_waits_for() {
+    let rig = Rig::new();
+    let join = [
+        "join", BASE, "--accept-unpinned", "--label", "Assistant", "--ask",
+        "reading.books:write", "--as", "helper",
+    ];
+    let r = rig.cli(&join).unwrap();
+    let request = r.value["request"].as_str().unwrap().to_string();
+    let session = |rig: &Rig| -> Vec<Value> {
+        let input = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                   "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                              "clientInfo": {"name": "journey", "version": "1"}}}),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                   "params": {"name": "library_status", "arguments": {}}}),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                   "params": {"name": "reading.books__addBook", "arguments": {"id": "b1", "title": "Dune"}}}),
+        ]
+        .iter()
+        .map(|v| v.to_string() + "\n")
+        .collect::<String>();
+        let mut out = Vec::new();
+        let mut env = rig.env();
+        colophon_cli::mcp::serve(&mut env, Some("helper"), std::io::Cursor::new(input), &mut out).unwrap();
+        String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    };
+    // Waiting: the server answers, lists only the status, and says where to approve.
+    let waiting = session(&rig);
+    let names: Vec<&str> = waiting[1]["result"]["tools"].as_array().unwrap().iter()
+        .filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(names, ["library_status"]);
+    let status = &waiting[2]["result"]["structuredContent"];
+    assert_eq!(status["state"], "awaitingApproval", "{status}");
+    assert!(status["detail"].as_str().unwrap().contains("Give an App or Agent Access"), "{status}");
+    assert!(status["request"].is_string());
+    assert_eq!(waiting[3]["result"]["isError"], true);
+    assert_eq!(waiting[3]["result"]["structuredContent"]["reason"], "awaitingApproval");
+    // Let in: the same server command now serves the member's tools and its status.
+    rig.later(30 * SEC);
+    rig.approve(&request, "write");
+    rig.later(5 * SEC);
+    let open = session(&rig);
+    let names: Vec<&str> = open[1]["result"]["tools"].as_array().unwrap().iter()
+        .filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"reading.books__addBook") && names.contains(&"library_changes"), "{names:?}");
+    assert_eq!(open[2]["result"]["structuredContent"]["state"], "joined", "{}", open[2]);
 }

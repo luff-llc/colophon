@@ -12,7 +12,6 @@ mod support_relay;
 use support_relay::*;
 use colophon_core::blobs::BlobRead;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::RevokeKeep;
 use colophon_core::v05::engine::blobs::BlobAvailability;
 use colophon_core::v05::engine::exchange::Fault;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -416,15 +415,31 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
     let seed = host.fresh();
     let action = ctl
         .account()
-        .begin_revoke(&old_id, &RevokeKeep::Everything, &[s.f.d.clone()], seed)
+        .begin_act("device.remove", &json!({"key": old_id}), vec![], &[s.f.d.clone()], Some(seed))
         .unwrap();
     engine_finish(&mut ctl, &host, &ctl_src, action);
     let faults = relay_pass(&mut ctl, &ctl_src, &home, &mut wire, &host, NOW + 4_000);
     assert!(faults.is_empty(), "{faults:?}");
     assert_eq!(s.relay.get("/head").0, 200, "the home signed a head");
 
-    // Over HTTP, once the revocation is in the history the home holds, the revoked device's
-    // own calls are refused: its write under its own author ID, and its reads.
+    // The old device is still offline. Sign a real edit with its previous authority
+    // and submit those exact bytes before the device learns about its removal.
+    let offline = engine_write(
+        &mut old,
+        &mut host,
+        &old_src,
+        SAVED,
+        "capture",
+        json!({"id": "offline", "title": "Saved after removal"}),
+    );
+    let [(path, body)] = offline.stores.as_slice() else {
+        panic!("expected one saved-item operation");
+    };
+    assert!(path.starts_with(&format!("ops/{old_id}/{SAVED}/")));
+    assert_eq!(
+        q(&old, SAVED, "item", json!({"id": "offline"}))["item"]["title"],
+        "Saved after removal"
+    );
     let as_old = |method: &str, path: &str, body: &[u8]| -> (u16, Value) {
         let call = home_call(&host, old.account(), BASE_A, method, path, body, NOW + 4_500, fresh_request_id());
         let auth = vec![("Authorization".to_string(), format!("Colophon {}", URL_SAFE_NO_PAD.encode(&call))),
@@ -432,8 +447,11 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
         let (st, _, b) = http(s.relay.port, method, &s.relay.url(path), &auth, body);
         (st, serde_json::from_slice(&b).unwrap_or(Value::Null))
     };
-    let write_path = format!("/records/ops/{old_id}/{SAVED}/000000000009-{}.json", "ab".repeat(16));
-    assert_eq!(as_old("PUT", &write_path, b"{}"), (403, json!({"result": "refused:revoked"})), "a revoked device's write");
+    assert_eq!(
+        as_old("PUT", &format!("/records/{path}"), body),
+        (403, json!({"result": "refused:revoked"})),
+        "the home must reject a signed upload from the removed device"
+    );
     assert_eq!(as_old("GET", "/changes?limit=10", b""), (403, json!({"result": "refused:revoked"})), "its change feed");
     let blob = format!("/records/blobs/{}", "0".repeat(64));
     assert_eq!(as_old("GET", &blob, b""), (403, json!({"result": "refused:revoked"})), "its record reads");
@@ -458,6 +476,35 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
         "Written by a device later revoked",
         "kept records stay"
     );
+    let feed = listed(&s.relay, &host, &tablet);
+    assert!(feed.iter().any(|p| p.starts_with(&format!("ops/{old_id}/{SAVED}/"))));
+    assert!(!feed.contains(path), "the refused edit reached the change feed");
+    assert!(tablet_src.get(path).is_none(), "the tablet received the refused edit");
+
+    // The image is let go. The home says it holds both chunks, so they may leave the tablet; the
+    // original stays, because the item still names it.
+    let mut tablet = tablet;
+    for (digest, reference) in [(&image.digest, "image:item"), (&original.digest, "source")] {
+        engine_write(
+            &mut tablet,
+            &mut host,
+            &tablet_src,
+            SAVED,
+            "colophon.blobReference",
+            json!({"digest": digest, "reference": reference, "retain": false}),
+        );
+    }
+    tablet.exchange_check_unused(&home).unwrap();
+    let faults = relay_pass(&mut tablet, &tablet_src, &home, &mut wire, &host, NOW + 5_700);
+    assert!(faults.is_empty(), "{faults:?}");
+    let gone = tablet.removable_blob_chunks(&tablet_src.listing(), NOW + 5_700).unwrap();
+    assert_eq!(gone.len(), 2);
+    for path in &gone {
+        tablet_src.remove(path);
+    }
+    assert_eq!(tablet.blob_availability(SAVED, &image.digest).unwrap(), BlobAvailability::Missing);
+    assert_eq!(tablet.blob_availability(SAVED, &original.digest).unwrap(), BlobAvailability::Complete);
+
     // The revoked device cannot read what follows: the new epoch is not sealed to it.
     let old_after = {
         let src = device_source(&s);

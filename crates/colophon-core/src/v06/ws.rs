@@ -107,8 +107,11 @@ pub struct WsUrlError(pub &'static str);
 
 impl std::fmt::Debug for WsTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("WsTarget").field("secure", &self.secure)
-            .field("host", &self.host).field("port", &self.port).finish_non_exhaustive()
+        f.debug_struct("WsTarget")
+            .field("secure", &self.secure)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
     }
 }
 
@@ -117,7 +120,9 @@ impl WsTarget {
     /// information, no fragment, only printable ASCII).
     pub fn parse(url: &str) -> Result<Self, WsUrlError> {
         if url.len() > 8 * 1024 || !url.bytes().all(|b| (0x21..0x7f).contains(&b)) {
-            return Err(WsUrlError("the URL holds characters a request line cannot carry"));
+            return Err(WsUrlError(
+                "the URL holds characters a request line cannot carry",
+            ));
         }
         let (secure, rest) = if let Some(r) = strip_prefix_ci(url, "wss://") {
             (true, r)
@@ -135,10 +140,16 @@ impl WsTarget {
             return Err(WsUrlError("the URL has user information"));
         }
         let (host, port_text) = if let Some(after) = authority.strip_prefix('[') {
-            let end = after.find(']').ok_or(WsUrlError("the URL's IPv6 host is not closed"))?;
+            let end = after
+                .find(']')
+                .ok_or(WsUrlError("the URL's IPv6 host is not closed"))?;
             let h = &after[..end];
             let p = &after[end + 1..];
-            if !h.bytes().all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.') || h.is_empty() {
+            if !h
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+                || h.is_empty()
+            {
                 return Err(WsUrlError("the URL's IPv6 host is malformed"));
             }
             match p.strip_prefix(':') {
@@ -156,7 +167,9 @@ impl WsTarget {
             return Err(WsUrlError("the URL has no host"));
         }
         if !authority.starts_with('[')
-            && !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+            && !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
         {
             return Err(WsUrlError("the URL's host is not a host name or address"));
         }
@@ -180,14 +193,30 @@ impl WsTarget {
         } else {
             tail.to_string()
         };
-        let bracketed = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-        let host_header = if port == default { bracketed } else { format!("{bracketed}:{port}") };
-        Ok(Self { secure, host: host.to_ascii_lowercase(), port, host_header, request_target })
+        let bracketed = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        };
+        let host_header = if port == default {
+            bracketed
+        } else {
+            format!("{bracketed}:{port}")
+        };
+        Ok(Self {
+            secure,
+            host: host.to_ascii_lowercase(),
+            port,
+            host_header,
+            request_target,
+        })
     }
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) {
+    if s.len() >= prefix.len()
+        && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
         s.get(prefix.len()..)
     } else {
         None
@@ -278,12 +307,27 @@ pub enum WsEffect {
 impl std::fmt::Debug for WsEffect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Write { id, bytes } => f.debug_struct("Write").field("id", id).field("len", &bytes.len()).finish(),
+            Self::Write { id, bytes } => f
+                .debug_struct("Write")
+                .field("id", id)
+                .field("len", &bytes.len())
+                .finish(),
             Self::Opened => f.write_str("Opened"),
             Self::Message(text) => f.debug_struct("Message").field("len", &text.len()).finish(),
-            Self::Refused(r) => f.debug_struct("Refused").field("status", &r.status).finish(),
-            Self::Ended { code, failure } => f.debug_struct("Ended").field("code", code).field("failure", failure).finish(),
-            Self::Sent { id, ok } => f.debug_struct("Sent").field("id", id).field("ok", ok).finish(),
+            Self::Refused(r) => f
+                .debug_struct("Refused")
+                .field("status", &r.status)
+                .finish(),
+            Self::Ended { code, failure } => f
+                .debug_struct("Ended")
+                .field("code", code)
+                .field("failure", failure)
+                .finish(),
+            Self::Sent { id, ok } => f
+                .debug_struct("Sent")
+                .field("id", id)
+                .field("ok", ok)
+                .finish(),
             Self::CloseSocket => f.write_str("CloseSocket"),
         }
     }
@@ -445,10 +489,19 @@ impl WsClient {
             return Err(WsHeaderError("a header name is an HTTP token"));
         }
         let lower = name.to_ascii_lowercase();
-        if ["host", "upgrade", "connection", "content-length", "transfer-encoding"].contains(&lower.as_str())
+        if [
+            "host",
+            "upgrade",
+            "connection",
+            "content-length",
+            "transfer-encoding",
+        ]
+        .contains(&lower.as_str())
             || lower.starts_with("sec-websocket-")
         {
-            return Err(WsHeaderError("the WebSocket client writes that header itself"));
+            return Err(WsHeaderError(
+                "the WebSocket client writes that header itself",
+            ));
         }
         if value.len() > 4096 || value.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
             return Err(WsHeaderError("a header value has no control characters"));
@@ -458,7 +511,10 @@ impl WsClient {
         }
         // The request ends with the blank line: insert before it.
         let end = self.request.len() - 2;
-        let line = format!("{name}: {}\r\n", value.trim_matches(|c| c == ' ' || c == '\t'));
+        let line = format!(
+            "{name}: {}\r\n",
+            value.trim_matches(|c| c == ' ' || c == '\t')
+        );
         self.request.splice(end..end, line.into_bytes());
         Ok(())
     }
@@ -477,7 +533,9 @@ impl WsClient {
         let mut d: Option<i64> = None;
         let mut at = |t: i64| d = Some(d.map_or(t, |x| x.min(t)));
         match self.phase {
-            Phase::Connecting | Phase::Upgrading | Phase::RefusalBody => at(self.started.saturating_add(self.config.upgrade_ms)),
+            Phase::Connecting | Phase::Upgrading | Phase::RefusalBody => {
+                at(self.started.saturating_add(self.config.upgrade_ms))
+            }
             Phase::Open => {
                 at(self.last_rx.saturating_add(self.config.idle_ms));
                 if let Some((_, t)) = &self.message {
@@ -544,7 +602,9 @@ impl WsClient {
     /// The write `id` was written whole to the connection.
     pub fn written(&mut self, id: u64, now_ms: i64) -> Vec<WsEffect> {
         let mut out = Vec::new();
-        let Some(i) = self.pending.iter().position(|p| p.id == id) else { return out };
+        let Some(i) = self.pending.iter().position(|p| p.id == id) else {
+            return out;
+        };
         let p = self.pending.remove(i);
         if p.send {
             out.push(WsEffect::Sent { id, ok: true });
@@ -583,20 +643,35 @@ impl WsClient {
         if self.phase == Phase::Done {
             return out;
         }
-        let write_due = self.pending.first().map(|p| p.at.saturating_add(self.config.write_ms));
+        let write_due = self
+            .pending
+            .first()
+            .map(|p| p.at.saturating_add(self.config.write_ms));
         if write_due.is_some_and(|d| now_ms >= d) {
             self.finish(None, Some(WsFailure::WriteTimeout), &mut out);
             return out;
         }
-        let message_due = self.message.as_ref().map(|(_, t)| t.saturating_add(self.config.message_ms));
+        let message_due = self
+            .message
+            .as_ref()
+            .map(|(_, t)| t.saturating_add(self.config.message_ms));
         match self.phase {
-            Phase::Connecting | Phase::Upgrading if now_ms >= self.started.saturating_add(self.config.upgrade_ms) => {
+            Phase::Connecting | Phase::Upgrading
+                if now_ms >= self.started.saturating_add(self.config.upgrade_ms) =>
+            {
                 self.finish(None, Some(WsFailure::UpgradeTimeout), &mut out);
             }
             Phase::RefusalBody if now_ms >= self.started.saturating_add(self.config.upgrade_ms) => {
                 // The status and headers stand; the body did not arrive in time.
                 if let Some((status, headers, _)) = self.refusal.take() {
-                    self.refused(WsRefusal { status, headers, body: Vec::new() }, &mut out);
+                    self.refused(
+                        WsRefusal {
+                            status,
+                            headers,
+                            body: Vec::new(),
+                        },
+                        &mut out,
+                    );
                 }
             }
             Phase::Open => {
@@ -618,7 +693,11 @@ impl WsClient {
 
     /// Sends one text message: returns its id and the `Write` to perform. Its outcome comes later
     /// as exactly one [`WsEffect::Sent`].
-    pub fn send_text(&mut self, text: &str, now_ms: i64) -> Result<(u64, Vec<WsEffect>), WsSendError> {
+    pub fn send_text(
+        &mut self,
+        text: &str,
+        now_ms: i64,
+    ) -> Result<(u64, Vec<WsEffect>), WsSendError> {
         if self.phase != Phase::Open || self.close_sent {
             return Err(WsSendError::NotOpen);
         }
@@ -631,7 +710,13 @@ impl WsClient {
         let id = self.next_send;
         self.next_send = self.next_send.saturating_add(1);
         let bytes = self.frame(OP_TEXT, text.as_bytes());
-        self.pending.push(Pending { id, at: now_ms, send: true, close: false, pong: false });
+        self.pending.push(Pending {
+            id,
+            at: now_ms,
+            send: true,
+            close: false,
+            pong: false,
+        });
         Ok((id, vec![WsEffect::Write { id, bytes }]))
     }
 
@@ -644,7 +729,11 @@ impl WsClient {
         self.reported = true;
         match self.phase {
             Phase::Open => {
-                let c = if is_valid_close_code(code) { code } else { 1000 };
+                let c = if is_valid_close_code(code) {
+                    code
+                } else {
+                    1000
+                };
                 self.send_close(Some(c), now_ms, &mut out);
             }
             Phase::Closing | Phase::Done => {}
@@ -660,7 +749,10 @@ impl WsClient {
         self.head.extend_from_slice(bytes);
         // The end of the head: the first CRLF CRLF, searched from just before the new bytes.
         let from = before.saturating_sub(3);
-        let end = self.head[from..].windows(4).position(|w| w == b"\r\n\r\n").map(|p| from + p + 4);
+        let end = self.head[from..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|p| from + p + 4);
         let limit = end.unwrap_or(self.head.len()).min(self.head.len());
         if let Err(w) = self.scan_lines(limit) {
             self.finish(None, Some(WsFailure::Handshake(w)), out);
@@ -668,12 +760,20 @@ impl WsClient {
         }
         let Some(end) = end else {
             if self.head.len() > MAX_HEAD {
-                self.finish(None, Some(WsFailure::Handshake("the response head is too long")), out);
+                self.finish(
+                    None,
+                    Some(WsFailure::Handshake("the response head is too long")),
+                    out,
+                );
             }
             return;
         };
         if end > MAX_HEAD {
-            self.finish(None, Some(WsFailure::Handshake("the response head is too long")), out);
+            self.finish(
+                None,
+                Some(WsFailure::Handshake("the response head is too long")),
+                out,
+            );
             return;
         }
         let rest = self.head.split_off(end);
@@ -701,12 +801,23 @@ impl WsClient {
             return;
         }
         if (100..200).contains(&status) {
-            self.finish(None, Some(WsFailure::Handshake("an interim answer to the upgrade")), out);
+            self.finish(
+                None,
+                Some(WsFailure::Handshake("an interim answer to the upgrade")),
+                out,
+            );
             return;
         }
         let mode = body_mode(status, &headers, self.config.max_refusal_body);
         match mode {
-            None => self.refused(WsRefusal { status, headers, body: Vec::new() }, out),
+            None => self.refused(
+                WsRefusal {
+                    status,
+                    headers,
+                    body: Vec::new(),
+                },
+                out,
+            ),
             Some(mode) => {
                 self.refusal = Some((status, headers, mode));
                 self.phase = Phase::RefusalBody;
@@ -748,16 +859,30 @@ impl WsClient {
         Ok(())
     }
 
-    fn check_upgrade(&self, version: &'static str, headers: &[(String, String)]) -> Result<(), &'static str> {
+    fn check_upgrade(
+        &self,
+        version: &'static str,
+        headers: &[(String, String)],
+    ) -> Result<(), &'static str> {
         if version != "HTTP/1.1" {
             return Err("the upgrade is not HTTP/1.1");
         }
-        let all = |n: &str| headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+        let all = |n: &str| {
+            headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(n))
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
         let upgrade = all("Upgrade");
         if upgrade.len() != 1 || !upgrade[0].eq_ignore_ascii_case("websocket") {
             return Err("the answer does not upgrade to websocket");
         }
-        if !all("Connection").iter().flat_map(|v| v.split(',')).any(|t| t.trim().eq_ignore_ascii_case("upgrade")) {
+        if !all("Connection")
+            .iter()
+            .flat_map(|v| v.split(','))
+            .any(|t| t.trim().eq_ignore_ascii_case("upgrade"))
+        {
             return Err("the answer's Connection does not name upgrade");
         }
         let accept = all("Sec-WebSocket-Accept");
@@ -775,7 +900,9 @@ impl WsClient {
 
     /// Reads a refusal's body; `end`: the connection ended.
     fn read_body(&mut self, bytes: &[u8], end: bool, out: &mut Vec<WsEffect>) {
-        let Some((_, _, mode)) = &self.refusal else { return };
+        let Some((_, _, mode)) = &self.refusal else {
+            return;
+        };
         let mode = *mode;
         let cap = self.config.max_refusal_body;
         self.head.extend_from_slice(bytes);
@@ -807,7 +934,14 @@ impl WsClient {
         };
         if let Some(body) = body {
             if let Some((status, headers, _)) = self.refusal.take() {
-                self.refused(WsRefusal { status, headers, body }, out);
+                self.refused(
+                    WsRefusal {
+                        status,
+                        headers,
+                        body,
+                    },
+                    out,
+                );
             }
         }
     }
@@ -836,13 +970,23 @@ impl WsClient {
                     if fragment && payload.is_empty() {
                         self.empty_fragments += 1;
                         if self.empty_fragments > MAX_EMPTY_FRAGMENTS {
-                            self.fail(1008, WsFailure::Protocol(1008, "too many empty fragments"), now_ms, out);
+                            self.fail(
+                                1008,
+                                WsFailure::Protocol(1008, "too many empty fragments"),
+                                now_ms,
+                                out,
+                            );
                             break;
                         }
                     } else if opcode & 0x08 != 0 || payload.is_empty() {
                         light_frames += 1;
                         if light_frames > MAX_LIGHT_FRAMES_PER_READ {
-                            self.fail(1008, WsFailure::Protocol(1008, "too many control or empty frames"), now_ms, out);
+                            self.fail(
+                                1008,
+                                WsFailure::Protocol(1008, "too many control or empty frames"),
+                                now_ms,
+                                out,
+                            );
                             break;
                         }
                     }
@@ -874,7 +1018,10 @@ impl WsClient {
             return Err((1002, "a reserved bit is set"));
         }
         let opcode = b0 & 0x0f;
-        if !matches!(opcode, OP_CONT | OP_TEXT | OP_BINARY | OP_CLOSE | OP_PING | OP_PONG) {
+        if !matches!(
+            opcode,
+            OP_CONT | OP_TEXT | OP_BINARY | OP_CLOSE | OP_PING | OP_PONG
+        ) {
             return Err((1002, "an unknown opcode"));
         }
         if b1 & 0x80 != 0 {
@@ -919,8 +1066,12 @@ impl WsClient {
         } else {
             match opcode {
                 OP_BINARY => return Err((1003, "a binary message")),
-                OP_TEXT if self.message.is_some() => return Err((1002, "a new message inside a fragmented one")),
-                OP_CONT if self.message.is_none() => return Err((1002, "a continuation with no message")),
+                OP_TEXT if self.message.is_some() => {
+                    return Err((1002, "a new message inside a fragmented one"))
+                }
+                OP_CONT if self.message.is_none() => {
+                    return Err((1002, "a continuation with no message"))
+                }
                 _ => {}
             }
             let have = self.message.as_ref().map_or(0, |(m, _)| m.len());
@@ -938,7 +1089,14 @@ impl WsClient {
         Ok(Some((opcode, fin, payload)))
     }
 
-    fn on_frame(&mut self, opcode: u8, fin: bool, payload: Vec<u8>, now_ms: i64, out: &mut Vec<WsEffect>) {
+    fn on_frame(
+        &mut self,
+        opcode: u8,
+        fin: bool,
+        payload: Vec<u8>,
+        now_ms: i64,
+        out: &mut Vec<WsEffect>,
+    ) {
         match opcode {
             OP_PING => {
                 if self.phase != Phase::Open || self.close_sent {
@@ -955,14 +1113,31 @@ impl WsClient {
             OP_CLOSE => {
                 let code = match payload.len() {
                     0 => None,
-                    1 => return self.fail(1002, WsFailure::Protocol(1002, "a close frame of one byte"), now_ms, out),
+                    1 => {
+                        return self.fail(
+                            1002,
+                            WsFailure::Protocol(1002, "a close frame of one byte"),
+                            now_ms,
+                            out,
+                        )
+                    }
                     _ => {
                         let c = u16::from_be_bytes([payload[0], payload[1]]);
                         if !is_valid_close_code(c) {
-                            return self.fail(1002, WsFailure::Protocol(1002, "a close code no peer may send"), now_ms, out);
+                            return self.fail(
+                                1002,
+                                WsFailure::Protocol(1002, "a close code no peer may send"),
+                                now_ms,
+                                out,
+                            );
                         }
                         if std::str::from_utf8(&payload[2..]).is_err() {
-                            return self.fail(1007, WsFailure::Protocol(1007, "a close reason is not UTF-8"), now_ms, out);
+                            return self.fail(
+                                1007,
+                                WsFailure::Protocol(1007, "a close reason is not UTF-8"),
+                                now_ms,
+                                out,
+                            );
                         }
                         Some(c)
                     }
@@ -975,7 +1150,10 @@ impl WsClient {
                 self.peer_closed = true;
                 if !self.reported {
                     self.reported = true;
-                    out.push(WsEffect::Ended { code, failure: None });
+                    out.push(WsEffect::Ended {
+                        code,
+                        failure: None,
+                    });
                 }
                 self.message = None;
                 self.send_close(code, now_ms, out);
@@ -1002,7 +1180,12 @@ impl WsClient {
                             out.push(WsEffect::Message(text));
                         }
                     }
-                    Err(_) => self.fail(1007, WsFailure::Protocol(1007, "a text message is not UTF-8"), now_ms, out),
+                    Err(_) => self.fail(
+                        1007,
+                        WsFailure::Protocol(1007, "a text message is not UTF-8"),
+                        now_ms,
+                        out,
+                    ),
                 }
             }
         }
@@ -1015,7 +1198,10 @@ impl WsClient {
     fn fail(&mut self, code: u16, why: WsFailure, now_ms: i64, out: &mut Vec<WsEffect>) {
         if !self.reported {
             self.reported = true;
-            out.push(WsEffect::Ended { code: None, failure: Some(why) });
+            out.push(WsEffect::Ended {
+                code: None,
+                failure: Some(why),
+            });
         }
         self.message = None;
         if self.close_sent || self.phase != Phase::Open {
@@ -1047,11 +1233,17 @@ impl WsClient {
         self.phase = Phase::Done;
         if !self.reported {
             self.reported = true;
-            out.push(WsEffect::Ended { code, failure: failure.or(Some(WsFailure::Transport)) });
+            out.push(WsEffect::Ended {
+                code,
+                failure: failure.or(Some(WsFailure::Transport)),
+            });
         }
         for p in self.pending.drain(..) {
             if p.send {
-                out.push(WsEffect::Sent { id: p.id, ok: false });
+                out.push(WsEffect::Sent {
+                    id: p.id,
+                    ok: false,
+                });
             }
         }
         self.rx = Vec::new();
@@ -1063,10 +1255,23 @@ impl WsClient {
 
     // MARK: Writing
 
-    fn write_control(&mut self, bytes: Vec<u8>, now_ms: i64, close: bool, pong: bool, out: &mut Vec<WsEffect>) {
+    fn write_control(
+        &mut self,
+        bytes: Vec<u8>,
+        now_ms: i64,
+        close: bool,
+        pong: bool,
+        out: &mut Vec<WsEffect>,
+    ) {
         let id = self.next_control;
         self.next_control = self.next_control.saturating_add(1);
-        self.pending.push(Pending { id, at: now_ms, send: false, close, pong });
+        self.pending.push(Pending {
+            id,
+            at: now_ms,
+            send: false,
+            close,
+            pong,
+        });
         out.push(WsEffect::Write { id, bytes });
     }
 
@@ -1129,10 +1334,16 @@ fn parse_head(head: &[u8]) -> Result<(&'static str, u16, Headers), &'static str>
     if !code.bytes().all(|b| b.is_ascii_digit()) || rest.len() < 4 || rest.as_bytes()[3] != b' ' {
         return Err("the status line is malformed");
     }
-    if rest.chars().skip(4).any(|c| (c as u32) < 0x20 && c != '\t' || c as u32 == 0x7f) {
+    if rest
+        .chars()
+        .skip(4)
+        .any(|c| (c as u32) < 0x20 && c != '\t' || c as u32 == 0x7f)
+    {
         return Err("the status line is malformed");
     }
-    let status = code.parse::<u16>().map_err(|_| "the status line is malformed")?;
+    let status = code
+        .parse::<u16>()
+        .map_err(|_| "the status line is malformed")?;
     let mut headers = Vec::new();
     for l in lines {
         if l.is_empty() {
@@ -1146,7 +1357,10 @@ fn parse_head(head: &[u8]) -> Result<(&'static str, u16, Headers), &'static str>
             return Err("a header name is not a token");
         }
         let value = value.trim_matches([' ', '\t']);
-        if value.chars().any(|c| (c as u32) < 0x20 && c != '\t' || c as u32 == 0x7f) {
+        if value
+            .chars()
+            .any(|c| (c as u32) < 0x20 && c != '\t' || c as u32 == 0x7f)
+        {
             return Err("a header value holds a control character");
         }
         headers.push((name.to_string(), value.to_string()));
@@ -1164,22 +1378,37 @@ fn is_token(b: u8) -> bool {
 /// How a refusal's body is read: `None` when it is to be taken as empty at once (no body, a
 /// length over the cap or malformed, both a length and a coding, an unknown coding).
 fn body_mode(status: u16, headers: &[(String, String)], cap: usize) -> Option<BodyMode> {
-    let all = |n: &str| headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case(n)).map(|(_, v)| v.as_str()).collect::<Vec<_>>();
+    let all = |n: &str| {
+        headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case(n))
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>()
+    };
     let lengths = all("Content-Length");
     let coding = all("Transfer-Encoding");
     if !lengths.is_empty() && !coding.is_empty() {
         return None;
     }
     if !coding.is_empty() {
-        return (coding.len() == 1 && coding[0].eq_ignore_ascii_case("chunked")).then_some(BodyMode::Chunked);
+        return (coding.len() == 1 && coding[0].eq_ignore_ascii_case("chunked"))
+            .then_some(BodyMode::Chunked);
     }
     if !lengths.is_empty() {
         let first = lengths[0];
-        if lengths.iter().any(|l| *l != first) || first.is_empty() || first.len() > 9 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        if lengths.iter().any(|l| *l != first)
+            || first.is_empty()
+            || first.len() > 9
+            || !first.bytes().all(|b| b.is_ascii_digit())
+        {
             return None;
         }
         let n: usize = first.parse().ok()?;
-        return if n == 0 || n > cap { None } else { Some(BodyMode::Length(n)) };
+        return if n == 0 || n > cap {
+            None
+        } else {
+            Some(BodyMode::Length(n))
+        };
     }
     if status == 204 || status == 304 {
         return None;
@@ -1199,15 +1428,27 @@ fn dechunk(b: &[u8], cap: usize) -> Chunked {
     let mut at = 0usize;
     loop {
         let Some(eol) = b[at..].windows(2).position(|w| w == b"\r\n") else {
-            return if b.len() - at > 64 { Chunked::Bad } else { Chunked::More };
+            return if b.len() - at > 64 {
+                Chunked::Bad
+            } else {
+                Chunked::More
+            };
         };
         let line = &b[at..at + eol];
         let size_text = line.split(|&c| c == b';').next().unwrap_or(&[]);
-        let size_text: Vec<u8> = size_text.iter().copied().filter(|c| *c != b' ' && *c != b'\t').collect();
-        if size_text.is_empty() || size_text.len() > 6 || !size_text.iter().all(u8::is_ascii_hexdigit) {
+        let size_text: Vec<u8> = size_text
+            .iter()
+            .copied()
+            .filter(|c| *c != b' ' && *c != b'\t')
+            .collect();
+        if size_text.is_empty()
+            || size_text.len() > 6
+            || !size_text.iter().all(u8::is_ascii_hexdigit)
+        {
             return Chunked::Bad;
         }
-        let n = usize::from_str_radix(std::str::from_utf8(&size_text).unwrap_or("x"), 16).unwrap_or(usize::MAX);
+        let n = usize::from_str_radix(std::str::from_utf8(&size_text).unwrap_or("x"), 16)
+            .unwrap_or(usize::MAX);
         if n == usize::MAX {
             return Chunked::Bad;
         }
@@ -1237,7 +1478,13 @@ fn base64_encode(b: &[u8]) -> String {
 /// SHA-1 (FIPS 180-4), for `Sec-WebSocket-Accept` only: it checks that the server read this
 /// upgrade, and protects nothing.
 fn sha1(data: &[u8]) -> [u8; 20] {
-    let mut h: [u32; 5] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0];
+    let mut h: [u32; 5] = [
+        0x6745_2301,
+        0xefcd_ab89,
+        0x98ba_dcfe,
+        0x1032_5476,
+        0xc3d2_e1f0,
+    ];
     let mut msg = data.to_vec();
     let bits = (data.len() as u64).wrapping_mul(8);
     msg.push(0x80);
@@ -1248,7 +1495,12 @@ fn sha1(data: &[u8]) -> [u8; 20] {
     for block in msg.chunks_exact(64) {
         let mut w = [0u32; 80];
         for i in 0..16 {
-            w[i] = u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]);
+            w[i] = u32::from_be_bytes([
+                block[4 * i],
+                block[4 * i + 1],
+                block[4 * i + 2],
+                block[4 * i + 3],
+            ]);
         }
         for i in 16..80 {
             w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
@@ -1261,7 +1513,12 @@ fn sha1(data: &[u8]) -> [u8; 20] {
                 40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
                 _ => (b ^ c ^ d, 0xca62_c1d6),
             };
-            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wi);
+            let t = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*wi);
             e = d;
             d = c;
             c = b.rotate_left(30);

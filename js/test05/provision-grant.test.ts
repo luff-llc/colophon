@@ -7,7 +7,7 @@
 // relay has no scheduler timer: its heads are published by its test hook (`RelayHome.tick`), never by waiting.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import {
-  init, MemoryMedium, narrowedTerms, ProvisionRefusal, WebCryptoKeyProvider, type AsyncKeyProvider, type HomeConfiguration,
+  init, MemoryMedium, narrowedTerms, ProvisionRefusal, WebCryptoKeyProvider, type AsyncKeyProvider, type HomeConfiguration, type ServiceGrant,
 } from '../src/session/index.js';
 import { terms } from '../src/session/worker.js';
 import { authorityOnly } from './journey.ts';
@@ -51,7 +51,28 @@ test('default approval withholds requested services', () => {
   const records = [{ access: 'read', namespace: 'notes' }];
   const services = [{ audience: AUDIENCE, purposes: [PURPOSE] }];
   expect(JSON.parse(narrowedTerms(JSON.stringify({ records, services })))).toEqual({ records });
+  // Without services it may not start sessions either.
+  expect(JSON.parse(narrowedTerms(JSON.stringify({ depth: 1, records, services })))).toEqual({ records });
   expect(() => narrowedTerms(JSON.stringify({ services }))).toThrow();
+});
+
+test('naming a service gives no records, and naming records gives no service', () => {
+  const a = { access: 'write', kinds: ['note.put'], namespace: 'notes' }, b = { access: 'read', namespace: 'saved' };
+  const service = { audience: AUDIENCE, purposes: [PURPOSE] };
+  const asked = JSON.stringify({ expires: '2027-01-01T00:00:00Z', import: true, depth: 1, records: [a, b], serves: ['home'], services: [{ audience: AUDIENCE, purposes: [PURPOSE, RELEASE] }], writes: 5 });
+  const given = (grant: ServiceGrant): unknown => JSON.parse(narrowedTerms(asked, grant));
+  const expires = '2027-01-01T00:00:00Z';
+  expect(given({ services: [service] })).toEqual({ depth: 1, expires, services: [service] });
+  expect(given({ services: [service], sessions: false })).toEqual({ expires, services: [service] });
+  expect(given({ services: [service], records: ['notes'] })).toEqual({ depth: 1, expires, records: [a], services: [service], writes: 5 });
+  expect(given({ records: ['saved'] })).toEqual({ expires, records: [b], writes: 5 });
+  // Neither named: the records as asked, and no service.
+  const end = '2026-12-01T00:00:00Z';
+  expect(given({ expires: end })).toEqual({ expires: end, records: [a, b], writes: 5 });
+  expect(given({ conditions: [] })).toEqual({ expires, records: [a, b], writes: 5 });
+  expect(given({})).toEqual({ expires, records: [a, b], writes: 5 });
+  expect(() => given({ services: [service], records: ['other'] })).toThrow();
+  expect(() => given({ records: [] })).toThrow();
 });
 
 test('services in request terms, and a grant that narrows them', () => {
@@ -63,18 +84,21 @@ test('services in request terms, and a grant that narrows them', () => {
   const asked = terms([], ['read'], undefined, undefined, services);
   expect(narrowedTerms(asked, { services: [{ audience: AUDIENCE, purposes: [PURPOSE] }], expires: '2026-12-01T00:00:00Z', conditions: [{ prefix: ['args.slot', 'ci-'] }] }))
     .toBe(`{"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2026-12-01T00:00:00Z","services":[{"audience":"${AUDIENCE}","purposes":["home.provision"]}]}`);
-  expect(narrowedTerms(asked, {})).toBe(asked);
   const wider = [
     { services: [{ audience: 'https://other.test/x', purposes: [PURPOSE] }] },
     { services: [{ audience: AUDIENCE, purposes: [RELEASE] }] },
     { services: [{ audience: AUDIENCE, purposes: ['*'] }] },
     { services: [] },
+    {},
   ];
   for (const grant of wider) expect(() => narrowedTerms(asked, grant)).toThrow();
   // Finite requested bounds: an expiry later than requested is refused; the requested write budget is kept as asked.
-  const bounded = '{"expires":"2026-11-01T00:00:00Z","services":[{"audience":"urn:x","purposes":["a"]}],"writes":5}';
+  const bounded = '{"expires":"2026-11-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}';
   expect(() => narrowedTerms(bounded, { expires: '2026-12-01T00:00:00Z' })).toThrow();
-  expect(narrowedTerms(bounded, { expires: '2026-10-01T00:00:00Z' })).toBe('{"expires":"2026-10-01T00:00:00Z","services":[{"audience":"urn:x","purposes":["a"]}],"writes":5}');
+  // Milliseconds are later than none, and three zeros are the same moment.
+  expect(() => narrowedTerms(bounded, { expires: '2026-11-01T00:00:00.500Z' })).toThrow();
+  expect(JSON.parse(narrowedTerms(bounded, { expires: '2026-11-01T00:00:00.000Z' }))).toMatchObject({ expires: '2026-11-01T00:00:00.000Z' });
+  expect(narrowedTerms(bounded, { expires: '2026-10-01T00:00:00Z' })).toBe('{"expires":"2026-10-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}');
   expect(narrowedTerms('{"services":[{"audience":"urn:x","purposes":["*"]}]}', { services: [{ audience: 'urn:x', purposes: ['a'] }] })).toBe('{"services":[{"audience":"urn:x","purposes":["a"]}]}');
 });
 

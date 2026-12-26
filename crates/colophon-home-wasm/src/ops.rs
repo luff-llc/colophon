@@ -21,7 +21,7 @@ use colophon_core::v05::heads::HeadContext;
 use colophon_core::v05::history::envelope::AuthEnvelope;
 use colophon_core::v05::history::home::{
     admit, admit_first_recorded, admit_pending_batch_notices, admit_with_receipts,
-    authority_receipts, FirstUpload, HomeState, ReceiptToSign, Refusal,
+    authority_receipts, proposal_notices, FirstUpload, HomeState, ReceiptToSign, Refusal,
 };
 use colophon_core::v05::history::{
     verify_history, Claim, HomeStatus, Objects, Persisted, Principal, State, Stop, Verdict,
@@ -30,12 +30,14 @@ use colophon_core::v05::home_stream::{
     self, check_session_frame, check_subscription, parse_route, stream_namespaces, FrameRefusal,
     RouteVerdict,
 };
-use colophon_core::v05::ids::{key_id, AccountId};
+use colophon_core::v05::ids::{is_key_id, key_id, AccountId};
+use colophon_core::v05::inbox::{self, Inbox, InboxRefusal, Meetings, Posted};
 use colophon_core::v05::records::{OperationHeader, RecordAuthority};
 use colophon_core::v05::replay::{
     retained, ReplayKey, ReplayState, ReplayStore, Reservation, RETENTION_MS,
 };
 use colophon_core::v05::signature::RawEnvelope;
+use colophon_core::v05::terms::Access;
 use colophon_core::v05::write::calls::{
     finish_head, finish_receipt, prepare_head,
     prepare_receipt, HeadSpec,
@@ -45,6 +47,8 @@ use colophon_core::v05::write::{format_date, SignatureResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+use colophon_core::v05::Failure;
 
 type R<T> = Result<T, String>;
 use std::rc::Rc;
@@ -119,6 +123,8 @@ fn run(input: &[u8]) -> R<Value> {
         "objects" => objects(&req),
         "member_request" => member_request(&req),
         "provision_access" => provision_access(&req),
+        "inbox" => inbox_op(&req),
+        "meeting" => meeting_op(&req),
         other => Err(format!("unknown op {other}")),
     }
 }
@@ -466,6 +472,9 @@ enum Class {
     StreamTicket,
     /// Writes, with what they write.
     Write(Vec<HomeWrite>),
+    /// `GET {base}/requests` or `POST {base}/requests/<member ID>/decline`: the inbox of join
+    /// requests, for the library's own keys and devices only (`inbox::may_answer_requests`).
+    InboxAnswer,
 }
 
 fn answer(status: u16) -> R<Value> {
@@ -566,6 +575,24 @@ fn access(req: &Value) -> R<Value> {
             "POST" => Class::StreamTicket,
             _ => return not_allowed("POST"),
         },
+        // The inbox of join requests (`colophon_core::v05::inbox`): a device posts its own signed
+        // request and reads its own answer openly; listing and declining take a call.
+        ("requests", None) => match method {
+            "POST" => Class::Admit,
+            "GET" => Class::InboxAnswer,
+            _ => return not_allowed("GET, POST"),
+        },
+        ("requests", Some(rest)) => match rest.strip_suffix("/decline") {
+            Some(id) if is_key_id(id) => match method {
+                "POST" => Class::InboxAnswer,
+                _ => return not_allowed("POST"),
+            },
+            None if is_key_id(rest) => match method {
+                "GET" => Class::Admit,
+                _ => return not_allowed("GET"),
+            },
+            _ => return answer(404),
+        },
         ("routes", Some(id)) if home_stream::is_route_id(id) => match method {
             "DELETE" => Class::RouteWrite,
             _ => return not_allowed("DELETE"),
@@ -643,7 +670,7 @@ fn access(req: &Value) -> R<Value> {
     let call = match ParsedCall::parse(&call) {
         Ok(c) if home_purposes(method, path).contains(&c.call().purpose.as_str()) => c,
         Ok(_) => return refuse("refused:outOfScope".into()),
-        Err(f) => return refuse(f.code()),
+        Err(f) => return refused_call(&f),
     };
     let base = str_of(req, "base")?.to_string();
     let objects = v.held();
@@ -693,8 +720,15 @@ fn access(req: &Value) -> R<Value> {
     };
     let vc = match verified {
         Ok(vc) => vc,
-        Err(f) => return refuse(f.code()),
+        Err(f) => return refused_call(&f),
     };
+    // The inbox answers only the library's own keys and devices, by its own key (no link).
+    if matches!(class, Class::InboxAnswer)
+        && !(!vc.call.has_links()
+            && inbox::may_answer_requests(&v.state, &signer_text(&vc.call.signer), now_ms))
+    {
+        return refuse("refused:outOfScope".into());
+    }
     // The replay table (§12.4): this principal's live rows, against its share of the table.
     let signer = signer_text(&vc.call.signer);
     let (live, oldest, drop) = signer_rows(req, now_ms);
@@ -741,6 +775,15 @@ fn access(req: &Value) -> R<Value> {
             "sessionNonce": nonce,
             "namespaces": standing["namespaces"],
         });
+    }
+    Ok(answer)
+}
+
+/// The answer to a call that failed. One this home cannot judge says what it turns on.
+fn refused_call(f: &Failure) -> R<Value> {
+    let mut answer = json!({"allowed": false, "status": 403, "result": f.code()});
+    if let Failure::NewerFormat(why) = f {
+        answer["why"] = json!(why);
     }
     Ok(answer)
 }
@@ -811,11 +854,17 @@ fn standing_of(state: &State, principal: &str, session_nonce: Option<u64>, base:
                 now,
             ) =>
         {
-            json!({"expiresAt": null, "namespaces": []})
+            // Standing that an installed rule gives is asked again before long.
+            let ends = state.controller_call_ends(id, colophon_core::v05::calls::HOME_STREAM, now);
+            json!({"expiresAt": ends, "namespaces": []})
         }
         Ok(Principal::Member(m)) if session_nonce == Some(m.end_sessions.len() as u64) => {
-            let namespaces: Vec<String> =
-                stream_namespaces(&m.terms).into_iter().map(|(ns, _)| ns).collect();
+            // What the law holds the member to, where that is less than its terms.
+            let namespaces: Vec<String> = stream_namespaces(&m.terms)
+                .into_iter()
+                .map(|(ns, _)| ns)
+                .filter(|ns| state.law_allows_records_at(id, ns, Access::Read, now))
+                .collect();
             json!({"expiresAt": m.expires_ms, "namespaces": namespaces})
         }
         _ => Value::Null,
@@ -1248,9 +1297,9 @@ fn refusal(r: &Refusal) -> Value {
     match r {
         Refusal::Conflict => json!({"outcome": "conflict"}),
         Refusal::PrimaryRequired(e) => json!({"outcome": "primary", "endpoints": e}),
-        Refusal::UnreadableEntry { kind, version } => json!({
+        Refusal::UnreadableEntry { kind, version, why } => json!({
             "outcome": "refused", "result": r.code(),
-            "unreadableKind": kind, "requiredVersion": version,
+            "unreadableKind": kind, "requiredVersion": version, "why": why,
         }),
         other => json!({"outcome": "refused", "result": other.code()}),
     }
@@ -1306,6 +1355,7 @@ fn post_authority(req: &Value) -> R<Value> {
         }
     }
     let before = files_before(&l)?;
+    let had = l.home.clone();
     let mut sign: Vec<Value> = Vec::new();
     let mut notify = Vec::new();
     let mut accepted = Vec::new();
@@ -1422,6 +1472,10 @@ fn post_authority(req: &Value) -> R<Value> {
             }
         }
     }
+    // A home that has just been appointed has no routes yet to tell anyone by.
+    if let (Some(had), Some(h)) = (&had, &l.home) {
+        notify.extend(proposal_notices(had, h, now_ms));
+    }
     let after = files_before(&l)?;
     let stored = new_files(&before, &after, now_ms)?;
     let mut out = outcome;
@@ -1467,8 +1521,10 @@ fn post_pending(req: &Value) -> R<Value> {
         }
     }
     let before = held(h)?;
-    let (next, results, receipts, notices) =
+    let (next, results, receipts, mut notices) =
         admit_pending_batch_notices(h, &objs, &now).map_err(|e| e.to_string())?;
+    // A receipt can be what first says when a change of law was recorded.
+    notices.extend(proposal_notices(h, &next, now_ms));
     let after = held(&next)?;
     let refused: Vec<Value> = results
         .iter()
@@ -1786,7 +1842,24 @@ fn authority_page(req: &Value) -> R<Value> {
         let bytes = by_digest.get(d).ok_or("an entry on the branch is not held")?;
         entries.push(b64(bytes));
     }
-    let mut more = after + (entries.len() as u64) < history.len() as u64;
+    // The verified conflicts are in sequence, then digest order. Give readers the
+    // displaced §8.6 rule 1 recordings for this page only. These unsigned bodies
+    // are evidence, never extra steps in the history or its pagination.
+    let through = after + entries.len() as u64;
+    let displaced: Vec<_> = v.verdict.conflicts.iter()
+        .filter(|(seq, winner, _)| {
+            *seq > after && *seq <= through && history.get((*seq - 1) as usize) == Some(winner)
+        })
+        .flat_map(|(_, _, losers)| losers)
+        .filter_map(|digest| {
+            let bytes = by_digest.get(digest)?;
+            let env = AuthEnvelope::parse(bytes, bounds::AUTHORITY_BODY, bounds::AUTHORITY_BODY * 2, false).ok()?;
+            (env.primary.is_none() && matches!(env.value["kind"].as_str(), Some("activate" | "vetoed" | "final")))
+                .then(|| b64(bytes))
+        })
+        .take(64)
+        .collect();
+    let mut more = through < history.len() as u64;
     // At an unresolved fork the home serves the fork (§8.6: every verifier holding the same
     // objects reaches the same verdict): after the verified prefix, every candidate it holds
     // from the fork's seq on, in seq then digest order, never splitting one seq across pages.
@@ -1816,7 +1889,11 @@ fn authority_page(req: &Value) -> R<Value> {
         .objects()
         .map(|objects| page_receipts(&entries, &objects.pending))
         .unwrap_or_default();
-    Ok(json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork}))
+    let mut page = json!({"entries": entries, "receipts": receipts, "more": more, "fork": v.fork});
+    if !displaced.is_empty() {
+        page["displaced"] = json!(displaced);
+    }
+    Ok(page)
 }
 
 fn pending_page(req: &Value) -> R<Value> {
@@ -2094,6 +2171,7 @@ fn record_due(req: &Value) -> R<Value> {
                 entries: objects.entries.iter().filter(|e| entry_seq(e).is_ok_and(|s| s < activation.seq)).cloned().collect(),
                 heads: Vec::new(),
                 pending: objects.pending.clone(),
+                libraries: objects.libraries.clone(),
             };
             let Ok(batch) = colophon_core::v05::write::authority::prepare_vetoed(&prefix, now_ms, &activation.transition, &veto.digest) else { continue };
             let Ok(done) = batch.finish(Vec::new()) else { continue };
@@ -2346,7 +2424,12 @@ fn check_record(req: &Value) -> R<Value> {
             if OperationHeader::verify(&env, &m.request.signing).is_err() {
                 return refuse("badSignature");
             }
-            Ok(json!({"allowed": true}))
+            // The law at the record's own date, as whoever reads the record will judge it.
+            match ra.law_on_record(&header) {
+                Ok(true) => Ok(json!({"allowed": true})),
+                Ok(false) => refuse("notGranted"),
+                Err(f) => Ok(json!({"allowed": false, "code": f.code(), "why": f.detail()})),
+            }
         }
         // History, heads and pending objects arrive by their own endpoints.
         _ => refuse("malformed"),
@@ -2631,3 +2714,120 @@ fn provision_members(req: &Value) -> R<Value> {
         .collect();
     Ok(json!({"members": members}))
 }
+
+// ---------------------------------------------------------------------------------------------
+// The inbox of join requests and the meeting place (`colophon_core::v05::inbox`). The host keeps
+// each as an opaque string beside the slot's state (`inbox`) or once per home (`meetings`), and
+// stores the new value an answer carries before it answers. `access` has already judged who may
+// list and decline; these ops add no rule of their own.
+
+fn inbox_refused(r: &InboxRefusal) -> Value {
+    let mut v = json!({"allowed": false, "status": r.status(), "result": r.code()});
+    if let InboxRefusal::TooMany { retry_after_ms } = r {
+        v["retryAfter"] = json!((retry_after_ms + 999) / 1000);
+    }
+    if let InboxRefusal::NotARequest(detail) | InboxRefusal::Malformed(detail) = r {
+        v["error"] = json!(detail);
+    }
+    v
+}
+
+/// `{"action": "post"|"status"|"list"|"decline", "inbox", "now", …}`: `post` takes `body` (the
+/// envelope, base64) for the slot's library and `caller` (the address the request counts against); `status` and `decline` take `id` (a member ID);
+/// `list` returns the waiting requests and drops the requests of devices let in since (it
+/// needs the slot's `state`). An answer that changed the inbox carries `inbox`.
+fn inbox_op(req: &Value) -> R<Value> {
+    let now = i64_of(req, "now")?;
+    let mut held = Inbox::parse(req.get("inbox").and_then(Value::as_str)).map_err(|e| format!("{e:?}"))?;
+    let mut changed = held.prune(now);
+    let mut out = match str_of(req, "action")? {
+        "post" => {
+            let l = load(req)?;
+            if l.home.is_none() {
+                return answer(404);
+            }
+            let body = bytes_of(req, "body")?;
+            match held.post(&l.slot.account, &body, str_of(req, "caller")?, now) {
+                Ok(posted) => {
+                    changed |= posted != Posted::Same;
+                    let id = colophon_core::v05::members::Request::parse(&body, false)
+                        .map(|r| r.member_id())
+                        .map_err(|e| e.to_string())?;
+                    let entry = held.entry(&id, now).ok_or("the request was not kept")?;
+                    json!({"allowed": true, "created": posted == Posted::New, "id": id, "status": entry.status()})
+                }
+                Err(r) => return Ok(inbox_refused(&r)),
+            }
+        }
+        "status" => match held.entry(str_of(req, "id")?, now) {
+            Some(e) => json!({"allowed": true, "status": e.status()}),
+            None => return answer(404),
+        },
+        "decline" => match held.decline(str_of(req, "id")?, now) {
+            Ok(e) => {
+                changed = true;
+                json!({"allowed": true, "status": e.status()})
+            }
+            Err(r) => return Ok(inbox_refused(&r)),
+        },
+        "list" => {
+            let l = load(req)?;
+            if let Some(v) = l.home.as_ref().map(|_| cache::view_of(&l, now)).transpose()? {
+                changed |= held.forget(|e| inbox::is_let_in(&v.state, &e.id, now));
+            }
+            let requests: Vec<Value> = held
+                .waiting(now)
+                .map(|e| json!({"id": e.id, "request": e.request, "askedMs": e.asked_ms,
+                                "postedMs": e.posted_ms, "endsMs": e.ends_ms}))
+                .collect();
+            json!({"allowed": true, "requests": requests})
+        }
+        other => return Err(format!("inbox: unknown action {other}")),
+    };
+    if changed {
+        out["inbox"] = json!(held.to_json());
+    }
+    Ok(out)
+}
+
+/// `{"action": "open"|"read"|"answer"|"deliver"|"close", "meetings", "now", "id", …}`: `open`
+/// takes `label` and `caller` (as for [`inbox_op`]); `answer` takes `account`, `home` and `from`; `deliver` takes `body` (a request
+/// envelope, base64). An answer that changed the meeting place carries `meetings`.
+fn meeting_op(req: &Value) -> R<Value> {
+    let now = i64_of(req, "now")?;
+    let mut held = Meetings::parse(req.get("meetings").and_then(Value::as_str)).map_err(|e| format!("{e:?}"))?;
+    let mut changed = held.prune(now);
+    let id = str_of(req, "id")?;
+    if !inbox::is_meeting_id(id) {
+        return answer(404);
+    }
+    let action = str_of(req, "action")?;
+    let result = match action {
+        "open" => held.open(id, str_of(req, "label")?, str_of(req, "caller")?, now).map(|m| m.view()),
+        "read" => held.get(id, now).map(|m| m.view()).ok_or(InboxRefusal::NotFound),
+        "answer" => held
+            .answer(id, str_of(req, "account")?, str_of(req, "home")?, str_of(req, "from")?, now)
+            .map(|m| m.view()),
+        "deliver" => {
+            let body = bytes_of(req, "body")?;
+            held.deliver(id, &body, now).map(|m| m.view())
+        }
+        "close" => {
+            held.close(id);
+            Ok(Value::Null)
+        }
+        other => return Err(format!("meeting: unknown action {other}")),
+    };
+    let mut out = match result {
+        Ok(view) => {
+            changed |= action != "read";
+            json!({"allowed": true, "meeting": view})
+        }
+        Err(r) => inbox_refused(&r),
+    };
+    if changed {
+        out["meetings"] = json!(held.to_json());
+    }
+    Ok(out)
+}
+

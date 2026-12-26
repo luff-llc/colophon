@@ -33,10 +33,9 @@ import Testing
 
         await transport.arm()
         session.startSync()
-        let loop = try #require(session.syncTask)
-        let due = try #require(session.dueTask)
+        #expect(session.syncOn && session.dueOn)
         session.startSync()
-        #expect(session.syncTask == loop && session.dueTask == due)
+        #expect(session.syncOn && session.dueOn)
         var exchange = transport.started.makeAsyncIterator()
         try #require(await exchange.next() != nil)
 
@@ -44,15 +43,14 @@ import Testing
         var refresh = refreshStarted.makeAsyncIterator()
         try #require(await refresh.next() != nil)
         session.stopSync()
-        #expect(loop.isCancelled && due.isCancelled)
-        #expect(session.syncTask == nil && session.dueTask == nil)
+        #expect(!session.syncOn && !session.dueOn)
 
         var drained = false
         let drain = Task { await session.drainSync(); drained = true }
         await Task.yield()
         #expect(!drained)
         transport.release.finish()
-        await loop.value
+        await session.scheduler.settled(session.syncJob)
         #expect(!drained, "the refresh is still running after the exchange finishes")
         release.finish()
         await drain.value
@@ -70,7 +68,7 @@ import Testing
         await session.create()
         await session.flushExternalChanges()
         try #require(session.phase == .ready)
-        let due = try #require(session.dueTask)
+        try #require(session.dueOn)
 
         let (refreshStarted, started) = AsyncStream<Void>.makeStream()
         let (refreshRelease, release) = AsyncStream<Void>.makeStream()
@@ -91,7 +89,7 @@ import Testing
             await session.lock()
             #expect(refreshReleased, "lock drains refresh before returning")
         }
-        while !due.isCancelled, !Task.isCancelled { await Task.yield() }
+        while session.dueOn, !Task.isCancelled { await Task.yield() }
         #expect(!session.hasUsableContent, "lock hides content while refresh is still paused")
         release.finish()
         await lock.value
@@ -127,13 +125,13 @@ import Testing
         await session.lock()
         #expect(watch.isCancelled && batch.isCancelled)
         #expect(session.watchTask == nil && session.batchTask == nil && session.checkpointTask == nil)
-        #expect(session.syncTask == nil && session.dueTask == nil)
+        #expect(!session.syncOn && !session.dueOn)
         #expect(presenterCount() == 0)
         #expect(session.phase == .locked)
         session.externalChange()
         session.startSync()
         await session.refresh()
-        #expect(session.batchTask == nil && session.dueTask == nil)
+        #expect(session.batchTask == nil && !session.dueOn)
         #expect(!refreshed)
 
         let fd = open(medium.folder.appendingPathComponent(".colophon.nosync/lock").path, O_RDWR)
@@ -147,38 +145,39 @@ import Testing
         #expect(session.phase == .ready)
         #expect(session.watchTask != nil && session.watchTask != watch)
         #expect(presenterCount() == 1)
-        #expect(session.dueTask == nil, "an explicit stop survives an unlock")
+        #expect(!session.dueOn, "an explicit stop survives an unlock")
         session.startSync()
-        #expect(session.dueTask != nil)
+        #expect(session.dueOn)
         session.externalChange()
         await session.drainSync()
         #expect(refreshed)
         await session.lock()
     }
+}
 
-    private actor PausingTransport: HomeTransport {
-        let home: SimHome
-        nonisolated let started: AsyncStream<Void>
-        nonisolated let release: AsyncStream<Void>.Continuation
-        private let signal: AsyncStream<Void>.Continuation
-        private let resume: AsyncStream<Void>
-        private var armed = false
-
-        init(home: SimHome) {
-            self.home = home
-            (started, signal) = AsyncStream<Void>.makeStream()
-            (resume, release) = AsyncStream<Void>.makeStream()
-        }
-
-        func arm() { armed = true }
-
-        func send(_ request: HttpRequest) async throws -> HttpAnswer {
-            if armed {
-                armed = false
-                signal.yield(())
-                for await _ in resume {}
-            }
-            return try await home.send(request)
-        }
+/// Holds the first request it is armed for until released.
+actor PausingTransport: HomeTransport {
+    let home: any HomeTransport
+    nonisolated let started: AsyncStream<Void>
+    nonisolated let release: AsyncStream<Void>.Continuation
+    private let signal: AsyncStream<Void>.Continuation
+    private let resume: AsyncStream<Void>
+    private var armed = false
+    private(set) var sent = 0
+    init(home: any HomeTransport) {
+        self.home = home
+        (started, signal) = AsyncStream<Void>.makeStream()
+        (resume, release) = AsyncStream<Void>.makeStream()
     }
+    func arm() { armed = true }
+    func send(_ request: HttpRequest) async throws -> HttpAnswer {
+        if armed {
+            armed = false
+            signal.yield(())
+            for await _ in resume {}
+        }
+        sent += 1
+        return try await home.send(request)
+    }
+    func delete(url: String, headers: [Header]) async throws -> HttpAnswer { try await home.delete(url: url, headers: headers) }
 }

@@ -23,7 +23,8 @@ class AndroidLibraryPasskeys(
     private val relyingParty: String,
     private val credentials: CredentialClient,
 ) : LibraryPasskeys {
-    private val origins = appPasskeyOrigins(context.applicationContext) + "https://$relyingParty"
+    private val appOrigins = appPasskeyOrigins(context.applicationContext)
+    private val origins = appOrigins + "https://$relyingParty"
 
     override suspend fun register(account: String, name: String): RegisteredPasskey {
         val passkey = PasskeyProvider.register(relyingParty, "LUFF", PasskeyProvider.userID(account), name, credentials)
@@ -35,4 +36,19 @@ class AndroidLibraryPasskeys(
     override fun restore(descriptor: ByteArray): AsyncKeyProvider = PasskeyController(PasskeyProvider.restore(descriptor, credentials), origins)
 
     override fun isCancellation(error: Throwable): Boolean = keyOutcome(error) == KeyOutcome.CANCELLED
+    override fun isMissing(error: Throwable): Boolean = keyOutcome(error) == KeyOutcome.CREDENTIAL_MISSING
+
+    /**
+     * A security key for [relyingParty] (a domain this app is associated with through its asset links), through the same
+     * Credential Manager sheet, asking for a cross-platform authenticator.
+     */
+    override suspend fun registerSecurityKey(account: String, name: String, relyingParty: String): RegisteredPasskey {
+        val key = PasskeyProvider.register(relyingParty, "LUFF", PasskeyProvider.userID(account), name, credentials, securityKey = true)
+        return RegisteredPasskey(PasskeyController(key, appOrigins + "https://$relyingParty"), key.descriptor())
+    }
+
+    override fun restoreAny(descriptor: ByteArray): AsyncKeyProvider {
+        val rp = Regex("\"rp\":\"([^\"]+)\"").find(descriptor.toString(Charsets.UTF_8))?.groupValues?.get(1) ?: relyingParty
+        return PasskeyController(PasskeyProvider.restore(descriptor, credentials), appOrigins + "https://$rp")
+    }
 }

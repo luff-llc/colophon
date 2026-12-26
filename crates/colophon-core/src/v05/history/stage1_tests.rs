@@ -23,6 +23,7 @@ fn fixture_objects(fixture: &Fixture) -> Objects {
         entries: objects.entries.clone(),
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
+        ..Objects::default()
     }
 }
 
@@ -49,8 +50,10 @@ fn admit_fixture() -> (Fixture, String, State) {
 fn sign(f: &Fixture, before: &State, signer: &str, kind: &Kind) -> Entry {
     let body = kind
         .body(&Header {
+            protocol: before.protocol().into(),
             seq: before.seq() + 1,
             previous: before.history().last().cloned(),
+            recorded: None,
             issued: format_date(ISSUED),
             by: signer.to_owned(),
         })
@@ -102,6 +105,7 @@ fn assert_held(before: &State, entry: &Entry) {
 
 #[test]
 fn preinstalled_member_grants_give_the_same_verdict() {
+    support::before_v1();
     let (_, member, before, grant) = fixture();
     let after = parity(&before, &grant, T0).unwrap();
     let mut law = before.law_in_force().clone();
@@ -131,6 +135,7 @@ fn preinstalled_member_grants_give_the_same_verdict() {
 
 #[test]
 fn renew_widen_end_sessions_and_rekey_match_for_success_and_refusal() {
+    support::before_v1();
     let (f, member, before) = admit_fixture();
     let renew = Kind::Renew {
         member: member.clone(),
@@ -177,6 +182,7 @@ fn renew_widen_end_sessions_and_rekey_match_for_success_and_refusal() {
 
 #[test]
 fn revoke_preserves_the_grant_only_when_the_law_is_guarded() {
+    support::before_v1();
     let (mut f, member, before) = admit_fixture();
     f.account.advance(ISSUED).unwrap();
     let action = f
@@ -206,6 +212,7 @@ fn revoke_preserves_the_grant_only_when_the_law_is_guarded() {
 
 #[test]
 fn the_fallback_updates_suspensions_and_finality_only_on_success() {
+    support::before_v1();
     let (f, member, before) = admit_fixture();
     let entry = sign(&f, &before, &f.d, &Kind::EndSessions { member });
     let mut suspended = before.clone();
@@ -241,6 +248,7 @@ fn the_fallback_updates_suspensions_and_finality_only_on_success() {
 
 #[test]
 fn an_invalid_envelope_does_not_replace_the_candidate_state() {
+    support::before_v1();
     let (f, member, before) = admit_fixture();
     let entry = sign(&f, &before, &f.d, &Kind::EndSessions { member });
     let good = entry.raw.clone();
@@ -269,6 +277,7 @@ fn an_invalid_envelope_does_not_replace_the_candidate_state() {
 
 #[test]
 fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
+    support::before_v1();
     let (mut f, member, before) = admit_fixture();
     f.account.advance(ISSUED).unwrap();
     let action = f
@@ -304,8 +313,14 @@ fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
         label: None,
     });
 
+    // Naming the kept library stops the writes only where the law can change at once.
+    assert!(before.closing());
+    let mut slow = before.law_in_force().clone();
+    slow.amend_delay = 3_600;
+    assert!(!adopted(&before, &slow).closing());
+
     let closed = parity(&before, &entry, ISSUED).unwrap();
-    assert!(closed.combined_frozen());
+    assert!(closed.combined_frozen() && closed.closing());
     assert!(closed.combined_history_reader(&member, ISSUED).is_some());
     let after = sign(&f, &closed, &f.d, &Kind::EndSessions { member });
     assert!(matches!(

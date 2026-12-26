@@ -1,74 +1,179 @@
 //! The command line (docs/agent-access.md §5). Parsed by hand: the grammar is small, and every
 //! rule is tested here.
-use crate::error::{CliError, CliResult};
+use crate::error::{usage, CliError, CliResult};
 use colophon_core::v05::terms::valid_namespace;
 use serde_json::{json, Value};
 
 /// The help text.
 pub const USAGE: &str = "\
-usage: colophon [--json] [--dir <directory>] [--as <member>] <command> [options]
+usage: colophon [--json] [--dir <directory>] [--as <key>] <command> [options]
 
-a library's owner (in its own --dir):
+A library has parts (reading.books, reading.saved, listening.podcasts, notes, ...), keys that
+may change its keys and homes, and the devices, apps and agents it lets in. A <key> below is a
+key this computer keeps, by its name here (`colophon status` lists them).
+
+keeping a library (in its own --dir):
   create --home <https://host> [--namespaces a,b] [--label <label>] [--expires 1d]
        [--history public|members]
-                      make a library with its owner key and this machine's device, and give it
-                      that home (COLOPHON_PROVISION_TOKEN is the provisioning bearer, if any);
+                      make a library with its own key and this computer's device, and give it
+                      that home (COLOPHON_PROVISION_TOKEN is the home's setup code, if any);
+                      --namespaces names its parts (all built-in parts by default);
                       --history public lets anyone read its history, which a person's library
-                      needs for its member links to be checked elsewhere.
-  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w]
-       [--yes] [--dry-run]
-                      let in the app, agent or device that printed <request>: no wider than it
-                      asked; with no terminal it needs --yes; the namespace options narrow it, --expires gives it an end
-  members [list]      everyone with access, with what they can do and when it ends, and the
-                      person a member is linked to (checked against that person's history)
-  members link <member> --project <library>
-                      in a person's own library: a proof that <member> of that project library
-                      is this person, for the project's owner
-  members link <member> --proof <proof>
+                      needs for its links to be checked elsewhere; --expires makes a test library
+  address             the library's address, for another device to open it
+  approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w|never]
+       [--service <audience> --purposes a,b [--no-sessions]] [--check <its check>] [--yes] [--dry-run]
+                      let in the app, agent or device that printed <request>: never more than
+                      it asked; --read/--propose/--write/--service give only what they name,
+                      --no-sessions keeps it from starting sessions there, --expires says when it
+                      ends (an agent's or server's access ends after 30 days unless you say
+                      another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
+                      `requests` shows for a device waiting at the library's home:
+                      compare its check with the one the device shows, or pass that
+                      one with --check (with --yes it is needed)
+  requests            the devices waiting at the library's home to be let in, with what each
+                      asks for, when it asked and when its request ends
+  requests decline <id>
+                      Don't Allow: the device is told it was not let in, with the date
+  --as <kept/owner> approve <request> --import-for <kept/device> [--yes --review <review>]
+                      review temporary write and import access for a separate device
+  members [list]      every device, app and agent let in, with what each can do and until
+                      when, and the person each is linked to
+  members link <key> --project <library>
+                      in a person's own library: a proof that <key> of that project library
+                      is this person, for the project's keeper
+  members link <key> --proof <proof>
                       in the project library: check the person's proof at their home and keep it
-  revoke <member>     end a member's access (its ID, a prefix of it, or its label)
-  keys add <request> [--yes] [--dry-run]
+  revoke <key>        end a device's, app's or agent's access (its ID, the start of it, or its label)
+  keys                every key of the library: its name, kind, when it was added, whether it
+                      can change keys, and when a waiting change takes effect
+  keys add <request> [--check <its check>] [--yes] [--dry-run]
                       make another device's key a key of the library (it can then change
-                      keys, let devices in and add its own passkey): the device checks the
-                      change and signs it, pasted back here; run again once it is in effect
-  access <member> [--read a,b] [--propose a,b] [--write a,b] [--expires 30d|never] [--yes] [--dry-run]
-                      give a member already in more, in place: namespaces it may read,
-                      suggest to or change (never less), and a later end or none
-  proposals [--namespace <namespace>]
+                      keys, let devices in and add its own passkey). Nothing to paste back:
+                      the device sees it on its next sync. Run again to let it open the
+                      library on its own
+  keys add <request> --service <audience> --purposes a,b --expires 30d [--longest 24h]
+                      a key that asked only to let others in (keys request --approver): it may
+                      give no more than this, no longer than --longest at a time, and whoever
+                      is in through it goes when it does. --unlimited gives it no such limits
+  keys request <address> --label <name> [--owner | --approver]
+                      on another computer: ask to be a key of that library: your own second
+                      computer, which decides alone as this one does; with --owner another
+                      person, and from then on the owners decide together; with --approver only
+                      to let others in. Prints the line for `keys add`
+  keys request <address> --label <name> --security-key
+                      what to do in an app to make a security key a key of the library
+  cosign [<line> | -] [--yes | --dry-run | --call-off]
+  cosign <answer> [--drop-late-writes]
+                      where owners decide together, a change prints a line for another owner.
+                      Their `cosign <line>` shows the change and prints an answer; `cosign
+                      <answer>` here completes it. With - the line is read from standard
+                      input, for one longer than an argument may be; with no terminal to ask on
+                      it then needs --yes. --drop-late-writes completes a change without what
+                      someone who loses access by it wrote since. --call-off drops a change made
+                      here. Alone, cosign lists what waits for a signature
+  keys remove <name|ID start> [--yes] [--dry-run]
+                      a lost passkey, security key or device key stops opening the library;
+                      says when, if the library makes the removal wait
+  access <key> [--read a,b] [--propose a,b] [--write a,b] [--none a,b] [--until 30d|never]
+       [--yes] [--dry-run]
+                      change what a device, app or agent already in may do, in place: each
+                      part named gets that level, more or less than it has; --none takes a part
+                      away; --until gives an earlier or later end (--expires is the same).
+                      Less is held by the library's law: reading taken away gets a new key
+                      there, and writing taken away is closed after this computer's device
+                      syncs, with the edits received so far
+  access <key> --share-again [--from <part>:<number>]
+                      give a device, app or agent the library's keys once more, when it says
+                      that one is wrong. A day's limit may stop a long history; it then says
+                      the --from to go on with the next day
+  changes [--keep]    what is waiting to change in the library (new keys, homes, access) and
+                      when each takes effect, and what changed that no key here signed
+  changes refuse <id> say no to a waiting change of keys or homes, before its deadline
+  changes let-stay    whoever a change that did not happen would have ended may stay in the library
+  purchases           what the library's purchases cover, which app bought each, until when,
+                      and whether it is live or ended (no receipt is printed)
+  conflicts           what was changed on two devices at once and kept aside (a book's
+                      reading plan, a note's text), with each version and who wrote it
+  conflicts keep <alternative|current> --review <review> [--yes]
+                      keep one version: it names exactly the versions shown, so a change
+                      made since is never overwritten unseen
+  proposals [--namespace <part>]
                       what agents suggested, and how each was answered
-  accept|decline --namespace <namespace> <proposal>...
-  namespace add <name> --kinds <file>
-                      declare a namespace with your own record kinds (a JSON array of kind
-                      documents); this machine's device gets write access to it
-  namespaces          the library's namespaces and their kinds
-  kinds update <namespace> <file>
-                      replace one kind document of a namespace (a JSON object with its name)
-  homes               the library's homes
+  accept|decline --namespace <part> <proposal>...
+  accept|decline --namespace <part> --list <list>
+                      answer everything still open of one list; what no longer fits stays
+                      open and is named
+  namespace add <part> [--kinds <file>]
+                      add a part to the library: a built-in one by its name, or your own with
+                      its record kinds (a JSON array of kind documents); this computer's
+                      device can then change it
+  namespaces          the library's parts and their kinds
+  kinds update <part> <file>
+                      replace one kind document of a part (a JSON object with its name)
+  homes               the library's homes, which one is main, and a change to them that waits
+  homes main <home> [--yes] [--dry-run]
+                      make that home (its address, as `homes` lists it) the one that orders the
+                      library's changes
+  homes remove <home> [--yes] [--dry-run]
+                      a home stops keeping the library (not the main one, nor the last)
   home add <https://host>
-                      ask another home for a place and appoint it (COLOPHON_PROVISION_TOKEN is
-                      its setup code); with this key alone it waits the recovery delay
-  write <namespace> <kind> <json> [--propose]
-                      write one record as the acting member (a suggestion with --propose)
-  rename <id> <name>  a write-level display name change; undo it by renaming again
-  say <text> [--to <member>]   a short message in notes (anyone reading notes reads it)
+                      ask another home for a place and add it (COLOPHON_PROVISION_TOKEN is
+                      its setup code)
+  write <part> <kind> <json> [--propose]
+                      write one record as the acting key (a suggestion with --propose)
+  fill <part> --count <n> [--tag <t>] [--feed-base <url>] [--write-feeds <dir>]
+                      a test library only: n items of the app that owns the part
+                      (listening.podcasts: shows, episodes, progress, finished, queue;
+                      reading.saved: articles), published once at the end
+  tier [<part> [local|tailnet|tunnel|public]] [--yes]
+                      from where a part's pages can be opened: this computer (every part starts
+                      there), your Tailscale network, a tunnel after signing in, or by anyone.
+                      It changes no one's access; reaching further asks first
+  module read <file> [--into <part>]
+                      what a module's document brings, and whether a library would take all of
+                      it; needs no library. --into puts one that fits any part into that part
+  rename <id> <name>  a display name change; undo it by renaming again
+  say <text> [--to <key>]   a short message in notes (anyone who reads notes reads it)
   inbox [--since <cursor>] [--watch]
-                      messages to this member or to everyone; --watch prints each as it comes
-  read <namespace> [<query> [<json>]]
-                      the namespace as this member reads it, or one of its queries
+                      messages to this key or to everyone; --watch prints each as it comes,
+                      looking less often while nothing arrives
+  read <part> [<query> [<json>]]
+                      the part as this key reads it, or one of its queries
   sign --audience <https URL or urn:> --purpose <p> [--args <json>]
-                      a signed call for a service the grant names (request and approve take
+                      a signed call for a service this key was given (request and approve take
                       --service <https URL or urn:> --purposes a,b for it)
+  session start --service <audience> --purposes a,b --out <file> [--for 1h]
+                      a throwaway key for one service, for a helper this key starts; it can do
+                      no more than this key and ends by itself (request --sessions asks for it)
+  session end         end every session this key started
+  sign --session <file> --audience <a> --purpose <p> [--args <json>]
+                      a signed call with a session's key, on any computer
+  check <call> --audience <a> --purpose <p>
+                      for a service or a script before it acts: whether the library lets this
+                      signed call do that, now; each call is accepted once
   copy --from <key> [--expires 7d] [--dry-run] | --resume <copy> | --delete <library> | --gc
-                      copy readable records to COLOPHON_STAGING_PREFIX or a local home;
-                      --resume continues a copy using its saved source and keys;
-                      --gc removes expired test libraries and --delete removes one by its full ID
-  combine --from <library-or-key> (--into <key> | --into-new [--label L] [--expires 1d])
-          [--keep-key <label>]... [--dry-run]
-                      close the source under its amend rule after importing its records
-                      --into-new creates an empty kept library with immediate import access
-                      --expires takes 1m, 1h, 1d, 7d and similar durations
-                      use expiry only on the staging home or a loopback home
-                      an existing kept library's new grant waits out its recovery window
+                      copy what <key> reads into a test library on COLOPHON_STAGING_PREFIX or a
+                      local home; --resume continues a copy; --gc removes ended test libraries
+                      and --delete removes one by its full ID
+  combine --from <source> --into <kept-key> --bring-in
+                      bring in records with existing import access and leave the source open
+  combine --into <kept-key> --take-back <source-library-id>
+                      retract matching import publications from the kept library
+  combine --from <source-library-id> --into <kept-key> --close
+                      permanently close the source after checking its records in the kept library
+  combine --from <source> --into-new [--label L] [--expires 1d]
+                      set up an empty library with a separate importer, without moving records
+                      expiry requires the staging home or a loopback home
+  Each combine step previews by default. Repeat with --yes --review <review> to apply it.
+  upgrade --from <library-id> --rehearse [--with <library-id>]
+                      move this library's records into a new one kept only in a temporary
+                      folder, compare the two, and delete it. Nothing is sent or changed.
+                      --with then brings a second library's records in and checks both
+  upgrade --from <library-id> [--yes --review <review>]
+                      make a new library at the same home, move every record into it with its
+                      original writer and date, and compare the two. The old library stays open.
+                      Run the same command again to go on after an interruption
   import books <file|folder> [--dry-run]
   import saved <reader-export.json> [--dry-run]
                       bring an export in as this directory's device; a dry run reports
@@ -82,79 +187,126 @@ a library's owner (in its own --dir):
                       matches, never replacing a value; --check lists filled covers that look
                       wrong; the report lists every write
 
-an app or agent asking to be let in:
-  request --account <id> --home <url> --label <label> [--role agent|device|server]
-       [--read a,b] [--propose a,b] [--write a,b]
-                      print one line for the owner to approve (in the app's Settings, or with
-                      `colophon approve`); later commands pick up the approval themselves
-  join <invite> ...   the same, from an invite; see below
+asking to be let in (an app, agent, device or server):
+  request --account <library id> --home <url> --label <label> [--role agent|device|server]
+       [--read a,b] [--propose a,b] [--write a,b] [--service <audience> --purposes a,b]
+                      print one line for the library's keeper to approve (in an app: Settings >
+                      Library > Access > Give an App or Agent Access; or `colophon approve`);
+                      later commands pick up the approval themselves
+  join <address> --label <label> --ask <part>:<read|propose|write> [--kinds a,b]...
+       [--allow-extra-kinds] [--wait] [--timeout <seconds>] [--accept-unpinned]
+                      ask to be let in as an agent; run again to resume. <address> is the
+                      library's address (`<library id> <home>`: Copy Library Address on a
+                      device, or `colophon address`), or {\"home\",\"account\",\"seq\",\"head\"}
+                      or a file holding either. A home's address alone can't show which library
+                      you join: it needs --accept-unpinned, or a yes on a terminal.
+                      write and propose ask only for the kinds the part offers agents;
+                      --kinds narrows them
 
 commands:
-  join <invite> --label <label> --ask <namespace>:<read|propose|write> [--kinds a,b]...
-       [--allow-extra-kinds] [--wait] [--timeout <seconds>] [--accept-unpinned]
-                      ask to join an account as an agent member; run again to resume.
-                      <invite> is {\"home\",\"account\",\"seq\",\"head\"} from a device of the
-                      account (or a file holding it): recommended, it pins the account.
-                      A bare home URL trusts the home on first use for both: join shows
-                      their fingerprint and asks, or takes --accept-unpinned.
-                      write and propose ask only for the kinds the domain offers agents;
-                      --kinds narrows them
-  status              the members on this machine
-  tools               the tools this member may call, with their effects
+  status              the keys on this computer: what each can do and until when, or what it
+                      waits for and where to approve it
+  tools               the tools this key may call, with their effects
   call <tool> [--input <json> | --input - | --input @<file>] [--request-id <id>] [--no-sync]
+       [--propose]        --propose only suggests it, also with a key that may change it
   query <tool> [--input ...] [--no-sync]
                       call a read tool
-  sync                catch up with the home once
-  log [--mine] [--namespace <namespace>] [--limit <n>]
-                      what this member wrote
-  leave [--yes]       delete this member's key and replica (a device must still revoke it)
+  sync                catch up with the library's home once
+  log [--mine] [--namespace <part>] [--limit <n>]
+                      what this key wrote
+  leave [--yes]       delete this computer's key and copy of the library (the library's
+                      keeper still ends its access with `revoke`)
   migrate <directory> [--as <name>]
                       keep using a key the JavaScript colophon kept in <directory> (its
                       --dir): copied here and checked against the library's history; the old
-                      directory is left unchanged. A member's key writes nothing to the
+                      directory is left unchanged. A device's key writes nothing to the
                       library. A library's own key also lets in a fresh device for this
-                      machine (one entry in the library: read and write on its namespaces),
-                      as `create` does; revoke the old device afterwards
+                      computer, as `create` does; revoke the old device afterwards
   law show | law graph
                       this library's rules in force, in words, or as a graph (Mermaid)
   law check <file> | law preview <file>
                       a draft law file (\"-\" reads standard input): its warnings, or what
                       it would newly allow and refuse for every key this library knows.
                       Nothing is signed or changed
-  law adopt <file> | law propose <file> | law cancel | law enact <proposal>
-                      change the rules, at once or after the delay; cancel changes that
-                      are waiting; enact one whose delay has passed. Signed by this
-                      device's key
-  mcp                 serve this member's tools over MCP on standard input and output
-                      (tools/list, tools/call); standard output carries only the protocol
-  mcp --relay <origin> [--namespaces a,b]
+  law acts | law try <act> <json> | law do <act> <json> [--yes]
+                      the named acts (device.add, app.add, agent.add, home.main ...): list
+                      them, see what one would change, or do it. <json> is the act's
+                      arguments as one object. Removing a reader starts a new key
+  law adopt <file> [--yes] | law propose <file> [--yes]
+                      adopt a change now or propose it for later. If a change removes
+                      permission to write or propose, law do, adopt and propose ask
+                      before a final sync (--yes for scripts). Sync other devices first
+  law cancel | law enact <proposal> [--drop-late-writes] [--yes]
+                      call off waiting changes, or finish a waiting change after its delay
+                      (`colophon changes` lists them with their dates). If it ends writing,
+                      confirm a check for later edits; --drop-late-writes finishes it as it
+                      was signed, without them
+  module list         the modules installed here, who does their work and what each may do
+  module install <file> --for <key> [--into <part>] [--set <rule>.<field>=<value>]...
+                      [--yes] [--dry-run]
+                      put a module in: <key> (as `members` lists it) gets what the module asks
+                      for, held to its rules, and from then on nothing else. --set gives a rule
+                      other settings than the module suggests. Run it again if it stopped
+  module upgrade <file> [--for <key>] [--into <part>] [--set ...] [--yes] [--dry-run]
+                      a later version in place of the one there, done by the same key and set
+                      the same unless you say otherwise
+  module remove <name> [--yes] [--dry-run]
+                      take a module out: its access ends, what it recorded stays
+  mcp                 serve this key's tools over MCP on standard input and output; a key
+                      still waiting to be let in gets library_status, which says why
+  mcp --relay <origin> [--namespaces a,b] [--through <command>]
                       serve them to chat apps through a Ligature relay: reads, and
-                      suggestions for pairings that may propose; never a write
+                      suggestions for chat apps that may propose; never a write. --through
+                      serves an app's own tools instead: an MCP server on standard input and
+                      output that asks this key for the library, by the same rules
   mcp --http <port> --token-file <0600 file> [--allow-origin a,b] [--namespaces a,b]
                       serve them over MCP's HTTP transport on 127.0.0.1, to holders of the token
-  mcp-pairings        the chat apps paired with this member, and those waiting
-  mcp-approve <code> [--propose] [--days <n>]   (or --wait <seconds> [--code <code>])
-                      pair the chat app showing <code>: it reads until its end (30 days by
-                      default, never past this member's own end); --propose lets it suggest
+  mcp-pairings        the chat apps connected to this key, and those waiting
+  mcp-approve <code> [--propose] [--save a,b] [--days <n>]   (or --wait <seconds> [--code <code>])
+                      connect the chat app showing <code>: it reads until its end (30 days by
+                      default, never past this key's own end); --propose lets it suggest,
+                      --save lets it save in these sections what you ask it for (through
+                      agent mcp --relay, with an undo; its word for what you asked is trusted)
+                      While mcp --through runs, it shows the program and its tools and asks
+                      (--yes for scripts)
+  mcp-approve --tools <a,b> <id>
+                      let a connected chat app use tools the program behind --through got later
   mcp-deny <code>     refuse a waiting chat app
-  mcp-revoke <id>     end a pairing now
-  mcp-code            a new selection code from the running relay server
-  mcp-status          whether the relay server runs and is connected, and how many chat apps are paired
+  mcp-revoke <id>     disconnect a chat app now
+  mcp-code            a new code from the running relay server
+  mcp-status          whether the relay server runs and is connected, and how many chat apps are connected
+  agent run --brief <file> (--command <cmd> | --claude | --url <url> --secret-file <0600 file>)
+      [--every 20s] [--look 6h] [--once]
+                      stand ready for an app: give each request a person writes to a program,
+                      Claude or a webhook, do what they asked, and offer the rest. --look also
+                      asks for offers when nothing was requested. Give each agent its own key
+  agent run --brief <file> (--wake <url> --secret-file <file> | --routine <url> --token-file <file>)
+                      only say that a request waits; the agent then comes in over MCP
+  agent mcp --brief <file> [--save] [the options of mcp]
+                      the same work as MCP tools, for an agent that comes in by itself. --save
+                      trusts its word for what you ask it in its own chat
+  agent leave --brief <file>
+                      this agent is switched off for good: requests stop waiting for it
+  agent kinds         the record kinds an app adds for its agent
+  agent ask --brief <file> <text> | show | take <change> | decline <change> | undo <change>
+                      the person's side, as an app does it
+  agent allow --brief <file> --kind <kind> --fields a,b [--make] [--until 30d] [--off]
+                      let the agent change these unasked (an owner's own device only)
 
 options:
   --json              JSON on stdout (the default when stdout is not a terminal)
-  --dir <directory>   keep members there instead of COLOPHON_HOME
-  --as <member>       the member to act as (or COLOPHON_MEMBER); <account>/<member> when ambiguous
+  --dir <directory>   keep keys there instead of COLOPHON_HOME
+  --as <key>          the key to act as (or COLOPHON_MEMBER); <library id>/<key> when ambiguous
 
 exit codes:
   0  success
   1  usage or local error
   2  refused, with a reason code (by the core or the home)
-  3  not joined, awaiting approval, expired or revoked: ask the person
+  3  not let in yet, ended or removed: ask the person who keeps the library
   4  the home could not be reached or asked us to wait: retry later
 
 environment:
-  COLOPHON_HOME       the directory members are kept in (default ~/.colophon)
+  COLOPHON_HOME       the directory keys are kept in (default ~/.colophon)
 ";
 
 /// One access level asked for in a namespace.
@@ -174,28 +326,7 @@ pub struct Ask {
 /// domain's `Allowed` kinds; `propose`, its `Allowed` and `ProposeOnly` kinds; `read`, none (no
 /// `kinds` entry). A namespace whose domain this program does not know offers none.
 pub fn default_kinds(namespace: &str, access: &str) -> Option<Vec<String>> {
-    use colophon_core::domain::AgentPolicy;
-    use colophon_core::model::MemberKind;
-    if access == "read" {
-        return None;
-    }
-    let modules = crate::modules();
-    let ops = modules
-        .module(namespace)
-        .map(|m| m.operations())
-        .unwrap_or_default();
-    Some(
-        ops.into_iter()
-            .map(|s| s.name)
-            .filter(
-                |k| match modules.agent_policy(namespace, k, MemberKind::Agent) {
-                    AgentPolicy::Allowed => true,
-                    AgentPolicy::ProposeOnly => access == "propose",
-                    AgentPolicy::Withheld => false,
-                },
-            )
-            .collect(),
-    )
+    (access != "read").then(|| crate::modules().default_agent_kinds(namespace, access))
 }
 
 impl Ask {
@@ -324,6 +455,8 @@ pub enum Command {
         read_only: bool,
         /// Skip the sync before (and after) the call.
         no_sync: bool,
+        /// Suggest it, even with a key that may change it.
+        propose: bool,
     },
     /// `sync`.
     Sync,
@@ -373,10 +506,6 @@ pub struct Args {
     pub dir: Option<String>,
     /// The command.
     pub command: Command,
-}
-
-fn usage(s: impl Into<String>) -> CliError {
-    CliError::Usage(s.into())
 }
 
 struct Cursor {
@@ -473,11 +602,11 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         },
         "mcp" => Command::Mcp,
         "call" | "query" => parse_call(&mut c, name == "query")?,
-        "create" | "copy" | "combine" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
-        | "proposals" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds"
-        | "home" | "homes" | "write" | "read" | "law" | "lookup" | "rename" | "say" | "inbox"
-        | "sign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
-        | "mcp-status" => Command::Ext {
+        "create" | "copy" | "combine" | "upgrade" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
+        | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "module"
+        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
+        | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
+        | "mcp-status" | "agent" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },
@@ -623,6 +752,7 @@ fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
     let mut input = Input::Empty;
     let mut request_id = None;
     let mut no_sync = false;
+    let mut propose = false;
     let mut input_given = false;
     while let Some(a) = c.next() {
         match a.as_str() {
@@ -635,6 +765,7 @@ fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
             }
             "--request-id" if !read_only => request_id = Some(c.value("--request-id")?),
             "--no-sync" => no_sync = true,
+            "--propose" if !read_only => propose = true,
             s if s.starts_with("--") => return Err(usage(format!("unknown option `{s}`"))),
             _ if tool.is_none() => tool = Some(a),
             other => return Err(usage(format!("unexpected `{other}`"))),
@@ -647,6 +778,7 @@ fn parse_call(c: &mut Cursor, read_only: bool) -> CliResult<Command> {
         request_id,
         read_only,
         no_sync,
+        propose,
     })
 }
 
@@ -667,12 +799,17 @@ pub fn read_input(input: &Input) -> CliResult<Value> {
             read_limited(f, MAX_INPUT)?
         }
     };
-    let v: Value = serde_json::from_str(&text)
-        .map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
+    let v = parse_json(&text).map_err(|e| CliError::Usage(format!("the input is not JSON: {e}")))?;
     if !v.is_object() {
         return Err(CliError::Usage("the input is a JSON object".into()));
     }
     Ok(v)
+}
+
+/// JSON as a person or program hands it over. A name given twice in one object is refused: most
+/// parsers keep the last without a word, and what gets signed is then not what was read.
+pub(crate) fn parse_json(text: &str) -> Result<Value, String> {
+    colophon_core::v05::encoding::strict_parse(text.as_bytes()).map_err(|e| e.to_string())
 }
 
 /// The most input text read: the core's bound on a call's canonical input, with room for the
@@ -799,6 +936,7 @@ mod tests {
             "setCopyLoan",
             "editNote",
             "resolveNote",
+            "resolvePlan",
         ] {
             assert!(!kinds.iter().any(|x| x == k), "{k}");
         }
@@ -814,6 +952,7 @@ mod tests {
                 "editNote",
                 "position",
                 "resolveNote",
+                "resolvePlan",
                 "setHolding",
                 "setPlan"
             ])
@@ -867,6 +1006,7 @@ mod tests {
                 request_id: Some("r-1".into()),
                 read_only: false,
                 no_sync: false,
+                propose: false,
             }
         );
         let a = p(&["query", "reading.books__books", "--input", "-", "--no-sync"]).unwrap();
@@ -946,6 +1086,8 @@ mod tests {
         assert_eq!(read_input(&Input::Empty).unwrap(), json!({}));
         assert!(read_input(&Input::Inline("[1]".into())).is_err());
         assert!(read_input(&Input::Inline("{".into())).is_err());
+        let twice = read_input(&Input::Inline(r#"{"a":{"per":60,"per":2}}"#.into()));
+        assert!(matches!(twice, Err(CliError::Usage(_))), "{twice:?}");
         assert_eq!(
             read_input(&Input::Inline("{\"a\":1}".into())).unwrap(),
             json!({"a": 1})

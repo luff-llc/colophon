@@ -40,9 +40,11 @@ fn time(bytes: &[u8]) -> i64 {
     parse_date(body(bytes)["issued"].as_str().unwrap()).unwrap()
 }
 fn key_for(id: &str) -> SigningKey {
-    let keys: Value =
-        serde_json::from_slice(&fs::read(root().join("crates/colophon-core/tests/v5_candidate/key-material.json")).unwrap())
-            .unwrap();
+    let keys: Value = serde_json::from_slice(
+        &fs::read(root().join("crates/colophon-core/tests/v5_candidate/key-material.json"))
+            .unwrap(),
+    )
+    .unwrap();
     for k in keys["software"].as_array().unwrap() {
         if k["id"] == id {
             return SigningKey::from_slice(
@@ -870,12 +872,29 @@ fn a_home_state_serves_the_checkpoint_its_bytes_hold() {
     let check = |h: &HomeState, now: i64| {
         let bytes = h.to_bytes().unwrap();
         let read = HomeState::from_bytes(&bytes).unwrap();
-        assert_eq!(read.to_bytes().unwrap(), bytes, "the decoded copy is never stored");
+        assert_eq!(
+            read.to_bytes().unwrap(),
+            bytes,
+            "the decoded copy is never stored"
+        );
         let (a, b) = (read.persisted().unwrap(), h.persisted().unwrap());
-        assert_eq!(a.to_bytes().unwrap(), b.to_bytes().unwrap(), "the checkpoint its bytes hold");
-        assert_eq!(a.objects().map(|o| o.pending.len()), b.objects().map(|o| o.pending.len()));
-        let (va, vb) = (read.verified_history(now).unwrap().1, h.verified_history(now).unwrap().1);
-        assert_eq!((va.branch, va.stop, va.stopped), (vb.branch, vb.stop, vb.stopped));
+        assert_eq!(
+            a.to_bytes().unwrap(),
+            b.to_bytes().unwrap(),
+            "the checkpoint its bytes hold"
+        );
+        assert_eq!(
+            a.objects().map(|o| o.pending.len()),
+            b.objects().map(|o| o.pending.len())
+        );
+        let (va, vb) = (
+            read.verified_history(now).unwrap().1,
+            h.verified_history(now).unwrap().1,
+        );
+        assert_eq!(
+            (va.branch, va.stop, va.stopped),
+            (vb.branch, vb.stop, vb.stopped)
+        );
     };
     let home = restore(&setup("t-remove-after-delay", false, always(), at));
     check(&home, at);
@@ -885,11 +904,37 @@ fn a_home_state_serves_the_checkpoint_its_bytes_hold() {
     let admitted = admit(&restore(&early.state), &t, &stamp(at));
     assert_eq!(admitted.result, Ok(()));
     check(&admitted.state, at);
-    let before = restore(&early.state).persisted().unwrap().objects().unwrap().pending.len();
-    let after = admitted.state.persisted().unwrap().objects().unwrap().pending.len();
-    assert_eq!((before, after), (0, 1), "the admitted state serves its new checkpoint, not the one it was read with");
+    let before = restore(&early.state)
+        .persisted()
+        .unwrap()
+        .objects()
+        .unwrap()
+        .pending
+        .len();
+    let after = admitted
+        .state
+        .persisted()
+        .unwrap()
+        .objects()
+        .unwrap()
+        .pending
+        .len();
+    assert_eq!(
+        (before, after),
+        (0, 1),
+        "the admitted state serves its new checkpoint, not the one it was read with"
+    );
     let receipt = signed(&serde_json::from_slice::<Value>(&admitted.receipts[0].body).unwrap());
-    let home = finish_receipt(&restore(&admitted.state), &admitted.receipts[0].object, &receipt, &stamp(at + 1)).unwrap();
+    let home = finish_receipt(
+        &restore(&admitted.state),
+        &admitted.receipts[0].object,
+        &receipt,
+        &stamp(at + 1),
+    )
+    .unwrap();
     check(&home, at + 1);
-    assert_eq!(home.persisted().unwrap().objects().unwrap().pending.len(), 2);
+    assert_eq!(
+        home.persisted().unwrap().objects().unwrap().pending.len(),
+        2
+    );
 }

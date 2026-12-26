@@ -1,0 +1,385 @@
+- id: grants.ask-approver
+  title: Ask to let others in
+  summary: A lead agent asks for a key that only lets others in.
+  surfaces: [library]
+  interactions: [{trigger: Ask to let others in, result: Return the line the owner reads}]
+  control:
+    inputs:
+      - {name: address, label: Library address, type: string}
+    argv: [--json, --dir, lead, keys, request, {input: address}, --label, Lead, --approver]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Ask to let others in, identifier: grants.ask-approver, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/second_key.rs#request]}
+  acceptance:
+    - {given: A library with an owner, when: Ask to let others in, then: Return the line the owner reads}
+
+- id: grants.add-unlimited
+  title: Add an approver without limits
+  summary: The owner adds the key without saying how far it may go.
+  surfaces: [library]
+  interactions: [{trigger: Add an approver without limits, result: Refuse until the limits are named}]
+  control:
+    inputs:
+      - {name: request, label: Request, type: string}
+    argv: [--json, --dir, owner, keys, add, {input: request}, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [law]}
+  copy: []
+  accessibility: {label: Add an approver without limits, identifier: grants.add-unlimited, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#keys_command]}
+  acceptance:
+    - {given: A library with an owner, when: Add an approver without limits, then: Refuse until the limits are named}
+
+- id: grants.add-approver
+  title: Add a limited approver
+  summary: The owner lets the key give one service for two days at a time.
+  surfaces: [library]
+  interactions: [{trigger: Add a limited approver, result: Hold the key to that grant}]
+  control:
+    inputs:
+      - {name: request, label: Request, type: string}
+    argv: [--json, --dir, owner, keys, add, {input: request}, --service, https://deploy.example/staging, --purposes, deploy, --expires, 7d, --longest, 2d, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [law]}
+  copy: []
+  accessibility: {label: Add a limited approver, identifier: grants.add-approver, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#add_approver]}
+  acceptance:
+    - {given: A library with an owner, when: Add a limited approver, then: Hold the key to that grant}
+
+- id: grants.ask-service
+  title: Ask to call a service
+  summary: An agent asks to deploy to one place.
+  surfaces: [library]
+  interactions: [{trigger: Ask to call a service, result: Return a pending request}]
+  control:
+    inputs:
+      - {name: actor, label: Actor, type: string}
+      - {name: account, label: Library ID, type: string}
+      - {name: home, label: Home URL, type: string}
+      - {name: service, label: Service, type: string}
+    argv: [--json, --dir, {input: actor}, request, --account, {input: account}, --home, {input: home}, --label, Deployer, --service, {input: service}, --purposes, deploy]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Ask to call a service, identifier: grants.ask-service, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
+  acceptance:
+    - {given: A library with an owner, when: Ask to call a service, then: Return a pending request}
+
+- id: grants.give-service
+  title: Let an agent call a service
+  summary: The limited approver lets an agent in to a service.
+  surfaces: [library]
+  interactions: [{trigger: Let an agent call a service, result: Give an end and never more than its own grant}]
+  control:
+    inputs:
+      - {name: request, label: Request, type: string}
+      - {name: service, label: Service, type: string}
+    argv: [--json, --dir, lead, approve, {input: request}, --service, {input: service}, --purposes, deploy, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Let an agent call a service, identifier: grants.give-service, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A library with an owner, when: Let an agent call a service, then: Give an end and never more than its own grant}
+
+- id: grants.give-longer
+  title: Let an agent in for longer
+  summary: The limited approver gives more time than it may.
+  surfaces: [library]
+  interactions: [{trigger: Let an agent in for longer, result: Refuse and name the limit}]
+  control:
+    inputs:
+      - {name: request, label: Request, type: string}
+    argv: [--json, --dir, lead, approve, {input: request}, --service, https://deploy.example/staging, --purposes, deploy, --expires, 5d, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Let an agent in for longer, identifier: grants.give-longer, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A library with an owner, when: Let an agent in for longer, then: Refuse and name the limit}
+
+- id: grants.sign
+  title: Sign a deploy
+  summary: The agent signs a call to a service.
+  surfaces: [library]
+  interactions: [{trigger: Sign a deploy, result: Return a call for a service it was given}]
+  control:
+    inputs:
+      - {name: service, label: Service, type: string}
+    argv: [--json, --dir, agent, sign, --audience, {input: service}, --purpose, deploy]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: Sign a deploy, identifier: grants.sign, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#sign]}
+  acceptance:
+    - {given: A library with an owner, when: Sign a deploy, then: Return a call for a service it was given}
+
+- id: grants.check
+  title: Check a deploy
+  summary: A service asks whether the library lets a call act.
+  surfaces: [library]
+  interactions: [{trigger: Check a deploy, result: Accept a call once and refuse one for another place}]
+  control:
+    inputs:
+      - {name: call, label: Signed call, type: string}
+      - {name: service, label: Service, type: string}
+    argv: [--json, --dir, owner, check, {input: call}, --audience, {input: service}, --purpose, deploy]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: Check a deploy, identifier: grants.check, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/sessions.rs#check]}
+  acceptance:
+    - {given: A library with an owner, when: Check a deploy, then: Accept a call once and refuse one for another place}
+
+- id: grants.remove-approver
+  title: Remove an approver
+  summary: The owner removes the key that let agents in.
+  surfaces: [library]
+  interactions: [{trigger: Remove an approver, result: End the access of everyone it let in}]
+  control:
+    argv: [--json, --dir, owner, keys, remove, Lead, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [law]}
+  copy: []
+  accessibility: {label: Remove an approver, identifier: grants.remove-approver, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#remove_approver]}
+  acceptance:
+    - {given: A library with an owner, when: Remove an approver, then: End the access of everyone it let in}
+
+- id: owners.ask
+  title: Ask to be a second owner
+  summary: Another computer asks to be a key of the library.
+  surfaces: [library]
+  interactions: [{trigger: Ask to be a second owner, result: Return the line the first owner reads}]
+  control:
+    inputs:
+      - {name: address, label: Library address, type: string}
+    argv: [--json, --dir, second, keys, request, {input: address}, --label, Second]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Ask to be a second owner, identifier: owners.ask, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/second_key.rs#request]}
+  acceptance:
+    - {given: A library with an owner, when: Ask to be a second owner, then: Return the line the first owner reads}
+
+- id: owners.add
+  title: Add a second owner
+  summary: The first owner makes the other computer a key.
+  surfaces: [library]
+  interactions: [{trigger: Add a second owner, result: Give the key its own way in}]
+  control:
+    inputs:
+      - {name: request, label: Request, type: string}
+    argv: [--json, --dir, owner, keys, add, {input: request}, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [law]}
+  copy: []
+  accessibility: {label: Add a second owner, identifier: owners.add, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#keys_command]}
+  acceptance:
+    - {given: A library with an owner, when: Add a second owner, then: Give the key its own way in}
+
+- id: owners.keys
+  title: List keys from the second owner
+  summary: The second computer takes up its key and lists all of them.
+  surfaces: [library]
+  interactions: [{trigger: List keys from the second owner, result: Show both owners}]
+  control:
+    argv: [--json, --dir, second, keys]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List keys from the second owner, identifier: owners.keys, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#keys_list]}
+  acceptance:
+    - {given: A library with an owner, when: List keys from the second owner, then: Show both owners}
+
+- id: owners.ask-together
+  title: Ask to own a library together
+  summary: Another person asks to be an owner beside the first.
+  surfaces: [library]
+  interactions: [{trigger: Ask to own a library together, result: Return the line the first owner reads}]
+  control:
+    inputs:
+      - {name: address, label: Library address, type: string}
+    argv: [--json, --dir, second, keys, request, {input: address}, --label, Second, --owner]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Ask to own a library together, identifier: owners.ask-together, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/second_key.rs#request]}
+  acceptance:
+    - {given: A library whose owners decide together, when: Ask to own a library together, then: Return the line the first owner reads}
+
+- id: owners.waiting
+  title: List changes waiting for another owner
+  summary: An owner sees what they signed that another owner has not.
+  surfaces: [library]
+  interactions: [{trigger: List changes waiting for another owner, result: Print the line the other owner signs}]
+  control:
+    inputs:
+      - {name: actor, label: Directory, type: string}
+    argv: [--json, --dir, {input: actor}, cosign]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: []}
+  copy: []
+  accessibility: {label: List changes waiting for another owner, identifier: owners.waiting, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/cosign.rs#cli]}
+  acceptance:
+    - {given: A library whose owners decide together, when: List changes waiting for another owner, then: Print the line the other owner signs}
+
+- id: owners.cosign
+  title: Sign or complete a change
+  summary: An owner signs another's change, or completes their own with the answer.
+  surfaces: [library]
+  interactions: [{trigger: Sign or complete a change, result: Sign the change or put it in force}]
+  control:
+    inputs:
+      - {name: actor, label: Directory, type: string}
+      - {name: line, label: Line, type: string}
+    argv: [--json, --dir, {input: actor}, cosign, {input: line}, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [law]}
+  copy: []
+  accessibility: {label: Sign or complete a change, identifier: owners.cosign, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/cosign.rs#cli]}
+  acceptance:
+    - {given: A library whose owners decide together, when: Sign or complete a change, then: Sign the change or put it in force}
+
+- id: owners.approve
+  title: Let a key in as an owner
+  summary: An owner lets an agent in; where owners decide together it waits for the other.
+  surfaces: [library]
+  interactions: [{trigger: Let a key in as an owner, result: Sign the first half of the change}]
+  control:
+    inputs:
+      - {name: request, label: Request, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --service, https://deploy.example/staging, --purposes, deploy, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [law]}
+  copy: []
+  accessibility: {label: Let a key in as an owner, identifier: owners.approve, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A library whose owners decide together, when: Let a key in as an owner, then: Sign the first half of the change}

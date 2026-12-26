@@ -91,14 +91,22 @@ fn account_stores(a: &Account) -> R<Vec<Store>> {
 
 impl LibraryExpirySpec {
     pub(super) fn checked(&self, now_ms: i64) -> colophon_core::v05::Result<LibraryExpiry> {
-        LibraryExpiry::new(&self.home, self.staging_prefix.as_deref(), self.expires_ms, now_ms)
+        LibraryExpiry::new(
+            &self.home,
+            self.staging_prefix.as_deref(),
+            self.expires_ms,
+            now_ms,
+        )
     }
 }
 
 /// Check whether this deadline and home can be used for a temporary library.
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
-pub fn account_check_library_expiry(expires: LibraryExpirySpec, now_ms: i64) -> Result<(), AccountError> {
+pub fn account_check_library_expiry(
+    expires: LibraryExpirySpec,
+    now_ms: i64,
+) -> Result<(), AccountError> {
     guard(|| Ok(expires.checked(now_ms).map(|_| ())?))
 }
 
@@ -145,8 +153,6 @@ impl AccountCreation {
                     .collect::<R<Vec<_>>>()?,
                 threshold: params.threshold,
                 recover_threshold: params.recover_threshold,
-                add_threshold: params.add_threshold,
-                count_by_holders: params.count_by_holders,
                 policy: if params.policy_json.is_empty() {
                     None
                 } else {
@@ -163,7 +169,10 @@ impl AccountCreation {
                 identity_of_record(&identity_of)?,
                 now_ms,
                 super::modules(),
-                params.expires.map(|expiry| expiry.checked(now_ms)).transpose()?,
+                params
+                    .expires
+                    .map(|expiry| expiry.checked(now_ms))
+                    .transpose()?,
             )?;
             let stage = if c.prf_requests().is_empty() {
                 CreateStage::Genesis
@@ -231,7 +240,11 @@ impl AccountCreation {
             };
             Ok(match c.provide_signatures(sigs)? {
                 CreateProgress::Continue(c) => {
-                    let stage = if c.signing_expiry() { CreateStage::Expiry } else { CreateStage::Rekey };
+                    let stage = if c.signing_expiry() {
+                        CreateStage::Expiry
+                    } else {
+                        CreateStage::Rekey
+                    };
                     *g = Stage::Open(c, stage);
                     stage
                 }
@@ -357,11 +370,47 @@ pub fn account_default_policy() -> Result<String, AccountError> {
     guard(|| to_json(&default_policy()))
 }
 
-/// A typed controller as its protocol JSON (§6.1), for a host that puts it in the `keyring.add` of
-/// a `change` it builds itself (§8.7), for example beside `homes.appoint` in one transition. The
-/// same JSON `begin_add_controller` and creation use; the core validates it again when it signs.
+/// A typed controller as its protocol JSON (§6.1): what a new key's statement is over, and what an
+/// act that adds the key takes. The core validates it again when it signs.
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn account_controller_json(controller: ControllerSpec) -> Result<String, AccountError> {
     guard(|| to_json(&cv::controller_value(&controller)?))
+}
+
+/// The bytes a new key signs to prove it is held before the library `account` lets it in.
+/// `controller_json` is the key as the change will carry it (`account_controller_json`); the
+/// proof is for exactly these fields. A raw key signs the bytes; a passkey or security key signs
+/// them as an assertion whose challenge is their SHA-256, with its user present.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_new_key_statement(
+    account: String,
+    controller_json: String,
+) -> Result<Vec<u8>, AccountError> {
+    guard(|| {
+        let key = auth_json(&controller_json, "the new key")?;
+        Ok(colophon_core::v05::account::new_key_statement(
+            &account, &key,
+        )?)
+    })
+}
+
+/// `controller_json` with its proof, checked: what `device.add`, `passkey.add` and
+/// `securityKey.add` take as their `key`, and `law_statement` and `begin_law` in `keys_json`.
+/// `signature` is the key's own over `account_new_key_statement`.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_proven_key_json(
+    account: String,
+    controller_json: String,
+    signature: Signature,
+) -> Result<String, AccountError> {
+    guard(|| {
+        let key = auth_json(&controller_json, "the new key")?;
+        let signature = cv::signatures(vec![signature])?.remove(0);
+        to_json(&colophon_core::v05::account::proven_key(
+            &account, &key, &signature,
+        )?)
+    })
 }

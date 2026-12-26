@@ -107,6 +107,10 @@ fn independent_heads_conflicts_tombstones_and_extensions() {
     assert_eq!(e["extensions"]["extensions"]["seconds"], 9);
     assert_eq!(e["extensions"]["seconds"], 0);
     assert_eq!(q(&s, "conflicts", json!({"object":"e"}))["total"], 2);
+    // A bring-in's preview counts without building the read view: the same number.
+    let listed = colophon_core::domain::conflicts_in(&full(&s));
+    assert_eq!(colophon_core::domain::ModuleState::conflict_count(&s), listed);
+    assert!(listed >= 2);
     apply(
         &mut s,
         8,
@@ -1162,4 +1166,32 @@ fn marks_lists_notes_at_their_second_with_agent_attribution() {
     assert_eq!(n["ref"], json!({"namespace":"listening.podcasts","kind":"episode","id":"e","anchor":{"seconds":751.5}}));
     assert_eq!((n["place"].as_str(), n["quote"].as_str(), n["note"].as_str()), (Some("12:31"), Some("the line"), Some("worth a look")));
     assert_eq!((n["authorKind"].as_str(), n["author"].as_str()), (Some("agent"), Some("agent")));
+}
+
+#[test]
+fn rows_are_records_other_apps_can_translate() {
+    let mut s = PodcastsState::default();
+    apply(&mut s, 1, "follow", json!({"id":"show","url":"https://example.org/feed","title":"Show"}));
+    apply(&mut s, 2, "position", json!({"id":"e","show":"show","seconds":100.5}));
+    apply(&mut s, 3, "episode", json!({"id":"e","show":"show","feed":"https://example.org/feed","guid":"g","title":"Episode","showTitle":"Show","audioURL":"https://example.org/e.mp3","duration":3600.7,"published":"2026-11-01T00:00:00Z"}));
+    apply(&mut s, 4, "setState", json!({"id":"e","show":"show","consumption":"inProgress","expect":null}));
+    apply(&mut s, 5, "position", json!({"id":"f","show":"show","seconds":0}));
+    apply(&mut s, 6, "addNote", json!({"id":"n","episode":"e","show":"show","seconds":61.9,"text":"Yes","quote":"hello"}));
+    let mut read = vec![];
+    for part in colophon_translate::parts().iter().filter(|p| p.name.namespace == "listening.podcasts") {
+        let answer = ListeningPodcasts.query(&s, &part.query, &json!({})).unwrap();
+        for row in part.rows(&answer) {
+            let (id, value) = part.record(row).unwrap_or_else(|| panic!("{row}"));
+            read.push(json!([part.name.kind, id, value]));
+        }
+    }
+    let at = "2026-11-06T12:00:00Z";
+    assert_eq!(json!(read), json!([
+        ["show","show",{"title":"Show","url":"https://example.org/feed","following":true}],
+        ["episode","f",{"show":"show","seconds":0,"updated":at,"noteCount":0}],
+        ["episode","e",{"show":"show","showTitle":"Show","title":"Episode","seconds":100,"duration":3600,
+            "consumption":"inProgress","updated":at,"noteCount":1}],
+        ["mark","n",{"on":"e","seconds":61,"place":"1:01","quote":"hello","note":"Yes",
+            "authorLabel":"Listener","authorKind":"person","at":at}],
+    ]));
 }

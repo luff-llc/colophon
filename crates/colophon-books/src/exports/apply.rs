@@ -4,11 +4,12 @@
 //!   is; its plan is set only if nobody has changed it since an import added it (an interrupted
 //!   run), its holding only if it has none. A candidate the library has under another ID
 //!   (`find_held`) is not added again; its plan is filled only if the book is still unplanned.
-//!   A book that was removed stays removed.
+//!   A book that was removed stays removed, also when the library had it under another ID.
+//! - **A change made meanwhile wins.** Each write names the head it was decided on (`expect`),
+//!   so one that arrives later than somebody else's is kept aside, never put over it.
 //! - **Retries are harmless.** Writes carry request IDs (`import:<id>:add|plan|holding`), so a
-//!   retried write returns the first one. When the request ledger is full the host forgets
-//!   finished receipts (`Host::prune_receipts`) and the write is tried once more: every row is
-//!   checked against the library first, so a repeat adds nothing.
+//!   retry in a batch returns the first write. A checkpoint can retire this batch's finished
+//!   receipts because a fresh import checks each row against the library first.
 //! - **Batches.** The host is asked to save its state (`Host::checkpoint`) after every
 //!   `Options::batch` books, so a long import that stops keeps what it wrote.
 use super::{sources, Parsed, SourceBook};
@@ -17,7 +18,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 const BOOKS: &str = "reading.books";
-const LEDGER_FULL: &str = "request ledger is full";
 
 /// A refused or failed call, as the host reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,8 +37,6 @@ pub trait Host {
         input: Value,
         request: Option<&str>,
     ) -> Result<CallResult, HostError>;
-    /// Forget finished request receipts to free the ledger, and save that.
-    fn prune_receipts(&mut self) -> Result<(), HostError>;
     /// Save what has been written so far.
     fn checkpoint(&mut self) -> Result<(), HostError> {
         Ok(())
@@ -126,6 +124,7 @@ pub fn find_held<'a>(shelf: &'a [Held], b: &SourceBook) -> Option<Found<'a>> {
 /// What the library already has of a candidate's own ID.
 struct Existing {
     deleted: bool,
+    plan_head: Value,
     untouched_plan: bool,
     status: String,
     has_holding: bool,
@@ -166,14 +165,7 @@ fn write(
     request: &str,
 ) -> Result<String, HostError> {
     let tool = format!("{BOOKS}__{kind}");
-    let result = match host.call(&tool, input.clone(), Some(request)) {
-        Err(e) if e.detail.contains(LEDGER_FULL) || e.reason.contains(LEDGER_FULL) => {
-            host.prune_receipts()?;
-            host.call(&tool, input, Some(request))?
-        }
-        other => other?,
-    };
-    match result {
+    match host.call(&tool, input, Some(request))? {
         CallResult::Written { operation, .. } => Ok(operation),
         _ => Err(HostError {
             reason: "notWritten".into(),
@@ -186,6 +178,33 @@ fn refusal(b: &SourceBook, kind: &str, e: &HostError) -> Value {
     json!({"kind": kind, "row": b.row, "id": b.id, "reason": e.reason, "detail": e.detail})
 }
 
+/// Every `books` row, one bounded read per page: the shelf, or what was `removed` from it.
+fn rows(host: &mut dyn Host, removed: bool) -> Result<Vec<Held>, HostError> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let mut input = json!({"limit": 100});
+        if removed {
+            input["removed"] = json!(true);
+        }
+        if let Some(c) = &cursor {
+            input["cursor"] = json!(c);
+        }
+        let page = read(host, "books", input)?;
+        out.extend(
+            page["rows"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Held::from_row),
+        );
+        match page["next"].as_str() {
+            Some(n) => cursor = Some(n.to_string()),
+            None => return Ok(out),
+        }
+    }
+}
+
 /// Look at the library, then write (or, with `dry_run`, only count) what `parsed` adds.
 /// Returns the report: counts, every candidate's outcome, issues and refusals. `wrote` in the
 /// report says whether anything was written, so the host knows to publish.
@@ -194,29 +213,13 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
     let chosen = |id: &str| options.only.as_ref().is_none_or(|o| o.contains(id));
     let books: Vec<&SourceBook> = parsed.books.iter().filter(|b| chosen(&b.id)).collect();
 
-    // What the library has: one bounded read per page, then one detail per candidate.
-    let mut live = HashSet::new();
-    let mut shelf: Vec<Held> = Vec::new();
-    let mut cursor: Option<String> = None;
-    loop {
-        let mut input = json!({"limit": 100});
-        if let Some(c) = &cursor {
-            input["cursor"] = json!(c);
-        }
-        let page = read(host, "books", input)?;
-        for row in page["rows"].as_array().into_iter().flatten() {
-            if let Some(h) = Held::from_row(row) {
-                live.insert(h.id.clone());
-                shelf.push(h);
-            }
-        }
-        match page["next"].as_str() {
-            Some(n) => cursor = Some(n.to_string()),
-            None => break,
-        }
-    }
+    // What the library has and what was removed from it, then one detail per candidate.
+    let shelf = rows(host, false)?;
+    let removed = rows(host, true)?;
+    let mut live: HashSet<String> = shelf.iter().map(|h| h.id.clone()).collect();
     let gone = || Existing {
         deleted: true,
+        plan_head: Value::Null,
         untouched_plan: false,
         status: String::new(),
         has_holding: false,
@@ -231,6 +234,7 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
                     b.id.clone(),
                     Existing {
                         deleted: false,
+                        plan_head: heads["plan"].clone(),
                         untouched_plan: heads["plan"].is_string()
                             && heads["plan"] == heads["metadata"],
                         status: v["currentReading"]["status"]
@@ -272,7 +276,16 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
             continue;
         }
         if found.is_none() {
-            match find_held(&shelf, b) {
+            let held = find_held(&shelf, b);
+            // The library had it under another ID, and the person removed it there.
+            if !matches!(held, Some(Found::Same(..)))
+                && matches!(find_held(&removed, b), Some(Found::Same(..)))
+            {
+                c.removed += 1;
+                outcomes.push(json!({"id": b.id, "outcome": "removedLeftAlone"}));
+                continue;
+            }
+            match held {
                 Some(Found::Same(h, by)) => {
                     c.matched += 1;
                     moved.insert(b.id.clone(), h.id.clone());
@@ -285,7 +298,9 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
                         json!({"id": b.id, "outcome": "alreadyInLibrary", "inLibrary": h.id}),
                     );
                     if let Some(p) = fill {
-                        let cmd = json!({"id": h.id, "status": p.status, "started": p.started, "finished": p.finished});
+                        let head = read(host, "book", json!({"id": h.id}))?;
+                        let cmd = json!({"id": h.id, "status": p.status, "started": p.started, "finished": p.finished,
+                            "expect": head["heads"]["plan"]});
                         if dry_run {
                             c.plans += 1;
                         } else {
@@ -317,19 +332,15 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
         let mut plan_expect: Option<String> = None;
         let new = found.is_none();
         if new {
-            let mut add =
-                json!({"id": b.id, "title": b.title, "creator": b.creator, "source": b.source});
-            if let Some(i) = &b.isbn {
-                add["isbn"] = json!(i);
-            }
-            if let Some(p) = &b.plan {
-                add["source_plan"] =
-                    json!({"status": p.status, "started": p.started, "finished": p.finished});
-            }
             if dry_run {
                 c.added += 1;
             } else {
-                match write(host, "addBook", add, &format!("import:{}:add", b.id)) {
+                match write(
+                    host,
+                    "addBook",
+                    b.add_book(),
+                    &format!("import:{}:add", b.id),
+                ) {
                     Ok(op) => {
                         wrote = true;
                         c.added += 1;
@@ -350,9 +361,11 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
             let may = new || found.is_some_and(|e| e.untouched_plan && e.status == "unplanned");
             if may {
                 let mut cmd = json!({"id": b.id, "status": p.status, "started": p.started, "finished": p.finished});
-                if let Some(x) = plan_expect.take() {
-                    cmd["expect"] = json!(x);
-                }
+                cmd["expect"] = match (plan_expect.take(), found) {
+                    (Some(added), _) => json!(added),
+                    (None, Some(e)) => e.plan_head.clone(),
+                    (None, None) => Value::Null,
+                };
                 if dry_run {
                     c.plans += 1;
                 } else {
@@ -370,14 +383,18 @@ pub fn apply(host: &mut dyn Host, parsed: &Parsed, options: &Options) -> Result<
         }
         if let Some(h) = &b.holding {
             if new || found.is_some_and(|e| !e.has_holding) {
-                let mut cmd = json!({"id": b.id, "ownership": h.ownership});
-                if let Some(f) = h.format {
-                    cmd["format"] = json!(f);
-                }
                 if dry_run {
                     c.holdings += 1;
                 } else {
-                    match write(host, "setHolding", cmd, &format!("import:{}:holding", b.id)) {
+                    // Written only where there is still none.
+                    let mut cmd = h.set_holding(&b.id);
+                    cmd["expect"] = Value::Null;
+                    match write(
+                        host,
+                        "setHolding",
+                        cmd,
+                        &format!("import:{}:holding", b.id),
+                    ) {
                         Ok(_) => {
                             wrote = true;
                             c.holdings += 1;

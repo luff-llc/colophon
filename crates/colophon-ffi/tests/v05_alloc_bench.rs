@@ -25,6 +25,7 @@ fn empty() -> SavedState {
         verifier: vec![],
         checkpoint: vec![],
         parts: vec![],
+        kept: vec![],
     }
 }
 fn open(src: &MemSource, account: &str, identity: &str) -> Arc<AccountEngine> {
@@ -58,8 +59,6 @@ fn round() -> (f64, f64, f64) {
             }],
             threshold: None,
             recover_threshold: None,
-            add_threshold: None,
-            count_by_holders: false,
             policy_json: String::new(),
             signers: vec![d.clone()],
             rekey_signers: vec![d.clone()],
@@ -100,9 +99,7 @@ fn round() -> (f64, f64, f64) {
     .unwrap();
     let step = req.step().unwrap();
     let info = req.finish(host.sign_one(&step.body, &m, false)).unwrap();
-    let a = ctl
-        .begin_approve(info.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&ctl, &info.raw, T0 + 3 * HOUR), host.fresh(32))
-        .unwrap();
+    let a = approve(&ctl, &mut host, &info.raw, &terms, &d, T0 + 3 * HOUR).unwrap();
     let w = ctl
         .finish(a.clone(), host.sign(&a.steps().unwrap()))
         .unwrap();

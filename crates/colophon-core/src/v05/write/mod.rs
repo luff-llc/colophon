@@ -21,8 +21,8 @@ use crate::v05::encoding::{bounds, canonical, encode_base64};
 use crate::v05::{malformed, Failure, Result};
 use serde_json::{json, Map, Value};
 
-/// The protocol marker of a `/5` authority body.
-pub const AUTHORITY_PROTOCOL: &str = "colophon/authority/5";
+/// The protocol marker a new library is founded with.
+pub const AUTHORITY_PROTOCOL: &str = crate::v05::history::law::PROTOCOL;
 
 /// `YYYY-MM-DDTHH:mm:ssZ`, or with `.sss` when the milliseconds are not zero (§2.2).
 pub fn format_date(ms: i64) -> String {
@@ -64,10 +64,14 @@ pub fn check_issued(ms: i64) -> Result<()> {
 /// The header every authority body has (§8.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
+    /// The library's marker: the one its genesis has.
+    pub protocol: String,
     /// Contiguous from 1.
     pub seq: u64,
     /// SHA-256 hex of the exact preceding body; `None` only at seq 1.
     pub previous: Option<String>,
+    /// In a 1.0 library the recording by which the preceding entry is allowed, where it needs one.
+    pub recorded: Option<String>,
     /// A §2.2 date.
     pub issued: String,
     /// The primary signer's ID (for a recording entry, the `by` of the embedded object).
@@ -262,9 +266,7 @@ impl Kind {
     pub fn is_recording(&self) -> bool {
         matches!(
             self,
-            Self::Activate { .. }
-                | Self::Vetoed { .. }
-                | Self::Final { .. }
+            Self::Activate { .. } | Self::Vetoed { .. } | Self::Final { .. }
         )
     }
     fn fields(&self) -> Map<String, Value> {
@@ -324,7 +326,11 @@ impl Kind {
                 }
                 put("shares", Value::Array(shares.clone()));
             }
-            Self::Widen { member, records, shares } => {
+            Self::Widen {
+                member,
+                records,
+                shares,
+            } => {
                 put("member", json!(member));
                 put("records", json!(records));
                 put("shares", json!(shares));
@@ -444,9 +450,12 @@ impl Kind {
             return Err(malformed("authority body exceeds 1,048,576 bytes"));
         }
         let mut m = self.fields();
-        m.insert("protocol".into(), json!(AUTHORITY_PROTOCOL));
+        m.insert("protocol".into(), json!(header.protocol));
         m.insert("seq".into(), json!(header.seq));
         m.insert("previous".into(), json!(header.previous));
+        if let Some(recorded) = &header.recorded {
+            m.insert("recorded".into(), json!(recorded));
+        }
         m.insert("issued".into(), json!(header.issued));
         m.insert("by".into(), json!(header.by));
         m.insert("kind".into(), json!(self.name()));

@@ -11,17 +11,21 @@
 //! ([`verify_at_head`]).
 //!
 //! Sans-IO: no clock, no network, no storage.
+use crate::v05::account::intake::receipt;
 use crate::v05::encoding::{bounds, canonical, is_digest, strict_parse};
+use crate::v05::engine::paths::receipt_path;
 use crate::v05::history::envelope::AuthEnvelope;
+use crate::v05::history::law::recording_target;
 use crate::v05::history::{verify_history, Objects, Persisted, Stop};
 use crate::v05::ids::AccountId;
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Entries a home serves in one page of `GET {base}/authority` (the engine's page).
 pub const PAGE: u64 = 64;
 
-/// The most entries a joining device accepts in one history (`2^18`, 4,096 full pages): four
+/// The most envelopes a joining device accepts in one history (`2^18`): four
 /// times the §2.4 portability floor of 65,536 authority entries a verifier must handle, so no
 /// account within the floor is refused. Beyond it the history is `unavailable` (§2.4: "answers
 /// `unavailable` beyond them, never partial validity").
@@ -33,19 +37,17 @@ pub const MAX_ENTRIES: usize = 1 << 18;
 /// `malformed`.
 pub const MAX_ENTRY_BYTES: usize = bounds::AUTHORITY_BODY * 2;
 
-/// The most entry bytes a joining device holds for one history: 256 MiB, the §2.4 portability
+/// The most envelope bytes a joining device holds for one history: 256 MiB, the §2.4 portability
 /// floor for envelopes ("256 MiB of envelopes"), so every account a verifier must accept fits.
 /// Beyond it the history is `unavailable`, checked while paging and again before verifying,
 /// so a home that pages forever or sends large pages costs at most this much memory.
 pub const MAX_HISTORY_BYTES: usize = 256 * 1024 * 1024;
 
-/// Fails `unavailable` when `entries` pass [`MAX_ENTRIES`] or [`MAX_HISTORY_BYTES`], and
-/// `malformed` when one entry passes [`MAX_ENTRY_BYTES`]: the check a host runs while paging
-/// and the core runs again before any copy.
+/// Count both entries and receipts against the history limits while paging and before replay.
 pub fn check_history_size(count: usize, bytes: usize) -> Result<()> {
     if count > MAX_ENTRIES || bytes > MAX_HISTORY_BYTES {
         return Err(Failure::Unavailable(
-            "the history passes what a joining device holds (2^18 entries, 256 MiB)".into(),
+            "the history passes what a joining device holds (2^18 envelopes, 256 MiB)".into(),
         ));
     }
     Ok(())
@@ -61,13 +63,15 @@ pub fn history_page_path(after: u64) -> String {
 pub struct HistoryPage {
     /// The entry envelopes, as canonical bytes, in the order served.
     pub entries: Vec<Vec<u8>>,
+    /// Append these canonical recording receipts to the history, without advancing the cursor.
+    pub receipts: Vec<Vec<u8>>,
     /// The home says more entries follow.
     pub more: bool,
 }
 
 /// Parse one page of `GET {base}/authority`: at most [`PAGE`] entries, each an object written
 /// back as its canonical bytes (an authority envelope is canonical JSON, so these are the bytes
-/// the home holds). Receipts are not read: a joining device needs the entries only.
+/// the home holds). The history fold verifies the recording home and time of a delayed change.
 pub fn parse_history_page(body: &[u8]) -> Result<HistoryPage> {
     let v = strict_parse(body)?;
     let list = match &v["entries"] {
@@ -87,31 +91,54 @@ pub fn parse_history_page(body: &[u8]) -> Result<HistoryPage> {
                 bytes.len() <= MAX_ENTRY_BYTES,
                 "a history entry exceeds the authority envelope bound",
             )?;
+            require(
+                receipt(&bytes).is_err(),
+                "a receipt cannot advance the history cursor",
+            )?;
             Ok(bytes)
         })
         .collect::<Result<Vec<_>>>()?;
+    let receipts = match v.get("receipts") {
+        None => Vec::new(),
+        Some(Value::Array(list)) if list.len() as u64 <= PAGE * 8 => list
+            .iter()
+            .map(|r| {
+                let bytes = canonical(r)?;
+                receipt(&bytes)?;
+                Ok(bytes)
+            })
+            .collect::<Result<Vec<_>>>()?,
+        _ => {
+            return Err(malformed(
+                "a history page has at most 512 receipts in an array",
+            ))
+        }
+    };
     let more = match &v["more"] {
         Value::Bool(b) => *b,
         Value::Null => false,
         _ => return Err(malformed("`more` is a boolean")),
     };
-    Ok(HistoryPage { entries, more })
+    Ok(HistoryPage {
+        entries,
+        receipts,
+        more,
+    })
 }
 
 /// What [`verify_at_head`] decided about a fetched history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AtHead {
     /// The history verifies, holds the invite's head, ends at the home's signed head and
-    /// grants this member from exactly its request: each entry to store at
-    /// `authority/<seq, eight digits>.json`, in seq order.
+    /// grants this member from exactly its request: authority files in seq order,
+    /// followed by verified recording receipts.
     Admitted(Vec<(String, Vec<u8>)>),
     /// The history verifies and ends at the home's signed head, but names no member with this
     /// ID: not admitted yet (a home whose history is public serves it before the approval).
     NotAdmitted,
 }
 
-/// Verify `entries` (taken, never copied) after the size checks; returns the verdict and the
-/// objects holding the entries.
+/// Verify a bounded history, including any signed recordings needed to replay its laws.
 fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::Verdict, Objects)> {
     let mut bytes = 0usize;
     for e in &entries {
@@ -122,8 +149,19 @@ fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::
         bytes = bytes.saturating_add(e.len());
     }
     check_history_size(entries.len(), bytes)?;
-    let objects = Objects {
+    let (mut pending, entries): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|bytes| receipt(bytes).is_ok());
+    // Local controller lookup can supply every receipt in the store, including
+    // unrelated transitions and vetoes. Only law recordings belong in this replay.
+    let mut targets = BTreeMap::<String, i64>::new();
+    if !pending.is_empty() {
+        targets.extend(entries.iter().filter_map(|entry| recording_target(entry)));
+        pending.retain(|bytes| receipt(bytes).is_ok_and(|r| targets.contains_key(&r.object)));
+    }
+    let mut objects = Objects {
         entries,
+        pending,
         ..Default::default()
     };
     let verdict = verify_history(&objects, &Persisted::default(), now_ms);
@@ -135,10 +173,27 @@ fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::
         }
         Some(Stop::Fork { .. }) => return Err(Failure::Refused(Reason::Fork)),
     }
-    require(
-        verdict.state.is_some(),
-        "the history has no verified genesis",
-    )?;
+    let state = verdict
+        .state
+        .as_ref()
+        .ok_or_else(|| malformed("the history has no verified genesis"))?;
+    // A pending proposal may not need its recording until a later enactment.
+    // Screen even those receipts before storage. As in the fold, keep the earliest.
+    let mut kept = BTreeMap::new();
+    for bytes in objects.pending {
+        let r = receipt(&bytes)?;
+        if targets
+            .get(&r.object)
+            .is_some_and(|&issued| r.verifies_law_recording(state, issued))
+        {
+            let key = (r.object, r.by);
+            let candidate = (r.received, bytes);
+            if kept.get(&key).is_none_or(|old| candidate < *old) {
+                kept.insert(key, candidate);
+            }
+        }
+    }
+    objects.pending = kept.into_values().map(|(_, bytes)| bytes).collect();
     Ok((verdict, objects))
 }
 
@@ -190,7 +245,8 @@ pub fn verify_at_head(
         return Err(Failure::Refused(Reason::Conflict));
     }
     if state.combined_frozen() {
-        let reader = state.combined_history_reader(&id, now_ms)
+        let reader = state
+            .combined_history_reader(&id, now_ms)
             .ok_or(Failure::Refused(Reason::Revoked))?;
         if reader.request.body != request.body {
             return Err(Failure::Refused(Reason::Conflict));
@@ -216,6 +272,7 @@ pub fn verify_at_head(
 pub(crate) struct AcceptedAtHead {
     verdict: crate::v05::history::Verdict,
     stored: Vec<Option<Vec<u8>>>,
+    receipts: Vec<Vec<u8>>,
 }
 impl AcceptedAtHead {
     pub(crate) fn state(&self) -> Result<&crate::v05::history::State> {
@@ -224,16 +281,22 @@ impl AcceptedAtHead {
             .as_ref()
             .ok_or_else(|| malformed("the history has no verified genesis"))
     }
-    /// Each entry to store at `authority/<seq, eight digits>.json`, in seq order.
+    /// Authority files in seq order followed by their recording receipts.
     fn files(self) -> Result<Vec<(String, Vec<u8>)>> {
-        self.stored
+        let mut files = self
+            .stored
             .into_iter()
             .enumerate()
             .map(|(i, e)| {
                 let e = e.ok_or_else(|| malformed("an entry on the branch was not fetched"))?;
                 Ok((format!("authority/{:08}.json", i + 1), e))
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        for bytes in self.receipts {
+            let r = receipt(&bytes)?;
+            files.push((receipt_path(&r.object, &r.by), bytes));
+        }
+        Ok(files)
     }
 }
 
@@ -289,16 +352,26 @@ pub(crate) fn accept_at_head(
     // The tip is the home's signed head (§13.3), from a current home that serves at `base`.
     let base = base.trim_end_matches('/');
     if allow_combined && state.combined_frozen() {
-        require(state.members().iter().any(|m| {
-            m.home != crate::v05::history::HomeStatus::NotHome
-                && state.combined_history_reader(&m.request.member_id(), now_ms).is_some()
-                && m.request.endpoints.as_ref().is_some_and(|es| {
-                    es.iter().any(|e| e.trim_end_matches('/') == base)
-                })
-        }), "the history does not name this home")?;
+        require(
+            state.members().iter().any(|m| {
+                m.home != crate::v05::history::HomeStatus::NotHome
+                    && state
+                        .combined_history_reader(&m.request.member_id(), now_ms)
+                        .is_some()
+                    && m.request
+                        .endpoints
+                        .as_ref()
+                        .is_some_and(|es| es.iter().any(|e| e.trim_end_matches('/') == base))
+            }),
+            "the history does not name this home",
+        )?;
         // The signed freeze is terminal. A former home can serve the verified history
         // without its own fresh head, and the caller restores it only for an existing member.
-        return Ok(AcceptedAtHead { verdict, stored });
+        return Ok(AcceptedAtHead {
+            verdict,
+            stored,
+            receipts: objects.pending,
+        });
     }
     let homes: Vec<(String, Vec<u8>)> = state
         .current_homes()
@@ -332,14 +405,20 @@ pub(crate) fn accept_at_head(
     };
     let max_age = state.keyring().policy.head_max_age();
     if !signed.fresh(now_ms, max_age) {
-        return Err(Failure::Unavailable("the home's signed head is not fresh".into()));
+        return Err(Failure::Unavailable(
+            "the home's signed head is not fresh".into(),
+        ));
     }
     if signed.seq() != tip {
         return Err(Failure::Unavailable(
             "the home's signed head is behind the history it served".into(),
         ));
     }
-    Ok(AcceptedAtHead { verdict, stored })
+    Ok(AcceptedAtHead {
+        verdict,
+        stored,
+        receipts: objects.pending,
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -366,7 +445,7 @@ pub struct PasskeyController {
 /// What [`verify_with_passkey`] accepted.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PasskeyHistory {
-    /// Each entry to store at `authority/<seq, eight digits>.json`, in seq order.
+    /// Authority files in seq order followed by verified recording receipts.
     pub files: Vec<(String, Vec<u8>)>,
     /// The controller whose passkey signed the reads.
     pub signer: PasskeyController,
@@ -441,7 +520,16 @@ pub fn verify_with_passkey(
         signing.len() == 65 && signing[0] == 4,
         "the passkey's signing point is an uncompressed P-256 point",
     )?;
-    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms, false)?;
+    let accepted = accept_at_head(
+        account,
+        seq,
+        head,
+        base,
+        signed_head,
+        entries,
+        now_ms,
+        false,
+    )?;
     let controllers = current_passkeys(accepted.state()?, now_ms);
     let id = crate::v05::ids::key_id(signing);
     let signer = controllers
@@ -454,6 +542,37 @@ pub fn verify_with_passkey(
         signer,
         controllers,
     })
+}
+
+/// Accept a history read with a library key's own `colophon.history.read` calls (signed by
+/// `signing`, not a passkey): the checks of [`verify_with_passkey`], and then the signer: a key
+/// the history names, in force at the tip, that may sign calls. A limited approver counts, so
+/// the caller asks the opened account what the key may do. A history that does not name the key
+/// yet is [`AtHead::NotAdmitted`].
+#[allow(clippy::too_many_arguments)]
+pub fn verify_with_key(
+    account: &AccountId,
+    seq: u64,
+    head: &str,
+    signing: &[u8],
+    base: &str,
+    signed_head: &[u8],
+    entries: Vec<Vec<u8>>,
+    now_ms: i64,
+) -> Result<AtHead> {
+    use crate::v05::history::{Claim, NotCurrent, Principal};
+    require(seq >= 1, "the given seq is at least 1")?;
+    require(is_digest(head), "the given head is 64 lowercase hex")?;
+    let accepted = accept_at_head(account, seq, head, base, signed_head, entries, now_ms, false)?;
+    let id = crate::v05::ids::key_id(signing);
+    let claim = Claim::CallSigner { suspended_ok: false };
+    match accepted.state()?.current_principal(&id, claim, now_ms) {
+        Ok(Principal::Controller(c)) if c.key().signing() == signing => {}
+        Err(NotCurrent::Absent | NotCurrent::Provisional) => return Ok(AtHead::NotAdmitted),
+        Err(NotCurrent::Expired) => return Err(Failure::Refused(Reason::Expired)),
+        _ => return Err(Failure::Refused(Reason::Revoked)),
+    }
+    accepted.files().map(AtHead::Admitted)
 }
 
 /// Every current WebAuthn controller of `state` at `now_ms`, by ID.
@@ -477,9 +596,9 @@ fn current_passkeys(state: &crate::v05::history::State, now_ms: i64) -> Vec<Pass
             matches!(
                 state.current_principal(
                     &c.id(),
-                    Claim::Controller {
-                        roles: &[],
-                        suspended_ok: false,
+                    // A key the law names only for recovery reads the history too (§13.4).
+                    Claim::CallSigner {
+                        suspended_ok: false
                     },
                     now_ms,
                 ),
@@ -540,8 +659,8 @@ pub fn current_webauthn_controller(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use p256::elliptic_curve::sec1::ToEncodedPoint;
     use crate::v05::write::calls::{prepare_history_read, HistoryReadSpec, EMPTY_BODY_SHA256};
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
 
     #[test]
     fn page_path_and_parse() {
@@ -549,8 +668,11 @@ mod tests {
         let page = parse_history_page(br#"{"entries":[{"b":1,"a":2}],"receipts":[],"more":true}"#)
             .expect("a page");
         assert_eq!(page.entries, vec![br#"{"a":2,"b":1}"#.to_vec()]);
+        assert!(page.receipts.is_empty());
         assert!(page.more);
         assert!(parse_history_page(br#"{"entries":[1]}"#).is_err());
+        assert!(parse_history_page(br#"{"entries":[],"receipts":[{}]}"#).is_err());
+        assert!(parse_history_page(br#"{"entries":[],"receipts":true}"#).is_err());
         assert!(parse_history_page(br#"{"more":false}"#).is_err());
         let many = format!("{{\"entries\":[{}]}}", vec!["{}"; 65].join(","));
         assert!(parse_history_page(many.as_bytes()).is_err());
@@ -559,10 +681,31 @@ mod tests {
     #[test]
     fn size_bounds() {
         assert!(check_history_size(MAX_ENTRIES, MAX_HISTORY_BYTES).is_ok());
-        assert_eq!(check_history_size(MAX_ENTRIES + 1, 0).err().map(|e| e.code()).as_deref(), Some("unavailable"));
-        assert_eq!(check_history_size(1, MAX_HISTORY_BYTES + 1).err().map(|e| e.code()).as_deref(), Some("unavailable"));
-        let big = format!("{{\"entries\":[{{\"p\":\"{}\"}}]}}", "a".repeat(MAX_ENTRY_BYTES));
-        assert_eq!(parse_history_page(big.as_bytes()).err().map(|e| e.code()).as_deref(), Some("malformed"));
+        assert_eq!(
+            check_history_size(MAX_ENTRIES + 1, 0)
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("unavailable")
+        );
+        assert_eq!(
+            check_history_size(1, MAX_HISTORY_BYTES + 1)
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("unavailable")
+        );
+        let big = format!(
+            "{{\"entries\":[{{\"p\":\"{}\"}}]}}",
+            "a".repeat(MAX_ENTRY_BYTES)
+        );
+        assert_eq!(
+            parse_history_page(big.as_bytes())
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("malformed")
+        );
         let entry = vec![b'{'; MAX_ENTRY_BYTES + 1];
         let err = verified(vec![entry], 0).err().map(|e| e.code());
         assert_eq!(err.as_deref(), Some("malformed"));
@@ -571,7 +714,10 @@ mod tests {
     #[test]
     fn empty_body_digest() {
         use sha2::{Digest, Sha256};
-        let hex: String = Sha256::digest(b"").iter().map(|b| format!("{b:02x}")).collect();
+        let hex: String = Sha256::digest(b"")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         assert_eq!(hex, EMPTY_BODY_SHA256);
     }
 
@@ -621,15 +767,23 @@ mod tests {
         let body = [9u8; 32];
         for high_s in [false, true] {
             let s = a
-                .assertion(&body, "id.example.com", "https://id.example.com", 0x05, high_s)
+                .assertion(
+                    &body,
+                    "id.example.com",
+                    "https://id.example.com",
+                    0x05,
+                    high_s,
+                )
                 .expect("an assertion");
             let ad = &s.assertion.authenticator_data;
             let cd = &s.assertion.client_data;
-            let all = passkey_points(&body, "id.example.com", ad, cd, &s.signature, None).expect("points");
+            let all = passkey_points(&body, "id.example.com", ad, cd, &s.signature, None)
+                .expect("points");
             assert!(all.contains(&point), "the passkey's point is a candidate");
             assert!(all.len() <= 4);
             let id = crate::v05::ids::key_id(&point);
-            let one = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&id)).expect("the point");
+            let one = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&id))
+                .expect("the point");
             assert_eq!(one, vec![point.clone()]);
             let other = "00".repeat(16);
             let code = passkey_points(&body, "id.example.com", ad, cd, &s.signature, Some(&other))
@@ -644,23 +798,68 @@ mod tests {
         let (a, _) = passkey();
         let body = [9u8; 32];
         let s = a
-            .assertion(&body, "id.example.com", "https://id.example.com", 0x05, false)
+            .assertion(
+                &body,
+                "id.example.com",
+                "https://id.example.com",
+                0x05,
+                false,
+            )
             .expect("an assertion");
         let (ad, cd) = (&s.assertion.authenticator_data, &s.assertion.client_data);
         let code = |r: Result<Vec<Vec<u8>>>| r.err().map(|e| e.code());
         // Another relying party, another challenge, no user presence, a broken signature.
-        assert_eq!(code(passkey_points(&body, "evil.example", ad, cd, &s.signature, None)).as_deref(), Some("badSignature"));
-        assert_eq!(code(passkey_points(&[8u8; 32], "id.example.com", ad, cd, &s.signature, None)).as_deref(), Some("badSignature"));
+        assert_eq!(
+            code(passkey_points(
+                &body,
+                "evil.example",
+                ad,
+                cd,
+                &s.signature,
+                None
+            ))
+            .as_deref(),
+            Some("badSignature")
+        );
+        assert_eq!(
+            code(passkey_points(
+                &[8u8; 32],
+                "id.example.com",
+                ad,
+                cd,
+                &s.signature,
+                None
+            ))
+            .as_deref(),
+            Some("badSignature")
+        );
         let absent = a
-            .assertion(&body, "id.example.com", "https://id.example.com", 0x04, false)
+            .assertion(
+                &body,
+                "id.example.com",
+                "https://id.example.com",
+                0x04,
+                false,
+            )
             .expect("an assertion");
         assert_eq!(
-            code(passkey_points(&body, "id.example.com", &absent.assertion.authenticator_data, &absent.assertion.client_data, &absent.signature, None)).as_deref(),
+            code(passkey_points(
+                &body,
+                "id.example.com",
+                &absent.assertion.authenticator_data,
+                &absent.assertion.client_data,
+                &absent.signature,
+                None
+            ))
+            .as_deref(),
             Some("badSignature")
         );
         let mut der = s.signature.clone();
         der.push(0);
-        assert_eq!(code(passkey_points(&body, "id.example.com", ad, cd, &der, None)).as_deref(), Some("badSignature"));
+        assert_eq!(
+            code(passkey_points(&body, "id.example.com", ad, cd, &der, None)).as_deref(),
+            Some("badSignature")
+        );
         // A registration's clientData is not a get.
         let create = crate::v05::encoding::canonical(&serde_json::json!({
             "type": "webauthn.create",
@@ -668,8 +867,21 @@ mod tests {
             "origin": "https://id.example.com",
         }))
         .expect("json");
-        let c = a.sign_bytes(ad.clone(), create.clone(), false).expect("bytes");
-        assert_eq!(code(passkey_points(&body, "id.example.com", ad, &create, &c.signature, None)).as_deref(), Some("badSignature"));
+        let c = a
+            .sign_bytes(ad.clone(), create.clone(), false)
+            .expect("bytes");
+        assert_eq!(
+            code(passkey_points(
+                &body,
+                "id.example.com",
+                ad,
+                &create,
+                &c.signature,
+                None
+            ))
+            .as_deref(),
+            Some("badSignature")
+        );
     }
 
     #[test]
@@ -689,31 +901,65 @@ mod tests {
         };
         let p = prepare_passkey_history_read(&spec).expect("a passkey history read");
         let body: serde_json::Value = serde_json::from_slice(p.step().body()).expect("json");
-        assert_eq!(body["signer"]["controller"], crate::v05::ids::key_id(&point));
+        assert_eq!(
+            body["signer"]["controller"],
+            crate::v05::ids::key_id(&point)
+        );
         assert_eq!(body["purpose"], "colophon.history.read");
         assert_eq!(body["asOf"]["digest"], account.as_str());
-        assert!(p.step().challenge().is_some(), "the step asks for an assertion");
+        assert!(
+            p.step().challenge().is_some(),
+            "the step asks for an assertion"
+        );
         let s = a
-            .assertion(p.step().body(), "id.example.com", "https://id.example.com", 0x05, false)
+            .assertion(
+                p.step().body(),
+                "id.example.com",
+                "https://id.example.com",
+                0x05,
+                false,
+            )
             .expect("an assertion");
-        let raw = SignatureResult { signature: s.signature.clone(), assertion: None };
-        assert!(finish_history_read(&p, &raw).is_err(), "a passkey read needs its assertion");
+        let raw = SignatureResult {
+            signature: s.signature.clone(),
+            assertion: None,
+        };
+        assert!(
+            finish_history_read(&p, &raw).is_err(),
+            "a passkey read needs its assertion"
+        );
         let sig = SignatureResult {
             signature: s.signature,
             assertion: Some((s.assertion.authenticator_data, s.assertion.client_data)),
         };
         let env = finish_history_read(&p, &sig).expect("an envelope");
         let call = crate::v05::calls::Call::parse(&env).expect("a call");
-        assert!(matches!(call.signer, crate::v05::calls::CallSigner::Controller(_)));
+        assert!(matches!(
+            call.signer,
+            crate::v05::calls::CallSigner::Controller(_)
+        ));
         // Possession is checked: an assertion by another key is refused.
-        let other = crate::keys::testing::SyntheticAuthenticator::from_scalar(&[2; 32]).expect("another");
+        let other =
+            crate::keys::testing::SyntheticAuthenticator::from_scalar(&[2; 32]).expect("another");
         let o = other
-            .assertion(p.step().body(), "id.example.com", "https://id.example.com", 0x05, false)
+            .assertion(
+                p.step().body(),
+                "id.example.com",
+                "https://id.example.com",
+                0x05,
+                false,
+            )
             .expect("an assertion");
         let wrong = SignatureResult {
             signature: o.signature,
             assertion: Some((o.assertion.authenticator_data, o.assertion.client_data)),
         };
-        assert_eq!(finish_history_read(&p, &wrong).err().map(|e| e.code()).as_deref(), Some("badSignature"));
+        assert_eq!(
+            finish_history_read(&p, &wrong)
+                .err()
+                .map(|e| e.code())
+                .as_deref(),
+            Some("badSignature")
+        );
     }
 }

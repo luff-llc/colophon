@@ -1,4 +1,5 @@
 /** Errors the session layer raises itself. Engine errors are the glue's `AccountFault` (see `wasm.ts`). */
+import type { WriteReceipt } from './types.js';
 
 export type StorageReason = 'unavailable' | 'invalidPath' | 'conflict' | 'limitExceeded';
 /** A record store failure. `unavailable` is never read as "empty". */
@@ -13,23 +14,43 @@ export class StorageError extends Error {
   static limitExceeded(): StorageError { return new StorageError('limitExceeded', 'Storage limit exceeded'); }
 }
 
-/** What a write says when this reader is stopped for the account: reads go on, writes need a newer Colophon. */
+/** What a write says when this reader is stopped for the library: reads go on, writes need a newer Colophon. */
 export const UPDATE_TO_WRITE = 'Update to a newer Colophon to keep writing to this library. What this device holds stays readable.';
 
-export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled';
+export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'changeRefused' | 'cancelled';
 const sessionMessages: Record<SessionErrorCode, string> = {
   notReady: 'The library is not ready. Restore access and retry.',
   staleRevision: 'The library changed while this action was open. Review the current values and try again.',
-  destinationChanged: 'The selected library or member changed. Start this action again.',
-  invalidCommand: 'This command is invalid.',
-  noHome: 'This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it.',
-  ownerRequired: "This step needs the account owner's key.",
-  noOwnerController: 'No owner controller is configured.',
+  destinationChanged: 'The library or device changed while this was open. Start again.',
+  invalidCommand: 'That can’t be done with this library.',
+  noHome: 'This library has no home. Without one nothing keeps the time or order of your changes; add a home before relying on it.',
+  ownerRequired: "This step needs your library's passkey or security key.",
+  noOwnerController: 'No passkey or security key that can change this library is on this device.',
   insecureHome: 'A home must be reached over HTTPS. This one is not, so it was not used.',
-  cancelled: 'The operation was cancelled.',
+  changeRefused: 'The library’s home didn’t take this change, so this device didn’t keep it either.',
+  cancelled: 'Cancelled. Nothing changed.',
 };
 export class SessionError extends Error {
   constructor(readonly code: SessionErrorCode, options?: ErrorOptions & { message?: string }) { super(options?.message ?? sessionMessages[code], options); this.name = 'SessionError'; }
+}
+
+/**
+ * The library's homes refused the change just made (`refusal`: their code, or `fork` where another device's change came
+ * first), so this device didn't keep it.
+ */
+export class ChangeRefused extends SessionError {
+  constructor(readonly refusal: string) {
+    super('changeRefused', { message: refusal === 'fork'
+      ? 'Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it.'
+      : `The library’s home didn’t take this change (${refusal.replace(/^refused:/, '')}), so this device didn’t keep it either.` });
+  }
+}
+
+/** A batch that stopped partway: `receipts` are the commands saved before `index`, the one that failed with `cause`. */
+export class BatchInterruption extends Error {
+  constructor(readonly receipts: WriteReceipt[], readonly index: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause }); this.name = 'BatchInterruption';
+  }
 }
 
 export type HomeTransportReason = 'offline' | 'invalidRequest' | 'responseTooLarge' | 'insecureEndpoint' | 'redirected' | 'timeout';

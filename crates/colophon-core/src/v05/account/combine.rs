@@ -13,9 +13,22 @@ fn selected(rule: &Validator, keys: &BTreeSet<String>) -> Validator {
     use Validator::*;
     match rule {
         Key(k) if keys.contains(k) => rule.clone(),
-        Both(a, b) => Validator::both(selected(a, keys), selected(b, keys)),
-        Either(a, b) => Validator::either(selected(a, keys), selected(b, keys)),
-        AtLeast(n, v) if *n > 0 => AtLeast(*n, v.iter().map(|r| selected(r, keys)).collect()),
+        Both(a, b) => match (selected(a, keys), selected(b, keys)) {
+            (Nobody, _) | (_, Nobody) => Nobody,
+            (a, b) => Validator::both(a, b),
+        },
+        Either(a, b) => match (selected(a, keys), selected(b, keys)) {
+            (Nobody, rule) | (rule, Nobody) => rule,
+            (a, b) => Validator::either(a, b),
+        },
+        AtLeast(n, of) if *n > 0 => {
+            let mut left: Vec<_> = of.iter().map(|r| selected(r, keys)).filter(|r| *r != Nobody).collect();
+            match (*n, left.len() as u64) {
+                (n, count) if n > count => Nobody,
+                (1, 1) => left.remove(0),
+                _ => AtLeast(*n, left),
+            }
+        }
         _ => Nobody,
     }
 }
@@ -32,25 +45,39 @@ fn has_alternative(existing: &Validator, wanted: &Validator) -> bool {
 impl Account {
     /// The library's display label, or the label in the verified genesis entry.
     pub fn library_label(&self) -> Option<String> {
-        self.library_display_label().or_else(|| self.genesis_label())
+        self.library_display_label()
+            .or_else(|| self.genesis_label())
     }
 
     pub(crate) fn library_display_label(&self) -> Option<String> {
+        crate::v05::names::verified_label(&self.display_names()?, self.id().as_str())
+    }
+
+    /// The record of the names a person gave here, when there is one.
+    pub(crate) fn display_names(&self) -> Option<serde_json::Value> {
         use crate::v05::names;
-        match self.query(names::NAMESPACE, "get", names::record_args()).ok()? {
-            crate::model::Outcome::Success { value, .. } => names::verified_label(&value, self.id().as_str()),
+        match self
+            .query(names::NAMESPACE, "get", names::record_args())
+            .ok()?
+        {
+            crate::model::Outcome::Success { value, .. } => {
+                Some(value).filter(|value| value["value"]["labels"].is_object())
+            }
             _ => None,
         }
     }
 
-    fn genesis_label(&self) -> Option<String> {
+    pub(crate) fn genesis_label(&self) -> Option<String> {
         let genesis = self.branch_digests().first()?;
         self.objects().entries.iter().find_map(|bytes| {
             let entry = crate::v05::history::parse_entry(bytes).ok()?;
             if &entry.env.digest != genesis {
                 return None;
             }
-            entry.env.value["label"].as_str().filter(|label| !label.trim().is_empty()).map(str::to_owned)
+            entry.env.value["label"]
+                .as_str()
+                .filter(|label| !label.trim().is_empty())
+                .map(str::to_owned)
         })
     }
 
@@ -86,7 +113,7 @@ impl Account {
     }
 
     pub(super) fn combine_draft(&self, into: &Account, labels: &[String]) -> Result<Law> {
-        let left = self.d.auth.state().law_in_force();
+        let left = self.d.auth.state().standing_law();
         let mut draft = into.d.auth.state().law_in_force().clone();
         let mut names = self.key_labels();
         names.extend(self.controllers().into_iter().map(|c| (c.id, c.label)));
@@ -214,7 +241,11 @@ impl Account {
         self.d.auth.state().combined_into.as_ref()
     }
 
-    /// Whether the signed successor was followed by a freeze.
+    /// Whether its homes take no more records, as it names the library that keeps them.
+    pub fn is_closing(&self) -> bool {
+        self.d.auth.state().closing()
+    }
+    /// Whether the signed successor and the freeze are both in its history.
     pub fn is_combined_frozen(&self) -> bool {
         self.d.auth.state().combined_frozen()
     }
@@ -245,7 +276,7 @@ impl Account {
         )?;
         require(self.id() != &into, "the successor must be another library")?;
         CombinedLibrary::check_address(&address)?;
-        CombinedLibrary::check_label(label.as_deref())?;
+        CombinedLibrary::check_label(label.as_deref(), self.d.auth.state().is_v1())?;
         let issued = self.now_ms.max(self.d.auth.state().last_issued_ms());
         let kind = Kind::LibraryCombined(CombinedLibrary {
             into,
@@ -280,5 +311,242 @@ impl Account {
     /// Check whether this session's key can sign an immediate combine close.
     pub fn check_combine_close(&self) -> Result<()> {
         self.check_combine_amend(self.identity().id())
+    }
+}
+
+/// Which additional authority would permit the irreversible close.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloseAsideReason {
+    /// A registered passkey can complete this device's signatures.
+    NeedsPasskey,
+    /// Other keys of the source library must participate.
+    NeedsOtherDevice,
+    /// This library cannot be closed immediately under its current rule.
+    NotAllowed,
+}
+
+/// The subset of this device's keys needed for the source library's amend rule.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloseAsideKeys {
+    /// Signers in signing order. An already frozen library needs no more signatures.
+    pub signers: Vec<String>,
+    /// Present when the supplied keys cannot close the library.
+    pub reason: Option<CloseAsideReason>,
+    /// The signed successor and freeze are already in verified history.
+    pub already_closed: bool,
+}
+
+/// The source signing, storage and home operations for a close. The destination is read-only.
+pub trait CloseAsideHost {
+    /// A host refusal can carry the core's reason.
+    type Error: From<crate::v05::Failure>;
+    /// Borrow the current source and kept snapshots between effects.
+    fn libraries<T>(
+        &self,
+        read: impl FnOnce(&Account, &Account) -> Result<T>,
+    ) -> std::result::Result<T, Self::Error>;
+    /// Commit the source library's signed successor.
+    fn successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error>;
+    /// Publish the successor and read all that the source's homes have. Once frozen, a source is
+    /// never read again, so what another device sent meanwhile is found here or not at all.
+    fn settle(&mut self) -> std::result::Result<(), Self::Error>;
+    /// Sign the source's law amendment, have its homes accept it ([`Account::sign_ahead`]), and
+    /// only then commit it: one kept first would close the library later, unread.
+    fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error>;
+    /// Publish the committed source entries.
+    fn publish_close(&mut self) -> std::result::Result<(), Self::Error>;
+}
+
+impl<H: super::CombineHost> CloseAsideHost for H {
+    type Error = H::Error;
+    fn libraries<T>(
+        &self,
+        read: impl FnOnce(&Account, &Account) -> Result<T>,
+    ) -> std::result::Result<T, Self::Error> {
+        self.inspect(|from, _, into, _| read(from, into))
+    }
+    fn successor(&mut self, action: PendingAction) -> std::result::Result<(), Self::Error> {
+        self.record_successor(action)
+    }
+    /// The combine planned its imports before this read: what arrived since must be in them too.
+    fn settle(&mut self) -> std::result::Result<(), Self::Error> {
+        self.settle_source()?;
+        self.inspect(|from, readers, into, _| {
+            if from.is_combined_frozen() {
+                return Ok(());
+            }
+            from.check_combined_copies(readers, into)
+        })
+    }
+    fn freeze_source(&mut self, evidence: LawEvidence) -> std::result::Result<(), Self::Error> {
+        self.freeze(evidence)
+    }
+    fn publish_close(&mut self) -> std::result::Result<(), Self::Error> {
+        self.publish_source()
+    }
+}
+
+impl Account {
+    /// Classify a close against this source's verified directory and amend rule.
+    pub fn close_aside_keys(&self, held: &[String]) -> CloseAsideKeys {
+        let mut plan = CloseAsideKeys {
+            signers: Vec::new(),
+            reason: None,
+            already_closed: self.is_combined_frozen(),
+        };
+        if plan.already_closed {
+            return plan;
+        }
+        let state = self.d.auth.state();
+        if self.require_writable().is_err() || state.law_in_force().amend_delay != 0 {
+            plan.reason = Some(CloseAsideReason::NotAllowed);
+            return plan;
+        }
+        let now = self.now_ms.max(state.last_issued_ms());
+        let mut here = Vec::new();
+        let mut passkeys = Vec::new();
+        let mut all = Vec::new();
+        for (id, key) in state.signer_directory() {
+            if state.controller_provisional(id).is_some() || state.suspended(id, now) {
+                continue;
+            }
+            if held.contains(id) {
+                here.push(id.clone());
+            }
+            if key.key().webauthn().is_some() && !held.contains(id) {
+                passkeys.push(id.clone());
+            }
+            all.push(id.clone());
+        }
+        let enough = |ids: &[String]| state.check_combined_signers(ids, now).is_ok();
+        if enough(&here) {
+            // Remove optional keys, preferring a device key over an optional passkey.
+            here.sort_by_key(|id| state.signer_directory()[id].key().webauthn().is_some());
+            for i in (0..here.len()).rev() {
+                let key = here.remove(i);
+                if !enough(&here) {
+                    here.insert(i, key);
+                }
+            }
+            plan.signers = here;
+        } else {
+            here.extend(passkeys);
+            plan.reason = Some(if enough(&here) {
+                CloseAsideReason::NeedsPasskey
+            } else if enough(&all) {
+                CloseAsideReason::NeedsOtherDevice
+            } else {
+                CloseAsideReason::NotAllowed
+            });
+        }
+        plan
+    }
+
+    /// Whether this library can keep another one's records. The homes of one that is closing take none,
+    /// so they would stay on this computer.
+    pub(crate) fn require_keeping(&self) -> Result<()> {
+        self.require_writable()?;
+        require(!self.is_closing(), "the library that would keep the records is closing itself: finish that, and choose the one it closes into")
+    }
+
+    /// Validate the requested destination, including on retries after the successor was stored.
+    pub fn check_close_destination(&self, into: &Account) -> Result<()> {
+        require(self.id() != into.id(), "choose two different libraries")?;
+        if let Some(successor) = self.combined_into() {
+            require(
+                &successor.into == into.id(),
+                "the source names a different kept library",
+            )?;
+            // What the source still holds could no longer reach the library it names.
+            return require(
+                self.is_combined_frozen() || into.require_keeping().is_ok(),
+                "the source can't finish closing: the library it names to keep its records takes no more changes itself",
+            );
+        }
+        into.require_keeping()?;
+        self.require_writable()?;
+        require(
+            self.test_copy_expiry().is_some() || into.test_copy_expiry().is_none(),
+            "the kept library has an end date and this one has none",
+        )?;
+        into.combine_address().map(|_| ())
+    }
+
+    /// Record the successor, freeze the source under its own law, and publish. Each
+    /// completed entry is recognized after a crash. This never changes the kept library.
+    pub fn close_aside_run<H: CloseAsideHost>(
+        host: &mut H,
+        held: &[String],
+    ) -> std::result::Result<(), H::Error> {
+        Self::close_aside_to(host, held, None)
+    }
+
+    pub(super) fn close_aside_to<H: CloseAsideHost>(
+        host: &mut H,
+        held: &[String],
+        expected: Option<&AccountId>,
+    ) -> std::result::Result<(), H::Error> {
+        let (destination, signers, action) = host.libraries(|from, into| {
+            require(
+                expected.is_none_or(|id| id == into.id()),
+                "the kept library changed during import",
+            )?;
+            // The full combine has already used all its readers and published its
+            // checked imports. A standalone close needs its own complete proof.
+            if expected.is_none() && !from.is_combined_frozen() {
+                from.check_aside_copies(into)?;
+            } else {
+                from.check_close_destination(into)?;
+            }
+            let keys = from.close_aside_keys(held);
+            if let Some(reason) = keys.reason {
+                let message = match reason {
+                    CloseAsideReason::NeedsPasskey => "Closing this library needs a passkey.",
+                    CloseAsideReason::NeedsOtherDevice => {
+                        "Closing this library needs another device."
+                    }
+                    CloseAsideReason::NotAllowed => "This library does not allow closing now.",
+                };
+                return Err(crate::v05::Failure::Unavailable(message.into()));
+            }
+            let action = if from.combined_into().is_none() {
+                Some(from.begin_library_combined(
+                    into.id().clone(),
+                    into.combine_address()?,
+                    into.library_label(),
+                    &keys.signers,
+                )?)
+            } else {
+                None
+            };
+            Ok((into.id().clone(), keys.signers, action))
+        })?;
+        if let Some(action) = action {
+            host.successor(action)?;
+        }
+        let alone = expected.is_none();
+        if !host.libraries(|from, _| Ok(from.is_combined_frozen()))? {
+            host.settle()?;
+        }
+        let freeze = host.libraries(|from, into| {
+            require(
+                from.combined_into().is_some_and(|s| s.into == destination),
+                "the source must name the kept library before closing",
+            )?;
+            if from.is_combined_frozen() {
+                return Ok(None);
+            }
+            if alone {
+                from.check_aside_copies(into)?;
+            }
+            let change = LawChange::Amend(Law::single(Validator::Nobody));
+            from.begin_law_evidence(change, vec![], &signers).map(Some)
+        })?;
+        if let Some(evidence) = freeze {
+            host.freeze_source(evidence)?;
+        }
+        host.publish_close()
     }
 }

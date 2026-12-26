@@ -133,8 +133,6 @@ fn account_with(windows: &[u64]) -> (Account, String) {
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: None,
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
@@ -142,7 +140,13 @@ fn account_with(windows: &[u64]) -> (Account, String) {
         entropy: [2; 32],
         epoch_seed: [3; 32],
     };
-    let creation = Creation::begin(params, Identity::Controller(d.clone()), T0).unwrap();
+    let creation = Creation::begin_before_v1(
+        params,
+        Identity::Controller(d.clone()),
+        T0,
+        Default::default(),
+    )
+    .unwrap();
     let sigs = keys.sign(creation.steps());
     let mut progress = creation.provide_signatures(sigs).unwrap();
     let mut account = loop {

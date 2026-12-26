@@ -70,6 +70,8 @@ class HostSurface(
         // library flow: the providers go into the flow, never out of it.
         "com.luff.colophon.session.RegisteredPasskey#getKey" to "the application's newly registered passkey",
         "com.luff.colophon.session.LibraryPasskeys#restore" to "the application restores its own stored passkey for the flow",
+        "com.luff.colophon.session.LibraryPasskeys#restoreAny" to "the application restores a stored passkey or security key for the flow",
+        "com.luff.colophon.session.LibraryPasskeys\$DefaultImpls#restoreAny" to "the default: the same as restore",
     )
     /** Kotlin mangles a member taking an inline value class (`open-tHZpf6s`); its source name is before the `-`. */
     private fun isAllowed(c: Class<*>, member: String, extra: Map<String, String>): Boolean =

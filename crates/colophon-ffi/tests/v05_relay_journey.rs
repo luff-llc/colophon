@@ -19,8 +19,8 @@
 //! scheduler timer: the test runs each scheduler pass with `Relay::tick`, and waits (bounded) only
 //! for forwarding between the two homes to arrive (`World::converge`).
 #![allow(clippy::unwrap_used, clippy::too_many_arguments)]
-mod v05_support;
 mod v05_relay;
+mod v05_support;
 use serde_json::{json, Value};
 use std::sync::Arc;
 use v05_relay::*;
@@ -53,7 +53,10 @@ impl World {
         self.now
     }
     fn relay_for(&self, url: &str) -> &Relay {
-        self.relays.iter().find(|r| url.starts_with(&format!("{}/", r.base))).expect("a request for a home of the account")
+        self.relays
+            .iter()
+            .find(|r| url.starts_with(&format!("{}/", r.base)))
+            .expect("a request for a home of the account")
     }
     /// With more than one home: scheduler passes at every home until each serves a head over the
     /// same seq and holds every other home's head over it (a home judges a call by the heads it
@@ -75,7 +78,9 @@ impl World {
             own[0].is_some()
                 && own.iter().all(|s| *s == own[0])
                 && self.relays.iter().enumerate().all(|(i, r)| {
-                    self.homes.iter().enumerate().all(|(j, id)| i == j || r.head_seq(&format!("/records/heads/{id}.json")) == own[j])
+                    self.homes.iter().enumerate().all(|(j, id)| {
+                        i == j || r.head_seq(&format!("/records/heads/{id}.json")) == own[j]
+                    })
                 })
         });
     }
@@ -85,7 +90,9 @@ fn finish(engine: &AccountEngine, host: &Host, action: Arc<AccountAction>) -> Wr
     assert!(action.denial().unwrap().is_none(), "the action was denied");
     let prf = action.prf_requests().unwrap();
     if !prf.is_empty() {
-        engine.provide_prf(action.clone(), host.answer_prf(&prf)).unwrap();
+        engine
+            .provide_prf(action.clone(), host.answer_prf(&prf))
+            .unwrap();
     }
     let sigs = host.sign(&action.steps().unwrap());
     engine.finish(action, sigs).unwrap()
@@ -106,11 +113,16 @@ fn sync(w: &mut World, engine: &AccountEngine, src: &MemSource, me: &str) -> Vec
         return faults;
     }
     assert!(
-        faults.iter().all(|f| f.kind != ExchangeFaultKind::Redirect || f.home != w.homes[0]),
+        faults
+            .iter()
+            .all(|f| f.kind != ExchangeFaultKind::Redirect || f.home != w.homes[0]),
         "only the second home sends the device to the primary: {}",
         show(&faults)
     );
-    let mut faults: Vec<ExchangeFault> = faults.into_iter().filter(|f| f.kind != ExchangeFaultKind::Redirect).collect();
+    let mut faults: Vec<ExchangeFault> = faults
+        .into_iter()
+        .filter(|f| f.kind != ExchangeFaultKind::Redirect)
+        .collect();
     w.converge("the primary's head over the pushed entries reaches the second home");
     faults.extend(pass(w, engine, src, me));
     faults
@@ -131,12 +143,24 @@ fn pass(w: &mut World, engine: &AccountEngine, src: &MemSource, me: &str) -> Vec
                 ExchangeStepKind::Waiting => panic!("the loop answers every request"),
                 ExchangeStepKind::NeedCall => {
                     let n = step.need.unwrap();
-                    assert_eq!(n.url, format!("{}{}", n.audience, n.path), "the need names the request");
+                    assert_eq!(
+                        n.url,
+                        format!("{}{}", n.audience, n.path),
+                        "the need names the request"
+                    );
                     let key = w.host.keys[me].public().signing;
-                    let action = engine.exchange_begin_call(home.clone(), n.ticket, key, w.host.fresh(32)).unwrap();
+                    let action = engine
+                        .exchange_begin_call(home.clone(), n.ticket, key, w.host.fresh(32))
+                        .unwrap();
                     let sigs = w.host.sign(&action.steps().unwrap());
                     match engine.finish(action, sigs) {
-                        Ok(written) => engine.exchange_provide_call(home.clone(), n.ticket, written.artifact.unwrap()).unwrap(),
+                        Ok(written) => engine
+                            .exchange_provide_call(
+                                home.clone(),
+                                n.ticket,
+                                written.artifact.unwrap(),
+                            )
+                            .unwrap(),
                         Err(e) => {
                             // The device's own check refused the call: nothing is sent, the pass with
                             // this home is abandoned, the next home is tried.
@@ -153,19 +177,39 @@ fn pass(w: &mut World, engine: &AccountEngine, src: &MemSource, me: &str) -> Vec
                         HttpMethod::Post => "POST",
                         HttpMethod::Put => "PUT",
                     };
-                    let headers: Vec<(String, String)> = r.headers.iter().map(|h| (h.name.clone(), h.value.clone())).collect();
+                    let headers: Vec<(String, String)> = r
+                        .headers
+                        .iter()
+                        .map(|h| (h.name.clone(), h.value.clone()))
+                        .collect();
                     if method == "PUT" {
-                        assert!(headers.iter().any(|(name, value)|
-                            name.eq_ignore_ascii_case("authorization") && value.starts_with("Colophon ")),
-                            "every engine PUT must carry a call: {}", r.url);
+                        assert!(
+                            headers
+                                .iter()
+                                .any(|(name, value)| name.eq_ignore_ascii_case("authorization")
+                                    && value.starts_with("Colophon ")),
+                            "every engine PUT must carry a call: {}",
+                            r.url
+                        );
                     }
-                    let (status, body) = w.relay_for(&r.url).send(method, &r.url, &headers, &r.body, now);
+                    let (status, body) = w
+                        .relay_for(&r.url)
+                        .send(method, &r.url, &headers, &r.body, now);
                     if status == 403 {
                         let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-                        w.refused.push(v["result"].as_str().unwrap_or("-").to_string());
+                        w.refused
+                            .push(v["result"].as_str().unwrap_or("-").to_string());
                     }
                     let report = engine
-                        .exchange_answer(home.clone(), r.ticket, HttpAnswer { status: u32::from(status), headers: vec![], body })
+                        .exchange_answer(
+                            home.clone(),
+                            r.ticket,
+                            HttpAnswer {
+                                status: u32::from(status),
+                                headers: vec![],
+                                body,
+                            },
+                        )
                         .unwrap();
                     src.store(&report.store);
                     faults.extend(report.faults);
@@ -186,7 +230,12 @@ fn open(src: &MemSource, identity: &str, account: &str, now: i64) -> Arc<Account
         // blob chunk (0.3 §8.4), so required chunks are asked for by the manifest's names.
         vec![NS.into()],
         0,
-        SavedState { verifier: vec![], checkpoint: vec![], parts: vec![] },
+        SavedState {
+            verifier: vec![],
+            checkpoint: vec![],
+            parts: vec![],
+            kept: vec![],
+        },
         DEVICE_KEY.to_vec(),
         now,
     )
@@ -198,11 +247,20 @@ fn member_engine(w: &World, src: &MemSource, m: &str) -> Arc<AccountEngine> {
     if agreements.is_empty() {
         e.load().unwrap();
     } else {
-        e.finish_unlock_epochs(w.host.answer_epochs(m, &agreements)).unwrap();
+        e.finish_unlock_epochs(w.host.answer_epochs(m, &agreements))
+            .unwrap();
     }
     e
 }
-fn request(host: &Host, account: &str, key: &str, label: &str, kind: AccountMemberKind, terms: Value, endpoints: Vec<String>) -> RequestInfo {
+fn request(
+    host: &Host,
+    account: &str,
+    key: &str,
+    label: &str,
+    kind: AccountMemberKind,
+    terms: Value,
+    endpoints: Vec<String>,
+) -> RequestInfo {
     let p = host.keys[key].public();
     let req = AccountRequest::prepare(RequestSpec {
         account: account.into(),
@@ -229,23 +287,52 @@ fn is_member(e: &AccountEngine) -> bool {
     e.me().unwrap().kind == StandingKind::Member
 }
 fn write_note(w: &mut World, e: &AccountEngine, src: &MemSource, id: &str) {
-    let a = e.begin_write(NS.into(), "note.put".into(), json!({"id": id, "text": id}).to_string(), w.host.fresh(32)).unwrap();
+    let a = e
+        .begin_write(
+            NS.into(),
+            "note.put".into(),
+            json!({"id": id, "text": id}).to_string(),
+            w.host.fresh(32),
+        )
+        .unwrap();
     src.store(&finish(e, &w.host, a).stores);
 }
 /// A blob through the exports: chunks stored, then the manifest published.
-fn put_blob(w: &mut World, e: &AccountEngine, src: &MemSource, bytes: &[u8], required: bool) -> String {
-    let writer = e.begin_blob(NS.into(), "application/octet-stream".into(), w.host.fresh(32)).unwrap();
+fn put_blob(
+    w: &mut World,
+    e: &AccountEngine,
+    src: &MemSource,
+    bytes: &[u8],
+    required: bool,
+) -> String {
+    let writer = e
+        .begin_blob(
+            NS.into(),
+            "application/octet-stream".into(),
+            w.host.fresh(32),
+        )
+        .unwrap();
     for chunk in bytes.chunks(64 * 1024) {
         let c = writer.push(chunk.to_vec()).unwrap();
         src.put(&c.path, c.bytes);
     }
     let manifest: Value = serde_json::from_str(&writer.finish().unwrap()).unwrap();
-    let digest = manifest["descriptor"]["digest"].as_str().unwrap().to_string();
+    let digest = manifest["descriptor"]["digest"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let mut payload = json!({"manifest": manifest, "reference": format!("ref-{required}")});
     if required {
         payload["required"] = json!(true);
     }
-    let a = e.begin_write(NS.into(), "colophon.blobPublish".into(), payload.to_string(), w.host.fresh(32)).unwrap();
+    let a = e
+        .begin_write(
+            NS.into(),
+            "colophon.blobPublish".into(),
+            payload.to_string(),
+            w.host.fresh(32),
+        )
+        .unwrap();
     src.store(&finish(e, &w.host, a).stores);
     digest
 }
@@ -261,9 +348,11 @@ fn journey(history: &str, homes: u8) {
     let home_keys: Vec<HomeKey> = (0..homes)
         .map(|n| {
             let scalar = [0x50 + n; 32];
-            let keys = colophon_core::crypto::SoftwareKeys::from_scalars(&scalar, &[0x60 + n; 32]).unwrap();
+            let keys = colophon_core::crypto::SoftwareKeys::from_scalars(&scalar, &[0x60 + n; 32])
+                .unwrap();
             let point = keys.public().signing;
-            host.keys.insert(colophon_core::v05::ids::key_id(&point), keys);
+            host.keys
+                .insert(colophon_core::v05::ids::key_id(&point), keys);
             HomeKey { scalar, point }
         })
         .collect();
@@ -283,66 +372,139 @@ fn journey(history: &str, homes: u8) {
             host.raw_controller(&k, "Kit", &["recover"]),
         ],
         slots: vec![
-            SlotPlan { controllers: vec![d.clone()], label: "Mac".into() },
-            SlotPlan { controllers: vec![d2.clone()], label: "Phone".into() },
-            SlotPlan { controllers: vec![k.clone()], label: "Kit".into() },
+            SlotPlan {
+                controllers: vec![d.clone()],
+                label: "Mac".into(),
+            },
+            SlotPlan {
+                controllers: vec![d2.clone()],
+                label: "Phone".into(),
+            },
+            SlotPlan {
+                controllers: vec![k.clone()],
+                label: "Kit".into(),
+            },
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: policy.to_string(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
         expires: None,
     };
-    let creation = AccountCreation::begin(params, ident(&format!("controller:{d}")), NOW, host.fresh(96)).unwrap();
+    let creation = AccountCreation::begin(
+        params,
+        ident(&format!("controller:{d}")),
+        NOW,
+        host.fresh(96),
+    )
+    .unwrap();
     let reqs = creation.prf_requests().unwrap();
     if !reqs.is_empty() {
         creation.provide_prf(host.answer_prf(&reqs)).unwrap();
     }
-    while creation.provide_signatures(host.sign(&creation.steps().unwrap())).unwrap() != CreateStage::Done {}
+    while creation
+        .provide_signatures(host.sign(&creation.steps().unwrap()))
+        .unwrap()
+        != CreateStage::Done
+    {}
     let created = creation.take_result().unwrap();
     let account = created.account.clone();
     let mac = MemSource::new();
     mac.store(&created.stores);
     // The creation's own engine: unlocked, no second unlock.
-    let owner = creation.open_engine(Box::new(mac.clone()), mac.listing(), vec![], 0, DEVICE_KEY.to_vec(), NOW).unwrap();
-    assert!(owner.is_unlocked().unwrap(), "the creation leaves its session unlocked");
-    assert!(creation.open_engine(Box::new(mac.clone()), mac.listing(), vec![], 0, DEVICE_KEY.to_vec(), NOW).is_err(), "one shot");
+    let owner = creation
+        .open_engine(
+            Box::new(mac.clone()),
+            mac.listing(),
+            vec![],
+            0,
+            DEVICE_KEY.to_vec(),
+            NOW,
+        )
+        .unwrap();
+    assert!(
+        owner.is_unlocked().unwrap(),
+        "the creation leaves its session unlocked"
+    );
+    assert!(
+        creation
+            .open_engine(
+                Box::new(mac.clone()),
+                mac.listing(),
+                vec![],
+                0,
+                DEVICE_KEY.to_vec(),
+                NOW
+            )
+            .is_err(),
+        "one shot"
+    );
 
-    // --- The homes: started for this account, appointed in one transition recorded at once.
+    // --- The homes: started for this account, all let in by one change of law.
     // Each home knows where the others are (it forwards transitions, receipts and its heads).
     let mut relays = Vec::new();
     let bases: Vec<String> = (0..homes).map(base).collect();
     for (n, key) in home_keys.iter().enumerate() {
-        relays.push(Relay::start(key, &account, &bases[n], NOW, &[], &format!("{history}-{homes}-{n}")));
+        relays.push(Relay::start(
+            key,
+            &account,
+            &bases[n],
+            NOW,
+            &[],
+            &format!("{history}-{homes}-{n}"),
+        ));
     }
     for (n, relay) in relays.iter().enumerate() {
-        let peers: Vec<(&str, u16)> = relays.iter().enumerate().filter(|(m, _)| *m != n)
-            .map(|(m, peer)| (bases[m].as_str(), peer.port)).collect();
+        let peers: Vec<(&str, u16)> = relays
+            .iter()
+            .enumerate()
+            .filter(|(m, _)| *m != n)
+            .map(|(m, peer)| (bases[m].as_str(), peer.port))
+            .collect();
         relay.set_resolve(&peers);
     }
     let mut appoint = Vec::new();
     let mut home_ids = Vec::new();
     for (n, key) in home_keys.iter().enumerate() {
         let id = colophon_core::v05::ids::key_id(&key.point);
-        let r = request(&host, &account, &id, "Home", AccountMemberKind::Server, json!({"serves": ["home"]}), vec![format!("{}/", base(n as u8))]);
-        appoint.push(json!({"request": colophon_core::v05::encoding::encode_base64(&r.raw), "terms": {"serves": ["home"]}}));
+        let r = request(
+            &host,
+            &account,
+            &id,
+            "Home",
+            AccountMemberKind::Server,
+            json!({"serves": ["home"]}),
+            vec![format!("{}/", base(n as u8))],
+        );
+        appoint.push(("home.add", json!({"request": colophon_core::v05::encoding::encode_base64(&r.raw), "terms": {"serves": ["home"]}})));
         home_ids.push(id);
     }
-    let change = json!({"homes": {"appoint": appoint}});
-    let a = owner.begin_transition(change.to_string(), vec![d.clone(), k.clone()], RuleKind::Control, vec![]).unwrap();
+    let a = acts(&owner, &mut host, &appoint, &[&d]).unwrap();
     mac.store(&finish(&owner, &host, a).stores);
-    for due in owner.record_due().unwrap() {
-        mac.store(&due.stores);
-    }
     assert_eq!(owner.homes().unwrap().len(), usize::from(homes));
     let terms = json!({"records": [{"namespace": NS, "access": "write"}]});
-    let r1 = request(&host, &account, &m1, "Mac", AccountMemberKind::Device, terms.clone(), vec![]);
-    let a = owner.begin_approve(r1.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&owner, &r1.raw, NOW), host.fresh(32)).unwrap();
+    let r1 = request(
+        &host,
+        &account,
+        &m1,
+        "Mac",
+        AccountMemberKind::Device,
+        terms.clone(),
+        vec![],
+    );
+    let a = approve(&owner, &mut host, &r1.raw, &terms, &d, NOW).unwrap();
     mac.store(&finish(&owner, &host, a).stores);
-    let mut w = World { host, relays, account: account.clone(), homes: home_ids, now: NOW, unbuilt: Vec::new(), refused: Vec::new(), converging: false };
+    let mut w = World {
+        host,
+        relays,
+        account: account.clone(),
+        homes: home_ids,
+        now: NOW,
+        unbuilt: Vec::new(),
+        refused: Vec::new(),
+        converging: false,
+    };
 
     // --- Device one: its member writes a note, a required and an optional blob, and syncs.
     let dev1 = member_engine(&w, &mac, &m1);
@@ -353,15 +515,36 @@ fn journey(history: &str, homes: u8) {
     // member's grant; the second home stores entries only once a primary head covers them. Until
     // then the device's own check builds no call; then every call is built.
     let f = sync(&mut w, &dev1, &mac, &m1);
-    assert!(homes > 1 || f.is_empty(), "the first upload and the records: {}", show(&f));
+    assert!(
+        homes > 1 || f.is_empty(),
+        "the first upload and the records: {}",
+        show(&f)
+    );
     if homes > 1 {
         // The second home has no primary head yet, so it answers 421 (§13.1); and with one home's
         // head at most, S (the seq covered by headQuorum heads) is before the grant: the device's
         // own check builds no call (`unavailable`, `refused:revoked`), as the homes would refuse it.
-        assert!(!f.is_empty() && f.iter().all(|f| f.kind == ExchangeFaultKind::Redirect), "{}", show(&f));
-        assert!(!w.unbuilt.is_empty(), "no call is built before both heads cover the grant");
-        assert!(w.unbuilt.iter().all(|c| c == "unavailable" || c == "refused:revoked"), "{:?}", w.unbuilt);
-        assert!(w.refused.is_empty(), "nothing was sent to be refused: {:?}", w.refused);
+        assert!(
+            !f.is_empty() && f.iter().all(|f| f.kind == ExchangeFaultKind::Redirect),
+            "{}",
+            show(&f)
+        );
+        assert!(
+            !w.unbuilt.is_empty(),
+            "no call is built before both heads cover the grant"
+        );
+        assert!(
+            w.unbuilt
+                .iter()
+                .all(|c| c == "unavailable" || c == "refused:revoked"),
+            "{:?}",
+            w.unbuilt
+        );
+        assert!(
+            w.refused.is_empty(),
+            "nothing was sent to be refused: {:?}",
+            w.refused
+        );
         w.unbuilt.clear();
         // The first home forwards the entries and its head; the second stores them, signs its own
         // head over them, and forwards that back.
@@ -374,7 +557,10 @@ fn journey(history: &str, homes: u8) {
         let relay = &w.relays[0];
         let url = format!("{}/records/blobs/{}", relay.base, "0".repeat(64));
         let (status, body) = relay.send("PUT", &url, &[], &vec![0; 4 * 1024 * 1024], w.now);
-        assert_eq!(status, 401, "an unsigned upload gets the challenge before size validation");
+        assert_eq!(
+            status, 401,
+            "an unsigned upload gets the challenge before size validation"
+        );
         assert!(serde_json::from_slice::<Value>(&body).unwrap()["error"].is_string());
     }
 
@@ -388,24 +574,58 @@ fn journey(history: &str, homes: u8) {
     let dev2 = open(&phone, &format!("member:{m2}"), &account, w.now);
     dev2.load().unwrap();
     assert!(!is_member(&dev2));
-    let r2 = request(&w.host, &account, &m2, "Phone", AccountMemberKind::Device, terms.clone(), vec![]);
+    let r2 = request(
+        &w.host,
+        &account,
+        &m2,
+        "Phone",
+        AccountMemberKind::Device,
+        terms.clone(),
+        vec![],
+    );
     owner.refresh(mac.listing()).unwrap();
-    let a = owner.begin_approve(r2.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&owner, &r2.raw, NOW), w.host.fresh(32)).unwrap();
+    let a = approve(&owner, &mut w.host, &r2.raw, &terms, &d, NOW).unwrap();
     mac.store(&finish(&owner, &w.host, a).stores);
-    clean(sync(&mut w, &dev1, &mac, &m1), "the approval reaches the home");
+    clean(
+        sync(&mut w, &dev1, &mac, &m1),
+        "the approval reaches the home",
+    );
     let f = sync(&mut w, &dev2, &phone, &m2);
     assert!(f.is_empty(), "{}", show(&f));
-    assert!(is_member(&dev2), "the phone learnt its approval through the home");
+    assert!(
+        is_member(&dev2),
+        "the phone learnt its approval through the home"
+    );
     let agreements = dev2.begin_unlock_epochs().unwrap();
-    dev2.finish_unlock_epochs(w.host.answer_epochs(&m2, &agreements)).unwrap();
+    dev2.finish_unlock_epochs(w.host.answer_epochs(&m2, &agreements))
+        .unwrap();
     let f = sync(&mut w, &dev2, &phone, &m2);
     assert!(f.is_empty(), "{}", show(&f));
     assert_eq!(notes(&dev2), 3, "the note and the two blob publications");
-    assert_eq!(dev2.blob_availability(NS.into(), required.clone()).unwrap().state, BlobState::Complete, "a required blob comes with the pass");
-    assert_eq!(dev2.blob_availability(NS.into(), optional.clone()).unwrap().state, BlobState::Missing, "an optional one does not");
-    dev2.exchange_want_blob(w.homes[0].clone(), NS.into(), optional.clone()).unwrap();
+    assert_eq!(
+        dev2.blob_availability(NS.into(), required.clone())
+            .unwrap()
+            .state,
+        BlobState::Complete,
+        "a required blob comes with the pass"
+    );
+    assert_eq!(
+        dev2.blob_availability(NS.into(), optional.clone())
+            .unwrap()
+            .state,
+        BlobState::Missing,
+        "an optional one does not"
+    );
+    dev2.exchange_want_blob(w.homes[0].clone(), NS.into(), optional.clone())
+        .unwrap();
     clean(sync(&mut w, &dev2, &phone, &m2), "");
-    assert_eq!(dev2.blob_availability(NS.into(), optional.clone()).unwrap().state, BlobState::Complete, "fetched when asked");
+    assert_eq!(
+        dev2.blob_availability(NS.into(), optional.clone())
+            .unwrap()
+            .state,
+        BlobState::Complete,
+        "fetched when asked"
+    );
     write_note(&mut w, &dev2, &phone, "n2");
     clean(sync(&mut w, &dev2, &phone, &m2), "");
     clean(sync(&mut w, &dev1, &mac, &m1), "");
@@ -415,25 +635,50 @@ fn journey(history: &str, homes: u8) {
     let tablet = phone.copy_of();
     let dev3 = open(&tablet, &format!("member:{m3}"), &account, w.now);
     dev3.load().unwrap();
-    let r3 = request(&w.host, &account, &m3, "Tablet", AccountMemberKind::Device, terms.clone(), vec![]);
+    let r3 = request(
+        &w.host,
+        &account,
+        &m3,
+        "Tablet",
+        AccountMemberKind::Device,
+        terms.clone(),
+        vec![],
+    );
     owner.refresh(mac.listing()).unwrap();
-    let a = owner.begin_approve(r3.raw.clone(), terms.to_string(), vec![d.clone()], scanned(&owner, &r3.raw, NOW), w.host.fresh(32)).unwrap();
+    let a = approve(&owner, &mut w.host, &r3.raw, &terms, &d, NOW).unwrap();
     mac.store(&finish(&owner, &w.host, a).stores);
     clean(sync(&mut w, &dev1, &mac, &m1), "");
     clean(sync(&mut w, &dev3, &tablet, &m3), "");
     let agreements = dev3.begin_unlock_epochs().unwrap();
-    dev3.finish_unlock_epochs(w.host.answer_epochs(&m3, &agreements)).unwrap();
+    dev3.finish_unlock_epochs(w.host.answer_epochs(&m3, &agreements))
+        .unwrap();
     clean(sync(&mut w, &dev3, &tablet, &m3), "");
     assert_eq!(notes(&dev3), 4);
     owner.refresh(mac.listing()).unwrap();
-    let keep = RevokeKeep { mode: KeepMode::Everything, kept: vec![], heads: vec![] };
-    let a = owner.begin_revoke(m3.clone(), keep, vec![d.clone()], w.host.fresh(32)).unwrap();
+    let a = act(
+        &owner,
+        &mut w.host,
+        "device.remove",
+        json!({"key": m3}),
+        &[&d],
+    )
+    .unwrap();
     mac.store(&finish(&owner, &w.host, a).stores);
+    while let Some(a) = owner
+        .begin_upkeep(vec![d.clone()], w.host.fresh(32))
+        .unwrap()
+    {
+        mac.store(&finish(&owner, &w.host, a).stores);
+    }
     dev1.refresh(mac.listing()).unwrap();
-    // The revocation made new epochs: the Mac opens its shares of them.
+    // The upkeep after it made new epochs: the Mac opens its shares of them.
     let agreements = dev1.begin_unlock_epochs().unwrap();
-    assert!(!agreements.is_empty(), "the revocation sealed new epochs to the Mac");
-    dev1.finish_unlock_epochs(w.host.answer_epochs(&m1, &agreements)).unwrap();
+    assert!(
+        !agreements.is_empty(),
+        "the revocation sealed new epochs to the Mac"
+    );
+    dev1.finish_unlock_epochs(w.host.answer_epochs(&m1, &agreements))
+        .unwrap();
     write_note(&mut w, &dev1, &mac, "n3");
     clean(sync(&mut w, &dev1, &mac, &m1), "");
     w.refused.clear();
@@ -444,7 +689,13 @@ fn journey(history: &str, homes: u8) {
     // then builds none (its own check: `refused:revoked`). Any other refusal fails.
     let refused_by_home = f.iter().any(|f| f.kind == ExchangeFaultKind::Unauthorized);
     let refused_by_itself = w.unbuilt.iter().any(|c| c == "refused:revoked");
-    assert!(refused_by_home || refused_by_itself, "the revoked device is refused: {} {:?} {:?}", show(&f), w.unbuilt, w.refused);
+    assert!(
+        refused_by_home || refused_by_itself,
+        "the revoked device is refused: {} {:?} {:?}",
+        show(&f),
+        w.unbuilt,
+        w.refused
+    );
     if refused_by_home {
         assert!(
             !w.refused.is_empty() && w.refused.iter().all(|c| c == "refused:revoked"),
@@ -452,7 +703,11 @@ fn journey(history: &str, homes: u8) {
             w.refused
         );
     }
-    assert!(w.unbuilt.iter().all(|c| c == "refused:revoked"), "{:?}", w.unbuilt);
+    assert!(
+        w.unbuilt.iter().all(|c| c == "refused:revoked"),
+        "{:?}",
+        w.unbuilt
+    );
     if history == "members" {
         assert!(refused_by_home, "the home refuses the revoked device");
     }
@@ -464,40 +719,75 @@ fn journey(history: &str, homes: u8) {
         "the revoked device reads nothing new: {v}"
     );
 
-    // --- A pending key change proposed on the Mac is shown on the phone and vetoed there.
-    let tablet_owner = w.host.identity(41);
-    let change = json!({"keyring": {"add": [raw_controller_json(&w.host, &tablet_owner)]}});
-    owner.refresh(mac.listing()).unwrap();
-    // The Mac's own control key alone proposes (the rule needs one unit here), so the phone's one
-    // control key can veto it (a veto has at least the transition's units, §8.7).
-    let a = owner.begin_transition(change.to_string(), vec![d.clone()], RuleKind::Control, vec![]).unwrap();
-    let wt = finish(&owner, &w.host, a);
-    mac.store(&wt.stores);
-    clean(sync(&mut w, &dev1, &mac, &m1), "the transition is submitted and receipted");
-    let digest = owner.pending().unwrap().first().unwrap().digest.clone();
+    // --- With a delay on changes of law, a key the Mac lets in waits; the phone sees it and
+    // cancels it.
     let phone_owner = open(&phone, &format!("controller:{d2}"), &account, w.now);
-    let slot = phone_owner.slots().unwrap().into_iter().find(|s| s.controllers.len() == 1 && s.controllers[0].id == d2).unwrap();
+    let slot = phone_owner
+        .slots()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.controllers.len() == 1 && s.controllers[0].id == d2)
+        .unwrap();
     let inputs = phone_owner.begin_unlock_slot(slot.index).unwrap();
-    phone_owner.finish_unlock_slot(slot.index, w.host.answer_slot(&inputs)).unwrap();
+    phone_owner
+        .finish_unlock_slot(slot.index, w.host.answer_slot(&inputs))
+        .unwrap();
+    owner.refresh(mac.listing()).unwrap();
+    let delay = json!({"seconds": 3600, "veto": {"key": d2}});
+    let a = act(&owner, &mut w.host, "delay.set", delay, &[&d]).unwrap();
+    mac.store(&finish(&owner, &w.host, a).stores);
+    let tablet_owner = w.host.identity(41);
+    let spec = w
+        .host
+        .raw_controller(&tablet_owner, "Tablet", &["approve", "control"]);
+    let (key, _) = new_key(&w.host, &account, spec, &tablet_owner);
+    let a = act(
+        &owner,
+        &mut w.host,
+        "device.add",
+        json!({"key": key, "standing": "owner"}),
+        &[&d],
+    )
+    .unwrap();
+    mac.store(&finish(&owner, &w.host, a).stores);
+    let waiting = |e: &AccountEngine| -> Vec<Value> {
+        let v: Value = serde_json::from_str(&e.law_waiting_json().unwrap()).unwrap();
+        v.as_array().unwrap().clone()
+    };
+    clean(
+        sync(&mut w, &dev1, &mac, &m1),
+        "the waiting change reaches the homes",
+    );
     clean(sync(&mut w, &phone_owner, &phone, &d2), "");
-    let shown = phone_owner.pending().unwrap();
-    let p = shown.iter().find(|p| p.digest == digest).expect("the phone shows the pending change");
-    assert!(p.vetoable, "the phone's control key may veto it");
-    let a = phone_owner.begin_veto(digest.clone(), vec![d2.clone()], vec![]).unwrap();
+    let shown = waiting(&phone_owner);
+    assert_eq!(shown.len(), 1, "the phone shows the waiting change");
+    assert_eq!(
+        shown[0]["adds_keys"][0][0],
+        json!(tablet_owner),
+        "{}",
+        shown[0]
+    );
+    let signers = vec![d2.clone()];
+    let cancel = json!({"operation": "cancel"}).to_string();
+    let statement = phone_owner
+        .law_statement(cancel.clone(), vec![], signers.clone())
+        .unwrap();
+    let evidence = votes(&w.host, &statement, &[&d2]);
+    let a = phone_owner
+        .begin_law(cancel, vec![], signers, evidence, vec![])
+        .unwrap();
     phone.store(&finish(&phone_owner, &w.host, a).stores);
-    let before_veto = w.relays[0].head_seq("/head");
-    clean(sync(&mut w, &phone_owner, &phone, &d2), "the veto is submitted");
-    // The home records `vetoed` in a scheduler pass (the test runs it); the Mac sees the change is
-    // no longer pending.
-    assert!(dev1.pending().unwrap().iter().any(|p| p.digest == digest), "pending before the home records the veto");
-    let now = w.tick();
-    for r in &w.relays {
-        r.set_clock(now);
-    }
-    // At quorum two the veto may reach this home by forwarding from the other: wait for that I/O.
-    forwarded("the veto is recorded at the home", &w.relays, || w.relays[0].head_seq("/head") > before_veto);
-    clean(sync(&mut w, &dev1, &mac, &m1), "the veto reaches the Mac");
-    assert!(!dev1.pending().unwrap().iter().any(|p| p.digest == digest), "the veto is recorded at the home and reaches the Mac");
+    clean(
+        sync(&mut w, &phone_owner, &phone, &d2),
+        "the cancellation is submitted",
+    );
+    clean(sync(&mut w, &dev1, &mac, &m1), "it reaches the Mac");
+    assert!(waiting(&dev1).is_empty(), "nothing waits any more");
+    assert!(!dev1
+        .controllers()
+        .unwrap()
+        .iter()
+        .any(|c| c.id == tablet_owner));
 }
 
 fn clean(f: Vec<ExchangeFault>, what: &str) {
@@ -506,16 +796,14 @@ fn clean(f: Vec<ExchangeFault>, what: &str) {
 
 fn show(f: &[ExchangeFault]) -> String {
     f.iter()
-        .map(|f| format!("{:?} {} {:?} {:?} {:?} {:?} {:?}", f.kind, f.home, f.status, f.code, f.what, f.why, f.path))
+        .map(|f| {
+            format!(
+                "{:?} {} {:?} {:?} {:?} {:?} {:?}",
+                f.kind, f.home, f.status, f.code, f.what, f.why, f.path
+            )
+        })
         .collect::<Vec<_>>()
         .join("; ")
-}
-
-fn raw_controller_json(host: &Host, id: &str) -> Value {
-    let p = host.keys[id].public();
-    json!({"key": {"form": "raw", "signing": colophon_core::v05::encoding::encode_base64(&p.signing),
-           "agreement": colophon_core::v05::encoding::encode_base64(&p.agreement)},
-           "label": "Tablet", "roles": ["approve"]})
 }
 
 #[test]

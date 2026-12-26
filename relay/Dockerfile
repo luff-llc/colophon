@@ -15,6 +15,7 @@ RUN rustup target add wasm32-unknown-unknown
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
+COPY kinds/*.kinds.json ./kinds/
 RUN cargo build --locked --target wasm32-unknown-unknown --release -p colophon-home-wasm \
  && mkdir -p /out/app /out/data /out/run/colophon \
  && cp target/wasm32-unknown-unknown/release/colophon_home_wasm.wasm /out/app/ \

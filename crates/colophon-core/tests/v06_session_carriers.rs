@@ -74,7 +74,11 @@ impl Rng {
 fn holder_frame(w: &Wire) -> bool {
     matches!(
         w.frame.body,
-        Body::State { .. } | Body::Beat { .. } | Body::Msg { .. } | Body::Take { .. } | Body::Pass { .. }
+        Body::State { .. }
+            | Body::Beat { .. }
+            | Body::Msg { .. }
+            | Body::Take { .. }
+            | Body::Pass { .. }
     )
 }
 
@@ -95,7 +99,13 @@ enum Ticks {
 fn control_frame(b: &Body) -> bool {
     matches!(
         b,
-        Body::Hello { .. } | Body::State { .. } | Body::Take { .. } | Body::Pass { .. } | Body::Yielded { .. } | Body::Ack { .. } | Body::Bye { .. }
+        Body::Hello { .. }
+            | Body::State { .. }
+            | Body::Take { .. }
+            | Body::Pass { .. }
+            | Body::Yielded { .. }
+            | Body::Ack { .. }
+            | Body::Bye { .. }
     )
 }
 /// Condition 2 counts holder frames (§S6), `take` included.
@@ -147,8 +157,16 @@ fn cond2_closed_interval_boundaries() {
     }
     // From the span's start to the first acceptance, and after the last one.
     for (gap, ok) in [(l - 1, true), (l, true), (l + 1, false)] {
-        assert_eq!(cond2_floor(&[gap, gap + 1], 0, gap + 2, l) == 0, ok, "start gap {gap}");
-        assert_eq!(cond2_floor(&[500], 500, 500 + gap, l) == 500, ok, "tail gap {gap}");
+        assert_eq!(
+            cond2_floor(&[gap, gap + 1], 0, gap + 2, l) == 0,
+            ok,
+            "start gap {gap}"
+        );
+        assert_eq!(
+            cond2_floor(&[500], 500, 500 + gap, l) == 500,
+            ok,
+            "tail gap {gap}"
+        );
     }
     // A holder acting with no acceptance at all: L − 1 passes; exactly L fails (the closed
     // interval [a, a + L] lies in the span), as does L + 1.
@@ -206,13 +224,21 @@ struct Net {
 }
 
 impl Net {
-    fn new(n: usize, home: &[usize], edges: &[(usize, usize)], fixes: Fixes, keyed: bool, seed: u64) -> Self {
+    fn new(
+        n: usize,
+        home: &[usize],
+        edges: &[(usize, usize)],
+        fixes: Fixes,
+        keyed: bool,
+        seed: u64,
+    ) -> Self {
         let ids: Vec<String> = (0..n).map(|i| format!("{:02x}", (i + 1) * 0x11)).collect();
         let s = ids
             .iter()
             .enumerate()
             .map(|(i, id)| {
-                let x = Session::with_fixes(id, true, Policy::default(), None, fixes).with_entitled(ids.clone());
+                let x = Session::with_fixes(id, true, Policy::default(), None, fixes)
+                    .with_entitled(ids.clone());
                 if keyed {
                     x.with_fresh_seed([i as u8 + 1; 16])
                 } else {
@@ -297,7 +323,14 @@ impl Net {
         }
     }
 
-    fn enqueue(&mut self, from: usize, to: usize, back: LinkId, w: Wire, legacy_via: Option<usize>) {
+    fn enqueue(
+        &mut self,
+        from: usize,
+        to: usize,
+        back: LinkId,
+        w: Wire,
+        legacy_via: Option<usize>,
+    ) {
         if self.group[from] != self.group[to] || self.rng.below(1000) < self.loss {
             return;
         }
@@ -313,7 +346,10 @@ impl Net {
         if let Some(v) = legacy_via {
             self.legacy.insert(self.seq, v);
         }
-        if matches!(self.delay, Delay::Obsolete { .. }) && holder_frame(&w) && self.s[to].is_holder() {
+        if matches!(self.delay, Delay::Obsolete { .. })
+            && holder_frame(&w)
+            && self.s[to].is_holder()
+        {
             self.withheld.push((self.now, self.seq, to, back, w));
             return;
         }
@@ -324,7 +360,12 @@ impl Net {
     fn transmit(&mut self, u: usize, l: LinkId, w: Wire, legacy_via: Option<usize>) {
         if l == HOME {
             let targets: Vec<usize> = match (self.home_mode, w.frame.to.as_deref()) {
-                (HomeMode::ToOnly, Some(t)) => self.home.iter().copied().filter(|j| self.ids[*j] == t).collect(),
+                (HomeMode::ToOnly, Some(t)) => self
+                    .home
+                    .iter()
+                    .copied()
+                    .filter(|j| self.ids[*j] == t)
+                    .collect(),
                 _ => self.home.iter().copied().filter(|j| *j != u).collect(),
             };
             for j in targets {
@@ -346,7 +387,11 @@ impl Net {
             _ => None,
         };
         let wkey = match &input {
-            Input::Frame { key: Some(k), n: Some(n), .. } => Some((k.clone(), *n)),
+            Input::Frame {
+                key: Some(k),
+                n: Some(n),
+                ..
+            } => Some((k.clone(), *n)),
             _ => None,
         };
         let is_tick = matches!(input, Input::Tick);
@@ -364,19 +409,25 @@ impl Net {
         let accepted = delivered.as_ref().is_some_and(|f| {
             f.to.as_ref().is_none_or(|t| *t == id)
                 && wkey.as_ref().is_none_or(|(k, n)| {
-                    let by = if matches!(f.body, Body::Hello { .. }) { &self.s[i] } else { &before };
+                    let by = if matches!(f.body, Body::Hello { .. }) {
+                        &self.s[i]
+                    } else {
+                        &before
+                    };
                     by.window_admits(&f.from, k, *n)
                 })
         });
         if let Some(f) = &delivered {
             // A hello is acted on (its `fresh` answered) once it names this member or no one.
-            let taken = accepted || (matches!(f.body, Body::Hello { .. }) && f.to.as_ref().is_none_or(|t| *t == id));
+            let taken = accepted
+                || (matches!(f.body, Body::Hello { .. }) && f.to.as_ref().is_none_or(|t| *t == id));
             if taken {
                 self.log_accepted.push((self.now, i, f.clone()));
             }
         }
         if before.sends_as_holder() != self.s[i].sends_as_holder() {
-            self.log_holding.push((self.now, i, self.s[i].sends_as_holder()));
+            self.log_holding
+                .push((self.now, i, self.s[i].sends_as_holder()));
         }
         if let Ticks::Deadline { max } = self.ticks {
             let due = self.s[i].next_deadline().map(|d| d.max(self.now));
@@ -385,12 +436,18 @@ impl Net {
         if let Err(e) = self.prefix.observe(&self.s[i]) {
             self.violation.get_or_insert(format!("t={} {e}", self.now));
         }
-        if let Err(e) = check_step_input(&mut self.ghost, &id, &before, &self.s[i], &outs, delivered.as_ref())
-            .and_then(|_| match &delivered {
-                Some(f) if accepted => check_g6(f, &self.s[i]),
-                _ => Ok(()),
-            })
-        {
+        if let Err(e) = check_step_input(
+            &mut self.ghost,
+            &id,
+            &before,
+            &self.s[i],
+            &outs,
+            delivered.as_ref(),
+        )
+        .and_then(|_| match &delivered {
+            Some(f) if accepted => check_g6(f, &self.s[i]),
+            _ => Ok(()),
+        }) {
             self.violation.get_or_insert(format!("t={} {e}", self.now));
         }
         for o in outs {
@@ -399,7 +456,11 @@ impl Net {
                     self.prefix.sent(&frame);
                     self.log_sent.push((self.now, i, frame.clone()));
                     self.n[i] += 1;
-                    let w = Wire { key: format!("k-{id}"), n: self.n[i], frame };
+                    let w = Wire {
+                        key: format!("k-{id}"),
+                        n: self.n[i],
+                        frame,
+                    };
                     self.sent.insert(w.frame.clone(), (w.key.clone(), w.n));
                     for (l, w) in self.b[i].send(w) {
                         self.transmit(i, l, w, None);
@@ -419,7 +480,9 @@ impl Net {
                     }
                 }
                 Output::Persist { .. } => self.persists += 1,
-                Output::Event { event: colophon_core::v06::session::Event::BecameHolder { .. } } => {
+                Output::Event {
+                    event: colophon_core::v06::session::Event::BecameHolder { .. },
+                } => {
                     self.became.push((self.now, i));
                 }
                 Output::Event { .. } => {}
@@ -435,9 +498,24 @@ impl Net {
         }
         if let Some(w) = r.deliver {
             let input = match legacy {
-                Some(v) => Input::LegacyEvidence { frame: w.frame, writer: true, via: self.ids[v].clone(), windowed: true },
-                None if self.keyed => Input::Frame { frame: w.frame, writer: true, key: Some(w.key), n: Some(w.n) },
-                None => Input::Frame { frame: w.frame, writer: true, key: None, n: None },
+                Some(v) => Input::LegacyEvidence {
+                    frame: w.frame,
+                    writer: true,
+                    via: self.ids[v].clone(),
+                    windowed: true,
+                },
+                None if self.keyed => Input::Frame {
+                    frame: w.frame,
+                    writer: true,
+                    key: Some(w.key),
+                    n: Some(w.n),
+                },
+                None => Input::Frame {
+                    frame: w.frame,
+                    writer: true,
+                    key: None,
+                    n: None,
+                },
             };
             self.input(to, input);
         }
@@ -456,9 +534,16 @@ impl Net {
         };
         let best = self.s.iter().filter_map(|x| x.accepted().cloned()).max();
         let now = self.now;
-        let (go, keep): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.withheld).into_iter().partition(|(at, _, _, _, w)| {
-            cap.is_none_or(|c| now >= at + c) || w.frame.body.claim().zip(best.as_ref()).is_some_and(|(c, b)| c < b)
-        });
+        let (go, keep): (Vec<Event>, Vec<Event>) = std::mem::take(&mut self.withheld)
+            .into_iter()
+            .partition(|(at, _, _, _, w)| {
+                cap.is_none_or(|c| now >= at + c)
+                    || w.frame
+                        .body
+                        .claim()
+                        .zip(best.as_ref())
+                        .is_some_and(|(c, b)| c < b)
+            });
         self.withheld = keep;
         for (_, seq, to, back, w) in go {
             self.q.push(Reverse((now, seq, to, back, w)));
@@ -471,14 +556,20 @@ impl Net {
             let (next_tick, who) = match self.ticks {
                 Ticks::Every => ((self.now / TICK + 1) * TICK, None),
                 Ticks::Deadline { .. } => {
-                    let best = (0..self.s.len()).filter_map(|i| self.tick_at[i].map(|t| (t.max(self.now), i))).min();
+                    let best = (0..self.s.len())
+                        .filter_map(|i| self.tick_at[i].map(|t| (t.max(self.now), i)))
+                        .min();
                     match best {
                         Some((t, i)) => (t, Some(i)),
                         None => (until, None),
                     }
                 }
             };
-            let next_tick = if who.is_some() { next_tick.min(until.max(self.now)) } else { next_tick };
+            let next_tick = if who.is_some() {
+                next_tick.min(until.max(self.now))
+            } else {
+                next_tick
+            };
             match self.q.peek() {
                 Some(Reverse((t, ..))) if *t < next_tick => {
                     let Reverse((t, seq, to, back, w)) = self.q.pop().unwrap();
@@ -493,7 +584,9 @@ impl Net {
                                 self.input(i, Input::Tick);
                             }
                         }
-                        (Ticks::Deadline { .. }, Some(i)) if self.tick_at[i].is_some_and(|t| t <= self.now) => {
+                        (Ticks::Deadline { .. }, Some(i))
+                            if self.tick_at[i].is_some_and(|t| t <= self.now) =>
+                        {
                             self.tick_at[i] = None;
                             self.input(i, Input::Tick);
                         }
@@ -512,7 +605,12 @@ impl Net {
     }
     fn join_all(&mut self) {
         for i in 0..self.s.len() {
-            self.input(i, Input::App { command: Command::Join { state: None } });
+            self.input(
+                i,
+                Input::App {
+                    command: Command::Join { state: None },
+                },
+            );
         }
     }
     /// Groups become one: every member's carriers reconnect (link-up hellos).
@@ -568,7 +666,13 @@ impl Net {
                 let points: Vec<u64> = self
                     .log_accepted
                     .iter()
-                    .filter(|(at, to, f)| *to == m && f.from == self.ids[h] && *at >= a && *at <= b && counts_as_holder(&f.body))
+                    .filter(|(at, to, f)| {
+                        *to == m
+                            && f.from == self.ids[h]
+                            && *at >= a
+                            && *at <= b
+                            && counts_as_holder(&f.body)
+                    })
                     .map(|(at, ..)| *at)
                     .collect();
                 let floor = cond2_floor(&points, a, b, l);
@@ -583,8 +687,16 @@ impl Net {
         let mut first: BTreeMap<(usize, Option<String>, String, usize), u64> = BTreeMap::new();
         for (k, (at, i, f)) in self.log_sent.iter().enumerate() {
             if control_frame(&f.body) {
-                let resent = matches!(f.body, Body::Yielded { .. } | Body::Pass { .. } | Body::Bye { .. });
-                let key = (*i, f.to.clone(), format!("{:?}", f.body), if resent { 0 } else { k });
+                let resent = matches!(
+                    f.body,
+                    Body::Yielded { .. } | Body::Pass { .. } | Body::Bye { .. }
+                );
+                let key = (
+                    *i,
+                    f.to.clone(),
+                    format!("{:?}", f.body),
+                    if resent { 0 } else { k },
+                );
                 first.entry(key).or_insert(*at);
             }
         }
@@ -598,7 +710,11 @@ impl Net {
             };
             for m in concerned {
                 let got = self.log_accepted.iter().find(|(at, to2, f)| {
-                    *to2 == m && *at >= *s0 && f.from == self.ids[*i] && f.to == *to && format!("{:?}", f.body) == *body
+                    *to2 == m
+                        && *at >= *s0
+                        && f.from == self.ids[*i]
+                        && f.to == *to
+                        && format!("{:?}", f.body) == *body
                 });
                 if got.is_none_or(|(at, ..)| at - s0 > l) && s0 + 1 > t {
                     t = s0 + 1;
@@ -634,22 +750,33 @@ impl Net {
         let Some(from) = from else {
             return Ok(None);
         };
-        self.check_conclusion(window).map_err(|e| format!("timely from {from} ms, yet {e}"))?;
+        self.check_conclusion(window)
+            .map_err(|e| format!("timely from {from} ms, yet {e}"))?;
         Ok(Some(from))
     }
     /// As `check_timely_end`, requiring the premise.
     fn expect_timely(&mut self, window: u64) -> Result<u64, String> {
-        self.check_timely_end(window)?
-            .ok_or_else(|| format!("the oracle finds the run not timely: {:?}", self.timely_report(self.now)))
+        self.check_timely_end(window)?.ok_or_else(|| {
+            format!(
+                "the oracle finds the run not timely: {:?}",
+                self.timely_report(self.now)
+            )
+        })
     }
     /// The conclusion only, over the last `window` ms (no premise checked).
     fn check_conclusion(&self, window: u64) -> Result<(), String> {
         if self.persists > 0 {
-            return Err(format!("G10: {} claim changes in the last {window} ms", self.persists));
+            return Err(format!(
+                "G10: {} claim changes in the last {window} ms",
+                self.persists
+            ));
         }
         check_converged(&self.s)?;
         if let Some((t, d, c)) = self.ghost.owed.iter().next() {
-            return Err(format!("G11: {d}'s state under {} never reported (taker {t})", show_claim(c)));
+            return Err(format!(
+                "G11: {d}'s state under {} never reported (taker {t})",
+                show_claim(c)
+            ));
         }
         Ok(())
     }
@@ -669,7 +796,12 @@ fn merged_home(n: usize, groups: &[Vec<usize>], delay: Delay, loss: u64, seed: u
     for members in groups {
         let h = members[0];
         let st = Some(Bytes(format!("S{h}").into_bytes()));
-        net.input(h, Input::App { command: Command::Take { state: st } });
+        net.input(
+            h,
+            Input::App {
+                command: Command::Take { state: st },
+            },
+        );
     }
     net.run(20_000);
     net.delay = delay;
@@ -679,7 +811,9 @@ fn merged_home(n: usize, groups: &[Vec<usize>], delay: Delay, loss: u64, seed: u
 }
 
 fn groups_of(n: usize, k: usize) -> Vec<Vec<usize>> {
-    (0..k).map(|g| (0..n).filter(|i| i % k == g).collect()).collect()
+    (0..k)
+        .map(|g| (0..n).filter(|i| i % k == g).collect())
+        .collect()
 }
 
 /// (b, c-i) The home carrier, 2–5 members, groups that each hold merging, then delivery
@@ -689,21 +823,33 @@ fn groups_of(n: usize, k: usize) -> Vec<Vec<usize>> {
 /// must all be timely.
 #[test]
 fn home_timely_converges() {
-    let seeds = std::env::var("COLOPHON_CARRIER_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20u64);
+    let seeds = std::env::var("COLOPHON_CARRIER_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(20u64);
     let mut tally: BTreeMap<String, (u64, u64)> = BTreeMap::new();
     for n in 2..=5usize {
         for k in 1..=n.min(3) {
             for d in [0u64, 1_000, 2_500, 5_000] {
-                for (name, loss, burst) in [("none", 0u64, 0u64), ("10 %", 100, 0), ("burst 1", 0, 1), ("burst 2", 0, 2)] {
+                for (name, loss, burst) in [
+                    ("none", 0u64, 0u64),
+                    ("10 %", 100, 0),
+                    ("burst 1", 0, 1),
+                    ("burst 2", 0, 2),
+                ] {
                     for seed in 1..=seeds {
-                        let mut net = merged_home(n, &groups_of(n, k), Delay::Uniform(d), loss, seed);
+                        let mut net =
+                            merged_home(n, &groups_of(n, k), Delay::Uniform(d), loss, seed);
                         net.burst = burst;
                         net.run(120_000);
                         let v = net.check_timely_end(60_000).unwrap_or_else(|e| {
                             panic!("n={n} groups={k} D={d} loss={name} seed={seed}: {e}")
                         });
                         if loss == 0 && burst == 0 {
-                            assert!(v.is_some(), "n={n} groups={k} D={d} seed={seed}: a loss-free run is not timely");
+                            assert!(
+                                v.is_some(),
+                                "n={n} groups={k} D={d} seed={seed}: a loss-free run is not timely"
+                            );
                         }
                         let e = tally.entry(name.to_string()).or_default();
                         e.0 += 1;
@@ -714,7 +860,9 @@ fn home_timely_converges() {
         }
     }
     for (name, (runs, timely)) in &tally {
-        println!("home, loss {name}: {runs} runs, {timely} timely (all of those converge), all safe");
+        println!(
+            "home, loss {name}: {runs} runs, {timely} timely (all of those converge), all safe"
+        );
     }
 }
 
@@ -728,7 +876,14 @@ fn lost_beats(n: usize, burst: u64, jitter: u64, seed: u64) -> (Option<u64>, u64
     net.delay = Delay::Uniform(jitter);
     net.join_all();
     net.run(1_000);
-    net.input(0, Input::App { command: Command::Take { state: Some(Bytes(b"A".to_vec())) } });
+    net.input(
+        0,
+        Input::App {
+            command: Command::Take {
+                state: Some(Bytes(b"A".to_vec())),
+            },
+        },
+    );
     net.run(5_000);
     net.burst = burst;
     net.log_membership.push(net.now);
@@ -739,14 +894,22 @@ fn lost_beats(n: usize, burst: u64, jitter: u64, seed: u64) -> (Option<u64>, u64
         let t = net.now + 5_000;
         net.run(t);
     }
-    assert!(net.violation.is_none(), "burst {burst}: {:?}", net.violation);
+    assert!(
+        net.violation.is_none(),
+        "burst {burst}: {:?}",
+        net.violation
+    );
     net.persists = 0;
     for _ in 0..20 {
         want_all(&mut net);
         let t = net.now + 5_000;
         net.run(t);
     }
-    assert!(net.violation.is_none(), "burst {burst}: {:?}", net.violation);
+    assert!(
+        net.violation.is_none(),
+        "burst {burst}: {:?}",
+        net.violation
+    );
     let end = net.now;
     let timely = net.timely_from(end).filter(|t| t + SETTLE <= end - 100_000);
     let converged = net.persists == 0 && check_converged(&net.s).is_ok();
@@ -756,7 +919,12 @@ fn lost_beats(n: usize, burst: u64, jitter: u64, seed: u64) -> (Option<u64>, u64
 fn want_all(net: &mut Net) {
     for i in 0..net.s.len() {
         if !net.s[i].is_holder() && !net.s[i].pending() {
-            net.input(i, Input::App { command: Command::Take { state: None } });
+            net.input(
+                i,
+                Input::App {
+                    command: Command::Take { state: None },
+                },
+            );
         }
     }
 }
@@ -787,10 +955,16 @@ fn consecutive_lost_beats() {
                 }
                 println!("{n} members, {burst} holder frames lost in a row, jitter {jitter} ms: {timely_runs}/10 timely, {cycling}/10 still changing claims, {settled}/10 converged");
                 match (burst, jitter) {
-                    (1, 0) => assert_eq!(timely_runs, 10, "one lost beat in a row, no jitter, is within §S0"),
+                    (1, 0) => assert_eq!(
+                        timely_runs, 10,
+                        "one lost beat in a row, no jitter, is within §S0"
+                    ),
                     // With jitter the 10 s gaps vary around L: the oracle decides per run.
                     (1, _) => {}
-                    _ => assert_eq!(timely_runs, 0, "{burst} lost in a row is outside condition 2"),
+                    _ => assert_eq!(
+                        timely_runs, 0,
+                        "{burst} lost in a row is outside condition 2"
+                    ),
                 }
                 if burst == 3 && n == 2 {
                     assert!(cycling > 0, "three lost in a row should show the cycle");
@@ -809,19 +983,53 @@ fn lapse_boundary() {
     let ids = ["a", "b"];
     let mk = |id: &str| Session::new(id, true, Policy::default(), None).with_entitled(ids);
     let (mut a, mut b) = (mk("a"), mk("b"));
-    let lapsed = |o: &[Output]| o.iter().any(|o| matches!(o, Output::Event { event: colophon_core::v06::session::Event::HolderLapsed { .. } }));
+    let lapsed = |o: &[Output]| {
+        o.iter().any(|o| {
+            matches!(
+                o,
+                Output::Event {
+                    event: colophon_core::v06::session::Event::HolderLapsed { .. }
+                }
+            )
+        })
+    };
     let deliver = |to: &mut Session, outs: Vec<Output>, at: u64| -> Vec<Output> {
         outs.into_iter()
             .filter_map(|o| match o {
                 Output::Send { frame } => Some(frame),
                 _ => None,
             })
-            .flat_map(|frame| to.handle(Input::Frame { frame, writer: true, key: None, n: None }, at))
+            .flat_map(|frame| {
+                to.handle(
+                    Input::Frame {
+                        frame,
+                        writer: true,
+                        key: None,
+                        n: None,
+                    },
+                    at,
+                )
+            })
             .collect()
     };
-    a.handle(Input::App { command: Command::Join { state: None } }, 0);
-    b.handle(Input::App { command: Command::Join { state: None } }, 0);
-    let outs = a.handle(Input::App { command: Command::Take { state: None } }, 0);
+    a.handle(
+        Input::App {
+            command: Command::Join { state: None },
+        },
+        0,
+    );
+    b.handle(
+        Input::App {
+            command: Command::Join { state: None },
+        },
+        0,
+    );
+    let outs = a.handle(
+        Input::App {
+            command: Command::Take { state: None },
+        },
+        0,
+    );
     deliver(&mut b, outs, 1_000);
     assert_eq!(b.holder(), Some("a"));
     let h = Policy::default().holder_timeout_ms;
@@ -847,7 +1055,11 @@ fn lapse_boundary() {
 #[test]
 fn g5_exact_bounds() {
     let p = Policy::default();
-    for ticks in [Ticks::Deadline { max: 250 }, Ticks::Deadline { max: 0 }, Ticks::Every] {
+    for ticks in [
+        Ticks::Deadline { max: 250 },
+        Ticks::Deadline { max: 0 },
+        Ticks::Every,
+    ] {
         let mut worst = (0u64, 0u64);
         for seed in 1..=40 {
             // Ask trigger: the holder (0) is cut off, then 1 asks.
@@ -856,23 +1068,43 @@ fn g5_exact_bounds() {
             net.delay = Delay::Uniform(50);
             net.join_all();
             net.run(1_000);
-            net.input(0, Input::App { command: Command::Take { state: None } });
+            net.input(
+                0,
+                Input::App {
+                    command: Command::Take { state: None },
+                },
+            );
             net.run(20_000);
             net.group[0] = 9;
             net.run(20_500);
             let asked = net.now;
             net.became.clear();
-            net.input(1, Input::App { command: Command::Ask });
+            net.input(
+                1,
+                Input::App {
+                    command: Command::Ask,
+                },
+            );
             net.run(asked + p.ask_timeout_ms + 1_000);
             let took = net.became.iter().find(|(_, i)| *i == 1).map(|(t, _)| *t);
-            let took = took.unwrap_or_else(|| panic!("{ticks:?} seed {seed}: 1 never took after asking"));
-            assert!(took - asked <= p.ask_timeout_ms + 250, "{ticks:?} seed {seed}: took {} ms after asking", took - asked);
+            let took =
+                took.unwrap_or_else(|| panic!("{ticks:?} seed {seed}: 1 never took after asking"));
+            assert!(
+                took - asked <= p.ask_timeout_ms + 250,
+                "{ticks:?} seed {seed}: took {} ms after asking",
+                took - asked
+            );
             worst.0 = worst.0.max(took - asked);
             assert!(net.violation.is_none(), "{:?}", net.violation);
 
             // Lapse trigger: 2 wants the role while 1 holds (`take` waits for the lapse), then
             // 1 is cut off.
-            net.input(2, Input::App { command: Command::Take { state: None } });
+            net.input(
+                2,
+                Input::App {
+                    command: Command::Take { state: None },
+                },
+            );
             net.run(net.now + 3_000);
             net.group[1] = 8;
             let cut = net.now;
@@ -886,8 +1118,13 @@ fn g5_exact_bounds() {
                 .max()
                 .unwrap();
             let took = net.became.iter().find(|(_, i)| *i == 2).map(|(t, _)| *t);
-            let took = took.unwrap_or_else(|| panic!("{ticks:?} seed {seed}: 2 never took after the lapse"));
-            assert!(took - last <= p.holder_timeout_ms + 250, "{ticks:?} seed {seed}: took {} ms after the last frame", took - last);
+            let took = took
+                .unwrap_or_else(|| panic!("{ticks:?} seed {seed}: 2 never took after the lapse"));
+            assert!(
+                took - last <= p.holder_timeout_ms + 250,
+                "{ticks:?} seed {seed}: took {} ms after the last frame",
+                took - last
+            );
             worst.1 = worst.1.max(took - last);
             assert!(net.violation.is_none(), "{:?}", net.violation);
         }
@@ -907,16 +1144,30 @@ fn g4_prefix_under_continuous_publishing() {
         net.delay = Delay::Fixed(1);
         net.join_all();
         net.run(1_000);
-        net.input(0, Input::App { command: Command::Take { state: Some(Bytes(b"0".to_vec())) } });
+        net.input(
+            0,
+            Input::App {
+                command: Command::Take {
+                    state: Some(Bytes(b"0".to_vec())),
+                },
+            },
+        );
         net.run(2_000);
         let mut behind = 0u64;
         for k in 1..=3_000u64 {
             let payload = Bytes(k.to_string().into_bytes());
             let id = colophon_core::v06::session::Id::from_label(&format!("m{k}"));
-            net.input(0, Input::App { command: Command::Publish { id, payload } });
+            net.input(
+                0,
+                Input::App {
+                    command: Command::Publish { id, payload },
+                },
+            );
             let t = net.now + 1;
             net.run(t);
-            behind += (1..n).filter(|i| net.s[*i].state() != net.s[0].state()).count() as u64;
+            behind += (1..n)
+                .filter(|i| net.s[*i].state() != net.s[0].state())
+                .count() as u64;
         }
         assert!(net.violation.is_none(), "n={n}: {:?}", net.violation);
         net.run(net.now + 1_000);
@@ -934,7 +1185,8 @@ fn deadline_ticks_converge() {
             let mut net = merged_home(n, &groups_of(n, 2.min(n)), Delay::Uniform(1_000), 0, seed);
             net.set_ticks(Ticks::Deadline { max: 250 });
             net.run(120_000);
-            net.expect_timely(60_000).unwrap_or_else(|e| panic!("n={n} seed={seed}: {e}"));
+            net.expect_timely(60_000)
+                .unwrap_or_else(|e| panic!("n={n} seed={seed}: {e}"));
         }
     }
 }
@@ -953,16 +1205,25 @@ fn converges_under(delay: Delay) -> bool {
     let mut all_ok = true;
     for seed in 1..=10 {
         let mut net = review_merge(delay, seed);
-        assert!(net.violation.is_none(), "safety broken under {delay:?}: {:?}", net.violation);
+        assert!(
+            net.violation.is_none(),
+            "safety broken under {delay:?}: {:?}",
+            net.violation
+        );
         net.persists = 0;
         net.run(net.now + 60_000);
-        assert!(net.violation.is_none(), "safety broken under {delay:?}: {:?}", net.violation);
+        assert!(
+            net.violation.is_none(),
+            "safety broken under {delay:?}: {:?}",
+            net.violation
+        );
         if net.persists > 0 || check_converged(&net.s).is_err() {
             all_ok = false;
         }
         net.delay = Delay::Uniform(100);
         net.run(net.now + 60_000);
-        net.expect_timely(60_000).unwrap_or_else(|e| panic!("{delay:?} seed={seed} after timely: {e}"));
+        net.expect_timely(60_000)
+            .unwrap_or_else(|e| panic!("{delay:?} seed={seed} after timely: {e}"));
     }
     all_ok
 }
@@ -985,7 +1246,9 @@ fn adversarial_delay_sweep() {
     }
     let mut largest_ok = 0u64;
     let mut first_bad = None;
-    let caps = [2_500u64, 5_000, 10_000, 15_000, 15_500, 16_000, 16_500, 17_000, 17_500, 20_000, 30_000];
+    let caps = [
+        2_500u64, 5_000, 10_000, 15_000, 15_500, 16_000, 16_500, 17_000, 17_500, 20_000, 30_000,
+    ];
     for cap in caps {
         let ok = converges_under(Delay::Obsolete { cap, prompt: 50 });
         println!("holder frames withheld until obsolete, at most {cap} ms: converges {ok}");
@@ -995,11 +1258,19 @@ fn adversarial_delay_sweep() {
             first_bad = Some(cap);
         }
     }
-    println!("largest maximum delay D that converged: {largest_ok} ms; first failing: {first_bad:?}");
+    println!(
+        "largest maximum delay D that converged: {largest_ok} ms; first failing: {first_bad:?}"
+    );
     let beat = Policy::default().beat_ms;
-    assert!(largest_ok >= beat, "convergence failed for D within beatMs: a finding against revision 10");
+    assert!(
+        largest_ok >= beat,
+        "convergence failed for D within beatMs: a finding against revision 10"
+    );
     let bad = first_bad.expect("the renew-forever trace should reproduce beyond holderTimeoutMs");
-    assert!(bad > Policy::default().holder_timeout_ms, "renewal beyond holderTimeoutMs only");
+    assert!(
+        bad > Policy::default().holder_timeout_ms,
+        "renewal beyond holderTimeoutMs only"
+    );
 }
 
 /// (c-i) Uniform random delay up to D after the merge, D from 0 to beatMs.
@@ -1009,7 +1280,8 @@ fn uniform_delay_within_beat_converges() {
         for seed in 1..=20 {
             let mut net = merged_home(4, &[vec![0, 1], vec![3, 2]], Delay::Uniform(d), 0, seed);
             net.run(120_000);
-            net.expect_timely(60_000).unwrap_or_else(|e| panic!("D={d} seed={seed}: {e}"));
+            net.expect_timely(60_000)
+                .unwrap_or_else(|e| panic!("D={d} seed={seed}: {e}"));
         }
     }
 }
@@ -1025,19 +1297,35 @@ fn hybrid(mode: HomeMode, seed: u64) -> (bool, bool) {
     net.delay = Delay::Uniform(200);
     net.join_all();
     net.run(1_000);
-    net.input(0, Input::App { command: Command::Take { state: Some(Bytes(b"A".to_vec())) } });
+    net.input(
+        0,
+        Input::App {
+            command: Command::Take {
+                state: Some(Bytes(b"A".to_vec())),
+            },
+        },
+    );
     net.run(120_000);
     let a = net.ids[0].clone();
-    (net.s[1].windows_for(&a) > 0, net.s[1].accepted().is_some_and(|c| c.holder == a))
+    (
+        net.s[1].windows_for(&a) > 0,
+        net.s[1].accepted().is_some_and(|c| c.holder == a),
+    )
 }
 
 #[test]
 fn hybrid_topology_needs_broadcast() {
     for seed in 1..=10 {
         let (win, follows) = hybrid(HomeMode::ToOnly, seed);
-        assert!(!win && !follows, "seed {seed}: to-only routing should strand B");
+        assert!(
+            !win && !follows,
+            "seed {seed}: to-only routing should strand B"
+        );
         let (win, follows) = hybrid(HomeMode::Broadcast, seed);
-        assert!(win && follows, "seed {seed}: broadcast routing should reach B");
+        assert!(
+            win && follows,
+            "seed {seed}: broadcast routing should reach B"
+        );
     }
 }
 
@@ -1049,7 +1337,8 @@ fn multi_group_merges() {
         for seed in 1..=20 {
             let mut net = merged_home(n, &groups_of(n, k), Delay::Uniform(1_000), 0, seed);
             net.run(90_000);
-            net.expect_timely(60_000).unwrap_or_else(|e| panic!("{k} groups of {n} seed {seed}: {e}"));
+            net.expect_timely(60_000)
+                .unwrap_or_else(|e| panic!("{k} groups of {n} seed {seed}: {e}"));
         }
     }
 }
@@ -1062,7 +1351,12 @@ fn freshness_slow_path() {
         let mut net = Net::new(2, &[0, 1], &[], Fixes::ALL, true, 1);
         net.delay = Delay::Fixed(rtt / 2);
         net.join_all();
-        net.input(0, Input::App { command: Command::Take { state: None } });
+        net.input(
+            0,
+            Input::App {
+                command: Command::Take { state: None },
+            },
+        );
         net.run(400_000);
         assert!(net.violation.is_none(), "rtt {rtt}: {:?}", net.violation);
         let a = net.ids[0].clone();
@@ -1077,7 +1371,12 @@ fn freshness_slow_path() {
         let mut net = Net::new(5, &[0, 1, 2, 3, 4], &[], Fixes::ALL, true, 1);
         net.delay = Delay::Fixed(rtt / 2);
         net.join_all();
-        net.input(0, Input::App { command: Command::Take { state: None } });
+        net.input(
+            0,
+            Input::App {
+                command: Command::Take { state: None },
+            },
+        );
         net.run(400_000);
         assert!(net.violation.is_none(), "rtt {rtt}: {:?}", net.violation);
         let pairs = (0..5)
@@ -1094,14 +1393,33 @@ fn freshness_slow_path() {
 /// real freshness and per-frame delays across timeouts).
 /// `Ok(Some(T))` when the oracle finds the run timely (and it converged), `Ok(None)` when it
 /// does not, though the run converged anyway.
-fn ends_hold(n: usize, edges: &[(usize, usize)], delay: Delay, lossy: bool) -> Result<Option<u64>, String> {
+fn ends_hold(
+    n: usize,
+    edges: &[(usize, usize)],
+    delay: Delay,
+    lossy: bool,
+) -> Result<Option<u64>, String> {
     let mut net = Net::new(n, &[], edges, Fixes::ALL, true, 7);
     for i in 0..n {
         net.group[i] = if i < n / 2 { 1 } else { 2 };
     }
     net.join_all();
-    net.input(0, Input::App { command: Command::Take { state: Some(Bytes(b"A".to_vec())) } });
-    net.input(n - 1, Input::App { command: Command::Take { state: Some(Bytes(b"Z".to_vec())) } });
+    net.input(
+        0,
+        Input::App {
+            command: Command::Take {
+                state: Some(Bytes(b"A".to_vec())),
+            },
+        },
+    );
+    net.input(
+        n - 1,
+        Input::App {
+            command: Command::Take {
+                state: Some(Bytes(b"Z".to_vec())),
+            },
+        },
+    );
     net.run(20_000);
     net.delay = delay;
     if lossy {
@@ -1113,7 +1431,8 @@ fn ends_hold(n: usize, edges: &[(usize, usize)], delay: Delay, lossy: bool) -> R
     net.run(200_000);
     let v = net.check_timely_end(80_000)?;
     // Beyond the premise: the conclusion held in every run so far; keep it as a regression.
-    net.check_conclusion(80_000).map_err(|e| format!("not timely, and {e}"))?;
+    net.check_conclusion(80_000)
+        .map_err(|e| format!("not timely, and {e}"))?;
     Ok(v)
 }
 
@@ -1141,8 +1460,18 @@ fn chains_with_bridging() {
         net.group[i] = if i < 2 { 1 } else { 2 };
     }
     net.join_all();
-    net.input(0, Input::App { command: Command::Take { state: None } });
-    net.input(3, Input::App { command: Command::Take { state: None } });
+    net.input(
+        0,
+        Input::App {
+            command: Command::Take { state: None },
+        },
+    );
+    net.input(
+        3,
+        Input::App {
+            command: Command::Take { state: None },
+        },
+    );
     net.run(20_000);
     net.delay = Delay::Uniform(100);
     net.merge();
@@ -1152,23 +1481,44 @@ fn chains_with_bridging() {
     net.persists = 0;
     let t = net.now + 80_000;
     net.run(t);
-    assert!(net.timely_from(net.now).is_none_or(|x| x + SETTLE > net.now - 80_000), "the oracle should reject an unbridged chain");
+    assert!(
+        net.timely_from(net.now)
+            .is_none_or(|x| x + SETTLE > net.now - 80_000),
+        "the oracle should reject an unbridged chain"
+    );
     let r = net.check_conclusion(80_000);
     println!("revision 6, unbridged chain of 4: {r:?}");
-    assert!(r.is_err_and(|e| e.starts_with("G10")), "revision 6 should renew forever on the chain");
+    assert!(
+        r.is_err_and(|e| e.starts_with("G10")),
+        "revision 6 should renew forever on the chain"
+    );
     let chain = |n: usize| (0..n - 1).map(|i| (i, i + 1)).collect::<Vec<_>>();
     let ring = |n: usize| (0..n).map(|i| (i, (i + 1) % n)).collect::<Vec<_>>();
     let star = |n: usize| (1..n).map(|i| (0, i)).collect::<Vec<_>>();
-    let cases = [("chain3", 3, chain(3)), ("chain4", 4, chain(4)), ("chain5", 5, chain(5)), ("ring5", 5, ring(5)), ("star5", 5, star(5))];
+    let cases = [
+        ("chain3", 3, chain(3)),
+        ("chain4", 4, chain(4)),
+        ("chain5", 5, chain(5)),
+        ("ring5", 5, ring(5)),
+        ("star5", 5, star(5)),
+    ];
     for (name, n, edges) in cases {
         for lossy in [false, true] {
             // 100 ms per hop: timely over every path here.
-            let v = ends_hold(n, &edges, Delay::Uniform(100), lossy).unwrap_or_else(|e| panic!("{name} lossy={lossy}: {e}"));
-            assert!(v.is_some(), "{name} lossy={lossy}: 100 ms per hop should be timely");
+            let v = ends_hold(n, &edges, Delay::Uniform(100), lossy)
+                .unwrap_or_else(|e| panic!("{name} lossy={lossy}: {e}"));
+            assert!(
+                v.is_some(),
+                "{name} lossy={lossy}: 100 ms per hop should be timely"
+            );
             // Up to 5 s per hop: across two or more hops a beat may arrive more than
             // holderTimeoutMs − beatMs after the last, so the oracle decides.
-            let v = ends_hold(n, &edges, Delay::Uniform(5_000), lossy).unwrap_or_else(|e| panic!("{name} 5 s lossy={lossy}: {e}"));
-            println!("{name}, up to 5 s per hop, lossy {lossy}: timely {}", v.is_some());
+            let v = ends_hold(n, &edges, Delay::Uniform(5_000), lossy)
+                .unwrap_or_else(|e| panic!("{name} 5 s lossy={lossy}: {e}"));
+            println!(
+                "{name}, up to 5 s per hop, lossy {lossy}: timely {}",
+                v.is_some()
+            );
         }
     }
 }
@@ -1178,7 +1528,16 @@ fn chains_with_bridging() {
 /// for as long as the adversary runs; safety holds throughout (checked on every input).
 #[test]
 fn renew_forever_trace() {
-    let mut net = merged_home(4, &[vec![0, 1], vec![3, 2]], Delay::Obsolete { cap: 60_000, prompt: 50 }, 0, 1);
+    let mut net = merged_home(
+        4,
+        &[vec![0, 1], vec![3, 2]],
+        Delay::Obsolete {
+            cap: 60_000,
+            prompt: 50,
+        },
+        0,
+        1,
+    );
     let mut terms = Vec::new();
     for _ in 0..12 {
         let t = net.now + 15_000;
@@ -1186,13 +1545,28 @@ fn renew_forever_trace() {
         let cl: Vec<String> = net
             .s
             .iter()
-            .map(|x| format!("{}{}", x.accepted().map(show_claim).unwrap_or_default(), if x.is_holder() { "*" } else { "" }))
+            .map(|x| {
+                format!(
+                    "{}{}",
+                    x.accepted().map(show_claim).unwrap_or_default(),
+                    if x.is_holder() { "*" } else { "" }
+                )
+            })
             .collect();
         println!("t={:>6} {}", net.now, cl.join(" "));
-        terms.push(net.s.iter().filter_map(|x| x.accepted().map(|c| c.term)).max().unwrap_or(0));
+        terms.push(
+            net.s
+                .iter()
+                .filter_map(|x| x.accepted().map(|c| c.term))
+                .max()
+                .unwrap_or(0),
+        );
     }
     assert!(net.violation.is_none(), "{:?}", net.violation);
     let first = terms[1];
     let last = terms[terms.len() - 1];
-    assert!(last >= first + 3, "terms should keep growing under the adversary: {terms:?}");
+    assert!(
+        last >= first + 3,
+        "terms should keep growing under the adversary: {terms:?}"
+    );
 }

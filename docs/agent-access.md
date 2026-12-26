@@ -255,9 +255,116 @@ colophon mcp                    # serve the same tools over stdio (tools/list, t
 A chat app or a hosted assistant cannot hold a key file or run `colophon`. It reaches the same
 tools through a hosted MCP endpoint (the relay), where the person signs in and one of their devices
 stays the signer: the relay forwards `tools` and `call` to the device or to a member the person
-has enrolled for that purpose, and never holds a key for the account. Tool names, schemas, effects
+has enrolled for that purpose, and never holds a key for the account. Schemas, effects
 and outcomes are identical to the CLI's because both sit on the core dispatcher. The relay's own
 protocol is outside this document.
+
+A tool's name is the CLI's with `_` for every other character than a letter or digit: `reading.saved__items` is
+offered as `reading_saved__items`, since chat apps refuse dots, some of them the whole connection. The device finds
+the tool in its own list, and takes the CLI's name too. A tool is left out when another one would get the same name
+or the name is longer than 64 characters or doesn't begin with a letter; the list's `_meta["colophon/leftOut"]` says so.
+A standing agent's tools get the section of its brief in front, `garden__agent_look`, and reach that section only. An
+agent for two apps is two briefs, each with its own tools. A relay that charges by section must count `reading_saved__`
+as `reading.saved__` before a device offers names without dots.
+
+An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> --through <command>`. The
+command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
+
+- Colophon keeps it running, and sends one `initialize`, `notifications/initialized` and one `tools/list` of its
+  own at each start. After that it passes on `tools/list` and `tools/call` only, one at a time, under message IDs
+  of its own. It answers each chat app's `initialize` and `ping` itself, and gives the program's `instructions`
+  (the first 8,000 characters) as the app's own words, to those that may use one of its tools. Answers pass unchanged, `_meta` included, except for the
+  tools left out below.
+- Put what a chat app has to know in the descriptions of the tools: those always pass. The relay may put its own
+  `instructions` in place of the program's. Ligature does so at `/mcp` and at an app's own address, and passes them on
+  only at a library's own address (`/t/<library>/mcp`).
+- A chat app reaches it at the relay's plain `/mcp`, not at an app's own address (`/<app>/mcp`): the server names no app.
+- Each message says who asks in `params._meta["colophon/caller"]`:
+  `{"pairing": "…", "name": "Chat", "allowed": {"propose": true}}`. Keep state (an undo list, say) under
+  `pairing`, never `name`, which the chat app chose. `propose` is true where that chat app may suggest and the
+  server's own key can. The tools may differ for each caller. Colophon's own `tools/list` has the pairing
+  `colophon`: give it every tool, in one page. Refuse a message with no caller: it didn't come through here.
+  Other `colophon/…` keys of a chat app are dropped, except `colophon/requestId`.
+- A tool's name is `section__tool`: the section in small letters and digits and the app's own (`kitchen__add_to_list`), the tool in
+  letters, digits and `_`, each beginning with a small letter, 64 characters in all. Relays and chat apps take no others. Other names, and the shared sections (`library`, `notes`, `reading`, …), are left
+  out, with a line in the terminal. A relay goes by the section when it checks payment.
+- A person says yes to the program and the tools it has then: `mcp-approve` shows both and asks. A tool that appears
+  later, or a pairing approved before the server ran with `--through`, waits for
+  `mcp-approve --tools <a,b> <pairing id>`; `mcp-pairings` lists what waits. What a known tool does can change
+  without another yes.
+- For the library, the program asks back on the same pipe while it answers, naming the message by the `id` it got:
+  `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"message": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`
+  (`input` and `requestId` may be left out). `tool` is the CLI's name, dots included. Chat apps get only the program's
+  own tools from such a server, never the library's, so the two can't share a name. The answer's `result` is the JSON `colophon --json call` prints:
+  `{"ok": true, "tool", "result", …}`, or `{"ok": false, "reason", "detail"}` for a refusal. A request that isn't of this shape, or
+  names another message, gets a JSON-RPC `error`. Every one is answered. Reads are answered; a write is kept as a suggestion of that
+  chat app where it may suggest, and refused elsewhere. Nothing is written at once, even when the key could.
+  A request ID counts once for each chat app: asking again with the same one and the same input is safe after
+  a lost answer. It counts only if the program passes it on: the chat app's own is in `params._meta["colophon/requestId"]`.
+- Several suggestions go in one `colophon/call`, a list: `groups` in place of `tool` and `input` (below).
+- `colophon proposals` names the chat app behind a suggestion (`chatApp`: the pairing's `id`, and what the app `callsItself`) where the server's
+  member is kept in the same Colophon folder, or where the suggestion says it itself (`from` in a `colophon.suggest`), then on every device.
+- A message has 25 seconds from when it came. If the program hasn't answered by then, the chat app gets the reason `timedOut`, the
+  program gets `{"method": "notifications/cancelled", "params": {"requestId": 7, "reason": "…"}}`, its late answer
+  is dropped and a `colophon/call` for that message gets an `error`. Stop working on it: the next message comes
+  at once. A message still in line after 20 seconds is refused as `busy` and never passed on; so is
+  one that comes while 16 others, or 4 MiB, wait. Colophon never repeats a call. A home that doesn't answer holds
+  up nobody else's refusal: a `colophon/call` that waits for it gives up two seconds before the message's end, with
+  `{"ok": false, …}`, so that the program can still say so.
+- A program that stops, or is late twice in a row though the library took less than half of the time, is started again after a pause that doubles up to a minute.
+  When the server ends, however it ends, the program's input is closed and what is left of its process group is
+  killed two seconds later. The command
+  has to stay in the foreground, and needs `/bin/sh`, so this doesn't work on Windows.
+
+The sign-in needs a relay that says `"signIn": 1` in its `entitlement` frame. With one that doesn't, the server says in
+the terminal that chat apps with access keep working and that a new one may have to wait for the relay's update.
+
+The program runs as the same user as Colophon. It is given no key and no `COLOPHON_…` variable, but nothing here
+keeps it from other files, and Colophon can't check what it does outside the library. Its standard error goes to the
+terminal as it is.
+
+**A list of suggestions.** In a 1.0 library a program asks with
+
+    {"method": "colophon/call", "params": {"message": 7, "requestId": "trip-1", "title": "Trader Joe's",
+      "groups": [{"calls": [{"tool": "kitchen__item", "input": {…}, "was": {"left": 6}},
+                            {"tool": "kitchen__item", "input": {…}, "ifThere": "skip"}]},
+                 {"calls": [{"tool": "kitchen__item", "input": {…}}]}]}}
+
+and a chat app without a program with the tool `<section>__suggest`, offered where it may suggest. That tool takes
+`requestId`, `title` and `groups`, and reaches its own section only: a relay goes by the section in the name.
+
+- A group is one `colophon.suggest`: the person answers all of it with one yes or no. Changes that only make sense
+  together stand in one group, in order; each separate change is a group of its own. The calls of a group are in one
+  section, and groups don't depend on each other.
+- 1 to 64 groups, at most 64 calls in each and 200 in all. A group counts as one record toward the key's allowance.
+- `was` names fields as they must still be when the person says yes (`null`: not there; `"was": null`: no such record
+  yet). `"ifThere": "skip"` leaves a call out where the record is there already. Never both.
+- Everything is checked before anything is signed. `{"ok": false, "reason": "invalidList", "wrong": [{"group", "call",
+  "reason", "detail"}]}` names all that is wrong, and nothing was suggested.
+- The answer is `{"ok": true, "list": "<id>", "groups": [{"proposal", "ids", "alike"?}], "published": true}`. `ids` are the
+  records' IDs in the order of the calls. `alike` is another open list of this chat app that holds the same calls.
+- `requestId` is needed. The same request again suggests only the groups that are missing, also after a crash or a lost
+  answer, and one that was answered is not asked again. Another title, or a chat app that has another name since, makes no
+  other list. It costs the home nothing for what is there. The same ID with a
+  group changed or left out is refused as `conflict`, with the state of each group there is: take a new ID for what is left.
+- The home gets one request for each new group, none for its calls, and one catch-up before. With `"published": false` the
+  list is kept on this computer: ask again with the same ID to send it.
+- A list that can't be finished in time, or stops for another reason, is `{"ok": false, "reason", "list", "groups"}`
+  (`unfinished` when the time was over): a group whose `proposal` is null was not made, the others stand. Those may still wait on this computer (`"published": false`). Ask again
+  with the same ID: it makes the rest and sends all of it.
+- `budgetSpent`, with `left` and `needed`: the key may not make that many more suggestions, and none was made.
+- Before 1.0 a list is refused as `cannotGroup`. Suggest one by one there.
+
+The owner sees who asked on any device, since every suggestion of a chat app in a 1.0 library says it (`from`), one alone
+too. `colophon proposals` gives that name and the list's title (`list`) fit to be shown; in the `payload` they stand as the
+suggester signed them, and an app that shows those cleans them first, as it does a device's label. `colophon accept --namespace <section> --list <id>` says yes to all of a list that still fits, group by group, and names
+the rest; its answer gives the records as they were just before. `decline --list` declines what is open.
+A list ID that two keys used is refused there: name the proposals.
+
+An iPhone or Mac app that answers chat apps itself (Swift `LibraryTools.answer`) offers the same tool and makes the same list.
+There `ColophonSession.suggestions` gives the name and the title fit to be shown (`chatApp`, `list`). A chat app's single
+change has the kind `colophon.suggest` too, with one child: an app that reads suggestions by their kind looks inside (`Suggestion.alone`). A list is answered once it is
+stored on that device, with no `published`: it goes to the homes with the next sync.
 
 ### 5.2 Through a five-verb door
 
@@ -349,6 +456,7 @@ The table describes the tools and agent policy for [reading.books](domains/readi
 | `addNote` | Allowed | Signed as the agent's. Shown as written by AI. |
 | `editBook` | Allowed | Metadata only. |
 | `editNote`, `resolveNote` | ProposeOnly | They replace a person's words. |
+| `resolvePlan` | ProposeOnly | Keeps one plan of a book whose plan changed on two devices; names the plan head and exactly the alternatives shown. |
 | `deleteBook`, `deleteNote`, `setCopyLoan` | Withheld | |
 
 Gaps a book tracker needs before it can replace an existing agent-driven one, to be settled in the

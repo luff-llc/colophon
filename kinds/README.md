@@ -7,21 +7,33 @@ never an app.
 
 | Namespace | File | What it holds |
 | --- | --- | --- |
-| `library` | [library.kinds.json](library.kinds.json) | `app`: an app that has used the library (name, publisher, `link`: a URL template with `{namespace}`, `{kind}`, `{id}` and `{anchor}`, the anchor as base64url JSON). `default`: the app that opens a namespace's records and is its only writer on a device; the record `id` is the namespace name and `app` is an `app` record id |
+| `library` | [library.kinds.json](library.kinds.json) | `app`: an app that has used the library (name, publisher, `link`: a URL template with `{namespace}`, `{kind}`, `{id}` and `{anchor}`, the anchor as base64url JSON). `default`: the app that opens a namespace's records and is its only writer on a device; the record `id` is the namespace name and `app` is an `app` record id. Only the owner's own devices (controller-linked members) write either. An app suggests its own record or itself as a default, and that counts once such a device accepts it. Nobody else's answer counts, though an app may take back its own suggestion |
+| `library.devices` | [library.devices.kinds.json](library.devices.kinds.json) | What each device decided, signed by that device and read only from records it authored: `pair` (ID `pair:<member>:<earlier library>:<kept library>`) holds the person's `choice` (`notNow`, `separate`, `bringIn`), `bringing`, `broughtIn` and `working` (`earlier` or `kept`: the side Keep Them Separate took) for a pair of libraries; `nudge` (ID `nudge:<member>`) holds the passkey nudge's `count` and `lastMs`. Replaces the app files that held them |
 | `library.names` | [library.names.kinds.json](library.names.kinds.json) | One `names` record with ID `names` maps account, controller and member IDs to display labels. The v2 writer rule requires a controller-linked member. |
 | `connections` | [connections.kinds.json](connections.kinds.json) | `connection`: two `ref`s, an optional `relation` (`related`, `supports`, `challenges`, `expands`), the person's own `reason`, and `via` (how it was made). A connection holds references and the person's words only, never a copied title or quote |
 | `library.purchases` | [library.purchases.kinds.json](library.purchases.kinds.json) | `purchase`: a proof of purchase kept for every app the library lets in: `app` (the bundle that bought it), `product`, `jws` (the App Store transaction JWS) and `renewal` (the renewal JWS while in grace); the record `id` is the original transaction ID. An app purchase covers its kind of data, a rented home the whole library; paid services verify the proof themselves |
+| `library.tiers` | [library.tiers.kinds.json](library.tiers.kinds.json) | `tier`: from where one part of the library can be opened: `local`, `tailnet`, `tunnel` or `public`. The record `id` is the namespace the tier is about; a namespace with no record is `local`. Only a controller-linked member writes it. A tier grants nothing |
+| `library.translations` | [library.translations.kinds.json](library.translations.kinds.json) | `translation`: how records of one kind read as records of another ([the standard](../conformance/translation/README.md)); the record `id` is the translation's name and `document` is the translation; `removed` takes it out. What a module's installation writes says so: `module` is what the account calls the module (`NAME@SECTION`), and `brought` the SHA-256 of the canonical document it wrote, so that taking the module out leaves alone what the owner changed since. Only the owner's keys write one. Declared when the first is installed, not in every new library |
 | `reading.projects` | [reading.projects.kinds.json](reading.projects.kinds.json) | `project`: a reading project the person names (a years-long collection or a theme): `name`, `about`, `form` (`ordered`: read in its order, `selective`: read what you choose), `archived`. `entry`: one item in a project, a `ref` to a book (or, later, an episode or an article) with an optional `position` (its place in an ordered collection), the person's `note`, and `removed` (records are never deleted). An entry holds a reference only, never a copied title |
 
 Rules:
 
 - App-specific data goes in the app's own namespace and points at shared records with `ref`;
   never add fields to a shared kind (the format is closed).
+- An app that keeps the same sort of thing as another brings a translation between the two kinds.
+  It needs no new shared kind for that.
+- A declared kind stays: signed records depend on it, and `kind.update` only adds. Try a draft out
+  in a library made for that (`colophon create --expires 1d`). To replace a kind that has records,
+  declare the new one under another name and install a translation from the old, so that the old
+  records still show.
 - A `ref` is not access. A reader resolves it through its own grant: shown, missing, not allowed,
   or content not available.
 - Changing a namespace's `default` changes no access by itself. A default app needs `write`.
+- Whoever may write `library` may choose which app opens each kind and where an app's link leads.
+  Give that write only to an app the person would let choose.
 
-The four built-in namespaces are still compiled into the core and publish their contract as the
+The four built-in namespaces are Rust modules outside the core (`crates/colophon-saved`, `-listening`,
+`-books`, `-notes`), still compiled into the CLI and the SDKs. They publish their contract as the
 JSON Schema their modules export (`DomainModule::operations` and `queries`, listed by the CLI and
 the MCP server): `reading.saved`, `listening.podcasts`, `reading.books` and `notes`. The first three
 answer the shared `marks` query (`crates/colophon-core/src/domains/marks.rs`).

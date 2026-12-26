@@ -61,6 +61,12 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
             &["id", "text", "expect", "resolves"],
             &["id", "text", "expect", "resolves"],
         ),
+        // Keep one plan of a book whose plan changed on two devices: the plan kept, the plan
+        // head the person saw and exactly the alternatives they were shown.
+        "resolvePlan" => (
+            &["id", "status", "expect", "resolves"],
+            &["id", "status", "started", "finished", "expect", "resolves"],
+        ),
         "setCopyLoan" => (
             &["id", "status", "requestID"],
             &[
@@ -160,7 +166,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
         }
         if v.is_null() {
             return match k.as_str() {
-                "expect" => kind != "resolveNote",
+                "expect" => !matches!(kind, "resolveNote" | "resolvePlan"),
                 "isbn" | "pages" | "coverID" | "cover" | "publicationYear" | "catalogKey" | "started"
                 | "finished" | "page" | "quote" | "location" | "reflection" | "proposal"
                 | "format" | "via" | "place" => true,
@@ -217,7 +223,7 @@ fn cover(v: &Value) -> bool {
 }
 
 pub(super) fn operations() -> Vec<Spec> {
-    ["addBook","editBook","deleteBook","setPlan","setHolding","position","addNote","editNote","resolveNote","deleteNote","setCopyLoan"].into_iter().map(|kind| {
+    ["addBook","editBook","deleteBook","setPlan","setHolding","position","addNote","editNote","resolveNote","deleteNote","setCopyLoan","resolvePlan"].into_iter().map(|kind| {
         let (required,defined)=fields(kind).unwrap_or((&[],&[]));
         let mut properties=Map::new();
         for k in defined {
@@ -242,7 +248,7 @@ pub(super) fn operations() -> Vec<Spec> {
             if *k=="pages" {schema["minimum"]=json!(1);}
             if *k=="page" {schema["minimum"]=json!(0);}
             if *k=="title" || *k=="place" {schema["minLength"]=json!(1);schema["pattern"]=json!("\\S");}
-            if ["expect","isbn","pages","coverID","cover","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && kind=="resolveNote") {schema=json!({"anyOf":[schema,{"type":"null"}]});}
+            if ["expect","isbn","pages","coverID","cover","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && (kind=="resolveNote" || kind=="resolvePlan")) {schema=json!({"anyOf":[schema,{"type":"null"}]});}
             properties.insert((*k).into(),schema);
         }
         Spec{name:kind.into(),description:match kind {
@@ -255,6 +261,7 @@ pub(super) fn operations() -> Vec<Spec> {
             "addNote"=>"Add a note to a live book",
             "editNote"=>"Replace note text; stale text remains an attributed alternative",
             "resolveNote"=>"Resolve exactly the observed head and sorted alternative revisions",
+            "resolvePlan"=>"Keep one reading plan of a book whose plan changed on two devices: the plan kept, the plan head shown and exactly the sorted alternative revisions shown",
             "deleteNote"=>"Permanently tombstone a note",
             _=>"App/device confirmed copy-loan action with a signer-scoped request receipt",
         }.into(),input_schema:json!({"type":"object","required":required,"properties":properties,"additionalProperties":true,"x-colophon-books-kind":kind,"x-colophon-member-kinds":if kind=="setCopyLoan" {json!(["app","device"])}else{json!(["app","device","agent","server"])}}),effect:None}

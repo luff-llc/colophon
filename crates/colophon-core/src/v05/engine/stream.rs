@@ -212,7 +212,10 @@ impl std::fmt::Debug for StreamStep {
 pub fn redact_url(url: &str) -> String {
     let mut result = String::with_capacity(url.len());
     let mut start = 0;
-    for (end, delimiter) in url.match_indices(['?', '&']).chain(std::iter::once((url.len(), ""))) {
+    for (end, delimiter) in url
+        .match_indices(['?', '&'])
+        .chain(std::iter::once((url.len(), "")))
+    {
         let field = &url[start..end];
         if start != 0 && field.starts_with("ticket=") {
             result.push_str("ticket=<redacted>");
@@ -401,6 +404,18 @@ fn result_of(body: &[u8]) -> Option<String> {
         .map(str::to_string)
 }
 
+fn upgrade_revoked(r: &Response) -> bool {
+    if !r.body.is_empty() {
+        return result_of(&r.body).as_deref() == Some("refused:revoked");
+    }
+    // Some sockets expose only headers. Accept exactly one value, never a list.
+    r.headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("colophon-result"))
+        .map(|(_, value)| value.as_str())
+        .eq(["refused:revoked"])
+}
+
 fn retry_after(r: &Response) -> Option<i64> {
     r.headers
         .iter()
@@ -538,9 +553,7 @@ impl HomeStream {
             | Conn::Signing(_)
             | Conn::Minting(_)
             | Conn::Ticket(..)
-            | Conn::Opening(_) => {
-                StreamStatus::Connecting
-            }
+            | Conn::Opening(_) => StreamStatus::Connecting,
             Conn::Open { hello: true } => StreamStatus::Live,
             Conn::Open { hello: false } => StreamStatus::Connecting,
             Conn::Closing(..) => StreamStatus::Closing,
@@ -825,11 +838,10 @@ impl HomeStream {
         if !matches!(self.conn, Conn::Opening(_)) {
             return Vec::new();
         }
-        let result = result_of(&response.body);
-        match (response.status, result.as_deref()) {
-            (403, Some("refused:revoked")) => self.block(Blocked::AccessEnded),
-            (404, _) => self.block(Blocked::Unsupported),
-            (429, _) | (503, _) => self.down(now, retry_after(response)),
+        match response.status {
+            403 if upgrade_revoked(response) => self.block(Blocked::AccessEnded),
+            404 => self.block(Blocked::Unsupported),
+            429 | 503 => self.down(now, retry_after(response)),
             // An unknown, used or expired ticket, or anything else: mint another, backing off.
             _ => self.down(now, None),
         }
@@ -911,14 +923,22 @@ impl HomeStream {
                 self.notice = self.notice.max(notice);
                 if self.opened_after.is_none() {
                     // No replay follows: the hello's cursor is where this connection resumes.
-                    if let Some(c) = v.get("cursor").and_then(Value::as_str).filter(|c| valid_cursor(c)) {
+                    if let Some(c) = v
+                        .get("cursor")
+                        .and_then(Value::as_str)
+                        .filter(|c| valid_cursor(c))
+                    {
                         self.cursor = Some(c.to_string());
                         out.push(StreamEvent::Cursor(self.cursor.clone()));
                     }
                 }
             }
             "change" => {
-                if let Some(c) = v.get("cursor").and_then(Value::as_str).filter(|c| valid_cursor(c)) {
+                if let Some(c) = v
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .filter(|c| valid_cursor(c))
+                {
                     self.cursor = Some(c.to_string());
                     out.push(StreamEvent::Cursor(self.cursor.clone()));
                 }
@@ -1288,15 +1308,28 @@ mod cursor_tests {
     #[test]
     fn hello_and_saved_cursor_obey_the_change_cursor_bound() {
         for (cursor, accepted) in [("é".repeat(128), true), ("é".repeat(129), false)] {
-            let saved = HomeStream::new("h", "https://h", StreamConfig::default(), Some(cursor.clone()));
+            let saved = HomeStream::new(
+                "h",
+                "https://h",
+                StreamConfig::default(),
+                Some(cursor.clone()),
+            );
             assert_eq!(saved.cursor().is_some(), accepted);
             let mut s = HomeStream::new("h", "https://h", StreamConfig::default(), None);
             s.conn = Conn::Open { hello: false };
             s.expect = 1;
             let frame = json!({"type":"hello", "protocol":STREAM_PROTOCOL, "n":1, "cursor":cursor});
             let events = s.on_frame(&frame.to_string(), 0);
-            assert!(matches!(events.first(), Some(StreamEvent::Connected { .. })));
-            assert_eq!(events.iter().any(|e| matches!(e, StreamEvent::Cursor(Some(_)))), accepted);
+            assert!(matches!(
+                events.first(),
+                Some(StreamEvent::Connected { .. })
+            ));
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|e| matches!(e, StreamEvent::Cursor(Some(_)))),
+                accepted
+            );
             assert_eq!(s.cursor().is_some(), accepted);
         }
     }

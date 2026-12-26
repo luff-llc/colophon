@@ -1,0 +1,222 @@
+{
+  "title": "Who first wrote an imported record",
+  "rule": "An import batch's evidence may carry written: the first writer's member ID, label and kind, and the date exactly as signed, empty when there was none. Exactly those four fields. The label is one line: without line breaks, controls or marks that turn the writing direction. Left out, the record is the importer's. Whoever gives a key the right to import trusts it to say who that was: the name also satisfies a rule that only the writer may change a record. Who imported it stays recorded.",
+  "cases": [
+    {
+      "why": "every field",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "written by app",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "app",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "written by agent",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "agent",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "written by server",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "server",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "the source record had no date",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": ""
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "milliseconds, as signed",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59.120Z"
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "no label",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "a label of 200 bytes",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "a label of 201 bytes",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééx",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "author is missing",
+      "written": {
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "label is missing",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "kind is missing",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "created is missing",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "device"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "one more field",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z",
+        "note": "more"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "an author in upper case",
+      "written": {
+        "author": "0123456789ABCDEF0123456789ABCDEF",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "an author of 31 digits",
+      "written": {
+        "author": "0123456789abcdef0123456789abcde",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a kind nobody has",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "person",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a day that does not exist",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2023-02-29T00:00:00Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a time with an offset",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": "Kitchen iPad",
+        "kind": "device",
+        "created": "2024-02-29T23:59:59+01:00"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "no label at all",
+      "written": {
+        "author": "0123456789abcdef0123456789abcdef",
+        "label": null,
+        "kind": "device",
+        "created": "2024-02-29T23:59:59Z"
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "nothing in its place",
+      "written": null,
+      "expect": "malformed"
+    },
+    {
+      "why": "text in its place",
+      "written": "Kitchen iPad",
+      "expect": "malformed"
+    },
+    {
+      "why": "the fields as a list, in order",
+      "written": ["0123456789abcdef0123456789abcdef", "Kitchen iPad", "device", "2024-02-29T23:59:59Z"],
+      "expect": "malformed"
+    },
+    {"why": "a label with a line break", "written": {"author": "0123456789abcdef0123456789abcdef", "label": "Kitchen\niPad", "kind": "device", "created": ""}, "expect": "malformed"},
+    {"why": "a label with a control character", "written": {"author": "0123456789abcdef0123456789abcdef", "label": "Kitchen\u0085iPad", "kind": "device", "created": ""}, "expect": "malformed"},
+    {"why": "a label with a mark that turns the direction", "written": {"author": "0123456789abcdef0123456789abcdef", "label": "Kitchen\u202eiPad", "kind": "device", "created": ""}, "expect": "malformed"},
+    {"why": "a label with letters read right to left", "written": {"author": "0123456789abcdef0123456789abcdef", "label": "\u05d0\u05d1 1", "kind": "device", "created": ""}, "expect": "ok"}
+  ]
+}

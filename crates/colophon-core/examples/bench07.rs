@@ -62,8 +62,10 @@ fn history_extension(f: &Fixture, member: &str, count: usize) -> Vec<(Vec<u8>, i
             let issued = NOW + (i as i64 + 1) * (HOUR / 2);
             let body = kind
                 .body(&Header {
+                    protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
                     seq: seq + (i as u64) + 1,
                     previous: Some(previous.clone()),
+                    recorded: None,
                     issued: format_date(issued),
                     by: f.d.clone(),
                 })

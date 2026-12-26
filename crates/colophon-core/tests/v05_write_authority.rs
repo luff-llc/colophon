@@ -22,6 +22,8 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+/// The marker of the libraries here, which are founded and written as before 1.0.
+const MARKER: &str = "colophon/authority/5";
 const T0: i64 = 1_794_384_000_000; // 2026-11-11T08:00:00Z
 const SEC: i64 = 1_000;
 const RP: &str = "id.luff.works";
@@ -248,8 +250,20 @@ impl Chain {
         self.objects.pending.extend(r.pending.iter().cloned());
     }
     fn genesis(&mut self, host: &Host, label: &str, ns: &[&str], kr: Value, signers: &[String]) {
+        self.genesis_marked(MARKER, host, label, ns, kr, signers);
+    }
+    fn genesis_marked(
+        &mut self,
+        marker: &str,
+        host: &Host,
+        label: &str,
+        ns: &[&str],
+        kr: Value,
+        signers: &[String],
+    ) {
         let batch = prepare_genesis(
             &GenesisParams {
+                protocol: marker.into(),
                 label: label.into(),
                 namespaces: ns.iter().map(|s| s.to_string()).collect(),
                 keyring: kr,
@@ -327,6 +341,7 @@ fn genesis_single_signer_verifies() {
     // B's possession proof is needed too: B is a controller other than `by`.
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "Test".into(),
             namespaces: vec![],
             keyring: fixture_keyring(&f),
@@ -365,6 +380,7 @@ fn genesis_refuses_signers_below_the_control_rule() {
     );
     let r = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: kr.clone(),
@@ -401,6 +417,7 @@ fn genesis_with_a_webauthn_signer_carries_an_assertion() {
     );
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "Passkey account".into(),
             namespaces: vec![],
             keyring: kr,
@@ -428,6 +445,7 @@ fn a_bad_signature_returns_nothing() {
     let f = fixture();
     let batch = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: fixture_keyring(&f),
@@ -708,6 +726,7 @@ fn genesis_and_keyring_builders_validate_slots_with_the_slot_module() {
     );
     let r = prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: kr,
@@ -911,6 +930,12 @@ fn prepare_refuses_a_transition_lacking_consent_escalation_or_the_right_rule() {
 
 /// An account with A and B and a home H appointed by an activated transition.
 fn account_with_home(f: &Fixture) -> (Chain, Key, Host) {
+    let (chain, host) = account_with_homes(f, &[(key(40), key(41))]);
+    (chain, key(40), host)
+}
+
+/// [`account_with_home`] with each of `homes` (a signing and an agreement key) appointed.
+fn account_with_homes(f: &Fixture, homes: &[(Key, Key)]) -> (Chain, Host) {
     let mut chain = Chain::new(T0 + 10 * 86_400 * SEC);
     chain.genesis(
         &f.host,
@@ -920,14 +945,15 @@ fn account_with_home(f: &Fixture) -> (Chain, Key, Host) {
         std::slice::from_ref(&f.a.id),
     );
     let account = chain.account();
-    let h = key(40);
-    let hagree = key(41);
     let mut host = Host::default();
     host.keys = f.host.keys.clone();
-    host.add(&h);
-    let req = request(&account, &h, &hagree, "Home", "server", home_terms());
-    let change = json!({"homes": {"appoint": [{
-        "request": b64(&req), "terms": home_terms()}]}});
+    let mut appoint = Vec::new();
+    for (h, hagree) in homes {
+        host.add(h);
+        let req = request(&account, h, hagree, "Home", "server", home_terms());
+        appoint.push(json!({"request": b64(&req), "terms": home_terms()}));
+    }
+    let change = json!({"homes": {"appoint": appoint}});
     let batch = prepare_transition(
         &chain.objects,
         chain.now,
@@ -938,8 +964,8 @@ fn account_with_home(f: &Fixture) -> (Chain, Key, Host) {
     let t = body_digest_of_env(&r.pending[0]);
     let act = prepare_activate(&chain.objects, chain.now, &t).unwrap();
     chain.run(&host, act);
-    assert_eq!(chain.state().current_homes().len(), 1);
-    (chain, h, host)
+    assert_eq!(chain.state().current_homes().len(), homes.len());
+    (chain, host)
 }
 
 #[test]
@@ -1169,13 +1195,13 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     absorb(&mut keys, k, &chain);
     let auth = RecordAuthority::from_objects(&chain.objects, chain.now).unwrap();
     assert!(!auth.sealed_to("notes", 2).contains(&m.id));
-    let owed = auth.owed_shares();
+    let owed = auth.owed_shares(chain.now);
     assert_eq!(
         owed.len(),
         2,
         "epochs 1 and 2: a transition's grant carries no shares"
     );
-    assert!(owed.iter().all(|o| o.provisional && o.shares_only));
+    assert!(owed.iter().all(|o| o.provisional));
     // While provisional, the shares-only renew is refused (the member is not current).
     let batch = prepare_renew_shares(
         &chain.objects,
@@ -1217,7 +1243,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     assert_eq!(after.expires_ms, None, "the expiry is left as it was: none");
     assert!(after.renewals.is_empty());
     let auth = RecordAuthority::from_objects(&chain.objects, chain.now).unwrap();
-    assert!(auth.owed_shares().is_empty());
+    assert!(auth.owed_shares(chain.now).is_empty());
     for e in [1u64, 2] {
         assert!(auth.sealed_to("notes", e).contains(&m.id));
         let r = auth.epoch_seal_request("notes", e, &m.id).unwrap();
@@ -1347,7 +1373,7 @@ fn entries_evidence_from_fabricated_entries_convicts_nobody() {
         now_ms: chain.now,
     };
     let mk = |previous: &str, member: &str| {
-        let b = canonical(&json!({"protocol": "colophon/authority/5", "seq": 2,
+        let b = canonical(&json!({"protocol": MARKER, "seq": 2,
             "previous": previous, "issued": "2026-11-11T09:00:00Z", "by": f.a.id,
             "kind": "endSessions", "member": member}))
         .unwrap();
@@ -1378,8 +1404,10 @@ fn entries_evidence_from_fabricated_entries_convicts_nobody() {
 fn activate_on(seq: u64, previous: &str, transition: &[u8], issued_ms: i64, by: &str) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
+        protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
+        recorded: None,
         issued: format_date(issued_ms),
         by: by.to_string(),
     };
@@ -1725,7 +1753,15 @@ fn vetoable(
     v_offset: i64,
     v_receipt_offset: i64,
 ) -> (Chain, Key, Host, String, String, i64) {
-    let (mut chain, h, host) = account_with_home(f);
+    vetoable_from(f, account_with_home(f), v_offset, v_receipt_offset)
+}
+
+fn vetoable_from(
+    f: &Fixture,
+    (mut chain, h, host): (Chain, Key, Host),
+    v_offset: i64,
+    v_receipt_offset: i64,
+) -> (Chain, Key, Host, String, String, i64) {
     let account = chain.account();
     let t2_issued = T0 + 100 * SEC;
     let batch = prepare_transition(
@@ -1821,6 +1857,219 @@ fn heads_evidence_does_not_convict_an_honest_displacement() {
         ev,
         equivocation_of_heads(&account, &later_over_x, &early_over_y, &ctx).unwrap()
     );
+
+    // The call verifier sees both original heads. Only a verified correction by the same
+    // home after the displaced head can restore service, regardless of envelope order.
+    use colophon_core::v05::calls::{AccountView, CallConfig, HOME_READ};
+    use colophon_core::v05::write::calls::{finish_call, prepare_call, CallSignerSpec, CallSpec};
+    let now = T0 + 5_200 * SEC;
+    let audiences = [format!("https://home.example/v1/accounts/{account}")];
+    let cfg = CallConfig {
+        now_ms: now,
+        audiences: &audiences,
+        call_origins: &BTreeMap::new(),
+        controller_purposes: &[],
+        home_endpoints: &audiences,
+    };
+    let id = colophon_core::v05::ids::AccountId::parse(&account).unwrap();
+    let call = prepare_call(&CallSpec {
+        account: &id,
+        as_of: (3, &verdict.branch[2]),
+        signer: CallSignerSpec::Controller(f.a.id.clone()),
+        key: &f.a.point,
+        links: &[],
+        audience: &audiences[0],
+        purpose: HOME_READ,
+        args: json!({}),
+        request_id: [7; 32],
+        created: &format_date(now),
+        webauthn: false,
+    })
+    .unwrap();
+    let signature = f.host.sign(std::slice::from_ref(call.step()));
+    let check = |objects: &Objects, heads: &[&Vec<u8>]| {
+        let mut held = objects.clone();
+        held.heads = heads.iter().map(|h| h.to_vec()).collect();
+        let seen = verify_history(&held, &Persisted::default(), now);
+        let view = AccountView::from_history_verifier(&seen, &held, now).unwrap();
+        finish_call(&call, &signature[0], &view, &cfg)
+            .map(|_| ())
+            .map_err(|e| e.code())
+    };
+    let fork = Err("refused:fork".to_owned());
+    assert_eq!(check(&all, &[&later_over_y, &early_over_x]), Ok(()));
+    assert_eq!(check(&all, &[&early_over_x]), fork);
+    // Two signatures with the same issue time cannot establish a later correction.
+    assert_eq!(check(&all, &[&early_over_x, &early_over_y]), fork);
+    assert_eq!(check(&all, &[&early_over_y, &later_over_x]), fork);
+    let corrected = head(&account, &h, 3, &body_digest_of_env(&y), now);
+    assert_eq!(
+        check(&all, &[&corrected, &later_over_x, &early_over_y]),
+        fork
+    );
+    let mut fake: Value = serde_json::from_slice(&later_over_y).unwrap();
+    fake["signature"] = json!(b64(&[0; 64]));
+    assert_eq!(
+        check(&all, &[&early_over_x, &canonical(&fake).unwrap()]),
+        fork
+    );
+    let mut partial = all.clone();
+    partial.entries.retain(|e| e != &x);
+    assert_eq!(check(&partial, &[&early_over_x, &later_over_y]), fork);
+
+    // Losing an earlier standing head to the call-view bound must fail closed.
+    let mut crowded = vec![&later_over_y; colophon_core::v05::calls::MAX_VIEW_HEADS];
+    crowded.push(&early_over_x);
+    assert_eq!(check(&all, &crowded), fork);
+
+    // A higher standing head proves ancestry. An independent fork still stops every call.
+    let mut unresolved = all.clone();
+    for n in [20, 22] {
+        let batch = prepare_signed(
+            &all,
+            now,
+            grant_kind(&account, n),
+            now - SEC,
+            std::slice::from_ref(&f.a.id),
+        )
+        .unwrap();
+        let signatures = f.host.sign(batch.steps());
+        let entry = batch.finish(signatures).unwrap().entries[0].1.clone();
+        if n == 20 {
+            let later = head(&account, &h, 4, &body_digest_of_env(&entry), now);
+            let mut extended = all.clone();
+            extended.entries.push(entry.clone());
+            assert_eq!(check(&extended, &[&early_over_x, &later]), Ok(()));
+        }
+        unresolved.entries.push(entry);
+    }
+    assert_eq!(
+        verify_history(&unresolved, &Persisted::default(), now).code(),
+        "refused:fork"
+    );
+    assert_eq!(check(&unresolved, &[&early_over_x, &later_over_y]), fork);
+
+    // Only one home offers the displaced recording. An honest peer serving
+    // the standing one still advances the verified prefix up to that slot.
+    use colophon_core::v05::account::Identity;
+    use colophon_core::v05::engine::exchange::{Fault, Response, Step};
+    use colophon_core::v05::engine::{Engine as Reader, EngineOptions, Saved};
+    let (mut chain, claimant, peer, host) = account_with_two_homes(&f);
+    let account = chain.account();
+    let grant = chain.signed(&host, grant_kind(&account, 28), T0 + 50 * SEC, &[&f.a]);
+    let prefix = grant.entries[0].1.clone();
+    let mut concurrent = Chain {
+        objects: chain.objects.clone(),
+        now: chain.now,
+    };
+    let signed = concurrent.signed(&host, grant_kind(&account, 30), T0 + 60 * SEC, &[&f.a]);
+    let (chain, claimant, _, t, v, _) =
+        vetoable_from(&f, (chain, claimant, host), 30 * SEC, 5 * SEC);
+    let x = prepare_activate(&chain.objects, now, &t)
+        .unwrap()
+        .finish(vec![])
+        .unwrap()
+        .entries[0]
+        .1
+        .clone();
+    let y = prepare_vetoed(&chain.objects, now, &t, &v)
+        .unwrap()
+        .finish(vec![])
+        .unwrap()
+        .entries[0]
+        .1
+        .clone();
+    let early = head(&account, &claimant, 4, &body_digest_of_env(&x), now - SEC);
+    let mut files = BTreeMap::from([
+        (
+            "authority/00000001.json".into(),
+            chain.objects.entries[0].clone(),
+        ),
+        (
+            "authority/00000002.json".into(),
+            chain.objects.entries[1].clone(),
+        ),
+        (format!("heads/{}.json", claimant.id), early.clone()),
+    ]);
+    let open = |files: &BTreeMap<String, Vec<u8>>, saved: Option<&Saved>| {
+        let mut reader = Reader::open(
+            files.clone(),
+            files.keys().cloned().collect(),
+            Identity::Controller(f.a.id.clone()),
+            EngineOptions::new(&account, [7; 32]),
+            saved,
+            now,
+        )
+        .unwrap();
+        reader.load().unwrap();
+        reader
+    };
+    let mut reader = open(&files, None);
+    let ok = |body| Response {
+        status: 200,
+        headers: vec![],
+        body,
+    };
+    let envelope = |b: &[u8]| serde_json::from_slice::<Value>(b).unwrap();
+    for (server, cursor, entries) in [
+        (&peer, 2, vec![envelope(&prefix), envelope(&y)]),
+        // A signed-only page still cannot skip the missing recording at 4.
+        (&peer, 3, vec![envelope(&signed.entries[0].1)]),
+        (&claimant, 3, vec![envelope(&x)]),
+    ] {
+        let Step::Request(req) = reader.exchange_next(&server.id).unwrap() else {
+            panic!("head")
+        };
+        assert!(req.url.ends_with("/head"));
+        let standing = head(&account, server, 4, &body_digest_of_env(&y), now);
+        reader
+            .exchange_answer(&server.id, req.ticket, ok(standing))
+            .unwrap();
+        let Step::Request(req) = reader.exchange_next(&server.id).unwrap() else {
+            panic!("history")
+        };
+        assert!(req.url.contains(&format!("/authority?after={cursor}&")));
+        let page =
+            canonical(&json!({"entries": entries, "receipts": [], "more": cursor == 2})).unwrap();
+        let report = reader
+            .exchange_answer(&server.id, req.ticket, ok(page))
+            .unwrap();
+        if server.id == peer.id {
+            assert_eq!(
+                report.faults,
+                [Fault::HeadAhead {
+                    home: claimant.id.clone()
+                }]
+            );
+            if cursor == 2 {
+                assert_eq!(
+                    report.store,
+                    [("authority/00000003.json".to_owned(), prefix.clone())]
+                );
+            } else {
+                assert!(report.store.is_empty());
+            }
+            assert_eq!(reader.account().head().0, 3);
+            assert!(matches!(
+                reader.exchange_next(&server.id).unwrap(),
+                Step::Done
+            ));
+        } else {
+            assert!(report.faults.is_empty(), "{:?}", report.faults);
+            assert_eq!(
+                report.store,
+                [("authority/00000004.json".to_owned(), y.clone())]
+            );
+        }
+        files.extend(report.store);
+    }
+    let saved = reader.save([4; 32]).unwrap();
+    let reopened = open(&files, Some(&saved));
+    assert_eq!(reopened.account().head(), (4, body_digest_of_env(&y)));
+    let held = reopened.account().objects();
+    assert!(held.entries.contains(&x) && held.entries.contains(&y));
+    let corrected = head(&account, &claimant, 4, &body_digest_of_env(&y), now);
+    assert!(held.heads.contains(&early) && held.heads.contains(&corrected));
 }
 
 /// A reformatted copy of an envelope: the same two fields, pretty-printed and reordered. It is
@@ -2395,8 +2644,10 @@ fn veto_evidence_convicts_only_a_home_that_receipted_in_time_and_witnessed_the_f
     hv["signature"] = json!(b64(&[0u8; 64]));
     let fake_head = canonical(&hv).unwrap();
     let header = Header {
+        protocol: fin_body["protocol"].as_str().unwrap().into(),
         seq: fin_body["seq"].as_u64().unwrap(),
         previous: fin_body["previous"].as_str().map(str::to_string),
+        recorded: None,
         issued: fin_body["issued"].as_str().unwrap().to_string(),
         by: fin_body["by"].as_str().unwrap().to_string(),
     };
@@ -2571,6 +2822,7 @@ fn prepare_refuses_what_only_finish_would_refuse() {
     }
     assert!(prepare_genesis(
         &GenesisParams {
+            protocol: MARKER.into(),
             label: "x".into(),
             namespaces: vec![],
             keyring: fixture_keyring(&f),
@@ -2610,8 +2862,10 @@ fn prepare_refuses_what_only_finish_would_refuse() {
         shares: vec![],
     };
     let header = Header {
+        protocol: MARKER.into(),
         seq: 2,
         previous: Some("0".repeat(64)),
+        recorded: None,
         issued: "2026-11-11T08:00:00Z".into(),
         by: f.a.id.clone(),
     };
@@ -2748,7 +3002,9 @@ fn published_scalars() -> BTreeMap<String, Vec<u8>> {
             );
         }
     }
-    let v = read_json(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/v5_candidate/key-material.json"));
+    let v = read_json(
+        &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/v5_candidate/key-material.json"),
+    );
     for a in v["authenticators"].as_array().unwrap() {
         put(
             a["signing"].as_str().unwrap(),
@@ -2975,8 +3231,10 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
             continue;
         }
         let header = Header {
+            protocol: bv["protocol"].as_str().unwrap().into(),
             seq: bv["seq"].as_u64().unwrap(),
             previous: bv["previous"].as_str().map(str::to_string),
+            recorded: None,
             issued: bv["issued"].as_str().unwrap().to_string(),
             by: bv["by"].as_str().unwrap().to_string(),
         };
@@ -3075,7 +3333,7 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
 
 #[test]
 fn the_account_vector_rebuilds_through_prepare_and_finish() {
-    // Genesis, grant and the determined `activate` of the identity account, built from the
+    // The grant and the determined `activate` of the identity account, built from the
     // vector's inputs and the published keys, and verified: the same bytes at every step.
     let dir = repo().join("conformance/0.5/account/records/authority");
     let read = |n: &str| std::fs::read(dir.join(n)).unwrap();
@@ -3088,19 +3346,8 @@ fn the_account_vector_rebuilds_through_prepare_and_finish() {
     host.add(&key_from_scalar(&scalars[&by]));
     let now = parse_date("2026-11-11T09:01:00Z").unwrap();
     let mut chain = Chain::new(now);
-    let batch = prepare_genesis(
-        &GenesisParams {
-            label: g_body["label"].as_str().unwrap().into(),
-            namespaces: vec![],
-            keyring: g_body["keyring"].clone(),
-            issued_ms: parse_date(g_body["issued"].as_str().unwrap()).unwrap(),
-            signers: vec![by.clone()],
-        },
-        now,
-    )
-    .unwrap();
-    let r = chain.run(&host, batch);
-    assert_eq!(r.entries[0].1, read("00000001.json"), "genesis bytes");
+    // A new library is founded with the 1.0 marker, so the vector's own genesis is where this starts.
+    chain.objects.entries.push(read("00000001.json"));
 
     let grant: Value = serde_json::from_slice(
         &STANDARD
@@ -3216,7 +3463,8 @@ fn replay_vector(
             hold(&mut objects);
             continue;
         }
-        if bv["protocol"] != "colophon/authority/5" {
+        // A builder founds a library with the 1.0 marker, never this one.
+        if bv["protocol"] != "colophon/authority/5" || kind_name == "genesis" {
             cell[3] += 1;
             hold(&mut objects);
             continue;
@@ -3239,16 +3487,6 @@ fn replay_vector(
         let prepared = (|| -> Option<Result<PendingBatch, Failure>> {
             let bytes = |f: &str| dec(bv[f].as_str()?);
             Some(match kind_name.as_str() {
-                "genesis" => prepare_genesis(
-                    &GenesisParams {
-                        label: bv["label"].as_str()?.into(),
-                        namespaces: strs(&bv["namespaces"])?,
-                        keyring: bv["keyring"].clone(),
-                        issued_ms: issued,
-                        signers: signers.clone(),
-                    },
-                    now,
-                ),
                 "activate" => {
                     let t = bytes("transition")?;
                     held.pending.push(t.clone());
@@ -3414,8 +3652,7 @@ fn state_aware_builders_reproduce_vector_entries_from_held_objects() {
         "bytes differ from the vectors: {different:#?}"
     );
     for kind in [
-        "genesis", "grant", "activate", "keyring", "rekey", "revoke", "vault", "suspend", "vetoed",
-        "final",
+        "grant", "activate", "keyring", "rekey", "revoke", "vault", "suspend", "vetoed", "final",
     ] {
         assert!(
             stats.get(kind).is_some_and(|c| c[0] > 0),
@@ -3740,8 +3977,10 @@ fn activate_with(
 ) -> Vec<u8> {
     use colophon_core::v05::write::{envelope, Header, Kind};
     let header = Header {
+        protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
+        recorded: None,
         issued: format_date(issued_ms),
         by: by.to_string(),
     };
@@ -3969,11 +4208,27 @@ fn join_reads_a_passkey_only_from_a_current_webauthn_controller() {
 
     // Current: the descriptor comes back; a raw controller and an unknown ID give nothing.
     let mut chain = Chain::new(T0 + 3_600 * SEC);
-    chain.genesis(&host, "Passkey", &[], passkey_keyring(&f, &p), std::slice::from_ref(&f.a.id));
-    let d = current_webauthn_controller(entries(&chain), &p.id, chain.now).unwrap().unwrap();
+    chain.genesis(
+        &host,
+        "Passkey",
+        &[],
+        passkey_keyring(&f, &p),
+        std::slice::from_ref(&f.a.id),
+    );
+    let d = current_webauthn_controller(entries(&chain), &p.id, chain.now)
+        .unwrap()
+        .unwrap();
     assert_eq!(d.webauthn().map(|w| w.rp()), Some(RP));
-    assert!(current_webauthn_controller(entries(&chain), &f.a.id, chain.now).unwrap().is_none());
-    assert!(current_webauthn_controller(entries(&chain), &"0".repeat(32), chain.now).unwrap().is_none());
+    assert!(
+        current_webauthn_controller(entries(&chain), &f.a.id, chain.now)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        current_webauthn_controller(entries(&chain), &"0".repeat(32), chain.now)
+            .unwrap()
+            .is_none()
+    );
 
     // Removed: A removes P (no home, so at once).
     let mut removed = Chain::new(chain.now);
@@ -3981,7 +4236,12 @@ fn join_reads_a_passkey_only_from_a_current_webauthn_controller() {
     let batch = prepare_transition(
         &removed.objects,
         removed.now,
-        &transition_params(&removed, T0 + 10 * SEC, &[&f.a], json!({"keyring": {"remove": [p.id]}})),
+        &transition_params(
+            &removed,
+            T0 + 10 * SEC,
+            &[&f.a],
+            json!({"keyring": {"remove": [p.id]}}),
+        ),
     )
     .unwrap();
     let r = removed.run(&host, batch);
@@ -3989,11 +4249,21 @@ fn join_reads_a_passkey_only_from_a_current_webauthn_controller() {
     let act = prepare_activate(&removed.objects, removed.now, &t).unwrap();
     removed.run(&host, act);
     assert!(!removed.state().keyring().controllers.contains_key(&p.id));
-    assert!(current_webauthn_controller(entries(&removed), &p.id, removed.now).unwrap().is_none());
+    assert!(
+        current_webauthn_controller(entries(&removed), &p.id, removed.now)
+            .unwrap()
+            .is_none()
+    );
 
     // Suspended and provisional: an account with a home, so changes wait and need witnesses.
     let mut homed = Chain::new(T0 + 10 * 86_400 * SEC);
-    homed.genesis(&host, "Homed", &[], passkey_keyring(&f, &p), std::slice::from_ref(&f.a.id));
+    homed.genesis(
+        &host,
+        "Homed",
+        &[],
+        passkey_keyring(&f, &p),
+        std::slice::from_ref(&f.a.id),
+    );
     let account = homed.account();
     let h = key(40);
     host.add(&h);
@@ -4001,8 +4271,12 @@ fn join_reads_a_passkey_only_from_a_current_webauthn_controller() {
     let batch = prepare_transition(
         &homed.objects,
         homed.now,
-        &transition_params(&homed, T0 + 10 * SEC, &[&f.a],
-            json!({"homes": {"appoint": [{"request": b64(&req), "terms": home_terms()}]}})),
+        &transition_params(
+            &homed,
+            T0 + 10 * SEC,
+            &[&f.a],
+            json!({"homes": {"appoint": [{"request": b64(&req), "terms": home_terms()}]}}),
+        ),
     )
     .unwrap();
     let r = homed.run(&host, batch);
@@ -4016,20 +4290,46 @@ fn join_reads_a_passkey_only_from_a_current_webauthn_controller() {
     let batch = prepare_transition(
         &homed.objects,
         homed.now,
-        &transition_params(&homed, t2_issued, &[&f.a], json!({"keyring": {"remove": [p.id]}})),
+        &transition_params(
+            &homed,
+            t2_issued,
+            &[&f.a],
+            json!({"keyring": {"remove": [p.id]}}),
+        ),
     )
     .unwrap();
     let r = homed.run(&host, batch);
     let t2 = body_digest_of_env(&r.pending[0]);
-    homed.objects.pending.push(receipt(&account, &h, &t2, t2_issued + 10 * SEC));
-    let batch = prepare_suspend(&homed.objects, homed.now, &p.id, &t2, t2_issued + 20 * SEC, &f.a.id).unwrap();
+    homed
+        .objects
+        .pending
+        .push(receipt(&account, &h, &t2, t2_issued + 10 * SEC));
+    let batch = prepare_suspend(
+        &homed.objects,
+        homed.now,
+        &p.id,
+        &t2,
+        t2_issued + 20 * SEC,
+        &f.a.id,
+    )
+    .unwrap();
     homed.run(&host, batch);
     let during = t2_issued + 60 * SEC;
     let mut suspended = homed.objects.clone();
     suspended.pending.clear();
     let v = verify_history(&suspended, &Persisted::default(), during);
-    assert!(v.state.as_ref().unwrap().active_suspensions(during).iter().any(|s| s.key == p.id));
-    assert!(current_webauthn_controller(suspended.entries.clone(), &p.id, during).unwrap().is_none());
+    assert!(v
+        .state
+        .as_ref()
+        .unwrap()
+        .active_suspensions(during)
+        .iter()
+        .any(|s| s.key == p.id));
+    assert!(
+        current_webauthn_controller(suspended.entries.clone(), &p.id, during)
+            .unwrap()
+            .is_none()
+    );
 
     // Provisional: a passkey Q added by an activation the home has not made final yet.
     let q = key(7);
@@ -4040,20 +4340,31 @@ fn join_reads_a_passkey_only_from_a_current_webauthn_controller() {
     let batch = prepare_transition(
         &prov.objects,
         prov.now,
-        &transition_params(&prov, t3_issued, &[&f.a],
-            json!({"keyring": {"add": [passkey_controller(&q, "Q", &["control"])]}})),
+        &transition_params(
+            &prov,
+            t3_issued,
+            &[&f.a],
+            json!({"keyring": {"add": [passkey_controller(&q, "Q", &["control"])]}}),
+        ),
     )
     .unwrap();
     let r = prov.run(&host, batch);
     let t3 = body_digest_of_env(&r.pending[0]);
-    prov.objects.pending.push(receipt(&account, &h, &t3, t3_issued + 10 * SEC));
+    prov.objects
+        .pending
+        .push(receipt(&account, &h, &t3, t3_issued + 10 * SEC));
     let act = prepare_activate(&prov.objects, prov.now, &t3).unwrap();
     let rec = act.finish(vec![]).unwrap();
     prov.hold(&rec);
     let st = prov.state();
     assert!(st.keyring().controllers.contains_key(&q.id));
-    assert!(!st.activations().last().unwrap().final_, "provisional until the home's final");
-    assert!(current_webauthn_controller(entries(&prov), &q.id, prov.now).unwrap().is_none());
+    assert!(
+        !st.activations().last().unwrap().final_,
+        "provisional until the home's final"
+    );
+    assert!(current_webauthn_controller(entries(&prov), &q.id, prov.now)
+        .unwrap()
+        .is_none());
 }
 
 #[test]
@@ -4069,15 +4380,33 @@ fn join_refuses_a_head_signed_by_a_home_that_was_removed() {
     let id = AccountId::parse(&account).unwrap();
     let verify = |c: &Chain, head_env: &[u8]| {
         let (seq, dg) = (1, body_digest_of_env(&c.objects.entries[0]));
-        verify_at_head(&id, seq, &dg, &m.id, &joiner, &base, head_env, c.objects.entries.clone(), c.now)
+        verify_at_head(
+            &id,
+            seq,
+            &dg,
+            &m.id,
+            &joiner,
+            &base,
+            head_env,
+            c.objects.entries.clone(),
+            c.now,
+        )
     };
-    let tip = |c: &Chain| (c.objects.entries.len() as u64, body_digest_of_env(c.objects.entries.last().unwrap()));
+    let tip = |c: &Chain| {
+        (
+            c.objects.entries.len() as u64,
+            body_digest_of_env(c.objects.entries.last().unwrap()),
+        )
+    };
 
     // While H is appointed, its head over the tip passes the head check (the joiner, never
     // granted, is then not admitted).
     let (s, d) = tip(&chain);
     let ok = verify(&chain, &head(&account, &h, s, &d, chain.now - 10 * SEC));
-    assert!(matches!(ok, Ok(colophon_core::v05::join::AtHead::NotAdmitted)), "{ok:?}");
+    assert!(
+        matches!(ok, Ok(colophon_core::v05::join::AtHead::NotAdmitted)),
+        "{ok:?}"
+    );
 
     // A removes H; H receipts it; after the delay the activation is recorded, H signs a head over
     // it and the `final` makes the removal final.
@@ -4085,34 +4414,65 @@ fn join_refuses_a_head_signed_by_a_home_that_was_removed() {
     let batch = prepare_transition(
         &chain.objects,
         chain.now,
-        &transition_params(&chain, t_issued, &[&f.a], json!({"homes": {"revoke": [h.id]}})),
+        &transition_params(
+            &chain,
+            t_issued,
+            &[&f.a],
+            json!({"homes": {"revoke": [h.id]}}),
+        ),
     )
     .unwrap();
     let r = chain.run(&host, batch);
     let t = body_digest_of_env(&r.pending[0]);
-    chain.objects.pending.push(receipt(&account, &h, &t, t_issued + 10 * SEC));
+    chain
+        .objects
+        .pending
+        .push(receipt(&account, &h, &t, t_issued + 10 * SEC));
     let act = prepare_activate(&chain.objects, chain.now, &t).unwrap();
     let rec = act.finish(vec![]).unwrap();
     chain.hold(&rec);
     let a = chain.state().activations().last().unwrap().clone();
     if !a.final_ {
-        chain.objects.heads.push(head(&account, &h, a.seq, &a.digest, T0 + 5_000 * SEC));
+        chain
+            .objects
+            .heads
+            .push(head(&account, &h, a.seq, &a.digest, T0 + 5_000 * SEC));
         let fin = prepare_final(&chain.objects, chain.now, a.seq).unwrap();
         chain.run(&host, fin);
     }
-    assert!(chain.state().current_homes().is_empty(), "H is no longer a current home");
+    assert!(
+        chain.state().current_homes().is_empty(),
+        "H is no longer a current home"
+    );
 
     // H's head over the new tip: signed by a home the verified history no longer appoints.
     let (s, d) = tip(&chain);
     let refused = verify(&chain, &head(&account, &h, s, &d, chain.now - 10 * SEC));
-    assert!(matches!(refused, Err(Failure::BadSignature(_))), "{refused:?}");
+    assert!(
+        matches!(refused, Err(Failure::BadSignature(_))),
+        "{refused:?}"
+    );
 
     // A request of another member, read with this key: refused:conflict before any grant.
     let (s, d) = tip(&chain);
-    let other = request(&account, &key(52), &key(53), "Other", "agent", agent_terms());
+    let other = request(
+        &account,
+        &key(52),
+        &key(53),
+        "Other",
+        "agent",
+        agent_terms(),
+    );
     let mismatched = verify_at_head(
-        &id, 1, &body_digest_of_env(&chain.objects.entries[0]), &m.id, &other, &base,
-        &head(&account, &h, s, &d, chain.now - 10 * SEC), chain.objects.entries.clone(), chain.now,
+        &id,
+        1,
+        &body_digest_of_env(&chain.objects.entries[0]),
+        &m.id,
+        &other,
+        &base,
+        &head(&account, &h, s, &d, chain.now - 10 * SEC),
+        chain.objects.entries.clone(),
+        chain.now,
     );
     assert!(mismatched.is_err());
 }

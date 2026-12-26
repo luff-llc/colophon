@@ -133,44 +133,90 @@ fn saved_connection_creation_checks_the_writers_observed_items() {
     let mut engine = member_engine(&s.f, &s.f.host, &src, &members[0], NOW);
     let host = &mut s.f.host;
     for id in ["source", "target"] {
-        engine_write(&mut engine, host, &src, NS, "capture", json!({"id":id,"title":id}));
+        engine_write(
+            &mut engine,
+            host,
+            &src,
+            NS,
+            "capture",
+            json!({"id":id,"title":id}),
+        );
     }
     let item = json!({"kind":"item","item":"source"});
     let other = json!({"kind":"item","item":"target"});
     let evidence = json!({"item":"source","source":"exact-source"});
     let ambiguous = json!({"kind":"item","item":"source","source":"exact-source"});
-    let edge = |id: &str, source: &Value, target: &Value| json!({
-        "id":id,"connection":id,"source":source,"target":target,"parents":[],
-        "relation":"related","reason":"Context","retracted":false
-    });
+    let edge = |id: &str, source: &Value, target: &Value| {
+        json!({
+            "id":id,"connection":id,"source":source,"target":target,"parents":[],
+            "relation":"related","reason":"Context","retracted":false
+        })
+    };
     let reject = |engine: &Engine<MemSource>, payload, detail: &str| {
-        let error = engine.begin_write(NS, "reviseConnection", payload, Level::Write, [7; 32])
+        let error = engine
+            .begin_write(NS, "reviseConnection", payload, Level::Write, [7; 32])
             .expect_err("refuse before requesting a signature");
         assert!(error.to_string().contains(detail), "{error}");
     };
-    for payload in [edge("ambiguous", &ambiguous, &other), edge("mixed", &item, &evidence)] {
+    for payload in [
+        edge("ambiguous", &ambiguous, &other),
+        edge("mixed", &item, &evidence),
+    ] {
         reject(&engine, payload, "operation schema");
     }
 
     let mut revision = edge("edge", &item, &other);
-    engine_write(&mut engine, host, &src, NS, "reviseConnection", revision.clone());
-    let Outcome::Success { value, .. } = engine.query(NS, "item", json!({"id":"source"})).unwrap() else {
+    engine_write(
+        &mut engine,
+        host,
+        &src,
+        NS,
+        "reviseConnection",
+        revision.clone(),
+    );
+    let Outcome::Success { value, .. } = engine.query(NS, "item", json!({"id":"source"})).unwrap()
+    else {
         panic!("source item is readable");
     };
     let activity = &value["value"]["heads"]["activity"];
     assert!(activity.is_string());
-    engine_write(&mut engine, host, &src, NS, "delete", json!({"id":"source","expectActivity":activity}));
+    engine_write(
+        &mut engine,
+        host,
+        &src,
+        NS,
+        "delete",
+        json!({"id":"source","expectActivity":activity}),
+    );
 
     for endpoint in [&item, &evidence] {
-        reject(&engine, edge("deleted-source", endpoint, &other), "endpoint item is deleted");
-        reject(&engine, edge("deleted-target", &other, endpoint), "endpoint item is deleted");
+        reject(
+            &engine,
+            edge("deleted-source", endpoint, &other),
+            "endpoint item is deleted",
+        );
+        reject(
+            &engine,
+            edge("deleted-target", &other, endpoint),
+            "endpoint item is deleted",
+        );
     }
     for (id, parent, retracted) in [("edit", "edge", false), ("retract", "edit", true)] {
         revision["id"] = json!(id);
         revision["parents"] = json!([parent]);
         revision["retracted"] = json!(retracted);
-        engine_write(&mut engine, host, &src, NS, "reviseConnection", revision.clone());
-        let Outcome::Success { value, .. } = engine.query(NS, "connection", json!({"id":"edge"})).unwrap() else {
+        engine_write(
+            &mut engine,
+            host,
+            &src,
+            NS,
+            "reviseConnection",
+            revision.clone(),
+        );
+        let Outcome::Success { value, .. } = engine
+            .query(NS, "connection", json!({"id":"edge"}))
+            .unwrap()
+        else {
             panic!("connection is readable");
         };
         assert_eq!(value["value"]["current"]["id"], id);
@@ -178,12 +224,12 @@ fn saved_connection_creation_checks_the_writers_observed_items() {
     }
 }
 
-/// F-1 (checkpoint): a covered immutable record whose bytes changed between sessions is
-/// silently replaced on a resumed open. In a session the same change is equivocation and
-/// poisons the engine; across a restart it drops the verified record without a word, the
-/// open still says `Resumed`, nothing is listed as missing, and the integrity audit passes.
+/// F-1 (checkpoint): the folder's bytes at a covered immutable path change outside the medium's rules (a sync
+/// conflict, a hostile folder). A running session's listing refresh does not read a held record again (a path the
+/// host names as changed is, and fails closed: `different_bytes_at_an_immutable_path_fail_closed`). A resumed open
+/// reads the bytes, finds they are not the ones the checkpoint saw, judges that path again and says so.
 #[test]
-fn check_resume_accepts_changed_bytes_at_a_covered_immutable_path() {
+fn check_resume_judges_again_a_covered_path_whose_bytes_changed() {
     let w = notes(10);
     let mut e = open_notes(&w, &w.src, None).unwrap();
     assert_eq!(admitted_ids(&e, NOTES).len(), 10);
@@ -194,17 +240,10 @@ fn check_resume_accepts_changed_bytes_at_a_covered_immutable_path() {
         .into_iter()
         .find(|p| p.starts_with("ops/"))
         .unwrap();
-    // The folder's bytes at that path change (a sync conflict, a hostile folder) to bytes that
-    // are no record at all.
-    let twin = b"{}".to_vec();
-    // In a running session: fail closed.
-    w.src.put(&victim, twin.clone());
-    let in_session = e.refresh(w.src.listing());
-    assert!(
-        in_session.is_err(),
-        "in a session it is equivocation: {in_session:?}"
-    );
-    // After a restart with the checkpoint: accepted, the record is gone, no fault.
+    w.src.put(&victim, b"{}".to_vec());
+    e.refresh(w.src.listing())
+        .expect("a listing refresh does not read a held record again");
+    assert_eq!(admitted_ids(&e, NOTES).len(), 10);
     let mut r = open_notes(&w, &w.src, Some(&saved)).unwrap();
     assert!(
         matches!(r.open_mode(), OpenMode::Invalidated(m) if m.contains("covered")),
@@ -302,7 +341,11 @@ fn signed_put_reports_a_named_refusal_and_the_pass_continues() {
     let home = w.s.home.clone();
     for show in ["first", "second"] {
         engine_write(
-            &mut w.phone, &mut w.host, &w.phone_src, LISTEN, "follow",
+            &mut w.phone,
+            &mut w.host,
+            &w.phone_src,
+            LISTEN,
+            "follow",
             json!({"id":show,"url":format!("https://example.org/{show}"),"title":show}),
         );
     }
@@ -317,23 +360,33 @@ fn signed_put_reports_a_named_refusal_and_the_pass_continues() {
                 return;
             }
             Step::Waiting => panic!("every request is answered"),
-            Step::NeedCall(need) => w.phone.exchange_provide_call(&home, need.ticket, b"call").unwrap(),
+            Step::NeedCall(need) => w
+                .phone
+                .exchange_provide_call(&home, need.ticket, b"call")
+                .unwrap(),
             Step::Request(request) => {
-                let refusal = if request.method == Method::Put {
-                    assert!(request.headers.iter().any(|(name, value)|
-                        name == "Authorization" && value == "Colophon Y2FsbA"));
-                    assert!(!format!("{request:?}").contains("Y2FsbA"));
-                    puts += 1;
-                    puts == 1
-                } else {
-                    false
-                };
+                let refusal =
+                    if request.method == Method::Put {
+                        assert!(request
+                            .headers
+                            .iter()
+                            .any(|(name, value)| name == "Authorization"
+                                && value == "Colophon Y2FsbA"));
+                        assert!(!format!("{request:?}").contains("Y2FsbA"));
+                        puts += 1;
+                        puts == 1
+                    } else {
+                        false
+                    };
                 let answer = if refusal {
                     resp(403, json!({"result":"refused:outOfScope"}))
                 } else {
                     w.s.sim.call(&w.host, &request, now)
                 };
-                let report = w.phone.exchange_answer(&home, request.ticket, answer).unwrap();
+                let report = w
+                    .phone
+                    .exchange_answer(&home, request.ticket, answer)
+                    .unwrap();
                 if refusal {
                     assert!(matches!(
                         report.faults.as_slice(),
@@ -630,6 +683,47 @@ fn check_an_honest_second_live_sample_reports_a_rollback() {
     );
 }
 
+/// A home whose live slot is replaced after it listed it and before it is asked for it.
+struct Replaced<'a> {
+    inner: &'a mut SimHome,
+    slot: String,
+    newer: Option<Vec<u8>>,
+}
+impl Wire for Replaced<'_> {
+    fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        if req.url.contains(&self.slot) {
+            if let Some(newer) = self.newer.take() {
+                self.inner.files.insert(self.slot.clone(), newer);
+            }
+        }
+        self.inner.call(host, req, now_ms)
+    }
+}
+
+#[test]
+fn a_slot_replaced_while_a_home_is_read_is_no_fault_and_a_forged_one_is() {
+    for forged in [false, true] {
+        let mut w = home_world();
+        let home = w.s.home.clone();
+        engine_live(&mut w.phone, &mut w.host, &w.phone_src, position("e1", 10.0));
+        let f = sync_pass(&mut w.phone, &w.phone_src, &home, &mut w.s.sim, &w.host, NOW + 1_000);
+        assert!(f.is_empty(), "{f:?}");
+        // The device as it was before it ever played, which hears of the slot from the home.
+        let old = MemSource::new();
+        w.s.sim.files.iter().filter(|(p, _)| p.starts_with("authority/")).for_each(|(p, b)| old.put(p, b.clone()));
+        let second = engine_live(&mut w.phone, &mut w.host, &w.phone_src, position("e1", 20.0));
+        let (slot, newer) = second.stores.last().unwrap().clone();
+        let bytes = if forged { b"junk".to_vec() } else { newer.clone() };
+        let mut other = member_engine(&w.s.f, &w.host, &old, &w.phone_id, NOW + 2_000);
+        let mut wire = Replaced { inner: &mut w.s.sim, slot, newer: Some(bytes) };
+        let f = sync_pass(&mut other, &old, &home, &mut wire, &w.host, NOW + 2_000);
+        assert!(wire.newer.is_none(), "the slot was asked for");
+        assert_eq!(f.is_empty(), !forged, "{f:?}");
+        let heads: Vec<_> = other.account().live_heads().iter().map(|h| h.bytes.clone()).collect();
+        assert_eq!(heads, if forged { vec![] } else { vec![newer] });
+    }
+}
+
 /// A home that lists `n` made-up `ops/` paths and serves garbage at each.
 struct Garbage<'a> {
     inner: &'a mut SimHome,
@@ -855,6 +949,7 @@ impl Shared {
 /// admitted, though the owner asked to keep everything.
 #[test]
 fn check_keep_everything_revocation_loses_retained_live_copies() {
+    support::before_v1();
     let mut s = shared(&[LISTEN]);
     let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
     let ctl_id = s.f.d.clone();
@@ -909,6 +1004,7 @@ fn check_keep_everything_revocation_loses_retained_live_copies() {
 /// it. Revoking with exactly that item as a head keeps nothing of it; listing it in `kept` keeps it.
 #[test]
 fn a_live_copy_named_as_a_revoke_head_is_kept_only_by_kept() {
+    support::before_v1();
     for by_kept in [false, true] {
         let mut s = shared(&[LISTEN]);
         let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
@@ -1030,6 +1126,7 @@ fn check_a_member_cannot_set_another_members_slot() {
 /// then the authority arrives. The engine must end where a cold open over the same files does.
 #[test]
 fn check_records_before_their_grant_and_revocation_equal_a_cold_open() {
+    support::before_v1();
     let mut w = notes(6);
     // A second member, granted later, writes; then the first is revoked keeping nothing.
     let second = w.f.host.identity(41);
@@ -1404,11 +1501,8 @@ fn check_one_call_is_replayed_on_every_request() {
     assert!(matches!(first, Step::NeedCall(_)), "{first:?}");
 }
 
-/// F-11 (exchange): a listed path whose digest differs from the local bytes is neither pulled
-/// nor reported (0.3 §8.4 step 3 asks for a reported conflict). With garbage at the path
-/// locally and the real record on the home, the device never gets the record.
 #[test]
-fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arrives() {
+fn exchange_retries_missing_bytes_and_only_replaces_verified_junk() {
     let mut w = home_world();
     let home = w.s.home.clone();
     let written = engine_write(
@@ -1419,12 +1513,26 @@ fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arr
         "queue",
         json!({"episodes": ["e9"]}),
     );
-    let (path, _real) = written
+    let (path, real) = written
         .stores
         .iter()
         .find(|(p, _)| p.starts_with("ops/"))
         .unwrap()
         .clone();
+    // The source disappears after ingestion. Do not sign a final sync even
+    // when a later exchange with the same open engine can publish the record.
+    w.phone_src.remove(&path);
+    sync_pass(
+        &mut w.phone,
+        &w.phone_src,
+        &home,
+        &mut w.s.sim,
+        &w.host,
+        NOW + 500,
+    );
+    assert!(!w.s.sim.files.contains_key(&path));
+    assert!(w.phone.stats().skipped_reads > 0);
+    w.phone_src.put(&path, real.clone());
     let f = sync_pass(
         &mut w.phone,
         &w.phone_src,
@@ -1434,17 +1542,26 @@ fn check_a_digest_conflict_with_local_garbage_is_silent_and_the_record_never_arr
         NOW + 1_000,
     );
     assert!(f.is_empty(), "{f:?}");
-    // A device whose folder holds garbage at that path.
+    assert_eq!(w.s.sim.files.get(&path), Some(&real));
+    assert!(w.phone.missing_covered().is_empty());
+    assert!(w.phone.check_final_sync_reads().is_err());
+
+    // An unreadable local copy cannot be replaced, even when the last
+    // successful read saw junk. Once the bytes are back, retry the pull.
     let src = device_source(&w.s);
     src.put(&path, b"{}".to_vec());
     let mut other = member_engine(&w.s.f, &w.host, &src, &w.phone_id, NOW + 2_000);
-    let f = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
-    let _ = f;
-    assert_ne!(
-        src.get(&path),
-        Some(b"{}".to_vec()),
-        "the real record arrives over the garbage"
-    );
+    src.remove(&path);
+    let faults = sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 2_000);
+    assert!(faults
+        .iter()
+        .any(|f| matches!(f, Fault::More { feed, .. } if feed == "records")));
+    assert!(src.get(&path).is_none());
+    assert!(other.stats().skipped_reads > 0);
+    assert!(other.check_final_sync_reads().is_err());
+    src.put(&path, b"{}".to_vec());
+    sync_pass(&mut other, &src, &home, &mut w.s.sim, &w.host, NOW + 3_000);
+    assert_eq!(src.get(&path), Some(real));
     assert_eq!(
         other.account().record_verdict(&path).as_deref(),
         Some("admitted")

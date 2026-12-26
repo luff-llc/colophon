@@ -19,13 +19,18 @@
 //! and renamed into place, and the directory is synchronised; the key file is linked into place
 //! so an existing key is never replaced.
 use crate::error::{CliError, CliResult};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// Paths in the replica, each with its bytes.
+type Stores = Vec<(String, Vec<u8>)>;
 
 /// The members' root: `COLOPHON_HOME`, else `~/.colophon`.
 pub fn default_root() -> CliResult<PathBuf> {
@@ -36,6 +41,57 @@ pub fn default_root() -> CliResult<PathBuf> {
         .filter(|v| !v.is_empty())
         .ok_or_else(|| CliError::local("HOME is not set; set COLOPHON_HOME"))?;
     Ok(PathBuf::from(home).join(".colophon"))
+}
+
+/// The folders on this computer that hold the owner key of `account`: the default root, and the
+/// per-library folders people keep under `~/.config/colophon/projects/<name>/` (one level down
+/// too, for an owner folder such as `<name>/owner-rust`). A folder qualifies when
+/// `<folder>/<account>/owner/key.json` exists. Read only; nothing is opened for writing.
+pub fn roots_holding(account: &str) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    roots_holding_in(default_root().ok(), home, account)
+}
+
+fn roots_holding_in(default: Option<PathBuf>, home: Option<PathBuf>, account: &str) -> Vec<PathBuf> {
+    if !valid_account_dir(account) {
+        return Vec::new();
+    }
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    candidates.extend(default);
+    if let Some(home) = home {
+        let projects = home.join(".config/colophon/projects");
+        for entry in sorted_dirs(&projects) {
+            candidates.push(entry.clone());
+            candidates.extend(sorted_dirs(&entry));
+        }
+    }
+    let mut found: Vec<PathBuf> = Vec::new();
+    for root in candidates {
+        let key = root.join(account).join("owner").join("key.json");
+        if std::fs::symlink_metadata(&key).is_ok_and(|m| m.is_file()) && !found.contains(&root) {
+            found.push(root);
+        }
+    }
+    found
+}
+
+fn valid_account_dir(account: &str) -> bool {
+    !account.is_empty()
+        && account.len() <= 128
+        && account
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn sorted_dirs(path: &Path) -> Vec<PathBuf> {
+    let Ok(read) = std::fs::read_dir(path) else { return Vec::new() };
+    let mut dirs: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 /// A member name: what `--as` takes, and the directory's name.
@@ -353,7 +409,7 @@ impl Dir {
     }
 
     /// Take the exclusive lock file `name`, without waiting.
-    fn lock(&self, name: &str) -> CliResult<File> {
+    pub(crate) fn lock(&self, name: &str) -> CliResult<File> {
         let what = format!("{}/{name}", self.what);
         let flags = OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let fd = rustix::fs::openat(
@@ -418,6 +474,10 @@ pub const MEMBER_FILE: &str = "member.json";
 pub const KEY_FILE: &str = "key.json";
 /// The state file's name.
 pub const STATE_FILE: &str = "state.json";
+/// Changes of the library that a home refused.
+pub const REFUSED_FILE: &str = "refused.json";
+/// What this key makes by itself and a home refused.
+pub const HELD_OFF_FILE: &str = "held-off.json";
 
 /// Every member under `root`, as `(account, name)`, sorted. A member directory that is a
 /// symbolic link is listed, so that opening it is refused with a reason rather than ignored.
@@ -451,6 +511,25 @@ pub fn list_members(root: &Path) -> CliResult<Vec<MemberDir>> {
     }
     out.sort_by(|a, b| (&a.account, &a.name).cmp(&(&b.account, &b.name)));
     Ok(out)
+}
+
+/// The keys kept for `account` under `root` that [`list_members`] passes over, by name: folders that
+/// hold a key and cannot be used as one. A command that must see every key names them.
+pub fn unusable_members(root: &Path, account: &str) -> CliResult<Vec<String>> {
+    if !root.join(account).exists() {
+        return Ok(Vec::new());
+    }
+    let Ok(folder) = Dir::root(root)?.sub(account, false) else {
+        return Ok(vec!["all of them".into()]);
+    };
+    let listed = list_members(root)?;
+    Ok(folder.entries()?.into_iter()
+        .filter(|(name, kind)| *kind == FileType::Directory
+            && !listed.iter().any(|m| m.account == account && m.name == *name)
+            // What cannot be looked into may hold one too.
+            && folder.sub(name, false).map_or(true, |dir| dir.has(KEY_FILE)))
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// The member `--as` (or `COLOPHON_MEMBER`) names: `<name>` or `<account>/<name>`. With no name,
@@ -515,13 +594,21 @@ pub(crate) fn snapshot_lock(dir: &MemberDir) -> CliResult<MemberLock> {
     let file = File::from(fd);
     file.try_lock_shared()
         .map_err(|_| CliError::local("the source member is in use"))?;
-    Ok(MemberLock { _file: file })
+    Ok(MemberLock { file })
 }
 
 /// The exclusive lock a process holds while it acts as a member. Dropped, it is released.
 #[derive(Debug)]
 pub struct MemberLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for MemberLock {
+    /// Said outright, because closing the file is not enough: a program started meanwhile by
+    /// another thread has a copy of it until it runs, and the copy would keep the lock.
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
 }
 
 /// Take the member's lock without waiting: a second process acting as the same member is
@@ -531,15 +618,75 @@ pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
     let file = d.lock("lock")?;
     match file.try_lock() {
         Ok(()) => {
+            // Held as a lock from here, so that it is let go of outright if what follows fails.
+            let mut held = MemberLock { file };
             d.sweep_staged()?;
-            Ok(MemberLock { _file: file })
+            // Who holds it, for the next process to name: pid, since when (ms), the command.
+            use std::io::{Seek, Write};
+            let since = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            let file = &mut held.file;
+            let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
+                write!(file, "{} {since} {}", std::process::id(), running_command())
+            });
+            Ok(held)
         }
-        Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(format!(
-            "member `{}` is in use by another colophon process",
-            dir.name
-        ))),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            use std::io::Read;
+            let mut held = String::new();
+            let _ = (&file).take(256).read_to_string(&mut held);
+            Err(CliError::local(in_use(&dir.name, &held)))
+        }
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
+}
+
+/// The command this process runs (`mcp`, `sync` …), for a lock's holder note.
+fn running_command() -> String {
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--as" | "--dir" => {
+                args.next();
+            }
+            s if s.starts_with('-') => {}
+            s => return s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(32).collect(),
+        }
+    }
+    String::new()
+}
+
+/// Why a member can't be opened while another process holds it, with what to do.
+fn in_use(name: &str, held: &str) -> String {
+    let mut parts = held.split_whitespace();
+    let pid = parts.next();
+    let since = parts.next().and_then(|s| s.parse::<i64>().ok());
+    let command = parts.next();
+    let mut who = match command {
+        Some(c) => format!("`colophon {c}`"),
+        None => "Another colophon command".to_string(),
+    };
+    let mut about = Vec::new();
+    if let Some(p) = pid {
+        about.push(format!("process {p}"));
+    }
+    if let Some(t) = since {
+        about.push(format!("since {}", crate::words::when(t)));
+    }
+    if !about.is_empty() {
+        who.push_str(&format!(" ({})", about.join(", ")));
+    }
+    let mut text = format!("{who} is using `{name}` right now, and only one command at a time can.");
+    if command == Some("mcp") {
+        text.push_str(
+            " Use the tools it serves, or stop it and run this again (when it runs as a \
+             background service: `launchctl bootout` it on a Mac, `systemctl --user stop` it on Linux).",
+        );
+    } else {
+        text.push_str(" Wait for it to finish, then run this again.");
+    }
+    text
 }
 
 /// The library's owner-command lock (`run-lock` in the owner's directory), held for a whole owner
@@ -550,7 +697,7 @@ pub fn owner_run_lock(owner: &MemberDir) -> CliResult<MemberLock> {
     let d = owner.open(true)?;
     let file = d.lock("run-lock")?;
     match file.try_lock() {
-        Ok(()) => Ok(MemberLock { _file: file }),
+        Ok(()) => Ok(MemberLock { file }),
         Err(std::fs::TryLockError::WouldBlock) => Err(CliError::local(
             "another owner command is changing this library: run this one when it has finished",
         )),
@@ -574,31 +721,67 @@ fn replaceable(path: &str) -> bool {
     path.starts_with("state/") || path.starts_with("heads/") || path.starts_with("records/heads/")
 }
 
+/// The stores of one decision while they are being written, in the replica's own directory.
+/// Hidden, so never a store path.
+const TOGETHER: &str = ".together";
+const MAX_TOGETHER: u64 = 1 << 30;
+
+/// Files in memory, by store path.
+type Files = BTreeMap<String, Vec<u8>>;
+
 /// The replica: the record store the engine reads, as files at their store paths, reached only
 /// through the member directory's descriptor.
 #[derive(Debug, Clone)]
 pub struct Replica {
     dir: Arc<Dir>,
+    /// What an unfinished save still has to write, for a reader that may not write.
+    unfinished: Arc<BTreeMap<String, Vec<u8>>>,
+    /// What a trial wrote: kept in memory over the files, and gone with it.
+    trial: Option<Arc<Mutex<Files>>>,
 }
 
 impl Replica {
     /// The replica of `member`, created if absent.
     pub fn open(member: &MemberDir) -> CliResult<Self> {
-        Ok(Self {
+        let replica = Self {
             dir: Arc::new(member.open(true)?.sub("replica", true)?),
-        })
+            unfinished: Arc::default(),
+            trial: None,
+        };
+        replica.finish_together()?;
+        Ok(replica)
     }
     pub(crate) fn snapshot(member: &MemberDir) -> CliResult<Self> {
-        Ok(Self {
+        let mut replica = Self {
             dir: Arc::new(member.open(false)?.sub("replica", false)?),
-        })
+            unfinished: Arc::default(),
+            trial: None,
+        };
+        if let Some(stores) = replica.unfinished_save()? {
+            replica.unfinished = Arc::new(stores.into_iter().collect());
+        }
+        Ok(replica)
+    }
+
+    /// The same files, where nothing that is stored from now on reaches the disk.
+    pub(crate) fn trial(&self) -> Self {
+        Self { trial: Some(Arc::default()), ..self.clone() }
+    }
+
+    fn trial_files(&self) -> Option<std::sync::MutexGuard<'_, Files>> {
+        self.trial.as_ref().map(|files| files.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
 
     /// Every stored path, sorted; hidden and temporary files are not listed.
     pub fn listing(&self) -> CliResult<Vec<String>> {
         let mut out = Vec::new();
         walk(&self.dir, "", &mut out)?;
+        out.extend(self.unfinished.keys().cloned());
+        if let Some(files) = self.trial_files() {
+            out.extend(files.keys().cloned());
+        }
         out.sort();
+        out.dedup();
         Ok(out)
     }
     /// The directory holding `path`'s file, and the file's name.
@@ -615,6 +798,12 @@ impl Replica {
         Ok((d, file))
     }
     fn read_path(&self, path: &str) -> CliResult<Option<Vec<u8>>> {
+        if let Some(bytes) = self.trial_files().and_then(|files| files.get(path).cloned()) {
+            return Ok(Some(bytes));
+        }
+        if let Some(bytes) = self.unfinished.get(path) {
+            return Ok(Some(bytes.clone()));
+        }
         let (d, file) = match self.parent_of(path, false) {
             Ok(x) => x,
             Err(_) if !valid_store_path(path) => {
@@ -624,21 +813,69 @@ impl Replica {
         };
         d.read(&file, colophon_core::v05::engine::MAX_RECORD as u64)
     }
+    /// Store what one decision wrote, all or nothing: what a stopped process or a full disk
+    /// leaves out is written when the replica is next opened.
+    pub fn store_together(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
+        if stores.len() < 2 || self.trial.is_some() {
+            return self.store(stores);
+        }
+        let mut batch: BTreeMap<&str, &[u8]> = BTreeMap::new();
+        for (path, bytes) in stores {
+            self.missing_at(path, bytes)?;
+            if batch.insert(path, bytes).is_some_and(|old| old != bytes && !replaceable(path)) {
+                return Err(CliError::local(format!("two different records for the immutable path {path}")));
+            }
+        }
+        let list: Vec<_> = stores.iter().map(|(p, b)| (p, STANDARD.encode(b))).collect();
+        let list = serde_json::to_vec(&list).map_err(|e| CliError::local(e.to_string()))?;
+        self.dir.write_atomic(TOGETHER, &list)?;
+        self.finish_together()
+    }
+    fn unfinished_save(&self) -> CliResult<Option<Stores>> {
+        let Some(list) = self.dir.read(TOGETHER, MAX_TOGETHER)? else {
+            return Ok(None);
+        };
+        let bad = || CliError::local("the replica's unfinished save can't be read");
+        let list: Vec<(String, String)> = serde_json::from_slice(&list).map_err(|_| bad())?;
+        list.into_iter()
+            .map(|(path, bytes)| Ok((path, STANDARD.decode(bytes).map_err(|_| bad())?)))
+            .collect::<CliResult<Vec<_>>>()
+            .map(Some)
+    }
+    fn finish_together(&self) -> CliResult<()> {
+        let Some(stores) = self.unfinished_save()? else {
+            return Ok(());
+        };
+        self.store(&stores)?;
+        let left = self.dir.unstage(TOGETHER);
+        if left.is_empty() {
+            self.dir.sync()
+        } else {
+            Err(CliError::local(left.trim_start_matches("; ").to_string()))
+        }
+    }
+    /// Whether `path` still has to be written; other bytes at an immutable path are refused.
+    fn missing_at(&self, path: &str, bytes: &[u8]) -> CliResult<bool> {
+        let old = self.read_path(path)?;
+        if old.is_some() && old.as_deref() != Some(bytes) && !replaceable(path) {
+            return Err(CliError::local(format!(
+                "the replica holds other bytes at the immutable path {path}"
+            )));
+        }
+        Ok(old.as_deref() != Some(bytes))
+    }
     /// Store verified bytes at their paths, each all or nothing. An immutable path that holds
     /// other bytes is refused, never replaced.
     pub fn store(&self, stores: &[(String, Vec<u8>)]) -> CliResult<()> {
         for (path, bytes) in stores {
-            let (d, file) = self.parent_of(path, true)?;
-            if let Some(old) = d.read(&file, colophon_core::v05::engine::MAX_RECORD as u64)? {
-                if &old == bytes {
-                    continue;
-                }
-                if !replaceable(path) {
-                    return Err(CliError::local(format!(
-                        "the replica holds other bytes at the immutable path {path}"
-                    )));
-                }
+            if !self.missing_at(path, bytes)? {
+                continue;
             }
+            if let Some(mut files) = self.trial_files() {
+                files.insert(path.clone(), bytes.clone());
+                continue;
+            }
+            let (d, file) = self.parent_of(path, true)?;
             d.write_atomic(&file, bytes)?;
         }
         Ok(())
@@ -743,6 +980,19 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_lock_is_free_while_a_program_being_started_still_has_a_copy_of_it() {
+        let d = MemberDir::new(&scratch("lock-copy"), ACCT, "agent").unwrap();
+        for take in [lock, owner_run_lock] {
+            let held = take(&d).unwrap();
+            let copy = held.file.try_clone().unwrap();
+            assert!(take(&d).is_err());
+            drop(held);
+            drop(take(&d).unwrap());
+            drop(copy);
+        }
+    }
+
+    #[test]
     fn the_owner_run_lock_admits_one_owner_command_and_leaves_the_member_lock_free() {
         let root = scratch("run-lock");
         let d = MemberDir::new(&root, ACCT, "owner").unwrap();
@@ -761,7 +1011,7 @@ mod tests {
         let d = MemberDir::new(&root, ACCT, "one").unwrap();
         let held = lock(&d).unwrap();
         let again = lock(&d).unwrap_err();
-        assert!(again.detail().contains("in use"), "{again}");
+        assert!(again.detail().contains("is using `one` right now"), "{again}");
         drop(held);
         lock(&d).unwrap();
         let mode = std::fs::metadata(&d.path).unwrap().permissions().mode() & 0o777;
@@ -821,6 +1071,35 @@ mod tests {
             .collect();
         assert!(left.is_empty(), "{left:?}");
         assert!(d.path.join("key.json").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_stopped_halfway_is_finished_when_the_replica_opens() {
+        let root = scratch("together");
+        let m = MemberDir::new(&root, ACCT, "m").unwrap();
+        let entry = |n: u8| (format!("authority/0000000{n}.json"), vec![n]);
+        let r = Replica::open(&m).unwrap();
+        // The second write meets a full disk, or the process ends before it.
+        r.store(&[entry(1)]).unwrap();
+        let list = [1, 2].map(|n| (entry(n).0, STANDARD.encode(entry(n).1)));
+        r.dir.write_atomic(TOGETHER, &serde_json::to_vec(&list).unwrap()).unwrap();
+        assert_eq!(r.listing().unwrap(), [entry(1).0]);
+        // One that only reads sees the save whole and leaves it to be finished.
+        let read = Replica::snapshot(&m).unwrap();
+        assert_eq!(read.listing().unwrap(), [entry(1).0, entry(2).0]);
+        assert_eq!(read.read_path(&entry(2).0).unwrap(), Some(entry(2).1));
+        assert_eq!(r.listing().unwrap(), [entry(1).0]);
+        let r = Replica::open(&m).unwrap();
+        assert_eq!(r.listing().unwrap(), [entry(1).0, entry(2).0]);
+        assert_eq!(r.dir.read(TOGETHER, 64).unwrap(), None);
+        // A decision that can't be stored whole leaves nothing.
+        let other = (entry(2).0, b"other".to_vec());
+        assert!(r.store_together(&[entry(3), other]).is_err());
+        assert!(r.store_together(&[entry(3), (entry(3).0, b"other".to_vec())]).is_err());
+        assert_eq!(r.listing().unwrap(), [entry(1).0, entry(2).0]);
+        r.store_together(&[entry(2), entry(3)]).unwrap();
+        assert_eq!(r.listing().unwrap().len(), 3);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -905,5 +1184,34 @@ mod tests {
         assert_eq!(select_member(&root, Some("c")).unwrap_err().exit_code(), 3);
         assert_eq!(list_members(&root).unwrap().len(), 3);
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod roots_tests {
+    use super::*;
+
+    fn key(at: &Path) {
+        std::fs::create_dir_all(at).expect("create fixture key directory");
+        std::fs::write(at.join("key.json"), b"{}").expect("write fixture key");
+    }
+
+    #[test]
+    fn finds_the_project_folder_that_holds_the_librarys_owner_key() {
+        let home = std::env::temp_dir().join(format!("colophon-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let default = home.join(".colophon");
+        key(&default.join("other").join("owner"));
+        let owner = home.join(".config/colophon/projects/mine/owner-rust");
+        key(&owner.join("lib1").join("owner"));
+        let found = roots_holding_in(Some(default.clone()), Some(home.clone()), "lib1");
+        assert_eq!(found, vec![owner.clone()]);
+        assert!(roots_holding_in(Some(default.clone()), Some(home.clone()), "nothing").is_empty());
+        // A second folder with the same library's key: both listed, nobody guesses.
+        key(&default.join("lib1").join("owner"));
+        let both = roots_holding_in(Some(default.clone()), Some(home.clone()), "lib1");
+        assert_eq!(both, vec![default, owner]);
+        assert!(roots_holding_in(None, Some(home.clone()), "../x").is_empty());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

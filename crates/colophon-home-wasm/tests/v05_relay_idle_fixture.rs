@@ -39,6 +39,7 @@ fn copy_dir(from: &Path, to: &Path) {
 #[test]
 #[ignore = "builds the idle benchmark's slot; run with COLOPHON_IDLE_FIXTURE=<dir>"]
 fn build_idle_fixture() {
+    before_v1();
     if prerequisites().is_none() {
         return;
     }

@@ -11,8 +11,8 @@ import com.luff.colophon.accountKeyId
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
-import java.net.ServerSocket
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
 import java.util.Collections
@@ -27,8 +27,6 @@ import java.util.concurrent.TimeUnit
  * `colophon-kotlin-relay` so `scripts/test-kotlin.sh` can check that none is left behind.
  */
 class RelayHome(val base: String,
-                /** 0: the relay binds a port of its own choosing and reports it (no window between choosing and binding). */
-                port: Int = freePort(),
                 /** With a clock, the relay runs on it (set before every request and pass) with no scheduler timer: heads
                  *  are published only by [tick], so nothing waits on real time. */
                 private val clockSource: (() -> Long)? = null) {
@@ -38,8 +36,9 @@ class RelayHome(val base: String,
     private val dir: File = Files.createTempDirectory("colophon-kotlin-relay-${ProcessHandle.current().pid()}-").toFile()
     private val clock = File(dir, "clock")
     @Volatile private var process: Process? = null
-    /** The port the relay listens on (known once it started when it was made with port 0). */
-    @Volatile var port: Int = port; private set
+    private val resolve = File(dir, "resolve.json")
+    /** Let the relay bind its own port. Choosing and releasing a port here lets another process take it. */
+    @Volatile var port: Int = 0; private set
     /** The relay's standard error, kept in its directory so a failing test can show it. */
     private val stderr = File(dir, "stderr.log")
     /** The last `lines` lines the relay wrote to standard error. */
@@ -53,7 +52,6 @@ class RelayHome(val base: String,
             Runtime.getRuntime().addShutdownHook(Thread { synchronized(running) { running.forEach { it.destroyForcibly() } } })
         }
         val repository: File get() = File(System.getProperty("colophon.repo") ?: "../..").canonicalFile
-        fun freePort(): Int = ServerSocket(0).use { it.localPort }
         fun bun(): String {
             System.getProperty("colophon.bun")?.let { return it }
             val candidates = (System.getenv("PATH") ?: "").split(':').map { "$it/bun" } +
@@ -79,14 +77,15 @@ class RelayHome(val base: String,
      *  config file's `provision` object (the door), as JSON. */
     fun start(account: String, peers: List<RelayHome> = listOf(), provision: String? = null) {
         val bun = bun(); val module = module()
-        clock.writeText((clockSource?.invoke() ?: System.currentTimeMillis()).toString())
+        setClock(clockSource?.invoke() ?: System.currentTimeMillis())
         val config = File(dir, "config.json")
-        val settings = linkedMapOf<String, Any?>("resolve" to peers.associate { it.base to "http://127.0.0.1:${it.port}/v1/libraries/home" })
+        val settings = linkedMapOf<String, Any?>()
         if (provision != null) settings["provision"] = Json.parse(provision)
         config.writeText(Json.write(settings))
         val builder = ProcessBuilder(bun, File(repository, "relay/server.js").path, "--test-clock", "--config", config.path)
         builder.environment().apply {
             put("COLOPHON_RELAY_PORT", port.toString())
+            if (peers.isNotEmpty()) put("COLOPHON_RELAY_RESOLVE_FILE", resolve.path)
             put("COLOPHON_RELAY_DATA", File(dir, "data").path)
             put("COLOPHON_RELAY_HOME_SLOTS", "home=$account@$base")
             put("COLOPHON_HOME_KEY", jwk)
@@ -102,8 +101,16 @@ class RelayHome(val base: String,
         // The first stdout line is machine-readable: {"listening":{...}}.
         val reader = BufferedReader(InputStreamReader(p.inputStream))
         val line = reader.readLine() ?: ""
-        check(line.contains("\"listening\"")) { "the relay did not start: $line\n${errors()}" }
-        if (port == 0) port = (Json.obj(line)?.obj("listening")?.long("port") ?: error("no port in $line")).toInt()
+        port = Json.obj(line)?.obj("listening")?.long("port")?.takeIf { it in 1L..65535L }?.toInt()
+            ?: error("the relay did not start: $line\n${errors()}")
+        // Publish both directions before appointment, once every peer has bound its port.
+        if (peers.isNotEmpty() && peers.all { it.port != 0 }) {
+            val homes = peers + this
+            for (home in homes) {
+                val routes = homes.filter { it !== home }.associate { it.base to "http://127.0.0.1:${it.port}/v1/libraries/home" }
+                home.resolve.writeText(Json.write(routes))
+            }
+        }
         // Keep draining stdout so the relay never blocks on a full pipe; each {"ticked":true} answers a [tick].
         Thread { try { while (true) { val l = reader.readLine() ?: break; if (l.contains("\"ticked\"")) ticks.put(Unit) } } catch (_: Exception) {} }.apply { isDaemon = true }.start()
     }
@@ -118,7 +125,12 @@ class RelayHome(val base: String,
         dir.deleteRecursively()
     }
 
-    fun setClock(ms: Long) { clock.writeText(ms.toString()) }
+    /** Swapped in whole: the relay reads the file on every call, and one read in the middle of a write is empty. */
+    fun setClock(ms: Long) {
+        val staged = File.createTempFile("clock", ".tmp", dir)
+        staged.writeText(ms.toString())
+        Files.move(staged.toPath(), clock.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    }
     /** Sets the relay's clock: to the injected clock when there is one, else to now. */
     fun touch() = setClock(clockSource?.invoke() ?: System.currentTimeMillis())
     /** One scheduler pass of the relay (its test hook: a `tick` line on stdin), on its clock, finished when it answers. */
@@ -171,7 +183,8 @@ class RelayHome(val base: String,
     fun transport(refusals: Refusals? = null): HomeTransport {
         val inner = HttpHomeTransport(allowingLoopbackHttp = true)
         return HomeTransport { request ->
-            touch()
+            // Stopping the relay removes its clock file. Let the transport observe the closed port.
+            if (process != null) touch()
             check(request.url.startsWith(base)) { "a request for another host: ${request.url}" }
             val local = "http://127.0.0.1:$port/v1/libraries/home" + request.url.substring(base.length)
             val answer: HttpAnswer = inner.send(HttpRequest(request.ticket, request.home, request.method, local, request.headers, request.body))

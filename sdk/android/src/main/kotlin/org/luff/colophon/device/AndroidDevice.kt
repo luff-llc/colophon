@@ -54,7 +54,7 @@ object AndroidDevice {
         return DeviceApp(appName = appName, deviceLabel = deviceLabel, namespaces = namespaces, libraryNamespaces = libraryNamespaces,
             medium = AndroidSession.medium(app, LIBRARY), privateDirectory = AndroidSession.privateDirectory(app, LIBRARY),
             memberKeys = memberKeys(app), deviceSecrets = AndroidSession.deviceSecrets(app), notes = notes(app),
-            siblings = { siblings(app) }, homeTransport = homeTransport)
+            siblings = { siblings(app) }, homeTransport = homeTransport, scheduler = AndroidLibrary.scheduler())
     }
 
     /** This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. */
@@ -82,11 +82,12 @@ object AndroidDevice {
         val mine = Signers.of(context)
         pm.queryIntentContentProviders(Intent(ACTION), 0).mapNotNull { it.providerInfo }
             .filter { it.packageName != context.packageName && Signers.sameAs(pm, it.packageName, mine) }
-            .map { ProviderSibling(context, it.packageName, it.authority) }
+            .map { ProviderSibling(context, it.packageName, it.authority, it.applicationInfo?.loadLabel(pm)?.toString() ?: it.packageName) }
     }
 
     /** Another LUFF app's provider, called through the content resolver; the system starts that app if needed. */
-    private class ProviderSibling(private val context: Context, override val name: String, authority: String) : DeviceSibling {
+    private class ProviderSibling(private val context: Context, override val name: String, authority: String,
+                                  override val label: String) : DeviceSibling {
         private val uri = Uri.parse("content://$authority")
         private suspend fun call(method: String, arg: String?): Bundle? = withContext(Dispatchers.IO) {
             withTimeout(5_000) { context.contentResolver.call(uri, method, arg, null) }

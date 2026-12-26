@@ -80,6 +80,7 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 | `addNote` | `id,book:ID,text; quote:Text?,location:Text?` | Requires live parent; immutable parent and creation order. |
 | `editNote` | `id,text; expect:Rev?` | Text CAS, complete attributed stale alternatives. |
 | `resolveNote` | `id,text,expect:Rev,resolves:Rev[]` | Exact observed head and alternatives; clear only the reviewed set. |
+| `resolvePlan` | `id,status,started:ReadingDate?,finished:ReadingDate?,expect:Rev,resolves:Rev[]` | "Keep this plan" for a book whose plan changed on two devices: compare the plan head shown, and `resolves` is exactly the sorted, non-empty set of the book's active plan alternatives shown. Then replace the current reading as `setPlan` does and settle those alternatives. A stale head or another set is kept as an alternative of its own. |
 | `deleteNote` | `id; expect:Rev?` | Permanent note tombstone. |
 | `setCopyLoan` | `id,status:needsReturn\|returned,requestID:ID; reflection:Text?,proposal:JSON?,expect:Rev?` | App/device only; compare loan head; signer-scoped request receipt. Returned is the signer's confirmed action, not a payload claim of another person's signature. |
 
@@ -103,10 +104,11 @@ Query shapes (`Attributed` adds the README authenticated fields):
 
 | Query(arguments) | Result value | Consumer / index |
 | --- | --- | --- |
-| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. |
+| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, removed?:Bool, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. `removed:true` lists the books the person removed instead, so an import can leave them out. |
 | `book(id)` | `{book:Attributed, heads:{metadata,plan,progress,loan,holding?,activity},currentReading,loan?,holding?,extensions}` | Detail/save, no embedded notes/history. |
 | `bookCounts()` | `{total,byStatus:{Text:Int},finishedYears:[{year:Int?,count:Int}],conflicts:Int}` | Sidebar/year headings, maintained counts. |
 | `bookNotes(book,cursor?,limit?,order:oldest\|newest=newest)` | Page of `{id,textPreview,quotePreview?,location?,revision,alternativeCount,authorLabel}` | Notes rows, parent/order index. |
+| `marks(offset?,limit?)` | A page of live notes on live books. `ref.id` identifies the book, `ref.anchor.note` identifies the note and `place` is its optional location. | Open the note within that book, even when several notes share a page. |
 | `searchNotes(search:Text,cursor?,limit?)` | Page of `{id,book,bookTitle,textPreview}` | Current note text across live books, newest notes first by addition order. |
 | `note(id)` | `{note:Attributed,text,quote?,location?,book,alternativeCount,extensions}` | Editor; no full alternatives array. |
 | `readings(book,cursor?,limit?)` | Page of `{id,status,started?,finished?,revision}` | Reread history, newest first. |
