@@ -4215,7 +4215,7 @@ actor SessionWorker {
                 try deviceKeychain.raiseHistoryMark(of: account, to: head)
                 keptHistory = head
             }
-        } catch { DeviceLibraryFlow.trace(error) }
+        } catch { await DeviceLibraryFlow.trace(error) }
     }
     private var keptHistory: KnownHead?
 
