@@ -18,13 +18,17 @@ pub fn json(value: &serde_json::Value) -> String {
     let mut out = String::new();
     for c in value.to_string().chars() {
         if restyles(c) {
-            // Two of them for a character past U+FFFF.
-            out.extend(c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")));
+            out.push_str(&escaped(c));
         } else {
             out.push(c);
         }
     }
     out
+}
+
+/// `c` as JSON escapes it: two escapes for a character past U+FFFF.
+fn escaped(c: char) -> String {
+    c.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")).collect()
 }
 
 /// A text someone else wrote, in a list: its further lines are set in, so none starts as an entry of the list does.
@@ -241,6 +245,8 @@ mod tests {
         assert!(!printed.chars().any(restyles), "{printed}");
         assert_eq!(serde_json::from_str::<serde_json::Value>(&printed).unwrap(), value);
         assert!(printed.contains("Zoë 📱"));
+        // None of them needs a pair today, so this is asked of the escape itself.
+        assert_eq!((escaped('\u{202e}'), escaped('📱')), ("\\u202e".into(), "\\ud83d\\udcf1".into()));
     }
 
     #[test]

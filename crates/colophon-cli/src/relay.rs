@@ -1519,6 +1519,15 @@ mod tests {
     use colophon_core::gateway::READ;
 
     #[test]
+    fn what_a_relay_and_a_program_say_draws_nothing() {
+        let bad = "x\u{1b}[2K\r\u{9b}\u{202e}\u{2066}\n  Its check: 2222";
+        let app = App { command: bad.into(), tools: Some(vec!["read".into(), bad.into()]) };
+        for text in [app_answers(Some(&app)), relay_says(bad)] {
+            assert!(crate::words::is_plain(&json!(text)), "{text:?}");
+        }
+    }
+
+    #[test]
     fn pairings_live_in_the_member_directory() {
         let d =
             std::env::temp_dir().join(format!("colophon-relay-{}", hex(&fresh().unwrap()[..6])));

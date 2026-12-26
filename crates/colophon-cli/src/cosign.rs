@@ -14,7 +14,7 @@ use crate::law::{publish_law, sync_writer, Done};
 use crate::state::MemberFile;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
-use colophon_core::v05::account::{Account, LawChange, LawEvidence};
+use colophon_core::v05::account::{Account, ControllerInfo, LawChange, LawEvidence};
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::member_link::MemberLink;
 use colophon_core::v05::records::HeldRecord;
@@ -550,10 +550,7 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
         .account()
         .controllers()
         .into_iter()
-        .filter(|k| {
-            // By the key itself: two may have names that are shown the same.
-            !k.has_slot && k.form == "raw" && k.roles.iter().any(|r| r == "control") && brought.iter().any(|(id, _)| *id == k.id)
-        })
+        .filter(|k| needs_way_in(k, &brought))
         .collect();
     for k in waiting {
         crate::owner::give_key_slot(env, s, &me, &k.id, &k.label)?;
@@ -564,10 +561,42 @@ fn complete(env: &mut Env, s: &mut Session, device: MemberDir, v: &Value, drop_l
     ))
 }
 
+/// Whether `k` is an owner's key that a change `brought` and that can't open the library yet. By the key itself: two
+/// may have names that are shown the same.
+fn needs_way_in(k: &ControllerInfo, brought: &[(String, String)]) -> bool {
+    !k.has_slot && k.form == "raw" && k.roles.iter().any(|r| r == "control") && brought.iter().any(|(id, _)| *id == k.id)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_key_a_change_brought_gets_a_way_in() {
+        // The base point of the curve; any point does.
+        let point = STANDARD.decode("BGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfU=").unwrap();
+        let key = |id: &str, roles: &[&str], has_slot| ControllerInfo {
+            id: id.into(),
+            key: colophon_core::v05::descriptor::KeyDescriptor::new_raw(point.clone(), None).unwrap(),
+            label: "My tablet".into(),
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+            form: "raw".into(),
+            verification: false,
+            holder: None,
+            has_slot,
+            provisional: false,
+            suspended: false,
+            added_seq: 2,
+            added_by: vec![],
+        };
+        // Signed as "My\u{202e}tablet", and shown as the name another key without a way in has.
+        let brought = [("new".to_owned(), "My\u{202e}tablet".to_owned())];
+        assert!(needs_way_in(&key("new", &["approve", "control"], false), &brought));
+        assert!(!needs_way_in(&key("another", &["approve", "control"], false), &brought));
+        assert!(!needs_way_in(&key("new", &["approve"], false), &brought));
+        assert!(!needs_way_in(&key("new", &["approve", "control"], true), &brought));
+    }
 
     /// The engine for rules makes every map in a build keep its order, and the other owner's
     /// computer may have been built without it.

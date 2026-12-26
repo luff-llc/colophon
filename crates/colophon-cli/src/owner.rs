@@ -990,10 +990,9 @@ pub(crate) fn homes_report(s: &Session, fault: Option<&CliError>) -> crate::comm
 /// The one home `target` names: its address (or the start of it, with or without
 /// `https://`), its label, or the start of its ID.
 fn find_home(
-    s: &Session,
+    homes: &[colophon_core::v05::account::HomeInfo],
     target: &str,
 ) -> CliResult<colophon_core::v05::account::HomeInfo> {
-    let homes = s.engine.account().homes();
     let bare = |e: &str| {
         e.trim_start_matches("https://")
             .trim_start_matches("http://")
@@ -1044,7 +1043,7 @@ fn homes_change(env: &mut Env, wanted: Option<&str>, main: bool, rest: &[String]
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync_required(env)?;
-    let home = find_home(&s, target)?;
+    let home = find_home(&s.engine.account().homes(), target)?;
     let address = home.endpoints.first().cloned().unwrap_or_else(|| home.id.clone());
     let account = s.engine.account();
     let is_main = account.main_home().as_deref() == Some(home.id.as_str());
@@ -5258,6 +5257,24 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    /// A list shows a home's name without what can't be printed, so two names can look the same.
+    #[test]
+    fn a_name_two_homes_are_shown_by_picks_neither() {
+        let home = |id: &str, name: &str, at: &str| colophon_core::v05::account::HomeInfo {
+            id: id.into(),
+            label: super::shown(name),
+            status: "home".into(),
+            endpoints: vec![at.into()],
+            primary: false,
+        };
+        let homes = [home("aaaa1", "My\u{200e}study", "https://one.example/v1"), home("bbbb2", "My\u{202e}study", "https://two.example/v1")];
+        let found = |target: &str| super::find_home(&homes, target).map(|h| h.id);
+        assert_eq!(homes[0].label, homes[1].label);
+        assert!(found("My study").unwrap_err().detail().contains("several homes"));
+        assert!(found("My\u{202e}study").is_err());
+        assert_eq!((found("two.example/v1").unwrap(), found("aaaa").unwrap()), ("bbbb2".into(), "aaaa1".into()));
+    }
+
     #[test]
     fn a_read_without_an_answer_fails_with_the_reason_it_was_given() {
         use super::Outcome;
