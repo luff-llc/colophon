@@ -67,8 +67,9 @@ Neither step made creating a library, writing 200 notes or opening it again meas
 - `wasm-opt -Os` (Binaryen 134), on the module before both steps, makes it smaller raw (10,542,548 bytes)
   but larger over the network than removing the names alone (gzip 3,811,224).
 
-Without its names a stack trace shows `wasm-function[123]`. The module cargo leaves in the target
-directory keeps them.
+Without its names a panic's stack shows `wasm-function[123]`. Each CI run on `main` and the
+release lines keeps the same module with its names for 90 days (artifact `colophon-wasm-named-<commit>`): in the one of the
+commit the app was built from, `wasm-objdump -x -j name colophon_wasm_bg.wasm | grep 'func\[123\]'` (WABT) says which function that is.
 
 # Colophon 0.5 (16 November 2026)
 
