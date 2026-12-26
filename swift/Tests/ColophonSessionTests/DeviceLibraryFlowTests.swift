@@ -1712,6 +1712,7 @@ import ColophonHosts
         for origin in ["https://home.example:8443", "https://home.example:8443/"] {
             #expect(DeviceLibraryFlow.recordedPlace(of: account, at: origin)?.home.absoluteString == "https://home.example:8443/v1/libraries/\(account)")
         }
+        #expect(DeviceLibraryFlow.recordedPlace(of: account, at: "https://HOME.example:443/named/place/")?.home.absoluteString == "https://home.example/named/place")
         for none in ["http://home.example/x", "https://my_home.example/x", "https://home.example/a b"] {
             #expect(DeviceLibraryFlow.recordedPlace(of: account, at: none) == nil, "\(none)")
         }

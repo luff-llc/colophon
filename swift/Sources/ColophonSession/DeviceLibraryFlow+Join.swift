@@ -333,11 +333,15 @@ extension DeviceLibraryFlow {
         return (String(library[..<space]), home)
     }
 
-    /// A library and its place as another library's history names them. The place is used exactly as it is recorded; only
+    /// A library and its place as another library's history names them. The place is used as it is recorded; only
     /// a home's origin is given the library's place there.
     nonisolated static func recordedPlace(of account: String, at address: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
         guard let library = parseAddress("\(account) \(address)", allowingLoopbackHTTP: allowingLoopbackHTTP), let recorded = URL(string: address) else { return nil }
-        return ["", "/"].contains(recorded.path(percentEncoded: true)) ? library : (library.account, recorded)
+        // A record from before 1.0 may spell the home's origin in a way no call can: then the one that calls use.
+        let spelled = library.home.absoluteString
+        let end = spelled.dropFirst("https://".count).firstIndex(of: "/") ?? spelled.endIndex
+        let named = address.hasPrefix(spelled[..<end] + "/")
+        return named && recorded.path(percentEncoded: true) != "/" ? (library.account, recorded) : library
     }
 
     /// The address of a home as signed calls spell it; nil where no home can have the one typed. The core reads the
