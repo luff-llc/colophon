@@ -24,7 +24,10 @@ import Testing
     func writeAgain() async throws { acknowledged += 1 }
     func retryHeldOff() async { retried += 1; notices = .empty }
     /// Other changes wait than were read; what no longer waited.
-    var othersWait = false, gone: [String] = [], isAtHome = true, cancelledAll = 0
+    var othersWait = false
+    var gone: [String] = []
+    var isAtHome = true
+    var cancelledAll = 0
     func cancelChanges(only: [String]) async throws -> StoppedChanges {
         if othersWait { throw SessionError.waitingChanged }
         cancelled += 1

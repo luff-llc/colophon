@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 import ColophonKeys
-import ColophonSession
+@testable import ColophonSession
 
 /// **Test-only, below the 0.5 builders**: a transition raising the account's layout to 3 (spec §20 "The upgrade door"),
 /// signed by the owner controller and written to the device's store. 0.5's write side deliberately builds no `layout`
