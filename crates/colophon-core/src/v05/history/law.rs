@@ -580,6 +580,16 @@ pub(super) struct Constitution {
     rules: Rules,
 }
 
+/// The laws that stood before an entry, with the grants that had ended.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct LawsBefore {
+    law: LawFile,
+    owned: BTreeMap<String, LawFile>,
+    left: Vec<EndedGrant>,
+    /// They are asked too about what the entry keeps of the members it ends.
+    of_ended: bool,
+}
+
 /// Whether an act is one an `act` entry may take: the others have an operation of their own.
 fn ordinary(act: &str) -> bool {
     act != "cancel" && act != LAW_SETTLE
@@ -2481,6 +2491,9 @@ impl State {
         for (index, change) in
             self.check_writing(&next, given, proposal.issued, entry.seq, proposal.seq, retained)?
         {
+            if change.asks {
+                next.keep_laws_of(self, entry.seq, false);
+            }
             next.members[index].writing.push(change);
         }
         // A key the change admits is a member from here on: the law's grant says it belongs,

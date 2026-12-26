@@ -129,14 +129,19 @@ function afterIt({ id, kept, heads }, { digest }, held) {
   return walks.some((w) => w.missing) ? "held:unavailable" : "held:revokedBackdated";
 }
 
+/** What the law and its rules say of a member's writing at a time. */
+const mayAt = ({ s, world }, id, namespace, level, ms) =>
+  memberGranted(s, world, id, ms) ? mayWrite(s, world, id, namespace, level, ms) : "no";
+
 /** What a later entry said of a record: "kept", "lost", "unavailable" while a header between a
  *  head and it may be missing, "in time" where the permission only ran out; undefined for nothing.
- *  "maybe kept": such a header is missing, and the permission stayed, so today's law may say yes. */
+ *  "maybe kept": such a header is missing, and the permission stayed, so today's law may say yes.
+ *  `asked`: the library before that entry, where what it keeps is only what the law then allowed. */
 function closedSince(s, op, held) {
   const seen = { maybe: false };
   const said = boundary(s, op, held, seen);
-  if (!seen.maybe || op.h.live) return said;
-  return said === undefined ? "maybe kept" : said === "lost" ? "unavailable" : said;
+  const since = !seen.maybe || op.h.live ? said : said === undefined ? "maybe kept" : said === "lost" ? "unavailable" : said;
+  return { since, asked: seen.asked };
 }
 function boundary(s, { h, digest, member }, held, seen) {
   const created = date(h.created);
@@ -150,10 +155,14 @@ function boundary(s, { h, digest, member }, held, seen) {
       continue;
     }
     if (c.seq > h.authority) {
-      if (c.opens && c.until !== undefined && !closed && created <= c.until) inTime = true;
+      if (c.opens && c.until !== undefined && !closed && created <= c.until) {
+        inTime = true;
+        seen.asked ??= c.asked;
+      }
       if (c.opens && inTime) continue;
       if (closed || member.seq > h.authority || created > (c.until ?? c.at) || c.opens) return "lost";
       const { kept, missing } = keptBy(c, held);
+      seen.asked = c.asked;
       return kept.has(digest) ? "kept" : missing && !h.live ? "unavailable" : "lost";
     }
     closed = !c.opens;
@@ -252,14 +261,16 @@ function readSection(s, world, name, read, held, reader, say) {
   for (const op of read) {
     const { h, member } = op;
     const created = date(h.created);
-    const since = closedSince(s, op, held);
+    const { since, asked } = closedSince(s, op, held);
     if (since === "unavailable") {
       say(op.at, "held:unavailable");
       continue;
     }
     const settled = since !== undefined && since !== "maybe kept";
-    const says = since === "lost" ? "no" : settled || member.out !== undefined ? "yes"
-      : memberGranted(s, world, member.id, created) ? mayWrite(s, world, member.id, name, h.level, created) : "no";
+    // Only a change of law keeps what the law and its rules refused.
+    const then = asked ?? (since === "kept" ? undefined : member.asked);
+    const says = since === "lost" ? "no" : then ? mayAt(then, member.id, name, h.level, created)
+      : settled || member.out !== undefined ? "yes" : mayAt({ s, world }, member.id, name, h.level, created);
     if (says !== "yes" && (since === "maybe kept" || says === "unknown")) {
       say(op.at, since === "maybe kept" ? "held:unavailable" : "newerFormat");
       continue;

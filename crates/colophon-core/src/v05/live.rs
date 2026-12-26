@@ -169,8 +169,9 @@ fn judge_one(
     let closed = closed.filter(|c| *c != Retained::MaybeKept);
     // At its own date, as a durable record is judged: a grant that ends later takes nothing back
     // from what was written while it stood, whatever the history says next.
-    if closed.is_none() {
-        match state.member_answers_records_at(&hd.author, &hd.namespace, Access::Write, hd.created.1) {
+    let asks = state.asked_before(&hd.author, closed);
+    if closed.is_none() || asks.is_some() {
+        match auth.answers_before(asks, &hd.author, &hd.namespace, Access::Write, hd.created.1) {
             Answer::Yes => {}
             Answer::No => return Err(LiveVerdict::Refused("notGranted")),
             Answer::Unknown => return Err(LiveVerdict::Quarantined("newerFormat")),
@@ -179,7 +180,7 @@ fn judge_one(
     // What a permission that only ran out was used for in time stands until an entry closes it.
     // Nobody signed a list for that, so nobody has copied the last position either: the slot
     // is still where it is.
-    let closed = closed.filter(|c| *c != Retained::InTime);
+    let closed = closed.filter(|c| !matches!(c, Retained::InTime(_)));
     if super::records::live_caveated_at(member, &hd.namespace, hd.authority) {
         return Err(LiveVerdict::Refused(super::Reason::CaveatedLive.as_str()));
     }
@@ -226,7 +227,7 @@ fn judge_one(
     // checks needed to compare and replace the slot, but can never be a head.
     // Only the approved, admitted immutable copy supplies a position.
     if let Some(approved) = closed {
-        return Err(if approved == Retained::Kept && durable.retains(&body) {
+        return Err(if matches!(approved, Retained::Kept(_)) && durable.retains(&body) {
             LiveVerdict::Retained
         } else {
             LiveVerdict::Superseded

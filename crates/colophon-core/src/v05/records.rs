@@ -732,6 +732,8 @@ pub struct RecordAuthority {
     checks: BTreeMap<(String, u64), String>,
     revokes: BTreeMap<String, RevokeInfo>,
     member_links: BTreeMap<String, Vec<u64>>,
+    /// The state under the laws before an entry that keeps only what they allowed, by its seq.
+    before: BTreeMap<u64, std::sync::OnceLock<Option<Box<State>>>>,
 }
 
 fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
@@ -782,6 +784,16 @@ impl RecordAuthority {
             needed,
             header.created.1,
         ))
+    }
+
+    /// What the law says of a member's record at its date: the law before entry `seq`, or
+    /// today's.
+    pub(crate) fn answers_before(&self, seq: Option<u64>, id: &str, ns: &str, need: Access, at_ms: i64) -> Answer {
+        let state = match seq {
+            None => Some(&self.state),
+            Some(seq) => self.before.get(&seq).and_then(|was| was.get_or_init(|| self.state.as_before(seq).map(Box::new)).as_deref()),
+        };
+        state.map_or(Answer::No, |state| state.member_answers_records_at(id, ns, need, at_ms))
     }
 
     pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
@@ -990,6 +1002,7 @@ impl RecordAuthority {
                 }
             }
         }
+        let before = state.asks_before().map(|seq| (seq, std::sync::OnceLock::new())).collect();
         Ok(Self {
             modules: Default::default(),
             authority_seq: verdict.branch.len() as u64,
@@ -1006,6 +1019,7 @@ impl RecordAuthority {
             checks,
             revokes,
             member_links,
+            before,
         })
     }
 
@@ -2039,8 +2053,12 @@ fn judge_candidate(
     // of law said is kept stays, also where that change left its grant and made it hold
     // nothing: with another holder, out of its reach, or at the level only owners have.
     let state = auth.state();
+    let asks = state.asked_before(&hd.author, interval);
     let allowed = if interval == Some(Retained::Lost) {
         Answer::No
+    } else if asks.is_some() {
+        // Only a change of law keeps what the law and its rules refused.
+        auth.answers_before(asks, &hd.author, &hd.namespace, needed, hd.created.1)
     } else if member.revoked_seq.is_some() || interval.is_some_and(|said| said != Retained::MaybeKept) {
         Answer::Yes
     } else {
