@@ -996,7 +996,7 @@ class DeviceLibraryFlow(
         }
         // Asked first: a passkey that isn't used leaves the app waiting, not without a library.
         if (withPasskey && state.value is LibraryFlowState.Waiting)
-            act { letInWithPasskey(app.notes.read() ?: throw SessionError.DestinationChanged()) }
+            act { letInWithPasskey(app.notes.read() ?: throw SessionError.DestinationChanged(), passkeys.authenticator()) }
     }
     private suspend fun askAfterRemoval(): Boolean {
         val removed = when (val current = state.value) {
