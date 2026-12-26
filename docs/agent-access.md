@@ -407,10 +407,18 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   all; more goes in several. What is wrong in an item is named by its place (`links.3.url`, the first item is 0). A web address has the type `address`, up to 8,192 characters.
   The rule checks how it is written; whether to open it is the app's to judge.
 - **The section of the library** (`library: reading.saved`) says where the area's records are, since the names of its tools can't have a dot. Each tool carries
-  it as `_meta["colophon/section"]`, and a relay may charge by it in place of the section in the name; a page costs what the tool that names it costs. It is the program's own
+  it as `_meta["colophon/section"]`, and a relay may charge by it in place of the section in the name; a page costs what the tools of this chat app that name it
+  cost, all of them where they work in different sections. It is the program's own
   word, so Colophon holds it to that behind `--through`: while the program answers such a tool or gives its page, its `colophon/call` reaches that section only, and the first
   section a tool names stands while the server runs. It gives no access: what a chat app may read or suggest is its pairing's. A tool that never asks the library can name
   any section, so a relay that asks a person shows it as "the app says", and takes it only from the device's list of tools.
+  A server that holds the program to all this says so in its `initialize` answer, `capabilities.experimental["colophon/section"]`, which the program can't write. Without it a
+  relay goes by the section in the name. The mark speaks only of tools that name a section. Any other tool may reach
+  everything that the pairing may, whatever the section in its name. The last `tools/list` of a chat app counts, its next page (with the `cursor` it was given) adds to it,
+  a list with any other cursor begins anew, and both sides start without any at each new connection of the device. Until the chat app has listed its tools again, a page
+  of a program that names sections gets nothing from the library; the page itself still opens. Chat apps often list once, so when a device connects anew a
+  relay tells them that the list changed (`notifications/tools/list_changed`) or ends their sessions. While the program gives a list of tools or pages, it gets nothing from the library either.
+  What a program kept from an earlier answer is its own: nothing here can take that back.
 - **A card whose server keeps nothing** is fine, for a person who has no library yet. The call that opens the card holds the whole list, and the card keeps it. When something is
   ticked, the card tells the chat app all that is ticked now (`ui/update-model-context`: the last one replaces those before). Such an area has the
   action that opens the card and no `draft` that changes an open one: to change the list the agent opens a new card. What the card says there comes
@@ -440,7 +448,8 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
 - **After `accept`** nothing is written yet. For each place, in the order of its answer, `take` with the records as they are by then, and write an `answer`. The same yes
   again finds nothing left to write. What wasn't ticked waits: it isn't declined. Two that can't both be made, such as two numbers for the same thing, are refused as `clash`,
   with the lower one's place: say so, and let the person choose. On `moved` or `changed` draw the card again.
-- **After an Undo** the offer waits again: give the `answer` as it is (`undone`), and it is on the card, not ticked.
+- **After an Undo** the offer waits again: give the `answer` as it is (`undone`), and it is on the card, not ticked. A replay says `undone` where the person took it back, and `gone` when it no longer fits.
+  Whether it can be ticked now is for `changesCard` to say.
   Only the person takes it again, in the app: refuse a yes to it that a chat app or an agent reports.
 
 ### 5.3 Through a five-verb door
