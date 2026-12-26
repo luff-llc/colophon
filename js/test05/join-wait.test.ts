@@ -42,7 +42,7 @@ describe('a browser waiting to be let in', () => {
   });
 
   test('says what it reads with its request, once its home is known to take that', async () => {
-    for (const reads of ['6; Taupe/1.4', undefined]) {
+    for (const reads of ['7; Taupe/1.4', undefined]) {
       const sent: HomeRequest[] = [];
       let joined = false;
       const transport: HomeTransport = { send: async r => { sent.push(r); return answer(r.method === 'POST' ? 201 : 200, held()); } };

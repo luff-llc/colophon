@@ -16,7 +16,7 @@
 //!   an action until the host says a person chose it (`PendingAction::leave_behind`).
 use super::account::{Account, Identity, MemberInfo};
 use super::history::{law, parse_entry, CombinedLibrary};
-use crate::v05::encoding::decode_base64;
+use crate::v05::encoding::{bounds, decode_base64};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,13 +27,17 @@ use std::collections::{BTreeMap, BTreeSet};
 /// gained since. 2 reads the 1.0 marker, and 3 its endings and its changes several accounts make. 4 reads kinds
 /// with the rules `basis`, `basisFree`, `once` and `maker` or in a later language, laws that ask a
 /// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]). 6 reads the
-/// settlement of a fork: test builds that said 5 were made before that operation.
-pub const READS: u32 = 6;
+/// settlement of a fork: test builds that said 5 were made before that operation. 7 reads an address with a
+/// port ([`PORTS`]).
+pub const READS: u32 = 7;
 /// What the 1.0 format asks of every reader of a 1.0 library, whatever is in it (`reads` in
 /// `conformance/1.0/format.json`). Until that format is frozen it is raised with [`READS`] when a
 /// rule changes under entries that look the same. Once it is frozen it stays, while [`READS`] goes on.
-pub const V1_ASKS: u32 = 6;
+pub const V1_ASKS: u32 = 7;
 const _: () = assert!(READS >= V1_ASKS, "a build reads the format it writes");
+/// What a reader has to say to read an entry that names an https address with a port. An earlier build refuses such an
+/// address, stops at the entry, and mostly doesn't say so.
+const PORTS: u32 = 7;
 /// What a reader has to say to show what an accepted suggestion of several records
 /// (`colophon.suggest`) wrote. An earlier build follows the library past it and shows its records
 /// as if nobody had accepted anything, so no entry asks for this: the answer that accepts the
@@ -70,6 +74,13 @@ const AHEAD_MS: i64 = 300_000;
 /// receipts that every entry of a 1.0 library may carry (`recorded`, and `receipt` of an `enact`)
 /// ask for nothing of their own: no change could spare anyone them.
 pub fn needs(body: &Value) -> u32 {
+    // Looked for only where it could still raise the answer.
+    let known = known_needs(body);
+    if known < PORTS && names_a_port(body) { PORTS } else { known }
+}
+
+/// What the entry asks by its kind, its operation and its fields.
+fn known_needs(body: &Value) -> u32 {
     /// What a law entry may carry that 0.7.0 refuses, and what the builds before 1.0 refuse.
     const SINCE_0_7: [&str; 5] = ["accounts", "members", "access", "removed", "retained"];
     const SINCE_1_0: [&str; 3] = ["links", "founded", "proofs"];
@@ -136,6 +147,49 @@ fn declares_since_4(body: &Value) -> bool {
     };
     let added = body["namespaces"].as_array().into_iter().flatten();
     newer(&body["document"]) || added.filter_map(|n| n["kinds"].as_array()).flatten().any(newer)
+}
+
+/// Whether an https address with a port stands anywhere in `body`, also inside what it carries signed: a member's
+/// request and terms, a key's description, a link, a transition. Those are JSON in base64, one in the other, so every
+/// text is looked at and opened where it can be. A name that only looks like such an address counts too: asking a
+/// reader for too much is said to a person, asking for too little leaves it behind without a word.
+fn names_a_port(body: &Value) -> bool {
+    /// `https://host:8443/path`, up to the colon after the host.
+    fn ported(text: &str) -> bool {
+        text.strip_prefix("https://").and_then(|rest| rest.split('/').next()).is_some_and(|host| host.contains(':'))
+    }
+    /// The JSON object or list that `text` holds, as it is or in base64, where `{` begins with `e` and `[` with `W`.
+    fn opened(text: &str) -> Option<Value> {
+        if text.starts_with(['{', '[']) {
+            return serde_json::from_str(text).ok();
+        }
+        if !text.starts_with(['e', 'W']) {
+            return None;
+        }
+        serde_json::from_slice(&decode_base64(text, bounds::AUTHORITY_BODY).ok()?).ok()
+    }
+    /// Notes what `value`'s texts hold in `more`; true at the first address with a port.
+    fn look(value: &Value, more: &mut Vec<Value>) -> bool {
+        match value {
+            Value::String(text) => {
+                more.extend(opened(text));
+                ported(text)
+            }
+            Value::Array(items) => items.iter().any(|v| look(v, more)),
+            Value::Object(fields) => fields.iter().any(|(name, v)| ported(name) || look(v, more)),
+            _ => false,
+        }
+    }
+    let mut more = Vec::new();
+    if look(body, &mut more) {
+        return true;
+    }
+    while let Some(held) = more.pop() {
+        if look(&held, &mut more) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The home a member's link names; empty when it names none.
@@ -769,6 +823,49 @@ mod tests {
         ] {
             assert_eq!(needs(&later), READS + 1, "{later}");
         }
+    }
+
+    /// Each place an address can stand in an entry, plain or signed inside it: with a port it asks for 7, without one
+    /// what it asked before.
+    #[test]
+    fn an_address_with_a_port_asks_for_7_wherever_it_stands() {
+        let sealed = |v: &Value| crate::v05::encoding::encode_base64(v.to_string().as_bytes());
+        let signed = |body: &Value| sealed(&json!({"body": sealed(body), "signature": "AAAA"}));
+        let places = |address: &str| {
+            let key = json!({"key": {"signing": "BA=="}, "audiences": [address], "roles": ["control"]});
+            let terms = json!({"services": [{"audience": address, "purposes": ["task.read"]}]});
+            let home = signed(&json!({"label": "Kept", "service": {"endpoints": [address]}}));
+            let member = json!({"request": home, "terms": {"records": []}, "shares": []});
+            let transition = sealed(&json!({"body": sealed(&json!({"kind": "grant", "request": home})), "signatures": []}));
+            [
+                ("a home's request in members", json!({"kind": "law", "operation": "amend", "members": [member]}), 1),
+                ("terms in members", json!({"kind": "law", "operation": "amend", "members": [{"request": "AAAA", "terms": terms}]}), 1),
+                ("a home's request in a grant", json!({"kind": "grant", "request": home, "terms": {}}), 2),
+                ("terms in a grant", json!({"kind": "grant", "request": "AAAA", "terms": terms}), 2),
+                ("a transition carried", json!({"kind": "law", "operation": "act", "statement": {"change": transition}}), 0),
+                ("a key of genesis", json!({"kind": "genesis", "keyring": {"controllers": [key]}}), 2),
+                ("a key of a keyring", json!({"kind": "keyring", "keyring": {"controllers": [key]}}), 2),
+                ("a new key", json!({"kind": "law", "operation": "amend", "keys": [key]}), 0),
+                ("a new key, signed", json!({"kind": "law", "operation": "amend", "proofs": [signed(&key)]}), 2),
+                ("a member's link", json!({"kind": "law", "operation": "amend", "links": [{"body": sealed(&json!({"home": address})), "signature": "AAAA"}]}), 2),
+                ("a link of its own", json!({"kind": "member.link", "home": address}), 2),
+                ("a combined library", json!({"kind": "library.combined", "address": address}), 2),
+            ]
+        };
+        let asked = |mut body: Value| {
+            body["protocol"] = json!(law::PROTOCOL);
+            needs(&body)
+        };
+        for (place, body, _) in places("https://home.example:8443/kept") {
+            assert_eq!(asked(body), 7, "{place}");
+        }
+        for plain in ["https://home.example/kept", "https://home.example", "https://home.example/a:1", "urn:home:8443"] {
+            for (place, body, before) in places(plain) {
+                assert_eq!(asked(body), before, "{place}: {plain}");
+            }
+        }
+        // What this build doesn't know at all still asks for more than it reads.
+        assert_eq!(asked(json!({"kind": "later", "home": "https://home.example:8443"})), READS + 1);
     }
 
     #[test]

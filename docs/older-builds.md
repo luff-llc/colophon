@@ -13,6 +13,10 @@ In the same change that adds the entry:
 4. Leave `V1_ASKS` alone unless the 1.0 format itself changed (`reads` in `conformance/1.0/format.json`, the same number). It is
    what every 1.0 library asks of a newcomer, whatever is in it; once the format is frozen it stays, and `READS` goes on without it.
 
+An address with a port is such a field. Builds before level 7 refuse it, stop at the entry that names it and mostly show no
+stop, so nobody would hear of it. It can stand in many places, some signed inside the entry, so `needs` looks at every text and
+opens what is signed (`names_a_port`). It is part of what 1.0 freezes, so `V1_ASKS` is 7 too.
+
 A debug build stops with an assertion when it folds an entry whose `needs` is above `READS`, so a new kind or operation that
 was not added here fails the first test that writes one. A new field of an old entry is not caught: that one is yours.
 
@@ -27,7 +31,8 @@ every current member, device or agent, is listed with it, on lists no older than
 
 An entry that only takes access away must never wait for a reader: if a new one does, add its kind to `PendingAction::asks`.
 For a change of law `only_takes` decides, and only what is plainly less counts: each rule is the old one without the keys that
-went, and each grant and account is as it was or provably says less. One that does anything else beside is an ordinary change. So
+went, and each grant and account is as it was or provably says less. One that does anything else beside is an ordinary change, and so is taking a key away when a grant with a budget has several
+holders: those who stay would share the whole of it. So
 is taking out one of two owners who decide together: the other decides alone from then on, which is more than either had.
 
 What follows by itself:
