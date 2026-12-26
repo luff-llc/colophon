@@ -286,6 +286,8 @@ public actor LibraryOutbox {
     /// writer that had not read it.
     private func follow(_ change: Entry, as operation: String) {
         guard !rules.isEmpty else { return }
+        // What went into another library before says nothing about this one.
+        if landed.last?.library != change.library { landed = [] }
         landed.append((change.library, change.command, operation))
         if landed.count > 256 { landed.removeFirst(landed.count - 256) }
         guard let index = entries.firstIndex(where: { $0.id == change.id }) else { return }

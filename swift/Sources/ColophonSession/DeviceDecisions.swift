@@ -78,7 +78,9 @@ extension ColophonSession {
     /// How long a refused read of a decision waits before each further try: about 3 s in all.
     nonisolated static let deviceReadWaits: [Duration] = [.zero, .milliseconds(50), .milliseconds(150), .milliseconds(400), .milliseconds(900), .milliseconds(1500)]
     /// Tests only: how many of a library's next reads of a device record are refused, as a refresh landing in one did.
+    #if DEBUG
     static var deviceReadRefusalsForTests: [String: Int] = [:]
+    #endif
     private struct ReadRefusal: Decodable { let ok: Bool; let reason: String }
 
     /// This device's decisions for the ordered pair, from records it signed here. Nil when
@@ -91,13 +93,22 @@ extension ColophonSession {
             throw SessionError.notReady
         }
         let id = "pair:\(member):\(pair.source):\(pair.kept)"
-        guard let record = try await deviceRecord(kind: "pair", id: id, waits: Self.deviceReadWaits),
-              let input = try? JSONSerialization.data(withJSONObject: ["member": member, "earlier": pair.source, "kept": pair.kept, "records": [record]]),
-              let output = try? deviceDecisions(inputJson: String(decoding: input, as: UTF8.self)),
-              let decisions = try? JSONDecoder().decode(PairDecisions.self, from: Data(output.utf8))
-        else { return nil }
-        guard decisions.choice != nil || decisions.bringing || decisions.broughtIn else { return nil }
-        return decisions
+        guard let record = try await deviceRecord(kind: "pair", id: id, waits: Self.deviceReadWaits) else { return nil }
+        return try Self.pairDecisions(pair, member: member, in: record)
+    }
+
+    /// What `record` says of the pair, or nil when it holds no choice. One that is here and can't be made out is not one
+    /// that isn't here: that throws, as a read that failed does.
+    nonisolated static func pairDecisions(_ pair: LibraryPair, member: String, in record: [String: Any]) throws -> PairDecisions? {
+        let input = try JSONSerialization.data(withJSONObject: ["member": member, "earlier": pair.source, "kept": pair.kept, "records": [record]])
+        let output = try deviceDecisions(inputJson: String(decoding: input, as: UTF8.self))
+        let decisions = try JSONDecoder().decode(PairDecisions.self, from: Data(output.utf8))
+        guard decisions.choice == nil else { return decisions }
+        // A choice a later version knows and this one doesn't.
+        if record["author"] as? String == member, (record["fields"] as? [String: Any])?["choice"] is String {
+            throw ColophonError.newerFormat(code: "newerFormat", detail: "")
+        }
+        return decisions.bringing || decisions.broughtIn ? decisions : nil
     }
 
     /// As `pairDecisions`, and whether nothing is recorded or the answer can't be had.
@@ -191,10 +202,12 @@ extension ColophonSession {
         var data = Data()
         while true {
             do {
+                #if DEBUG
                 if let account = libraryID, let left = Self.deviceReadRefusalsForTests[account], left > 0 {
                     Self.deviceReadRefusalsForTests[account] = left - 1
                     throw SessionError.staleRevision
                 }
+                #endif
                 // Not refused by a refresh that lands during it: this device's own record is right as of the read.
                 data = try await queryObserving(namespace: Self.deviceNamespace, name: "get", arguments: arguments).result
                 // The engine answered, but had nothing to answer from yet.

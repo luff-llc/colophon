@@ -79,6 +79,7 @@ import ColophonKitStorage
         await next.start()
         #expect(next.session?.libraryID == library)
         #expect(next.openingScreen == nil || next.openingScreen == rows)
+        #expect(await DeviceLibraryFlow.keptScreen(of: library, in: next.app) == rows)
         next.dismissOpeningScreen()
         #expect(next.openingScreen == nil)
         next.session?.stopSync()

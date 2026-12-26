@@ -24,4 +24,18 @@ import Testing
         await session.lock()
         await #expect(throws: (any Error).self) { _ = try await session.pairDecisions(pair) }
     }
+
+    /// A record that is here and can't be made out, or that holds a choice of a later version, is unread too.
+    @Test func aRecordThatCannotBeMadeOutIsNotAMissingOne() throws {
+        let member = String(repeating: "b", count: 32)
+        let pair = LibraryPair(source: String(repeating: "c", count: 64), kept: String(repeating: "a", count: 64))
+        func record(_ fields: [String: Any]) -> [String: Any] {
+            ["kind": "pair", "id": "pair:\(member):\(pair.source):\(pair.kept)", "author": member, "fields": fields.merging(["earlier": pair.source]) { own, _ in own }]
+        }
+        func read(_ record: [String: Any]) throws -> PairDecisions? { try ColophonSession.pairDecisions(pair, member: member, in: record) }
+        #expect(try read(record(["choice": "notNow", "working": "earlier"])) == PairDecisions(choice: .notNow, working: .earlier))
+        #expect(try read(record([:])) == nil)
+        #expect(throws: (any Error).self) { _ = try read(record(["choice": "later"])) }
+        #expect(throws: (any Error).self) { _ = try read(["kind": "pair", "id": 4]) }
+    }
 }
