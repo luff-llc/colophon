@@ -518,6 +518,16 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     }
 }
 
+extension Pending {
+    /// Whether this change, signed before libraries had a law, may still take effect by itself. One that was vetoed, or is
+    /// past its time and still not in force, never will; neither will one whose time no home has said within a week. What it
+    /// was signed for may then be signed again.
+    func stillWaits(at nowMs: Int64) -> Bool {
+        guard vetoes.isEmpty else { return false }
+        return (dueMs ?? issuedMs + 7 * 86_400_000) > nowMs
+    }
+}
+
 /// What a person may be shown about this account that is not content (§17.5, §18).
 public struct SessionNotices: Equatable, Sendable {
     public let notices: Notices
@@ -547,17 +557,21 @@ public struct SessionNotices: Equatable, Sendable {
     /// When a waiting change that adds one of these keys to the library can take effect; nil when none waits. A change
     /// signed by a version from before libraries had a law waits in `pending`, not among the changes of law.
     func addsKeyDue(_ ids: Set<String>) -> Int64? {
-        waiting.first { $0.addsKeys.contains { ids.contains($0.id) } }?.dueMs
-            ?? pending.first { !ids.isDisjoint(with: $0.adds) }?.dueMs
+        waiting.first { $0.addsKeys.contains { ids.contains($0.id) } }?.dueMs ?? earlierAddition(ids)?.dueMs
     }
+    /// The change that adds one of these keys and was signed before libraries had a law, while nobody has vetoed it.
+    func earlierAddition(_ ids: Set<String>) -> Pending? {
+        pending.first { $0.vetoes.isEmpty && !ids.isDisjoint(with: $0.adds) }
+    }
+    private func earlierRemoval(_ id: String) -> Pending? { pending.first { $0.vetoes.isEmpty && $0.removes.contains(id) } }
 
     /// Whether a waiting change removes this key. Its time may not be known yet (`dropsKeyDue`).
     func dropsKey(_ id: String) -> Bool {
-        waiting.contains { $0.dropsKeys.contains(id) } || pending.contains { $0.removes.contains(id) }
+        waiting.contains { $0.dropsKeys.contains(id) } || earlierRemoval(id) != nil
     }
     /// The same for a waiting change that removes this key.
     func dropsKeyDue(_ id: String) -> Int64? {
-        waiting.first { $0.dropsKeys.contains(id) }?.dueMs ?? pending.first { $0.removes.contains(id) }?.dueMs
+        waiting.first { $0.dropsKeys.contains(id) }?.dueMs ?? earlierRemoval(id)?.dueMs
     }
     /// Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen.
     public var unseenActivations: [SeenActivation] { notices.activations }

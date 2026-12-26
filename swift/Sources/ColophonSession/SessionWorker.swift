@@ -1982,12 +1982,15 @@ actor SessionWorker {
                      state: pending ? .pending : member == nil ? .needsOwner : .finishing)
     }
 
-    /// The permission for this exact request that a version from before libraries had a law signed, while it waits. It is
-    /// no change of law, so `waitingChanges` doesn't list it, and it still takes effect when its wait ends (`recordDue`).
+    /// The permission for this exact request that a version from before libraries had a law signed, while it may still take
+    /// effect. It is no change of law, so `waitingChanges` doesn't list it, and it still does when its wait ends (`recordDue`).
     private func earlierImport(_ raw: Data, on engine: ColophonEngine) async throws -> Pending? {
+        Self.earlierImport(raw, among: try await engine.run { try $0.pending() }, nowMs: nowMs) { pendingChange($0) }
+    }
+    static func earlierImport(_ raw: Data, among pending: [Pending], nowMs: Int64, change: (String) -> [String: Any]?) -> Pending? {
         let request = raw.base64EncodedString()
-        return try await engine.run { try $0.pending() }.first {
-            guard let grant = pendingChange($0.digest)?["grant"] as? [String: Any],
+        return pending.first {
+            guard $0.stillWaits(at: nowMs), let grant = change($0.digest)?["grant"] as? [String: Any],
                   (grant["terms"] as? [String: Any])?["import"] as? Bool == true else { return false }
             return grant["request"] as? String == request
         }
@@ -2004,9 +2007,12 @@ actor SessionWorker {
 
     private func authorizeImporter(_ raw: Data, id: String, spaces: [String], using owner: CombineSigningSession) async throws {
         let engine = owner.engine
+        let at = nowMs
+        try await advance(engine, to: at)
+        // A permission an earlier version signed takes effect here once its wait is over.
+        try await persistDueWrites(engine)
         let existing = try await engine.run { try $0.members().first { $0.id == id } }
         if existing == nil {
-            let at = nowMs
             if let waiting = try await engine.run({ try Self.waitingChanges($0) }).first(where: { $0.admits.contains { $0.id == id } }) {
                 guard waiting.recorded, waiting.dueMs <= at else { return }
                 try await enact(waiting.id, owner: engine, custody: owner.custody, ownerID: owner.keyID)
@@ -2017,7 +2023,6 @@ actor SessionWorker {
                 let records = spaces.map { ["namespace": $0, "access": "write"] }
                 guard let terms = Self.canonicalJSON(["records": records, "import": true, "expires": expires])
                 else { throw CombineFailure.itemsUnavailable }
-                try await advance(engine, to: at)
                 let scanned = try AccountPairing.scanRequest(account: engine.account, request: raw,
                                                              limiter: PairingFailureLimiter.fresh(), nowMs: at)
                 try await approveByLaw(raw, terms: terms, pairing: scanned, owner: engine, custody: owner.custody, ownerID: owner.keyID)
@@ -3292,6 +3297,7 @@ actor SessionWorker {
             _ = try await reconcile()
             _ = try await dueToAppoint(homes, adding: adding?.spec, id: addedID)
             guard let account = accountID else { throw SessionError.notReady }
+            let at = nowMs
             let outcome = try await withOwner { owner, ownerCustody, ownerID -> HomesAppointment in
                 var custody = ownerCustody
                 if let adding, let addedID { custody = KeyCustody(providers: custody.providers.merging([addedID: adding.key]) { _, new in new }) }
@@ -3319,6 +3325,9 @@ actor SessionWorker {
                         // Here already, as asked.
                     } else if let waiting = mine.first(where: { $0.addsKeys.contains { $0.id == addedID } }) {
                         inFlight.append(waiting.id)
+                    } else if let earlier = try await owner.run({ try $0.pending() }).first(where: { $0.adds.contains(addedID) && $0.stillWaits(at: at) }) {
+                        // An earlier version signed it: it takes effect by itself, and isn't signed twice.
+                        inFlight.append(earlier.digest)
                     } else {
                         add = adding.spec
                     }

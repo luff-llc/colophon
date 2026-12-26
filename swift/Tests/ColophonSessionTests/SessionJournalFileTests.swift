@@ -47,5 +47,8 @@ struct SessionJournalFileTests {
         let after = try fields(try JSONDecoder().decode(SessionJournalFile.self, from: JSONEncoder().encode(file)))
         #expect(before == after)
         #expect(before.count == Mirror(reflecting: file).children.count)
+        // Each field is given something else than it starts with, or one that isn't read would pass.
+        let empty = try fields(SessionJournalFile())
+        for case let (key as String, value as NSObject) in before { #expect(empty[key] as? NSObject != value, "\(key)") }
     }
 }

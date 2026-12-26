@@ -201,10 +201,11 @@ extension DeviceLibraryFlow {
             return nil
         }
         let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
-        let until = session.notices.addsKeyDue([held.id]).map(Self.date)
-        return LibraryPendingKey(name: held.note.label, kind: held.kind, until: until,
-                                 canFinish: waiting.map { $0.recorded && Self.date($0.dueMs) <= settings.now() }
-                                     ?? until.map { $0 <= settings.now() } ?? true)
+        let earlier = session.notices.earlierAddition([held.id])
+        let now = settings.now()
+        return LibraryPendingKey(name: held.note.label, kind: held.kind, until: session.notices.addsKeyDue([held.id]).map(Self.date),
+                                 canFinish: waiting.map { $0.recorded && Self.date($0.dueMs) <= now }
+                                     ?? !(earlier?.stillWaits(at: Int64(now.timeIntervalSince1970 * 1000)) ?? false))
     }
 
     public var ownKeyIDs: Set<String> {
