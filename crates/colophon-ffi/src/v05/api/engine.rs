@@ -1826,11 +1826,6 @@ impl AccountEngine {
     pub fn me(&self) -> Result<Standing, AccountError> {
         self.run_early(|e| Ok(cv::standing(&e.me())))
     }
-    /// Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
-    /// holds no removal of it. Its home may know of one: it answers `refused:revoked` for both.
-    pub fn ran_out(&self, now_ms: i64) -> Result<bool, AccountError> {
-        self.run_early(|e| Ok(e.account().ran_out(now_ms)))
-    }
     /// Members with their terms and standing.
     pub fn members(&self) -> Result<Vec<AccountMember>, AccountError> {
         self.run_early(|e| Ok(e.members().iter().map(cv::member).collect()))

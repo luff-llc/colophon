@@ -1681,7 +1681,7 @@ A verifier MUST, in order (the pipeline of §1):
        for its `rp`, else `refused:origin`.
    - **A member:** it must be present, not revoked, and not added by an activation with no
      `final` in the history the verifier holds, else `refused:revoked`, and not expired at the verifier's clock (`expires` is the last
-     valid moment), else `refused:expired`.
+     valid moment, and an end that the library's law sets counts the same), else `refused:expired`.
 6. **Chain.** First the bindings, for every link from the member outward: it verifies under the
    previous key and has this `account` and `from`; then the acting `key` equals the last link's
    `to.signing` (no links: the member's key). Any failure: `badSignature`. Then, link by link:

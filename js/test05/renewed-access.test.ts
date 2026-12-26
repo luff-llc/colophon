@@ -17,7 +17,7 @@ const iso = (ms: number): string => new Date(ms).toISOString().replace('.000Z', 
 for (const [name, late, removed] of [
   ['a member renewed after its end works again after a sync', true, false],
   ['a member renewed in time while it was away works again after a sync', false, false],
-  ['a member removed after its end is told that its access ended: it cannot learn the rest', true, true],
+  ['a member removed after its end is told that it was removed', true, true],
   ['a member removed before its end is told that it was removed', false, true],
 ] as const) {
   test(name, async () => {
@@ -57,8 +57,8 @@ for (const [name, late, removed] of [
         await owner.session.revoke(app.session.memberId!);
         await sync(owner, clean(owner));
         await app.session.syncNow();
-        expect(app.session.state.homeIssues.map(i => i.problem)).toEqual([{ kind: 'remoteCallRefused', code: late ? 'refused:expired' : 'refused:revoked' }]);
-        equal(removedAtHome(app.session.state), !late, app.describe());
+        expect(app.session.state.homeIssues.map(i => i.problem)).toEqual([{ kind: 'remoteCallRefused', code: 'refused:revoked' }]);
+        equal(removedAtHome(app.session.state), true, app.describe());
         return;
       }
       const renew = async (): Promise<void> => {
@@ -88,7 +88,7 @@ for (const [name, late, removed] of [
   }, 60_000);
 }
 
-test('a change of law that drops a member is no end of its time, once the member holds it', async () => {
+test('a change of law that drops a member is a removal, also after its end', async () => {
   let now = T0;
   const clock = (): number => now;
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/dropped-${crypto.randomUUID().slice(0, 8)}`, clock);
@@ -121,13 +121,12 @@ test('a change of law that drops a member is no end of its time, once the member
     await sync(owner);
     await sync(app);
     const problems = (): unknown[] => app!.session.state.homeIssues.map(i => i.problem);
-    // Its home gives it no history any more, so this is the home's word for as long as its time runs.
     expect(problems()).toEqual([{ kind: 'remoteCallRefused', code: 'refused:revoked' }]);
     equal(removedAtHome(app.session.state), true, app.describe());
     now = end + 1;
     await sync(app);
-    expect(problems()).toEqual([{ kind: 'remoteCallRefused', code: 'refused:expired' }]);
-    // The change reaches it another way, such as a shared folder: now it knows better.
+    expect(problems()).toEqual([{ kind: 'remoteCallRefused', code: 'refused:revoked' }]);
+    // The change reaches it another way, such as a shared folder: now its own check says so.
     await app.medium.write(owner.medium.listing().filter(e => e.path.startsWith('authority/')).map(e => ({ path: e.path, bytes: owner.medium.read(e.path) })));
     await sync(app);
     equal(app.session.phase.kind, 'denied', app.describe());

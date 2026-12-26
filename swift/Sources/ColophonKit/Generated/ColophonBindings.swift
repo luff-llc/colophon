@@ -1834,12 +1834,6 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func querySavedJson(namespace: String, name: String, argsJson: String) throws  -> String
     
     /**
-     * Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
-     * holds no removal of it. Its home may know of one: it answers `refused:revoked` for both.
-     */
-    func ranOut(nowMs: Int64) throws  -> Bool
-    
-    /**
      * The whole blob's authenticated plaintext.
      */
     func readBlob(namespace: String, digest: String) throws  -> Data
@@ -3774,20 +3768,6 @@ open func querySavedJson(namespace: String, name: String, argsJson: String)throw
         FfiConverterString.lower(namespace),
         FfiConverterString.lower(name),
         FfiConverterString.lower(argsJson),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
-     * holds no removal of it. Its home may know of one: it answers `refused:revoked` for both.
-     */
-open func ranOut(nowMs: Int64)throws  -> Bool  {
-    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_ran_out(
-            self.uniffiCloneHandle(),
-        FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
 }
@@ -25365,9 +25345,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json() != 42594) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_ran_out() != 11253) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_read_blob() != 64929) {

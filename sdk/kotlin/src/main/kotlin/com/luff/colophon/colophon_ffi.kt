@@ -1165,8 +1165,6 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json(
     ): Int
-    external fun uniffi_colophon_ffi_checksum_method_accountengine_ran_out(
-    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_read_blob(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_receipted_by(
@@ -1898,8 +1896,6 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_query_saved_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`argsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_method_accountengine_ran_out(`ptr`: Long,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_read_blob(`ptr`: Long,`namespace`: RustBuffer.ByValue,`digest`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_receipted_by(`ptr`: Long,`object`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -3141,9 +3137,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json() and 0xFFFF) != 42594) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_ran_out() and 0xFFFF) != 11253) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_read_blob() and 0xFFFF) != 64929) {
@@ -5979,12 +5972,6 @@ public interface AccountEngineInterface {
     fun `querySavedJson`(`namespace`: kotlin.String, `name`: kotlin.String, `argsJson`: kotlin.String): kotlin.String
     
     /**
-     * Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
-     * holds no removal of it. Its home may know of one: it answers `refused:revoked` for both.
-     */
-    fun `ranOut`(`nowMs`: kotlin.Long): kotlin.Boolean
-    
-    /**
      * The whole blob's authenticated plaintext.
      */
     fun `readBlob`(`namespace`: kotlin.String, `digest`: kotlin.String): kotlin.ByteArray
@@ -8462,25 +8449,6 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         FfiConverterString.lower(`namespace`),
         FfiConverterString.lower(`name`),
         FfiConverterString.lower(`argsJson`),_status)
-}
-    }
-    )
-    }
-    
-
-    
-    /**
-     * Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
-     * holds no removal of it. Its home may know of one: it answers `refused:revoked` for both.
-     */
-    @Throws(AccountException::class)override fun `ranOut`(`nowMs`: kotlin.Long): kotlin.Boolean {
-            return FfiConverterBoolean.lift(
-    callWithHandle {
-    uniffiRustCallWithError(AccountException) { _status ->
-    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_ran_out(
-        it,
-        
-        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )

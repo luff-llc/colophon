@@ -1205,8 +1205,12 @@ fn member_at_s<'a>(view: &'a AccountView, id: &str, s: u64, now_ms: i64) -> Resu
         return Err(revoked());
     }
     // Revocation and finality beyond S apply at once: current now, as §8.5 judges it.
-    view.principal(id, Claim::Member, now_ms)
-        .map_err(not_current)?;
+    view.principal(id, Claim::Member, now_ms).map_err(|n| {
+        // An end that the library's law sets is an end as the terms' own is. `refused:revoked` is left for a removal,
+        // so a member that can't fetch the history is told which of the two it is.
+        let ran_out = view.state.as_ref().is_some_and(|st| st.member_ran_out(id, now_ms));
+        not_current(if ran_out { NotCurrent::Expired } else { n })
+    })?;
     // A renewal after S doesn't count: the expiry is the one in force at S.
     if m.expiry_at(s).is_some_and(|e| now_ms > e) {
         return Err(refused(Reason::Expired));
@@ -2140,11 +2144,7 @@ fn verify_parsed(
             Err(e) if mode.signer => {
                 // Its time ran out in the history it holds, by its terms or by the law. Behind the home it may have
                 // been given a later end, so it may ask for the history, and only that.
-                let ran_out = matches!(e, Failure::Refused(Reason::Expired))
-                    || view
-                        .state
-                        .as_ref()
-                        .is_some_and(|st| st.member_ran_out(id, cfg.now_ms));
+                let ran_out = matches!(e, Failure::Refused(Reason::Expired));
                 let own_key = v.members.iter().any(|m| &m.id == id && m.signing == call.key);
                 if !ran_out {
                     return Err(e);

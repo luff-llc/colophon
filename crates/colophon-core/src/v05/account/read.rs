@@ -1173,11 +1173,9 @@ impl Account {
         self.d.auth.state().member_law_end_ms(id)
     }
 
-    /// Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
-    /// holds no removal of it. Its home may know of one: it answers `refused:revoked` for a removal and for an end that
-    /// the law set. Every host asks this one, with its own clock, before it calls such a refusal a removal.
-    pub fn ran_out(&self, now_ms: i64) -> bool {
-        matches!(self.me, Identity::Member(_)) && self.d.auth.state().member_ran_out(self.me.id(), now_ms)
+    /// Whether time alone keeps a member out at `at_ms`: its terms' end or the law's passed, and nobody removed it.
+    pub fn member_ran_out(&self, id: &str, at_ms: i64) -> bool {
+        self.d.auth.state().member_ran_out(id, at_ms)
     }
 
     /// The home that orders this library's changes: the law's main home while it is current,

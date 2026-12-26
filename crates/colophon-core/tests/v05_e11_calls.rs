@@ -1137,7 +1137,9 @@ fn a_member_past_its_end_learns_of_its_renewal_through_the_home() {
             }
             assert!(matches!(p.faults[..], [Fault::Unauthorized { .. }]), "{case}: {p:?}");
             assert_eq!(home_w.refused.len(), 1, "{case}: {:?}", home_w.refused);
-            assert_eq!(home_w.refused[0].0, "GET /authority", "{case}");
+            // The member can't fetch what the home judged by, so the home's word tells an end from a removal.
+            let word = if given == Given::Removed { "refused:revoked" } else { "refused:expired" };
+            assert_eq!(home_w.refused[0], ("GET /authority".into(), word.into()), "{case}");
             assert_eq!(e.account().head().0, before, "{case}");
             // The history is all it may ask for.
             for (method, path) in [("GET", "/changes?limit=500"), ("GET", "/pending"), ("POST", "/routes")] {
@@ -1267,14 +1269,9 @@ fn a_member_past_its_end_asks_for_the_history_and_nothing_else() {
                                    ("PUT", &op), ("POST", "/records/batch"), ("POST", "/stream/ticket"), ("GET", "")] {
                 assert_eq!(check(&ahead, method, path, false).as_deref(), Some(refused), "{case}: {method} {path}");
             }
-            // What a host asks to tell an end from a removal, with its own clock: this engine's still stands before the end.
-            let src = MemSource::new();
-            src.store_account(&f.account);
-            let member = member_engine(&f, &f.host, &src, &a, NOW);
-            let ran_out = |at: i64| member.account().ran_out(at);
+            let ran_out = |at: i64| f.account.member_ran_out(&a, at);
             let last = if by_law { END + 999 } else { END };
             assert_eq!((ran_out(last), ran_out(last + 1)), (false, holds == Holds::Nothing), "{case}");
-            assert!(!f.account.ran_out(last + 1), "{case}: the owner is no member");
         }
     }
 }

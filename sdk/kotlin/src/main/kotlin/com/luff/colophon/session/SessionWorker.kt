@@ -2012,10 +2012,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 (answer.status == 422u || answer.status == 403u)
                             if (refusal != null && (!authorityRefusal || refusal.retryAfterSeconds != null)) {
                                 val wait = refusal.retryAfterSeconds
-                                // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
-                                val ended = refusal.code == "refused:revoked" &&
-                                    runCatching { engine.run { it.ranOut(nowMs) } }.getOrDefault(false)
-                                val code = if (ended) "refused:expired" else refusal.code
+                                val code = refusal.code
                                 val problem = when {
                                     // Only an immediate 401 challenge can ask the engine for a call.
                                     refusal.status == 401 && wait == null -> null

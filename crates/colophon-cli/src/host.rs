@@ -1461,12 +1461,14 @@ impl Session {
                         }
                         out.faults.push(describe(f));
                         if matches!(out.failure, None | Some(CliError::HeadAhead)) {
-                            // Its time ran out here and it wasn't renewed. Whether it was removed since, it can't learn:
-                            // a home also says `refused:revoked` of an end that the library's law set.
+                            // Asked because the home knows more than this member, whose time ran out: it wasn't renewed.
                             let ended = matches!(f, Fault::Unauthorized { .. })
-                                .then(|| self.engine.account().ran_out(env.now()))
+                                .then(|| self.engine.account().member_ran_out(&self.identity.id(), env.now()))
                                 .filter(|ran_out| *ran_out)
-                                .and_then(|_| Some(CliError::standing("expired", crate::words::reason("expired")?)));
+                                .and_then(|_| {
+                                    let code = if refusal.as_deref() == Some("refused:revoked") { "revoked" } else { "expired" };
+                                    Some(CliError::standing(code, crate::words::reason(code)?))
+                                });
                             out.failure = ended.or_else(|| failure_of(f)).or(out.failure.take());
                         }
                     }
