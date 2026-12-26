@@ -4,6 +4,8 @@
     On a device with no library the flow tries a passkey quietly once per launch. Whatever happens after the system
     sheet (cancelled, Face ID failed, the passkey's library gone or offline) the app makes its own library and says why.
     A launch killed between writing the new library's records and its device note finishes the note on the next launch.
+    Android has no quiet passkey check, so there the app asks first: a new library, or the one the person has. A passkey
+    that is cancelled, or whose library can't be reached, leaves that choice up and says why.
   surfaces: [library]
   interactions:
     - trigger: First open, a passkey sheet comes up by itself and the person cancels it or a later sheet
@@ -27,8 +29,11 @@
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#launch, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#finishUnfinishedLibrary]
       tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#quietPasskeyFailureStillCreatesTheLibrary]
-    kotlin: {status: missing, source: [], tests: []}
-    js: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#startNewLibrary, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonDevice.kt#unfinishedLibrary]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theFirstOpenNeverStartsASecondLibraryByItself]
+    js: {status: not-applicable, source: [], tests: []}
   acceptance:
     - given: No library on the device and a passkey for a library in the keychain
       when: The person cancels the second passkey sheet
@@ -36,6 +41,8 @@
     - given: The flow is on "Can't reach your library yet"
       when: The person taps Try Again
       then: No passkey sheet comes up
+  notes:
+    - "JavaScript: not applicable. A browser never makes a library by itself: it may delete what a site keeps at any time, so it only joins a library that a home and other devices have. A passkey prompt there also needs a press, so no sheet comes up on the first open. An app that makes one on purpose (`session.create()`) finishes an interrupted first setup with `retry()` while `state.setupPending`."
 
 - id: library.cannot-open
   title: A library that can't open says why, with a way on
@@ -69,8 +76,14 @@
       status: implemented
       source: [swift/Sources/ColophonSession/LibraryFlow.swift#LibraryProblem, swift/Sources/ColophonSession/LibraryFlowScreen.swift#decide, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#problem]
       tests: [swift/Tests/ColophonSessionTests/LibraryFlowScreenTests.swift#everyFullScreenIsAFewSentencesAndAButton]
-    kotlin: {status: missing, source: [], tests: []}
-    js: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#cannotOpenWays, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceMachine.kt#fault, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#launchPass]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#aWaitingPhoneKeepsItsCodeAndALibraryThatIsGoneSaysSo]
+    js:
+      status: implemented
+      source: [js/src/session/library-problem.ts#libraryProblem, js/src/session/library-problem.ts#problemFor, js/src/session/library-words.ts#cannotOpen, js/src/session/web-library.ts#unreachable]
+      tests: ["js/test05/library-problem.test.ts#what the home answers for the library is told apart: gone, busy, no answer, refused", "js/test05/browser/main.ts#a home that no longer has the library says so, with Leave This Library, and one that never answered for it is an address to check", "js/test05/browser/main.ts#a page that can’t open its library says that the home no longer has it only when that home answered for it before", "js/test05/browser/main.ts#a page that opens offline says that it can’t reach the library, and opens by itself once online"]
   acceptance:
     - given: A library whose home answers 404 for it
       when: The app launches
@@ -102,8 +115,14 @@
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow+Join.swift#checkAgain]
       tests: []
-    kotlin: {status: missing, source: [], tests: []}
-    js: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#watchWaiting, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#waitingChecked]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#aWaitingPhoneKeepsItsCodeAndALibraryThatIsGoneSaysSo]
+    js:
+      status: implemented
+      source: [js/src/session/web-library.ts#checkedLine, js/src/session/join-wait.ts#checkedMs]
+      tests: ["js/test05/join-wait.test.ts#a check that gets no answer keeps the time of the last one that did, and says why", "js/test05/browser/main.ts#a home that no longer has the library says so, with Leave This Library, and one that never answered for it is an address to check"]
   acceptance:
     - given: A device waiting to be let in, offline
       when: The screen checks
@@ -133,9 +152,17 @@
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow+SyncStatus.swift#syncStatus, swift/Sources/ColophonSession/LibraryFlowWords.swift#syncLine]
       tests: []
-    kotlin: {status: missing, source: [], tests: []}
-    js: {status: missing, source: [], tests: []}
+    kotlin:
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibrarySyncStatus.kt#syncStatus, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#syncLine]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theSyncStatusSaysWhatIsWrongAndSinceWhen]
+    js:
+      status: implemented
+      source: [js/src/session/sync-status.ts#librarySyncStatus, js/src/session/library-flow.ts#syncStatus, js/src/session/library-words.ts#syncLine]
+      tests: ["js/test05/sync-status.test.ts#the sync status names what is wrong, and the last sync keeps its time until one works again", "js/test05/sync-status.test.ts#it is synced only after an exchange that finished with nothing left", "js/test05/unit.test.ts#a sync that stops at history it cannot take is no sync, and only an entry of a later version asks for an update"]
   acceptance:
     - given: A home that answers 507 refused:overQuota
       when: The device syncs
       then: The last sync time does not move and the row says Home full
+  notes:
+    - "JavaScript: a home that answers but can't serve (5xx, busy) is `homeUnavailable`, apart from `offline`, and a 507 that says why is `homeFull`. A removed device has no status of its own yet."

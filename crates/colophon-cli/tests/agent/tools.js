@@ -56,6 +56,7 @@ async function answer({ id, method, params }) {
     if (process.env.SHED_SECTION) rest[2]._meta = page("ui://shed/asks");
     // And one that works in another section.
     if (process.env.SHED_SECTION) rest[3]._meta = { ...page("ui://shed/asks"), "colophon/section": "notes" };
+    if (params.cursor === "error") { say({ id, error: { code: -32603, message: "no list now" } }); return null; }
     if (params.cursor === "text") return "odd";
     if (params.cursor === "odd") return { tools: { shed__ask: {} }, more: true };
     // A list in two pages: one tool in each.

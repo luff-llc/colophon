@@ -3,7 +3,7 @@ import type { SessionError } from './errors.js';
 import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
-import type { AccountMember, CameSecond, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
+import type { AccountMember, CameSecond, Controller, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 
@@ -28,7 +28,8 @@ export type SessionPhase =
   | { kind: 'ready' }
   /** A refresh is in flight; previously verified content is still usable. */
   | { kind: 'refreshing' }
-  | { kind: 'retry' }
+  /** The store on this device didn't answer; `full`: because it has no room. */
+  | { kind: 'retry'; full?: true }
   /** `lock` ran: content is hidden and no secret is held. */
   | { kind: 'locked' }
   | { kind: 'failed'; failure: SessionFailure };
@@ -48,7 +49,11 @@ export interface DomainCommand { namespace: string; kind: string; payloadJson: s
 
 /** A record someone suggested (`propose`), which waits until a person who may write there accepts or declines it (spec §11.6).
  * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
-export interface Suggestion { id: string; namespace: string; kind: string; proposer: string; payloadJson: string }
+export interface Suggestion {
+  id: string; namespace: string; kind: string; proposer: string; payloadJson: string;
+  /** The chat app it was made for, when the suggestion says so. The name is the chat app's own claim, fit to be shown. */
+  chatApp?: { id: string; callsItself: string };
+}
 
 export type WriteReceipt =
   /** The signed record is durable in this device's store. Homes receive it on the next exchange. */
@@ -313,6 +318,10 @@ export interface SessionState {
   libraryId?: string;
   memberId?: string;
   members: AccountMember[];
+  /** The keys that may change this library, as this device knows them. Empty while it is not open. */
+  libraryKeys: Controller[];
+  /** Each lock that opens the library for a key that may change it, as the keys it takes together: usually one each. */
+  libraryOwnerSlots: string[][];
   requests: AccessRequest[];
   lastError?: string;
   context: string;
@@ -322,6 +331,8 @@ export interface SessionState {
   syncState: HomeSyncState;
   /** Time of the last sync with the homes. A bounded sync can update it while a follow-up is still possible. */
   lastSyncedMs?: number;
+  /** `syncState`, but while an exchange is under way what the one before it came to. */
+  settledSyncState: HomeSyncState;
   homeFaults: HomeFault[];
   homeIssues: HomeIssue[];
   /** This device created the account and its first setup was interrupted: `retry()` finishes it. */
@@ -333,10 +344,25 @@ export interface SessionState {
   testLibraryEndsMs?: number;
 }
 
+/** One grant as the law in force gives it. While its access is over, these are the rights a new end gives back. */
+export interface LibraryRenewal {
+  readonly account: string; readonly member: string; readonly name: string; readonly since: number;
+  /** When it ends, and the latest end the library's own rules allow it. */
+  readonly expires: number | null; readonly limit: number | null;
+  readonly records: readonly RenewalRecord[];
+  readonly services: readonly { readonly audience: string; readonly purposes?: readonly string[] | null }[];
+  /** How many calls it may still sign, where that is limited. */
+  readonly remaining: number | null;
+  /** The operations each part can be opened for to an agent. */
+  readonly agentOptions: readonly RenewalRecord[];
+}
+/** A part of the library to give a member, at a level it doesn't have there. */
+export interface AddedRecord { readonly namespace: string; readonly access: 'read' | 'propose' | 'write'; readonly kinds?: readonly string[] }
+export interface RenewalRecord { readonly namespace: string; readonly access: 'Read' | 'Propose' | 'Write'; readonly kinds?: readonly string[] | null }
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
-  members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
+  members: AccountMember[]; libraryKeys: Controller[]; libraryOwnerSlots: string[][]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
   testLibraryEndsMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */

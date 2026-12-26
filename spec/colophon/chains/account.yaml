@@ -68,7 +68,7 @@
       expect: {json: {$.revoked: "{member}"}}
     - do: records.write
       with: {actor: player, namespace: listening.podcasts, kind: position, payload: '{"id":"ep","show":"s","seconds":800}'}
-      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+      expect: {exit: 3, refused: true, json: {$.reason: revoked}}
     # No retry or extra sync. The first read after rotation must work.
     - do: records.read
       with: {actor: owner, namespace: listening.podcasts, query: episode, payload: '{"id":"ep"}'}

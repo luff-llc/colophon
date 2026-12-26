@@ -11,6 +11,7 @@ import {
   type AccessRequest, type AsyncKeyProvider, type CredentialClient, type EpochAgreement, type HomeAnswer, type HomeConfiguration, type HomeTransport, type PrfRequest, type RecordMedium, type RequestInfo, type UnlockInput,
 } from '../src/session/index.js';
 import { FileMedium, FilePrivateStore, type FileMediumStep } from '../src/session/node.js';
+import { librarySyncStatus } from '../src/session/sync-status.js';
 import { libraryAddress, parseAddress } from '../src/session/address.js';
 import { keyIdOf } from '../src/session/keys.js';
 import { decodeSavedHeader, encodeSavedHeader, SavedStateCache, SessionJournal } from '../src/session/private.js';
@@ -1208,6 +1209,7 @@ describe('a cancelled or broken pass never leaves the engine waiting', () => {
       expect(await device.session.syncNow()).toBe(false);
       expect(device.session.homeFaults.map(f => [f.fault.kind, f.fault.feed])).toEqual([[glue.ExchangeFaultKind.NoProgress, 'authority']]);
       expect(device.session.state.syncState).toEqual({ kind: 'error', reason });
+      expect(librarySyncStatus(device.session.state, true)).toEqual({ kind: reason === HomeWords.cannotRead ? 'updateNeeded' : 'notAccepted', lastMs: last! });
       expect(device.session.state.lastSyncedMs).toBe(last!);
     }
     mode.value = 'pass';

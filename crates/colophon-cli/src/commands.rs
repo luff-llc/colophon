@@ -427,8 +427,8 @@ pub(crate) fn access_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (
         return (
             "revoked",
             format!(
-                "\"{}\" was removed from the library. Ask the person who keeps the library to let \
-                 it in again (`colophon request`), or delete this key with `colophon leave`.",
+                "\"{}\" was removed from the library. To come back, delete this key with \
+                 `colophon leave` and ask with a new one (`colophon request`).",
                 m.label
             ),
         );

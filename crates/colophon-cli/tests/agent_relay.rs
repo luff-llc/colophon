@@ -165,7 +165,7 @@ fn an_agent_goes_into_a_part_as_a_module_and_out_again() {
     // Out again: the agent is out with it, and what was asked and answered stays.
     let other = g.ask("And the basil?");
     g.run(&g.owner, &["module", "remove", "garden-helper@garden", "--yes"]);
-    assert_eq!(refused(run(&file("brief.json"))), "notGranted");
+    assert_eq!(refused(run(&file("brief.json"))), "revoked");
     assert_eq!((&g.request(&other)["status"], &g.request(&id)["status"]), (&json!("new"), &json!("done")));
 }
 
@@ -1075,11 +1075,14 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     for elsewhere in ["notes", "Garden", ""] {
         assert_eq!(asks(&mut within, fern.clone())["result"]["value"]["value"]["name"], "Fern");
         let odd = |groups: Value| json!({"list": {"requestId": "m2", "title": "Odd", "groups": groups}});
-        let shapes = [odd(json!([])), odd(json!([{"calls": []}])), odd(json!({"calls": []})), odd(json!([{"calls": [{"tool": 7, "input": {}}]}]))];
+        let shapes = [odd(json!([])), odd(json!([{"calls": []}])), odd(json!({"calls": []})), odd(json!([{"calls": [{"tool": 7, "input": {}}]}])),
+            odd(json!([{}])), odd(Value::Null), odd(json!([[]])), odd(json!([{"calls": {}}]))];
         for other in [json!({"tool": "library__status"}), json!({"tool": "notes__get"}), json!({"tool": "garden"}), mixed.clone()].into_iter().chain(shapes) {
             let refused = asks(&mut within, other);
             assert!(refused["reason"] == "outOfScope" && refused["detail"].as_str().unwrap().contains("works in garden"), "{refused}");
         }
+        let own = asks(&mut within, json!({"list": {"requestId": "m3", "title": "Its own", "groups": [{"calls": [{"tool": "garden__chore", "input": {"title": "Water the fern"}}]}]}}));
+        assert!(own["ok"] == true && own["groups"].as_array().unwrap().len() == 1, "{own}");
         send(&mut within, &library, "a", true, STANDS, tool("who", json!({"section": elsewhere}))).unwrap();
         assert_eq!(section(&mut within), None);
     }
@@ -1136,6 +1139,8 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         assert_eq!(odd["result"], json!({"tools": []}));
         assert!(none(page(&mut paged, &["ask"])));
     }
+    let failed = get(&mut paged, &["ask"], ask("tools/list", json!({"cursor": "error"})));
+    assert_eq!(failed, json!({"jsonrpc": "2.0", "id": "x", "error": {"code": -32603, "message": "no list now"}}));
     // While it gives a list it reaches nothing, also with a list of suggestions of any shape: nobody is charged for that.
     let mut asking = Through::new(&format!("SHED_PAGES=1 SHED_ASKS=1 SHED_SECTION=garden {program}"));
     let told = get(&mut asking, &["ask"], list.clone())["result"]["tools"][0]["description"].clone();

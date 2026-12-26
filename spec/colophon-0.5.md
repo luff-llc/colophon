@@ -847,8 +847,8 @@ rule names (for an entry, the state before it, and expiry at its `issued`):
   final (§8.7), is not suspended (§8.7) unless signing what a suspended key may sign, and holds a
   role the rule allows (a `sign`-only controller signs calls only, §6.1);
 - a **member** is current when it is in the member table, not revoked, not provisional (added by an
-  activation that is not final) and not expired at the entry's `issued` (for a call, at the
-  verifier's clock, §12.3);
+  activation that is not final), granted by the library's law, and not past its end, its terms' or
+  the law's, at the entry's `issued` (for a call, at the verifier's clock, §12.3);
 - a **home** is current as §8.7 and §13.1 say (appointed by a final activation, its revocation not
   final) and is a current member besides. A home's term (its grant's `expires`) bounds what it may serve
   and whether its head is accepted for a call or decides a conflict (§13.3, §8.6), never its
@@ -1681,7 +1681,14 @@ A verifier MUST, in order (the pipeline of §1):
        for its `rp`, else `refused:origin`.
    - **A member:** it must be present, not revoked, and not added by an activation with no
      `final` in the history the verifier holds, else `refused:revoked`, and not expired at the verifier's clock (`expires` is the last
-     valid moment), else `refused:expired`.
+     valid moment), else `refused:expired`. An end that the library's law sets, in the member's own
+     grant or in the one it came in through, is an end too; without such a grant, or once it was
+     changed or taken away, the member is `refused:revoked`. A member that can't fetch the history has
+     only this word to tell an end from a removal. It is given before the key is checked (step 6), so
+     whoever knows an account and a member ID can learn from it which of the two that member is. The
+     same words answer a member that may still read a library combined into another, there and when it
+     joins at a head. A home that has accepted a call may still answer `refused:revoked` when the
+     member's standing ends before the answer, such as a stream, opens; the next call gets the right word.
 6. **Chain.** First the bindings, for every link from the member outward: it verifies under the
    previous key and has this `account` and `from`; then the acting `key` equals the last link's
    `to.signing` (no links: the member's key). Any failure: `badSignature`. Then, link by link:
@@ -2754,7 +2761,7 @@ account set up that way may fail to make progress. What 0.5.0 does not do is lis
 | Records (§11.5) | `newerFormat` (an unknown condition result); refused `notGranted`, `expired`, `revoked`, `wrongEpoch`, `clockJump`, `budgetSpent`, `outOfScope`, `invalidPayload`, `duplicateID`, `wrongFormat`, `budgetScopeUnavailable`; held `revokedBackdated`, `authorityBehind`, `unavailable` |
 | Evidence (§8.6, §15.1) | equivocation evidence; `malformed` entries after a final entry |
 | Transitions (§8.7) | pending, due, vetoed, activated (provisional or final), void |
-| Calls (§12.3) | `refused:audience`, `refused:window`, `refused:replay`, `refused:conflict`, `refused:fork`, `refused:revoked` (also for a member no grant names, §20), `refused:expired`, `refused:ended`, `refused:notNarrower`, `refused:outOfScope`, `refused:origin`; `unavailable` (no history, too few fresh heads, or a stopped reader) |
+| Calls (§12.3) | `refused:audience`, `refused:window`, `refused:replay`, `refused:conflict`, `refused:fork`, `refused:revoked` (also for a member no grant names, §20), `refused:expired` (also for an end that the law sets), `refused:ended`, `refused:notNarrower`, `refused:outOfScope`, `refused:origin`; `unavailable` (no history, too few fresh heads, or a stopped reader) |
 | Homes, reserved (§14) | `refused:overQuota`, `refused:noEntitlement`, `refused:closed`, `refused:notProvisioned`, `refused:subscriptionLapsed`; any other `refused:` from a home refuses that request only and is shown raw |
 | Heads (§13.3) | `refused:fork`, `refused:rollback`; `unavailable` |
 | Succession (§15) | `refused:fork`; unverified claim |
