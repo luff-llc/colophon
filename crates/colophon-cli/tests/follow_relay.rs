@@ -167,7 +167,7 @@ impl Phone {
                 let body = seat
                     .begin_delegation(clock.wall_ms - 60_000, clock.wall_ms + 3_600_000)
                     .unwrap();
-                let signature = s.sign_raw(&body);
+                let signature = s.sign_raw(&body).unwrap();
                 seat.finish_delegation(&body, &signature, clock).unwrap();
                 (part, cell, seat)
             })

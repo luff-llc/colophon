@@ -606,7 +606,7 @@ impl Follow {
         let body = endpoint
             .begin_delegation(from, from + DELEGATION_MS)
             .map_err(|e| refused(e.to_string()))?;
-        let signature = self.session.sign_raw(&body);
+        let signature = self.session.sign_raw(&body)?;
         endpoint
             .finish_delegation(&body, &signature, clock)
             .map_err(refused)?;
