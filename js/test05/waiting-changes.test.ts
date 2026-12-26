@@ -226,11 +226,12 @@ test('a change that someone couldn’t read waits for a person, and one a home c
     };
     await waits();
     await expect(owner.session.enactChange(id)).rejects.toMatchObject({ code: 'leavesBehind', who: left });
-    who = []; home = 'Attic';
+    const attic = owner.session.homes[0]!.label;
+    who = []; home = attic;
     owners = 0;
     await owner.session.refresh();
     await waits();
-    await expect(owner.session.enactChange(id, { leaveBehind: left })).rejects.toMatchObject({ code: 'homeNeedsUpdate', home: 'Attic' });
+    await expect(owner.session.enactChange(id, { leaveBehind: left })).rejects.toMatchObject({ code: 'homeNeedsUpdate', home: attic });
     equal(owner.session.phase.kind, 'ready', 'the library stays open');
     home = undefined; who = left;
     await owner.session.enactChange(id, { leaveBehind: left });
