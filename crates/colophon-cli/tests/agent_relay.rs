@@ -523,6 +523,12 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
         // Taken once and changed by hand since: another press that a chat reports brings nothing back.
         g.set("plant", json!({"id": "p2", "removed": false}));
         assert_eq!(chat(&saves, "agent_take", json!({"change": offered}))["reason"], "answered");
+        // What can't be undone is never taken on a chat app's word, here because its writer says so.
+        let lasts = json!({"0": {"form": "offer", "kind": "plant", "id": "p2", "label": "Basil: watered", "was": {}, "set": {"watered": true}, "lasting": true}});
+        let agent = g.request(&heard)["by"].clone();
+        g.set("request", json!({"id": "last", "at": "2026-12-26T00:00:00Z", "status": "done", "by": agent, "since": "2026-12-26T00:00:00Z", "reply": "", "changes": lasts}));
+        assert_eq!(chat(&saves, "agent_take", json!({"change": "last.0"}))["reason"], "lasting");
+        assert_eq!(chat(&saves, "garden__get", json!({"kind": "plant", "id": "p2"}))["result"]["value"]["value"].get("watered").filter(|w| **w == true), None);
         // One thing that writes two records is one change to the person.
         let look = chat(&saves, "agent_look", json!({}))["job"].clone();
         let out = chat(&saves, "agent_answer", json!({"job": look["job"], "reply": "", "language": "en", "said": "Move the fern to the sill and turn it weekly", "changes": [
