@@ -188,15 +188,35 @@ fn updates(out: &mut Out) {
     let called = |name: &str| with(&named(0), json!({"name": name}));
     let longest = "a".repeat(128);
     let mut c = section("The names a kind may have", NAMES, json!([called("_action"), called("_view"), called("note")]));
-    for (i, name) in ["_", "0", "Note-1.b", "a__b", "a_", "a-", "a._b", &longest].iter().enumerate() {
+    for (i, name) in ["_", "0", "Note-1.b", "a__b", "a_", "a-", "a._b", "__", "a.__", "__proto__", "_colophon.a", "Colophon.a", "colophon", &longest].iter().enumerate() {
         let env = update(&c, &called(name), 130 + i as i64);
         c.accept(env);
     }
-    for name in ["", ".", "..", ".a", "a.", "a..b", "-a", "a.-b", "a b", "a/b", "@a", "\u{e9}", "colophon.a", &format!("{longest}a")] {
-        let env = update(&c, &called(name), 140);
+    let too_long = format!("{longest}a");
+    let refused = ["", ".", "..", ".a", "a.", "a..b", "-a", "a.-b", "a b", "a/b", "@a", "\u{e9}", "colophon.a", &too_long];
+    for name in refused {
+        let env = update(&c, &called(name), 150);
         c.refuse(env, "malformed");
     }
     c.write(out, "kind-names");
+
+    // The same where a section is made, and what the section itself may be called. One word apart, an entry is taken.
+    let mut c = library("The names a section and its first kinds may have", NAMES);
+    let made = |c: &Case, section: &str, kind: &str| {
+        let mut fields = adds(c, json!([called(kind)]));
+        fields["namespaces"][0]["namespace"] = json!(section);
+        fields["epochs"][0]["namespace"] = json!(section);
+        fields
+    };
+    let names = refused.iter().map(|kind| (NS, *kind)).chain(["_a", "a_", "a__b", "a._b", "-a", "__proto__"].map(|section| (section, "note")));
+    for (section, kind) in names {
+        let env = plain(&c, "namespace.add", made(&c, section, kind), sg![A], 120);
+        c.refuse(env, "malformed");
+    }
+    let env = plain(&c, "namespace.add", made(&c, NS, "__proto__"), sg![A], 120);
+    c.accept(env);
+    c.epochs.insert(NS.into(), vec![check(&c, 1)]);
+    c.write(out, "kind-names-first");
 }
 
 fn once(out: &mut Out) {
