@@ -21,7 +21,9 @@ class HostSurface(
         "com\\.luff\\.colophon\\.(AccountEngine|SessionEndpoint|HomeStream|SessionAccountView|AccountAction)(?![\\w$])|" +
             "com\\.luff\\.colophon\\.session\\.(ColophonEngine|KeyCustody|SessionWorker)(?![\\w$])|com\\.luff\\.colophon\\.hosts\\.HostAccount(?![\\w$])")
     /** What may not be handed out: also a signer (an application gives the session its own key providers; none comes back). */
-    private val forbiddenOut = Regex(forbidden.pattern + "|com\\.luff\\.colophon\\.session\\.AsyncKeyProvider(?![\\w$])")
+    private val forbiddenOut = Regex(forbidden.pattern + "|com\\.luff\\.colophon\\.session\\.AsyncKeyProvider(?![\\w$])|" +
+        // Android's provider, by its own name: what returns it hands out a signer as well.
+        "org\\.luff\\.colophon\\.KeystoreKeys(?![\\w$])")
 
     /** Every class of the artifact, from its class files (a directory of them, or a jar). */
     val classes: List<Class<*>> by lazy {

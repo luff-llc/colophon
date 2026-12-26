@@ -66,8 +66,8 @@ class KeystoreKeys private constructor(
             }
         }
 
-        /** The same over [pairs], for a test: no Keystore answers there. */
-        internal fun over(pairs: KeystorePairs, prefix: String, softwareAllowed: Boolean) =
+        /** The same over [pairs], for a test: no Keystore answers there. Synthetic, so Java code can't allow software keys through it. */
+        @JvmSynthetic internal fun over(pairs: KeystorePairs, prefix: String, softwareAllowed: Boolean) =
             KeystoreKeys { materialize(prefix, null, pairs, softwareAllowed) }
 
         private fun materialize(prefix: String, presence: KeystorePresence?, pairs: KeystorePairs, softwareAllowed: Boolean): Loaded {
