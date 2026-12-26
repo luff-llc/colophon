@@ -4196,6 +4196,28 @@ actor SessionWorker {
     private var nextStepOverride: (@Sendable (String) -> ExchangeStep?)?
     func setNextStepOverride(_ override: (@Sendable (String) -> ExchangeStep?)?) { nextStepOverride = override }
 
+    /// Notes how far the library's history goes at its homes, as they told the engine (`KnownHistory`). Every sync does
+    /// this, so a device that is removed one day knows what its home had, also when it signed all of it itself.
+    func keepKnownHistory() async {
+        do {
+            try await gated {
+                guard let engine, let account = accountID else { return }
+                let (seq, digest, known) = try await engine.run { (try $0.headSeq(), try $0.headDigest(), try $0.homesHold().map(\.seq).max()) }
+                guard let known, known > 0 else { return }
+                var head = KnownHead(seq: seq, digest: digest)
+                if known < seq {
+                    guard let entry = try JSONSerialization.jsonObject(with: storage().read(String(format: "authority/%08llu.json", known))) as? [String: Any],
+                          let text = entry["body"] as? String, let body = Data(base64Encoded: text) else { throw SessionError.notReady }
+                    head = KnownHead(seq: known, digest: SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined())
+                }
+                guard head != keptHistory else { return }
+                try KnownHistory.goOn(to: head, of: account, in: configuration.privateContainer)
+                keptHistory = head
+            }
+        } catch { DeviceLibraryFlow.trace(error) }
+    }
+    private var keptHistory: KnownHead?
+
     private static func signingInputs(_ entries: [MediumEntry]) throws -> Set<MediumEntry> {
         try Set(entries.filter { entry in
             if entry.path.hasPrefix("state/") {

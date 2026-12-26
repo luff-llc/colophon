@@ -43,6 +43,11 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
 struct KnownHead: Codable, Sendable, Equatable {
     var seq: UInt64
     var digest: String
+
+    static func further(_ one: Self?, _ other: Self?) -> Self? {
+        guard let one, let other else { return one ?? other }
+        return other.seq > one.seq ? other : one
+    }
 }
 
 /// The public descriptor of a registered credential whose hosted addition may still be pending.

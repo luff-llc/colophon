@@ -3687,7 +3687,8 @@ import os
                        accepted: AdmittedHistory, deviceOwns: Bool)?
         // How far the history went is known of the library, wherever the address came from.
         let notes = [asking, try app.keychain.selected(), try app.keychain.savedLibrary(account)]
-        let known = notes.first { $0?.account == account }??.knownHead
+        let known = KnownHead.further(notes.first { $0?.account == account }??.knownHead,
+                                      try KnownHistory.head(of: account, in: app.privateContainer))
         var anchor = (seq: known?.seq ?? 1, digest: known?.digest ?? account)
         while admitted == nil {
             attempt += 1
@@ -4093,11 +4094,13 @@ import os
             let passkeys = withPasskey
                 ? await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now()) : []
             let keychain = app.keychain
-            var own: Set = [removed.member]
-            if try keychain.hasOwnerKey() { own.insert(try await KeyCustody.keyID(of: keychain.ownerKeys)) }
-            let head = try await LibraryRecords.knownHead(app.records, own: own, now: settings.now())
+            let head = try await LibraryRecords.knownHead(app.records, account: removed.account,
+                                                          privateContainer: app.privateContainer, now: settings.now())
             // Stopped between the move and the note, the device finds no records and asks: it must know its key is gone.
-            try keychain.updateAccount(removed.account) { $0.leftWith = removed.member; $0.knownHead = head }
+            try keychain.updateAccount(removed.account) {
+                $0.leftWith = removed.member
+                if let head { $0.knownHead = head }
+            }
             let revision = try keychain.selectionRevision(for: removed.account, member: removed.member)
             try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
                 try keychain.goOnAsking(removed.account, removed: removed.member, revision: revision, knownHead: head)

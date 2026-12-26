@@ -1194,6 +1194,7 @@ import Observation
         do {
             let result = try await worker.exchange(checkingUnused: check != nil)
             check?.freed = result.freed
+            if !result.failed, !result.unauthorized { await worker.keepKnownHistory() }
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
             let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
             if result.unauthorized || result.failed || offline {

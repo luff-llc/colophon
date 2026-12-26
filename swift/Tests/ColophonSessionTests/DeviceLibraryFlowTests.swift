@@ -1965,6 +1965,35 @@ import ColophonHosts
         await owner.lock()
     }
 
+    /// The device holds the library's own key, so it signed nearly all of the history itself. Removed, and asking with the
+    /// passkey, it takes no less of it than its home had.
+    @Test func thePasskeyTakesNoShorterHistoryThanTheDeviceHad() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await flow.signInWithPasskey()
+        let member = try #require(flow.session?.memberID, "\(String(describing: flow.lastFailure))")
+        #expect(await flow.session?.syncNow() == true)
+        #expect(try app.keychain.hasOwnerKey())
+        door.remove(member)
+        _ = await flow.session?.syncNow()
+        try #require(flow.session?.removedAtHome == true)
+        let entries = UInt64(home.entryCount)
+        home.showsUpTo = entries - 1
+        await flow.askToBeLetInAgain(withPasskey: true)
+        #expect(try app.keychain.account()?.knownHead?.seq == entries, "it knows what its home had")
+        #expect(flow.session == nil, "\(flow.state)")
+        #expect(UInt64(home.entryCount) == entries, "nothing was signed over the shorter history")
+        home.showsUpTo = nil
+        await flow.signInWithPasskey()
+        #expect(flow.session?.libraryID == account, "\(flow.state) \(String(describing: flow.lastFailure))")
+        await flow.session?.lock()
+    }
+
     /// The device left the library, and was removed after that: only the sign-in learns it. The device goes on with a new
     /// key, which the passkey lets in, and the library it had meanwhile opens with the key that made it.
     @Test(arguments: [true, false]) func thePasskeyLetsInADeviceRemovedAfterItLeft(membersOnly: Bool) async throws {

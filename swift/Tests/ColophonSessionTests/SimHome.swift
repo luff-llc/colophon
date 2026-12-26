@@ -82,8 +82,10 @@ final class SimHome: HomeTransport, @unchecked Sendable {
     // Like the relay, serve the stored signature. Two witnesses of the same
     // head must embed identical evidence when they independently record final.
     private var signedHead: (body: Data, envelope: Data)?
+    /// This home shows its history only up to this entry, with a head of its own over it, as one that went back.
+    var showsUpTo: UInt64?
     private func headEnvelope() -> Data? {
-        guard let seq = entries.keys.max(), let entry = entries[seq], let account,
+        guard let last = entries.keys.max(), case let seq = min(last, showsUpTo ?? last), let entry = entries[seq], let account,
               let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let body = object["body"] as? String,
               let decoded = Data(base64Encoded: body) else { return nil }
         let head: [String: Any] = ["protocol": "colophon/head/5", "account": account, "authority": ["seq": seq, "digest": Self.hex(decoded)],
@@ -151,7 +153,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
             case ("GET", "/authority"):
                 let after = UInt64(query(queryText, "after") ?? "0") ?? 0
                 let limit = min(64, Int(query(queryText, "limit") ?? "64") ?? 64)
-                let all = entries.keys.sorted().filter { $0 > after }
+                let all = entries.keys.sorted().filter { $0 > after && $0 <= showsUpTo ?? .max }
                 let page = all.prefix(limit).compactMap { entries[$0] }.compactMap { try? JSONSerialization.jsonObject(with: $0) }
                 return response(200, ["entries": page, "receipts": all.prefix(limit).compactMap { lawReceipts[$0] }, "more": all.count > limit])
             case ("POST", "/authority"):

@@ -395,12 +395,9 @@ import Testing
 
     /// A home that serves less of the history than it had isn't believed.
     @Test func theKnownHistoryIsAFloor() async throws {
-        let (world, app, flow, removed) = try await removedDevice()
-        let head = try #require(try await LibraryRecords.knownHead(app.records, own: [removed], now: Date()))
+        let (world, app, flow, _) = try await removedDevice()
+        let head = try #require(try await known(world.library, by: app))
         #expect(head.seq > 1)
-        // An entry of this device's own may never have reached a home, so it says nothing of what one served.
-        let owner = try #require(world.owner.session?.libraryKeys.map(\.id)), device = try #require(world.owner.session?.memberID)
-        #expect(try await LibraryRecords.knownHead(app.records, own: Set(owner + [device, removed]), now: Date()) == nil)
         await flow.askToBeLetInAgain(withPasskey: false)
         #expect(try app.keychain.account()?.knownHead == head)
         try await letIn(flow, world)
@@ -412,14 +409,88 @@ import Testing
         var elsewhere = app
         elsewhere.records = .memory(MemoryMedium())
         let configuration = elsewhere.configuration(home: HomeConfiguration(endpoint: home, label: "Home", transport: world.place))
-        let far = ColophonJoin(configuration: configuration, account: world.library, home: home,
-                               seq: UInt64(world.home.entryCount) + 1, head: head.digest)
-        #expect(try await far.memberID() == member)
-        await #expect(throws: JoinError.self) { _ = try await far.fetchDeviceHistory() }
+        func join(_ seq: UInt64, _ digest: String) -> ColophonJoin {
+            ColophonJoin(configuration: configuration, account: world.library, home: home, seq: seq, head: digest)
+        }
+        func refusal(_ join: ColophonJoin) async -> String? {
+            do { _ = try await join.fetchDeviceHistory(); return nil }
+            catch JoinError.rejected(let code, _) { return code }
+            catch { return "\(error)" }
+        }
+        #expect(try await join(head.seq, head.digest).memberID() == member)
+        guard case .admitted = try await join(head.seq, head.digest).fetchDeviceHistory() else { Issue.record("expected to be let in"); return }
+        #expect(await refusal(join(UInt64(world.home.entryCount) + 1, head.digest)) == "unavailable")
         // As long as it was, and another one.
-        let another = ColophonJoin(configuration: configuration, account: world.library, home: home, seq: head.seq,
-                                   head: String(repeating: "ab", count: 32))
-        await #expect(throws: JoinError.self) { _ = try await another.fetchDeviceHistory() }
+        #expect(await refusal(join(head.seq, String(repeating: "ab", count: 32))) == "refused:fork")
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// What an app here knows of how far the library went at its home.
+    private func known(_ library: String, by app: DeviceApp) async throws -> KnownHead? {
+        try await LibraryRecords.knownHead(app.records, account: library, privateContainer: app.privateContainer, now: Date())
+    }
+
+    /// The device that made the library signed all of it, and still knows how far its home had it. What it signs while the
+    /// home is away, with whichever key, is not at the home.
+    @Test func aDeviceThatSignedItAllKnowsWhatItsHomeHad() async throws {
+        let world = try await JoinCheckTests.World()
+        let owner = try #require(world.owner.session)
+        #expect(await owner.syncNow())
+        let last = UInt64(world.home.entryCount)
+        let head = try #require(try await known(world.library, by: world.ownerApp))
+        #expect(head.seq == last && last > 1)
+        // Without the note, from the receipts its home gave.
+        let elsewhere = world.fixture.root.appendingPathComponent("No note")
+        let receipted = try #require(try await LibraryRecords.knownHead(world.ownerApp.records, account: world.library, privateContainer: elsewhere, now: Date()))
+        #expect(receipted.seq > 1 && receipted.seq <= last)
+
+        world.place.offline = true
+        try await owner.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        _ = await owner.syncNow()
+        #expect(try world.ownerApp.records.resolve().listing(prefix: "authority/").count > Int(last))
+        #expect(try await known(world.library, by: world.ownerApp) == head)
+        world.place.offline = false
+        #expect(await owner.syncNow())
+        #expect(try #require(try await known(world.library, by: world.ownerApp)).seq > last)
+        // It never goes back, and what can't be read is no "nothing known".
+        try KnownHistory.goOn(to: KnownHead(seq: 1, digest: world.library), of: world.library, in: world.ownerApp.privateContainer)
+        #expect(try #require(try await known(world.library, by: world.ownerApp)).seq > last)
+        try Data("no".utf8).write(to: world.ownerApp.privateContainer.appendingPathComponent("known-history.json"))
+        await #expect(throws: (any Error).self) { _ = try await known(world.library, by: world.ownerApp) }
+        await world.lock()
+    }
+
+    /// Records that don't verify say nothing of what the home had: the device then asks for nothing and keeps its key.
+    @Test func recordsThatDoNotVerifyAreNoFloor() async throws {
+        let world = try await JoinCheckTests.World()
+        let medium = try world.ownerApp.records.resolve()
+        var files = Dictionary(uniqueKeysWithValues: try medium.listing().map { ($0.path, try medium.read($0.path)) })
+        files["authority/00000002.json"] = files["authority/00000001.json"]
+        let nowhere = world.fixture.root.appendingPathComponent("No note")
+        let broken = StorageLocation.memory(MemoryMedium(files: files))
+        await #expect(throws: (any Error).self) {
+            _ = try await LibraryRecords.knownHead(broken, account: world.library, privateContainer: nowhere, now: Date())
+        }
+        await world.lock()
+    }
+
+    /// The home shows less of the history once the device asks again: it opens nothing there, and opens when all is back.
+    @Test func aHomeThatWentBackLetsNobodyIn() async throws {
+        let (world, app, flow, _) = try await removedDevice()
+        await flow.askToBeLetInAgain(withPasskey: false)
+        let floor = try #require(try app.keychain.account()?.knownHead)
+        let waiting = try JoinCheckTests.waiting(flow)
+        let asking = try #require(await world.owner.read(code: waiting.code, from: .relayed))
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        #expect(await world.owner.session?.syncNow() == true)
+        world.home.showsUpTo = floor.seq - 1
+        await flow.checkAgain()
+        #expect(flow.session == nil, "\(flow.state)")
+        #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty)
+        world.home.showsUpTo = nil
+        await flow.checkAgain()
+        #expect(flow.session?.libraryID == world.library, "\(flow.state)")
         await flow.session?.lock()
         await world.lock()
     }
