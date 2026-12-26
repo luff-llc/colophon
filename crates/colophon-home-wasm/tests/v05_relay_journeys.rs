@@ -481,6 +481,30 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
     assert!(!feed.contains(path), "the refused edit reached the change feed");
     assert!(tablet_src.get(path).is_none(), "the tablet received the refused edit");
 
+    // The image is let go. The home says it holds both chunks, so they may leave the tablet; the
+    // original stays, because the item still names it.
+    let mut tablet = tablet;
+    for (digest, reference) in [(&image.digest, "image:item"), (&original.digest, "source")] {
+        engine_write(
+            &mut tablet,
+            &mut host,
+            &tablet_src,
+            SAVED,
+            "colophon.blobReference",
+            json!({"digest": digest, "reference": reference, "retain": false}),
+        );
+    }
+    tablet.exchange_check_unused(&home).unwrap();
+    let faults = relay_pass(&mut tablet, &tablet_src, &home, &mut wire, &host, NOW + 5_700);
+    assert!(faults.is_empty(), "{faults:?}");
+    let gone = tablet.removable_blob_chunks(&tablet_src.listing(), NOW + 5_700).unwrap();
+    assert_eq!(gone.len(), 2);
+    for path in &gone {
+        tablet_src.remove(path);
+    }
+    assert_eq!(tablet.blob_availability(SAVED, &image.digest).unwrap(), BlobAvailability::Missing);
+    assert_eq!(tablet.blob_availability(SAVED, &original.digest).unwrap(), BlobAvailability::Complete);
+
     // The revoked device cannot read what follows: the new epoch is not sealed to it.
     let old_after = {
         let src = device_source(&s);

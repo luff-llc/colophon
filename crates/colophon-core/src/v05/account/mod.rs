@@ -138,18 +138,26 @@ pub(crate) mod take_back;
 pub use combine::{CloseAsideHost, CloseAsideKeys, CloseAsideReason};
 #[path = "../../imports.rs"]
 pub mod imports;
-pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
+pub use imports::{BringIn, CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
 mod upgrade;
-pub use upgrade::{NamespaceCheck, UpgradeCheck};
+pub use upgrade::{LeftBehind, MergeCheck, NamespaceBefore, NamespaceCheck, UpgradeCheck};
 mod law_view;
+mod lost;
+pub(crate) use lost::HeldRecords;
+pub use lost::{CameSecond, LostChange};
 pub use law_view::LawView;
+mod modules;
 mod create;
 mod derived;
+mod files;
 #[doc(hidden)]
 pub use derived::set_fold_snapshot_interval;
 pub(crate) use derived::wipe_value;
 mod read;
 mod stored;
+mod suggest_list;
+pub(crate) use tool_call::operation_of;
+pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
 mod unlock;
 
@@ -157,15 +165,16 @@ pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
 pub use action::{
-    new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
-    LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
+    admitted_request, check_added_roles, new_key_statement, proven_key, read_offered_key, ActionInfo,
+    Admission, CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence,
+    LawStatement, PendingAction, SignerChoice, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use create::{
     check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry,
 };
-pub use read::Standing;
+pub use read::{Standing, UPKEEP_TURN_MS};
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,
@@ -479,6 +488,20 @@ pub struct Account {
     /// The member-local request ledger of tool calls, by request ID: reservations of calls in
     /// flight and receipts of finished ones (`tool_call.rs`). Never an input to a verdict.
     tool_ledger: BTreeMap<String, ToolLedgerEntry>,
+    /// The seals to this member that do not hold their epoch's key, by epoch: not tried again.
+    bad_shares: BTreeSet<(String, u64, Vec<u8>)>,
+    lost: lost::LostCache,
+    /// The changes that came second the person has answered ([`Account::answer_came_second`]).
+    answered: BTreeSet<String>,
+    /// Keys of changes that came second, to open what this member wrote with them (`lost.rs`), each with the share it came in.
+    lost_keys: Vec<(unlock::EpochAgreement, crate::v05::records::EpochKeys)>,
+}
+
+impl Account {
+    /// The home that records an entry made now, which some entries need to count.
+    pub(crate) fn recording_home(&self) -> Option<String> {
+        self.d.auth.state().recording_home(self.now_ms)
+    }
 }
 
 impl std::fmt::Debug for Account {
@@ -565,7 +588,9 @@ fn union(into: &mut Objects, from: &Objects) -> bool {
         }
         dst.sort();
     }
-    grew
+    let before = into.libraries.clone();
+    into.libraries.extend(&from.libraries);
+    grew || into.libraries != before
 }
 /// Held heads above which the account prunes them ([`prune_heads`]): half of what a view takes
 /// ([`crate::v05::calls::MAX_VIEW_HEADS`]), so pruning, and the replay it costs, is rare.
@@ -943,6 +968,10 @@ impl Account {
             d,
             first_seen: BTreeMap::new(),
             tool_ledger: BTreeMap::new(),
+            bad_shares: BTreeSet::new(),
+            lost: lost::LostCache::default(),
+            lost_keys: Vec::new(),
+            answered: BTreeSet::new(),
         };
         a.note_pending();
         Ok(a)
@@ -1357,6 +1386,10 @@ impl Account {
             .verdict
             .stopped
             .or_else(|| self.persisted.stop_floor().map(|(s, _)| s))
+    }
+    /// Whether a home serves, as the next entry, one that keys of this library signed and this version refused.
+    pub(crate) fn serves_unreadable(&self, entries: &[Vec<u8>]) -> bool {
+        crate::v05::history::serves_unreadable(&self.d.verdict, entries)
     }
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
@@ -2150,7 +2183,7 @@ impl Account {
 
     /// Refusal handling compares law standing against the prefix the home acknowledged.
     pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
-        let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
+        let anchor = crate::v05::encoding::nth(self.branch_digests(), seq)?;
         crate::v05::history::home::verify_branch(
             &self.objects,
             &self.persisted,
@@ -2546,7 +2579,7 @@ pub fn request_info(raw: &[u8]) -> Result<AccessRequest> {
     Ok(AccessRequest {
         raw: raw.to_vec(),
         member: req.member_id(),
-        label: req.label.clone(),
+        label: crate::v05::names::shown(&req.label),
         kind: body
             .get("kind")
             .and_then(serde_json::Value::as_str)

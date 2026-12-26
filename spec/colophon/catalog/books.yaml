@@ -56,14 +56,24 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/books/Books.kt#setHolding",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/books/Books.kt#BookHolding"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/books/BooksTest.kt#aPlaceIsApartFromThePlanAndOnlyWhatChangedIsReadAgain"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/books.ts#setBookPlace",
+          "js/src/session/books.ts#setHoldingCommand"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#a place is kept apart from the plan, and one list tells which books changed"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -136,14 +146,23 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/books/Books.kt#changedBooks"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/books/BooksTest.kt#aPlaceIsApartFromThePlanAndOnlyWhatChangedIsReadAgain"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/books.ts#changedBooks",
+          "js/src/session/books.ts#compactBooks"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#a place is kept apart from the plan, and one list tells which books changed"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -326,14 +345,25 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/books/BookLookup.kt"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/books/BooksTest.kt#aLookupRanksFillsBlanksOnlyAndAPickKeepsThePersonsWords"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/books-lookup.ts#lookupBook",
+          "js/src/session/books-lookup.ts#pickEdition",
+          "js/src/session/books-lookup.ts#fillBookCovers",
+          "crates/colophon-wasm/src/shared_data.rs#books_lookup_fill"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#editions are ranked by the core, and an automatic fill writes blanks only"
+        ]
       },
       "cli": {
         "status": "implemented",

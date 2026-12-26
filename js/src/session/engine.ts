@@ -26,6 +26,10 @@ const wire: Record<number, string> = {
 /** The §19 access reason as the protocol writes it. */
 export const denialReason = (d: AccountDenial): string => d.reasonRaw ?? wire[d.reason] ?? 'unknown';
 
+/** Time spent inside engine calls since the page started: what the scheduler's budget counts. */
+export const engineTime = { ms: 0 };
+let depth = 0;
+
 /**
  * One `AccountEngine` and its lifecycle. Every engine call is synchronous and JavaScript has one thread, so calls are
  * ordered by construction; what this adds is the rule of docs/bindings-05.md §3b: `lock` before the object is freed,
@@ -55,7 +59,8 @@ export class ColophonEngine {
   /** Runs `body` with the engine. A locked or discarded engine is `Locked`. */
   run<T>(body: (engine: AccountEngine) => T): T {
     if (!this.engine) throw makeFault('Locked', 'locked', 'this engine was locked or discarded; open a new one');
-    return body(this.engine);
+    const outer = depth++ === 0, started = outer ? performance.now() : 0;
+    try { return body(this.engine); } finally { depth--; if (outer) engineTime.ms += performance.now() - started; }
   }
   get isLocked(): boolean { return this.engine === undefined; }
 
@@ -74,6 +79,12 @@ export class ColophonEngine {
   finishUnlockSlot(index: bigint, secrets: HostUnlockSecret[]): Changes {
     try { return plain<Changes>(this.run(e => e.finish_unlock_slot(index, toUnlockSecrets(secrets)))); } finally { closeAll(secrets); }
   }
+  /** The keys only: queries answer from the saved folds (`query_saved_json`) until `load`, or a call that needs the records, reads them. */
+  unlockEpochsBeforeLoad(answers: HostEpochAnswer[]): Changes {
+    try { return plain<Changes>(this.run(e => e.unlock_epochs_before_load(toEpochAnswers(answers)))); } finally { closeAll(answers); }
+  }
+  /** An early unlock left the records to load, and nothing has needed them yet. */
+  get loadIsDeferred(): boolean { return this.engine !== undefined && this.run(e => e.is_load_deferred()); }
   finishUnlockEpochs(answers: HostEpochAnswer[]): Changes {
     try { return plain<Changes>(this.run(e => e.finish_unlock_epochs(toEpochAnswers(answers)))); } finally { closeAll(answers); }
   }

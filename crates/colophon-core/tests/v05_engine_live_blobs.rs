@@ -162,6 +162,125 @@ fn a_higher_generation_replaces_a_lower_one_replays_do_not() {
     assert_eq!(value["value"]["row"]["seconds"], 20.0);
 }
 
+/// Where episode `e1` stands.
+fn seconds(e: &Engine<MemSource>) -> f64 {
+    let Outcome::Success { value, .. } = e.query(LISTEN, "episode", json!({"id": "e1"})).unwrap() else {
+        panic!("missing last position");
+    };
+    value["value"]["row"]["seconds"].as_f64().unwrap()
+}
+
+/// The owner holds a writer to `level` until `until`, as signed at `now`.
+fn limit(s: &mut Shared, id: &str, level: &str, now: i64, until: i64) {
+    let owner = s.f.d.clone();
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, now);
+    let args = json!({"member": id, "scope": {(LISTEN): level}, "expires": until / 1000});
+    let ends = ctl.account().act_preview("member.limit", &args).unwrap().value["endsWriting"].clone();
+    let evidence = ctl
+        .account()
+        .begin_act("member.limit", &args, vec![], std::slice::from_ref(&owner), None)
+        .unwrap()
+        .approve_final_sync(ends.as_array().unwrap())
+        .unwrap();
+    let vote = s.host.vote(&evidence);
+    let change = ctl.account().begin_law(evidence, vote).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, change);
+}
+
+#[test]
+fn a_last_position_written_in_time_survives_the_end_of_its_writers_access() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    limit(&mut s, &id, "write", NOW, NOW + HOUR);
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    let later = NOW + 3 * HOUR;
+    limit(&mut s, &id, "read", later, later + 48 * HOUR);
+    let reader = member_engine(&s.f, &s.host, &s.src, &id, later);
+    assert_eq!(seconds(&reader), 20.0);
+}
+
+#[test]
+fn an_entry_after_a_writers_access_ran_out_leaves_its_last_position() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    limit(&mut s, &id, "write", NOW, NOW + HOUR);
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    // An entry that says nothing of the law or of the writer.
+    let owner = s.f.d.clone();
+    let later = NOW + 3 * HOUR;
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, later);
+    let seed = s.host.fresh();
+    let rekey = ctl.account().begin_rekey(&[LISTEN.to_owned()], &[owner], seed).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, rekey);
+    assert_eq!(ctl.account().live_heads().len(), 1);
+    assert_eq!(seconds(&ctl), 20.0);
+}
+
+#[test]
+fn a_removed_writers_last_position_is_kept() {
+    for alone in [false, true] {
+        let mut s = shared(&[LISTEN]);
+        let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+        let mut e = s.engine(&id);
+        let live = s.live(&mut e, position("e1", 20.0));
+        let owner = s.f.d.clone();
+        let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        let me = std::slice::from_ref(&owner);
+        let evidence = if alone {
+            ctl.account().begin_end_member(&id, me)
+        } else {
+            ctl.account().begin_act("device.remove", &json!({"key": id}), vec![], me, None)
+        };
+        let evidence = evidence.unwrap();
+        let vote = s.host.vote(&evidence);
+        let change = ctl.account().begin_law(evidence, vote).unwrap();
+        let stored = engine_finish(&mut ctl, &s.host, &s.src, change);
+        let (slot, bytes) = live.stores.last().unwrap();
+        assert!(stored.stores.iter().any(|(p, b)| p.starts_with("ops/") && b == bytes));
+        // The slot itself goes with its writer.
+        s.src.remove(slot);
+        let reader = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        assert!(reader.account().live_heads().is_empty());
+        assert_eq!(seconds(&reader), 20.0);
+    }
+}
+
+#[test]
+fn a_last_position_can_be_kept_before_its_writer_is_removed() {
+    let mut s = shared(&[LISTEN]);
+    let id = s.admit(31, terms_for(&[(LISTEN, "write")]));
+    let mut e = s.engine(&id);
+    s.live(&mut e, position("e1", 20.0));
+    let owner = s.f.d.clone();
+    let copies = |s: &Shared| {
+        let ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+        let me = std::slice::from_ref(&owner);
+        let evidence = ctl.account().begin_act("device.remove", &json!({"key": id}), vec![], me, None).unwrap();
+        (evidence.copies().to_vec(), evidence)
+    };
+    let (kept, _) = copies(&s);
+    assert_eq!(kept.len(), 1);
+    // Its writer is still in: the copy changes nothing anyone reads, nor what it does next.
+    s.src.put(&kept[0].path, kept[0].bytes.clone());
+    let mut e = s.engine(&id);
+    assert_eq!(seconds(&e), 20.0);
+    s.live(&mut e, position("e1", 30.0));
+    assert_eq!(seconds(&s.engine(&id)), 30.0);
+    let (kept, _) = copies(&s);
+    assert_eq!(kept.len(), 1, "a newer position is kept too");
+    s.src.put(&kept[0].path, kept[0].bytes.clone());
+
+    let (kept, evidence) = copies(&s);
+    assert!(kept.is_empty(), "nothing is left for the change to bring");
+    let vote = s.host.vote(&evidence);
+    let mut ctl = controller_engine(&s.f, &s.host, &s.src, &owner, NOW);
+    let change = ctl.account().begin_law(evidence, vote).unwrap();
+    engine_finish(&mut ctl, &s.host, &s.src, change);
+    assert_eq!(seconds(&controller_engine(&s.f, &s.host, &s.src, &owner, NOW)), 30.0);
+}
+
 #[test]
 fn only_a_passive_position_may_be_live_and_a_caveated_writer_may_not() {
     let mut s = shared(&[LISTEN]);
@@ -583,6 +702,14 @@ fn a_chunk_opens_only_under_its_own_account_namespace_epoch_and_bytes() {
         e.read_blob(NOTES, &d.digest).unwrap(),
         BlobRead::Invalid(_)
     ));
+    // From the same bytes the same chunks are made again; from others, none.
+    let chunks = e.restore_blob(NOTES, &m, &bytes).unwrap();
+    assert!(chunks[1] == (m.chunks[1].path.clone(), ct1));
+    s.src.put(&chunks[1].0, chunks[1].1.clone());
+    assert!(matches!(e.read_blob(NOTES, &d.digest).unwrap(), BlobRead::Available(_)));
+    let mut other = bytes;
+    other[70_000] ^= 1;
+    assert!(e.restore_blob(NOTES, &m, &other).is_err());
 }
 
 #[test]
@@ -637,6 +764,7 @@ fn a_revoked_member_reads_no_blob_and_an_unknown_one_is_unavailable() {
     let mut s = shared(&[NOTES]);
     let id = s.admit(31, terms_for(&[(NOTES, "write")]));
     let reader = s.admit(35, terms_for(&[(NOTES, "read")]));
+    let ro = s.admit(36, terms_for(&[(NOTES, "read")]));
     let ctl_id = s.f.d.clone();
     let mut e = s.engine(&id);
     let d = upload(&mut s, &mut e, NOTES, b"private blob", true);
@@ -666,7 +794,6 @@ fn a_revoked_member_reads_no_blob_and_an_unknown_one_is_unavailable() {
         "revoked: inaccessible, not empty"
     );
     // A read-only member cannot start an upload.
-    let ro = s.admit(36, terms_for(&[(NOTES, "read")]));
     let e = s.engine(&ro);
     assert!(matches!(
         e.begin_blob(NOTES, "text/plain".into(), [3; 32]).unwrap(),
@@ -678,19 +805,20 @@ fn a_revoked_member_reads_no_blob_and_an_unknown_one_is_unavailable() {
 // Imports.
 
 #[test]
-fn an_import_batch_needs_the_import_term_in_the_engine_and_in_the_fold() {
+fn an_import_batch_needs_the_import_term_by_either_way_to_write_it() {
     // `begin_approve` cannot grant `import` (§9.3: "a home or import grant is a transition"),
     // and the account has no builder for a transition's `grant` component with its shares, so
     // the positive path (a member whose terms carry `import`) cannot be driven from here: see
     // the report. What can be shown: the engine refuses the batch of a member without the term,
-    // and a batch such a member writes anyway (through the plain write path) has no effect.
+    // also through the plain write path. What a reader does with one that was signed anyway is
+    // the format's case `record-import-refused`.
     let mut s = shared(&[NOTES]);
     let plain = s.admit(32, terms_for(&[(NOTES, "write")]));
     let batch = colophon_core::imports::ImportBatch {
-        key: "unit-1".into(),
-        evidence: json!({"source": "synthetic"}),
+        key: format!("copy-{}", "a".repeat(64)),
+        evidence: json!({"copy": "a".repeat(64), "kind": "createNotebook"}),
         children: vec![colophon_core::imports::ImportChild {
-            key: "c1".into(),
+            key: "0".into(),
             kind: "createNotebook".into(),
             payload: json!({"id": "imported", "title": "Imported"}),
             baseline: false,
@@ -702,22 +830,12 @@ fn an_import_batch_needs_the_import_term_in_the_engine_and_in_the_fold() {
     let mut e = s.engine(&plain);
     let err = e.begin_import(NOTES, &batch, [4; 32]).unwrap_err();
     assert_eq!(err.code(), "refused:notGranted", "no import term");
-    // Around the engine's gate: the batch is an ordinary record, admitted, and the fold does
-    // not apply it for a writer without the import role.
-    engine_write(
-        &mut e,
-        &mut s.host,
-        &s.src,
-        NOTES,
-        "colophon.importBatch",
-        serde_json::to_value(&batch).unwrap(),
-    );
-    let r = s.engine(&plain);
-    let nb = match r.query(NOTES, "notebooks", json!({})).unwrap() {
-        Outcome::Success { value, .. } => value.to_string(),
-        o => panic!("{o:?}"),
-    };
-    assert!(!nb.contains("imported"), "no import role, no effect: {nb}");
+    let batch = serde_json::to_value(&batch).unwrap();
+    let level = colophon_core::v05::records::Level::Write;
+    let action = e.begin_write(NOTES, "colophon.importBatch", batch, level, [5; 32]).unwrap().unwrap();
+    let signed = s.host.sign(action.steps());
+    let refused = e.finish_write(action, signed).unwrap_err();
+    assert_eq!(refused.code(), "refused:notGranted", "an ordinary write brings nothing in either");
 }
 
 #[test]
@@ -1054,7 +1172,7 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     let reopened = member_engine(&f, &host, &src, &importer, now + 3 * HOUR);
     assert!(reopened
         .account()
-        .import_operation(&records[0], &mut Default::default())
+        .import_operation(&records[0], &Default::default())
         .unwrap()
         .is_none());
     let plan = colophon_core::v05::account::Account::combine_plan(
@@ -1067,10 +1185,11 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
     assert_eq!(plan.already_imported, 1);
     let mut third = create_v(&[NOTES], 2);
     mark_test_copy(&mut third);
-    let inner = reopened.account().copy_plan().unwrap();
+    let inner = reopened.account().copy_plan(&[]).unwrap();
     let (_, carried) = third.account.copy_run(&inner).unwrap().pop().unwrap();
-    assert_eq!(carried.key, batch.key);
-    assert_eq!(carried.evidence, batch.evidence);
+    // A test copy names neither the library it came from nor an earlier one.
+    assert!(carried.key.starts_with("copy-"), "{}", carried.key);
+    assert_eq!(carried.evidence, json!({"copy": carried.key["copy-".len()..], "kind": "createNotebook"}));
     let nb = match e.query(NOTES, "notebooks", json!({})).unwrap() {
         Outcome::Success { value, .. } => value.to_string(),
         o => panic!("{o:?}"),
@@ -1163,7 +1282,7 @@ fn combine_import_with_a_granted_member_folds_once_across_reopen() {
         );
         assert!(kept
             .account()
-            .copy_plan()
+            .copy_plan(&[])
             .unwrap()
             .imports
             .operation_blockers
@@ -1266,6 +1385,39 @@ fn mark_test_copy(copy: &mut Fixture) {
     run(&mut copy.account, &copy.host, action);
 }
 
+/// A key that reads notes and not the notebooks they are in: a copy through it would hold none of
+/// them, so it leaves them out and counts them.
+/// A key that reads some kinds only would show an archived notebook as open.
+#[test]
+fn a_key_that_cannot_read_every_change_makes_no_copy() {
+    let mut source = create_v(&[NOTES], 1);
+    let writer = source.host.identity(40);
+    let reader = source.host.identity(41);
+    let terms = terms_for(&[(NOTES, "write")]);
+    admit(&mut source, &writer, "Writer", "device", terms.clone(), terms);
+    let terms = json!({"records": [{"namespace": NOTES, "access": "read", "kinds": ["createNotebook"]}]});
+    admit(&mut source, &reader, "Reader", "device", terms.clone(), terms);
+    let mut session = member_session(&source, &writer);
+    let blockers = |source: &Fixture, member: &str| {
+        json!(member_session(source, member).copy_plan(&[]).unwrap())["operationBlockers"].clone()
+    };
+    for (kind, payload) in [
+        ("createNotebook", json!({"id": "n", "title": "N"})),
+        ("archiveNotebook", json!({"id": "n", "archived": true})),
+    ] {
+        assert_eq!(blockers(&source, &reader), json!([]), "it reads all there is");
+        let write = session
+            .begin_write(NOTES, kind, payload, colophon_core::v05::records::Level::Write, source.host.fresh())
+            .unwrap()
+            .unwrap();
+        let written = run(&mut session, &source.host, write);
+        merge_done(&mut source.account, &written, T0);
+    }
+    assert_eq!(blockers(&source, &writer), json!([]));
+    let stopped = blockers(&source, &reader);
+    assert_eq!((&stopped[0]["kind"], &stopped[0]["count"]), (&json!("archiveNotebook"), &json!(1)), "{stopped:#}");
+}
+
 #[test]
 fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
     support::before_v1();
@@ -1303,6 +1455,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         .unwrap();
     let written = run(&mut session, &source.host, write);
     merge_done(&mut source.account, &written, T0);
+    let less = member_session(&source, &reader).copy_plan(&[]).unwrap();
     let agent = source.host.identity(43);
     let terms = terms_for(&[(NOTES, "propose")]);
     admit(
@@ -1380,7 +1533,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         .unwrap();
     let from = member_session(&source, &reader);
     let before = (from.head(), from.records().len(), from.law_revision());
-    let plan = from.copy_plan().unwrap();
+    let plan = from.copy_plan(&[]).unwrap();
     assert_eq!(
         json!(plan.counts),
         json!({"notes":{"createNotebook":4,
@@ -1480,6 +1633,9 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         before,
         (from.head(), from.records().len(), from.law_revision())
     );
+    // A copy can't go on once the source has less than when it was begun.
+    let error = destination.account().copy_run(&less).unwrap_err();
+    assert!(error.detail().contains("no longer holds"), "{}", error.detail());
     let mut writer_session = member_session(&source, &writer);
     for _ in 0..2 {
         let action = writer_session
@@ -1495,7 +1651,7 @@ fn copy_only_reads_the_members_scope_and_publishes_detached_imports() {
         let written = run(&mut writer_session, &source.host, action);
         merge_done(&mut source.account, &written, T0);
     }
-    let blocked = member_session(&source, &reader).copy_plan().unwrap();
+    let blocked = member_session(&source, &reader).copy_plan(&[]).unwrap();
     let report = json!(&blocked);
     assert_eq!(report["sourceOperations"], 9);
     assert_eq!(

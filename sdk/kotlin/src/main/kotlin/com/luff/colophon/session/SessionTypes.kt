@@ -1,12 +1,15 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.CameSecond
 import com.luff.colophon.AccessKind
+import com.luff.colophon.AccountException
 import com.luff.colophon.AccountMember
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountPairing
 import com.luff.colophon.Controller
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.Home
+import com.luff.colophon.LostChange
 import com.luff.colophon.Notices
 import com.luff.colophon.Owed
 import com.luff.colophon.Pending
@@ -57,11 +60,25 @@ sealed class SessionFailure {
         }
 }
 
-sealed class SessionError(message: String) : Exception(message) {
+sealed class SessionError(message: String, cause: Throwable? = null) : Exception(message, cause) {
     class NotReady(message: String = "The library is not ready. Restore access and retry.") : SessionError(message)
     class StaleRevision : SessionError("The library changed while this action was open. Review the current values and try again.")
     class DestinationChanged : SessionError("The selected library or member changed. Start this action again.")
-    class InvalidCommand(message: String = "This command is invalid.") : SessionError(message)
+    /** Refused before anything was signed; the session stays as it was. [cause] is the core's own refusal, when it was the core that refused. */
+    open class InvalidCommand(message: String = "This command is invalid.", cause: Throwable? = null) : SessionError(message, cause) {
+        /** The core refused it, not a rule of the session's own. Coroutines may copy an exception around its original. */
+        internal val byCore: Boolean get() = generateSequence(cause) { it.cause }.any { it is AccountException }
+    }
+    /** The change that waited stays waiting (`enactChange`): made now, it would take back what someone wrote, or put out someone let in since. */
+    class WouldTakeBack(cause: Throwable? = null) : InvalidCommand(
+        "This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.", cause)
+    /**
+     * The library's homes refused the change just made ([code], or `fork` where another device's change came first), so
+     * this device didn't keep it.
+     */
+    class ChangeRefused(val code: String) : SessionError(
+        if (code == "fork") "Another device changed the library at the same moment, so the library's home didn't take this change. Look at the library and make it again if you still want it."
+        else "The library's home didn't take this change (${code.removePrefix("refused:")}), so this device didn't keep it either.")
     /** The account would be created without a home and the host did not opt out (spec §18). */
     class NoHome : SessionError("This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it.")
     /** A step needs the owner controller and this configuration holds none the account's keyring names. */
@@ -73,12 +90,26 @@ sealed class SessionError(message: String) : Exception(message) {
 /** A command is bound to the context and revision observed before the person's action began. */
 data class ObservedRevision(val context: String, val revision: Long)
 
+/** A record someone suggested ([ColophonSession.propose]), which waits until a person who may write there decides (spec §11.6).
+ * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
+data class Suggestion(val id: String, val namespace: String, val kind: String, val proposer: String, val payloadJson: String)
+
 /** One write: the namespace, the record kind and the JSON object payload, passed to the engine as written. */
 class DomainCommand(val namespace: String, val kind: String, val payloadJson: String) {
     init {
         if (Json.obj(payloadJson) == null) throw SessionError.InvalidCommand()
     }
+    /** Commands with typed payloads are extensions of this. */
+    companion object
 }
+
+/**
+ * A batch [ColophonSession.perform] stopped at the command at [index], which failed with [cause] (what performing it alone
+ * would have thrown). The commands before it are durable, and [receipts] holds theirs in order; that command and every one
+ * after it were not written. Retry from [index], with the session's new `observedRevision`.
+ */
+class BatchInterruption internal constructor(val receipts: List<WriteReceipt>, val index: Int, override val cause: Exception) :
+    Exception(cause.message, cause)
 
 sealed class WriteReceipt {
     /** The signed record is durable in this device's store. Homes receive it on the next exchange. */
@@ -119,12 +150,15 @@ enum class HistoryAccess(val wire: String) { EVERYONE("public"), MEMBERS("member
 data class ServiceTerms(val audience: String, val purposes: List<String>)
 
 /**
- * What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3): `services` keeps
- * entries for audiences the request names with purposes it asks (null: as requested); `expires` (a §2.2 date) and
- * `conditionsJson` (a JSON array of §10.4 predicates) are added. Everything else in the request is kept. A grant wider
- * than the request is `SessionError.InvalidCommand`, and nothing is signed.
+ * What an approver grants of a request, narrowing it (spec §10.1, §10.3). `services` names the services given, each an
+ * audience the request names with purposes it asks; null: none. `records` names the namespaces given, at the level the
+ * request asks; null: the records as asked, or none once a service is named. `sessions = false` gives the services without
+ * letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditionsJson`
+ * (a JSON array of §10.4 predicates) are added. Importing or serving the library is never given.
+ * A grant wider than the request is `SessionError.InvalidCommand`, and nothing is signed.
  */
-data class ServiceGrant(val services: List<ServiceTerms>? = null, val expires: String? = null, val conditionsJson: String? = null)
+data class ServiceGrant(val services: List<ServiceTerms>? = null, val expires: String? = null, val conditionsJson: String? = null,
+                        val records: List<String>? = null, val sessions: Boolean = true)
 
 /**
  * A home's door refused a provisioning request (`ColophonSession.provisionRequest`): `status` is the HTTP status and
@@ -187,18 +221,21 @@ class SessionConfiguration(
     val headQuorum: Int? = null,
     /** The clock in milliseconds, for tests. Everything the engine judges by time uses it. */
     val now: () -> Long = { System.currentTimeMillis() },
+    /** Runs this session's background work, within the app's budget. Null: the session's own, with no budget. */
+    val scheduler: LibraryScheduler? = null,
 ) {
     val libraryNamespaces: List<String> = libraryNamespaces ?: namespaces
 }
 
 /**
  * A member's request for access, as an approver sees it. It carries no code: approving it spends a confirmed pairing for
- * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`) or from scanning the request on
- * the joining device's screen (`scanRequest`).
+ * exactly its key (spec §9.1), from the six-digit code (`beginApproval`, `approvalCode`), from scanning the request on
+ * the joining device's screen (`scanRequest`), or from comparing the check of a request that came any other way (`relayedRequest`).
  */
 data class AccessRequest(
     /** The member's key ID. */
     val id: String,
+    /** The member's own text, whoever signed it: it can hold line breaks and characters that hide or turn text, so clean and cut it before showing it, and never put it before a check. */
     val label: String,
     val kind: AccountMemberKind,
     val termsJson: String,
@@ -231,6 +268,12 @@ class ApprovalStart(val pairing: AccountPairing, val nonce: ByteArray)
 
 /** A request scanned from the joining device's screen, with the confirmed pairing that scan made (§7.3, §9.1). Nothing is stored for it. */
 class ScannedRequest(val request: AccessRequest, val pairing: AccountPairing)
+/**
+ * A request that someone else carried (a home, a message, a link, a pasted line), with its [check]: twelve characters in
+ * three groups that the joining device shows too (`accountRequestCheck` of its own request). `approve` refuses [pairing]
+ * until `confirmPairing(pairing)`, called only when the person says both screens show the same; otherwise `rejectPairing(pairing)`.
+ */
+class RelayedRequest(val request: AccessRequest, val pairing: AccountPairing, val check: String)
 
 /** A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect (`cancelChanges`). */
 data class WaitingChange(
@@ -239,7 +282,9 @@ data class WaitingChange(
     /** The key that signed it. */
     val by: String,
     val issuedMs: Long,
-    /** The earliest it can take effect. The delay counts from the home's recording, so it may be a little later. */
+    /** A home recorded it, which is what its delay counts from: [dueMs] is exact. Before that it is the earliest it can be. */
+    val recorded: Boolean,
+    /** When it can take effect. */
     val dueMs: Long,
     /** A recovery: it waits the recovery delay. */
     val recovery: Boolean,
@@ -247,12 +292,20 @@ data class WaitingChange(
     val admits: List<Key>,
     /** The members whose access it ends. */
     val removes: List<String>,
+    /** It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`). */
+    val endsWriting: Boolean,
     /** The members it gives more. */
     val widens: List<String>,
     /** The library's own keys it adds. */
     val addsKeys: List<Key>,
+    /** Those of [addsKeys] that may change the library's rules; the others only let someone in. */
+    val addsOwners: List<String>,
+    /** Those of [addsKeys] that may let others in only within limits of their own. */
+    val addsLimited: List<String>,
     /** The library's own keys it removes. */
     val dropsKeys: List<String>,
+    /** It takes that one key out and does nothing beside it: removing the key again finishes it (`removeLibraryKey`). */
+    val removesKeyOnly: Boolean,
     /** It changes which homes keep the library, or which one orders it. */
     val homes: Boolean,
     /** The addresses of the homes it lets in. */
@@ -265,15 +318,19 @@ data class WaitingChange(
         fun list(json: String): List<WaitingChange> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
             fun texts(name: String) = m[name] as List<String>
             fun keys(name: String) = (m[name] as List<List<String>>).map { (id, label) -> Key(id, label) }
-            WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), (m["due_ms"] as Number).toLong(),
-                m["recovery"] as Boolean, keys("admits"), texts("removes"), texts("widens"), keys("adds_keys"), texts("drops_keys"),
+            WaitingChange(m["id"] as String, m["by"] as String, (m["issued_ms"] as Number).toLong(), m["recorded"] as Boolean, (m["due_ms"] as Number).toLong(),
+                m["recovery"] as Boolean, keys("admits"), texts("removes"), m["ends_writing"] as Boolean, texts("widens"), keys("adds_keys"), texts("adds_owners"), texts("adds_limited"), texts("drops_keys"), m["removes_key_only"] as Boolean,
                 m["homes"] as Boolean, texts("home_endpoints"))
         }
     }
 }
 
 /** What a person may be shown about this account that is not content (§17.5, §18). */
-data class SessionNotices(val notices: Notices, /** Changes of law waiting out the library's delay. */ val waiting: List<WaitingChange> = listOf()) {
+data class SessionNotices(val notices: Notices, /** Changes of law waiting out the library's delay. */ val waiting: List<WaitingChange> = listOf(),
+                          /** Changes the homes refused ([SessionError.ChangeRefused]) that were made after all. Nobody should make them again. Answered as [cameSecond] is. */
+                          val madeAfterAll: List<LostChange> = listOf(),
+                          /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, when the library changes, or with `retryHeldOff`. */
+                          val heldOff: String? = null) {
     /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
     val pending: List<Pending> get() = notices.pending
     /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
@@ -281,8 +338,10 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
     /** The account names no home: warn (spec §18). */
     val noHome: Boolean get() = notices.noHome
     val owed: List<Owed> get() = notices.owed
+    /** Changes made on this device that lost to another device's, and what it wrote under them. */
+    val cameSecond: CameSecond? get() = notices.cameSecond
     companion object {
-        val empty = SessionNotices(Notices(listOf(), listOf(), listOf(), listOf(), false, false))
+        val empty = SessionNotices(Notices(listOf(), listOf(), listOf(), listOf(), false, false, null))
     }
 }
 
@@ -338,6 +397,8 @@ data class SessionState(
     val duties: HostDuties = HostDuties(),
     val syncState: HomeSyncState = HomeSyncState.Disabled,
     val lastSyncedMs: Long? = null,
+    /** When the last exchange that every home took whole began: what was in the library before then is at its homes. */
+    val sentUpToMs: Long? = null,
     val homeFaults: List<HomeFault> = listOf(),
     val homeIssues: List<HomeIssue> = listOf(),
     val combinedInto: LibrarySuccessor? = null,

@@ -9,8 +9,8 @@ import Security
 /// and asks the app to answer each tool call.
 ///
 /// The app answers tool calls from its own session, so a chat app reads only what this device's key
-/// reads: `answer` gets the JSON-RPC message, the pairing, and whether that pairing may suggest
-/// changes, and returns the JSON-RPC response (nil for a notification). When this device's own access
+/// reads: `answer` gets the JSON-RPC message, the pairing, and what the person lets that pairing do
+/// (`Allowed`), and returns the JSON-RPC response (nil for a notification). When this device's own access
 /// changes, call `endPairings(after:)` so no pairing outlives it.
 ///
 /// Own one per relay for the life of the process. `start()` connects and reconnects with backoff until
@@ -20,7 +20,7 @@ public actor ChatGateway {
     /// to pair (the person compares `code` with the one the chat app shows), or a pairing that read.
     public enum Notice: Sendable, Equatable {
         case selectionCode(String)
-        case pairingRequested(name: String, client: String, code: String)
+        case pairingRequested(name: String, client: String, returnsTo: String, code: String)
         case used(pairing: String)
         /// True once the relay answered on a new connection (not when the socket was only asked for); false when it closed.
         case connected(Bool)
@@ -68,20 +68,51 @@ public actor ChatGateway {
     public struct Pairing: Sendable, Equatable, Identifiable {
         public let id: String
         public let name: String
+        /// What the relay says to the person beside the name: show it before they approve.
         public let client: String
+        /// The OAuth client ID. Nil for one approved by an earlier version.
+        public let clientId: String?
         /// "pending" or "approved".
         public let state: String
-        /// Shown while pending, for the person to match.
+        /// Shown while pending, for the person to match. This device makes it from the sign-in's own details.
         public let code: String?
+        /// While pending, the site (or the app's own scheme) the sign-in returns to. Show it with the name: the
+        /// name is only what the chat app calls itself. It ends with a colon when it is an app's own scheme: say so,
+        /// since `chat.example:` reads like a site. Make it as prominent as the code: a sign-in that someone else
+        /// started has a matching code too. Say as well that the relay can read what passes through it.
+        public let returnsTo: String?
         /// When a pending request lapses, as the core formats it (ISO 8601).
         public let expires: String?
-        public let mayPropose: Bool
+        public let allowed: Allowed
         /// The end, as the core formats it (ISO 8601), while approved.
         public let ends: String?
         public let lastUsed: String?
     }
 
-    public typealias Answer = @Sendable (_ body: Data, _ pairing: String, _ mayPropose: Bool) async -> Data?
+    /// What the person lets a chat app do beside reading: nothing, unless they say so.
+    public struct Allowed: Sendable, Equatable {
+        /// It may suggest changes, which a person accepts.
+        public let propose: Bool
+        /// The namespaces it may save in: what the person asked for in that chat is done at once there, with Undo.
+        /// The library has only the chat app's word for what was asked. Decide with `agentRule`; everything the
+        /// person did not ask for stays a suggestion.
+        public let save: Set<String>
+
+        public init(propose: Bool = false, save: Set<String> = []) { self.propose = propose; self.save = save }
+    }
+
+    /// The chat app that sent a message: its pairing, the name it gave, and what the person lets it do.
+    public struct Caller: Sendable, Equatable {
+        public let pairing: String
+        public let name: String
+        public let allowed: Allowed
+
+        public init(pairing: String, name: String, allowed: Allowed) {
+            self.pairing = pairing; self.name = name; self.allowed = allowed
+        }
+    }
+
+    public typealias Answer = @Sendable (_ body: Data, _ from: Caller) async -> Data?
 
     private let gateway: LibraryGateway
     private let storeURL: URL
@@ -137,23 +168,25 @@ public actor ChatGateway {
         let list = (try JSONSerialization.jsonObject(with: Data(json.utf8))) as? [[String: Any]] ?? []
         return list.map {
             Pairing(id: $0["id"] as? String ?? "", name: $0["name"] as? String ?? "",
-                    client: $0["client"] as? String ?? "", state: $0["state"] as? String ?? "",
-                    code: $0["code"] as? String, expires: $0["expires"] as? String, mayPropose: $0["propose"] as? Bool ?? false,
+                    client: $0["client"] as? String ?? "", clientId: $0["clientId"] as? String, state: $0["state"] as? String ?? "",
+                    code: $0["code"] as? String, returnsTo: $0["returnsTo"] as? String, expires: $0["expires"] as? String, 
+                    allowed: Allowed(propose: $0["propose"] as? Bool ?? false, save: Set($0["save"] as? [String] ?? [])),
                     ends: $0["ends"] as? String, lastUsed: $0["lastUsed"] as? String)
         }
     }
 
     /// Approves the pending pairing showing `code` until `ends` (never later than this device's own
-    /// access: the app passes the earlier of the two). `mayPropose` lets it suggest changes.
-    public func approve(code: String, mayPropose: Bool, ends: Date) throws {
-        _ = try gateway.decide(code: code, approve: true, propose: mayPropose,
+    /// access: the app passes the earlier of the two). `allowed` is what the person chose; name only sections this
+    /// device writes, one by one, and say that the chat app's word on what they asked is trusted there.
+    public func approve(code: String, allowed: Allowed, ends: Date) throws {
+        _ = try gateway.decide(code: code, approve: true, propose: allowed.propose, save: allowed.save.sorted(),
                                endsMs: Int64(ends.timeIntervalSince1970 * 1000), nowMs: Self.now())
         try persist()
     }
 
     /// Denies the pending pairing showing `code`.
     public func deny(code: String) throws {
-        _ = try gateway.decide(code: code, approve: false, propose: false, endsMs: 0, nowMs: Self.now())
+        _ = try gateway.decide(code: code, approve: false, propose: false, save: [], endsMs: 0, nowMs: Self.now())
         try persist()
     }
 
@@ -334,7 +367,7 @@ public actor ChatGateway {
             switch n.kind {
             case .selectionCode: if let c = n.code { notices.yield(.selectionCode(c)) }
             case .pairingRequested:
-                notices.yield(.pairingRequested(name: n.name ?? "", client: n.client ?? "", code: n.code ?? ""))
+                notices.yield(.pairingRequested(name: n.name ?? "", client: n.client ?? "", returnsTo: n.returnsTo ?? "", code: n.code ?? ""))
             case .used: if let p = n.pairing { notices.yield(.used(pairing: p)) }
             case .codeUnavailable: notices.yield(.codeUnavailable)
             case .access: if let access = Self.access(n) { notices.yield(.access(access)) }
@@ -342,7 +375,8 @@ public actor ChatGateway {
         }
         await send(step.frames)
         for call in step.calls {
-            let reply = await answer(call.body, call.pairing, call.propose)
+            let reply = await answer(call.body, Caller(pairing: call.pairing, name: call.name,
+                                                       allowed: Allowed(propose: call.propose, save: Set(call.save))))
             let json = reply.map { String(decoding: $0, as: UTF8.self) }
             if let seed = try? Self.random(), let frame = try? gateway.answer(call: call.call, replyJson: json, random: seed) {
                 await send([frame])

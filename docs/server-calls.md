@@ -59,6 +59,8 @@ For member-only history, pass the service's own `{ entries, heads, pending? }` d
 
 The verifier checks the three HTTP binding fields before reserving the call. If the request differs or the binding is missing, it returns `requestMismatch` once the call passes protocol verification. In Node, pass a Fetch `Request` or an object with `method`, the absolute HTTPS `url`, `headers` and raw `Uint8Array` body bytes when there is a body. The Fetch path reads a clone so the handler can still read the request.
 
+The path is signed and checked as the server routes it. `signRequest` throws and the verifier answers `requestMismatch` for a path that a URL parser would rewrite, or that has a `.` or `..` segment in any spelling (`%2e`, or behind `%2f` or `%5c`). Route on the same path that you give the verifier: do not decode it a second time.
+
 Use one open file store in one process, with a dedicated log path and its `.compact` sibling. For durable application effects, commit an effect record with the operation and supply `effectRecord(reservation)` to `FileReplayStore.open`. Recovery marks a pending row completed when that record has the matching call digest and abandoned when there is no record. Both outcomes retain the replay key for the Rust replay window, so a client retries with a newly signed call and a fresh request ID. Pass the verified caller to `complete` or `abandon` to identify the full replay key when multiple callers could use the same request ID.
 
 ## Show and enforce access tiers

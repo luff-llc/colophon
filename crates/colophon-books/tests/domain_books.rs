@@ -1275,6 +1275,105 @@ fn keep_this_plan_names_exactly_the_alternatives_shown() {
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":null,"resolves":[]})));
     assert!(!validate("resolvePlan", &json!({"id":"b","status":"reading","expect":"x","resolves":["b","a"]})));
 }
+/// A library an import runs against; `meanwhile` is what another device wrote after it was read.
+struct Shelf {
+    state: BooksState,
+    n: u64,
+    meanwhile: Vec<(&'static str, Value)>,
+}
+impl colophon_books::exports::Host for Shelf {
+    fn call(
+        &mut self,
+        tool: &str,
+        input: Value,
+        request: Option<&str>,
+    ) -> Result<colophon_core::v05::account::CallResult, colophon_books::exports::HostError> {
+        use colophon_core::v05::account::CallResult;
+        let kind = tool.split_once("__").unwrap().1;
+        if request.is_none() {
+            let value = q(&self.state, kind, input);
+            return Ok(CallResult::Read { value });
+        }
+        for (kind, payload) in std::mem::take(&mut self.meanwhile) {
+            self.n += 1;
+            apply(&mut self.state, self.n, kind, payload);
+        }
+        self.n += 1;
+        apply(&mut self.state, self.n, kind, input);
+        Ok(CallResult::Written {
+            namespace: "reading.books".into(),
+            operation: format!("op-{:05}", self.n),
+            id: None,
+        })
+    }
+}
+
+#[test]
+fn an_import_brings_back_no_removed_book_and_overwrites_nothing_written_meanwhile() {
+    use colophon_books::exports::{apply as import, parse, Options};
+    let csv = "index,Title,Author,Format,Status,Ownership\n1,Emma,Jane Austen,Print,Reading,Owned\n2,Walden,Henry Thoreau,Print,Reading,Owned\n";
+    let parsed = parse(csv.as_bytes()).unwrap();
+    let mut shelf = Shelf {
+        state: BooksState::default(),
+        n: 0,
+        meanwhile: vec![],
+    };
+    for (id, title, by) in [("mine", "Emma", "Austen, Jane"), ("booklist:2", "Walden", "Henry Thoreau")] {
+        shelf.n += 1;
+        let n = shelf.n;
+        apply(&mut shelf.state, n, "addBook", json!({"id": id, "title": title, "creator": by}));
+    }
+    // The matched book and the one already added get what they lack, unless it came meanwhile.
+    shelf.meanwhile = vec![
+        ("setPlan", json!({"id": "booklist:2", "status": "paused"})),
+        ("setHolding", json!({"id": "booklist:2", "ownership": "borrowed"})),
+    ];
+    import(&mut shelf, &parsed, &Options::default()).unwrap();
+    let walden = q(&shelf.state, "book", json!({"id": "booklist:2"}))["value"].clone();
+    assert_eq!(walden["currentReading"]["status"], "paused");
+    assert_eq!(walden["holding"]["ownership"], "borrowed");
+    let emma = q(&shelf.state, "book", json!({"id": "mine"}))["value"].clone();
+    assert_eq!(emma["currentReading"]["status"], "reading");
+
+    // Matched under the person's own ID, then removed there: it stays removed.
+    shelf.n += 1;
+    let n = shelf.n;
+    apply(&mut shelf.state, n, "deleteBook", json!({"id": "mine"}));
+    let gone = q(&shelf.state, "books", json!({"removed": true, "limit": 1}));
+    assert_eq!(gone["value"]["rows"][0]["id"], "mine");
+    assert!(gone["value"]["next"].is_null());
+    let report = import(&mut shelf, &parsed, &Options::default()).unwrap();
+    assert_eq!(report["books"]["removedLeftAlone"], 1);
+    assert_eq!(report["wrote"], false);
+    assert_eq!(q(&shelf.state, "books", json!({}))["value"]["total"], 1);
+}
+
+#[test]
+fn rows_are_records_other_apps_can_translate() {
+    let mut s = BooksState::default();
+    add(&mut s);
+    apply(&mut s, 2, "setPlan", json!({"id":"b","status":"finished","started":"2024","finished":"2024-03","expect":"op-00001"}));
+    apply(&mut s, 3, "position", json!({"id":"b","fraction":0.7,"page":70}));
+    apply(&mut s, 4, "setHolding", json!({"id":"b","ownership":"owned","format":"print","place":"Shelf"}));
+    apply(&mut s, 5, "addNote", json!({"id":"n","book":"b","text":"Good","quote":"Once","location":"p. 3"}));
+    apply(&mut s, 6, "addBook", json!({"id":"c","title":"Second","creator":"Ann"}));
+    let mut read = vec![];
+    for part in colophon_translate::parts().iter().filter(|p| p.name.namespace == "reading.books") {
+        let answer = q(&s, &part.query, json!({}));
+        for row in part.rows(&answer) {
+            let (id, value) = part.record(row).unwrap_or_else(|| panic!("{row}"));
+            read.push(json!([part.name.kind, id, value]));
+        }
+    }
+    assert_eq!(json!(read), json!([
+        ["book","c",{"title":"Second","creator":"Ann","status":"unplanned","noteCount":0}],
+        ["book","b",{"title":"Book","creator":"Writer","status":"finished","started":"2024","finished":"2024-03",
+            "page":70,"ownership":"owned","noteCount":1}],
+        ["mark","n",{"on":"b","quote":"Once","note":"Good","place":"p. 3",
+            "authorLabel":"Reader","authorKind":"person","at":"2026-11-06T00:00:00Z"}],
+    ]));
+}
+
 #[test]
 fn find_books_answers_questions_about_reading() {
     let mut s = BooksState::default();

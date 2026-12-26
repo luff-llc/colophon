@@ -15,6 +15,10 @@
 //! | [`recovery`] | how validators are replaced when lost | `recovery.set` |
 //! | [`actors`] | apps, agents, machines and exits acting inside a grant | `app.add/access/remove`, `agent.add/remove`, `machine.add/remove`, `exit.allow/end` |
 //! | [`places`] | where state lives | `home.add/main/remove` |
+//! | [`installed`] | what a module's document asks for | `module.install/upgrade/remove` |
+//!
+//! What an app, an agent or a rule adds is not written here. It comes as a document an account
+//! installs: see [`installed`].
 //!
 //! Every law is legal, so an act is refused here only when it cannot be built: a name that is
 //! taken, a thing that is not there. A law that locks its owner out is built and flagged by
@@ -24,6 +28,7 @@ pub mod actors;
 pub mod approvers;
 pub mod grants;
 pub mod guards;
+pub mod installed;
 pub mod named;
 pub mod places;
 pub mod recovery;
@@ -57,6 +62,8 @@ pub struct Change {
     pub created: BTreeMap<AccountId, Law>,
     /// For each created account, the nonce its id was derived with ([`crate::store::account_id`]).
     pub nonces: BTreeMap<AccountId, String>,
+    /// The documents of the rules an installed module brings.
+    pub rules: Vec<serde_json::Value>,
 }
 
 impl Change {
@@ -65,6 +72,7 @@ impl Change {
             law,
             created: BTreeMap::new(),
             nonces: BTreeMap::new(),
+            rules: Vec::new(),
         }
     }
 }
@@ -102,14 +110,19 @@ pub fn or(v: &Validator, other: Validator) -> Validator {
             vs.push(other);
             Validator::AtLeast(1, vs)
         }
-        Validator::Key(_) | Validator::Account(..) => Validator::AtLeast(1, vec![v.clone(), other]),
+        Validator::Key(_) | Validator::Rule(_) | Validator::Account(..) => Validator::AtLeast(1, vec![v.clone(), other]),
         _ => Validator::either(v.clone(), other),
     }
 }
 
 /// `v` with one source taken out wherever it appears. A threshold keeps its count, so "2 of 3"
-/// with one removed is "2 of 2", and what can no longer be met reads as `Nobody`.
+/// with one removed is "2 of 2", and what can no longer be met reads as `Nobody`. Whatever does not
+/// name it stays as it is written: a holder written anew is a new grant, whose links end and whose
+/// budget begins again.
 pub fn without(v: &Validator, gone: &Validator) -> Validator {
+    if !names(v, gone) {
+        return v.clone();
+    }
     if v == gone {
         return Validator::Nobody;
     }
@@ -128,7 +141,7 @@ pub fn without(v: &Validator, gone: &Validator) -> Validator {
                 .map(|x| without(x, gone))
                 .filter(|x| *x != Validator::Nobody)
                 .collect();
-            match (*k, left.len()) {
+            match (*k, left.len() as u64) {
                 (0, _) => Validator::Anyone,
                 (k, n) if k > n => Validator::Nobody,
                 (1, 1) => left[0].clone(),
@@ -139,9 +152,22 @@ pub fn without(v: &Validator, gone: &Validator) -> Validator {
     }
 }
 
+/// The law in which `gone` holds no grant any more: it is taken out of every holder, whatever stands
+/// beside it, and a grant nobody is left to hold goes. `None` if it held none.
+pub fn without_holder(law: &Law, gone: &Validator) -> Option<Law> {
+    let mut next = law.clone();
+    next.grants.retain_mut(|g| {
+        if !names(&g.holder, gone) {
+            return true;
+        }
+        g.holder = without(&g.holder, gone);
+        g.holder != Validator::Nobody
+    });
+    (next != *law).then_some(next)
+}
+
 /// Does this validator name the source anywhere?
 pub fn names(v: &Validator, source: &Validator) -> bool {
-    // Not `without(v, source) != *v`: taking nothing out of "1 of [a]" still rewrites it as "a".
     v == source
         || match v {
             Validator::Both(a, b) | Validator::Either(a, b) => names(a, source) || names(b, source),

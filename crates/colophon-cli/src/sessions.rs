@@ -103,7 +103,7 @@ pub fn start(env: &Env, mut s: Session, services: Value, ends_ms: i64, out: &str
 /// `session end`: every session this key started stops working.
 pub fn end(env: &mut Env, mut s: Session) -> CliResult<Reply> {
     let action = s.engine.account().begin_end_my_sessions()?;
-    s.act(action)?;
+    s.change(env, action)?;
     s.sync_required(env)?;
     Ok(ok(
         json!({"ok": true, "ended": true}),

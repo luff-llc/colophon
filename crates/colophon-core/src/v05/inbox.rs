@@ -20,7 +20,11 @@
 //! operation returns. The inbox holds no secret: requests are public keys, a label the device
 //! chose, the access it asks for and dates. Every entry ends with its request
 //! ([`super::members::JOIN_REQUEST_LIFETIME_MS`] after `created`), declined or not, and the
-//! store is capped in entries, bytes and posts per hour.
+//! store is capped in entries and bytes, and each caller in how often it posts.
+//!
+//! Anyone may post a request or open a meeting, so the host names each caller (its network
+//! address), and room is shared between callers: when a store is full, a caller with less in it
+//! than another takes the place of that one's oldest. One caller never keeps the others out.
 use super::descriptor::Role;
 use super::encoding::{decode_base64, encode_base64, is_lower_hex};
 use super::history::{Claim, Principal, State};
@@ -32,12 +36,82 @@ use std::collections::BTreeMap;
 pub const INBOX_ENTRIES: usize = 32;
 /// The largest request envelope an inbox or a meeting takes, in bytes.
 pub const INBOX_REQUEST_BYTES: usize = 16 * 1024;
-/// New requests an inbox takes in any hour; a repeat of one it holds is not counted.
+/// New requests an inbox takes from one caller in any hour; a repeat of one it holds is not
+/// counted.
 pub const INBOX_POSTS_PER_HOUR: usize = 30;
+/// How long a full inbox keeps a request before one of a caller with as many may take its place.
+pub const INBOX_KEPT_MS: i64 = 10 * 60 * 1000;
+/// The most recent posts and openings remembered to count each caller's.
+const REMEMBERED: usize = 1024;
 /// How far in the home's future a request's `created` may be (a device whose clock runs ahead).
 pub const INBOX_CLOCK_SKEW_MS: i64 = 10 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const INBOX_VERSION: u32 = 1;
+
+/// What is kept of a caller: enough to tell two apart, not its address.
+fn caller_mark(caller: &str) -> String {
+    let mut mark = super::encoding::digest(format!("colophon/caller/1\n{caller}").as_bytes());
+    mark.truncate(16);
+    mark
+}
+
+/// Whom a caller counts with when there is no room left: an IPv6 one, which a host names by its
+/// /64, with its whole /48, and an IPv4 one with its /24. One customer can hold all of either.
+fn crowd_mark(caller: &str) -> String {
+    let crowd = match caller.strip_suffix("::/64") {
+        Some(net) => net.rsplit_once(':'),
+        None => caller.parse::<std::net::Ipv4Addr>().ok().and_then(|_| caller.rsplit_once('.')),
+    };
+    caller_mark(crowd.map_or(caller, |(net, _)| net))
+}
+
+/// One post or opening, to count a caller's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Taken {
+    caller: String,
+    at: i64,
+}
+
+/// How long until `caller` may take another (`None`: now), at `most` in `within_ms`.
+fn wait_of(taken: &[Taken], caller: &str, most: usize, within_ms: i64, now_ms: i64) -> Option<i64> {
+    let mine: Vec<i64> = taken.iter().filter(|t| t.caller == caller).map(|t| t.at).collect();
+    let oldest = mine.iter().copied().min()?;
+    (mine.len() >= most).then(|| (oldest + within_ms - now_ms).max(1_000))
+}
+
+fn remember(taken: &mut Vec<Taken>, caller: &str, now_ms: i64) {
+    if taken.len() >= REMEMBERED {
+        taken.remove(0);
+    }
+    taken.push(Taken {
+        caller: caller.into(),
+        at: now_ms,
+    });
+}
+
+/// Which of the held things (each with its caller and when it came) makes room for one more of
+/// `caller`'s: the oldest of the caller with the most, if that one still has as many as `caller`
+/// after it. Between equals only one that came at or before `kept_until` goes.
+fn makes_room<'a>(
+    held: impl Iterator<Item = (&'a str, i64)>,
+    caller: &str,
+    kept_until: i64,
+) -> Option<usize> {
+    let held: Vec<(&str, i64)> = held.collect();
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for (by, _) in &held {
+        *counts.entry(by).or_default() += 1;
+    }
+    let most = counts.values().copied().max()?;
+    let mine = counts.get(caller).copied().unwrap_or(0);
+    let (oldest, (_, at)) = held
+        .iter()
+        .enumerate()
+        .filter(|(_, (by, _))| counts.get(by) == Some(&most))
+        .min_by_key(|(_, (_, at))| *at)?;
+    let more = most > mine.saturating_add(1);
+    (more || *at <= kept_until).then_some(oldest)
+}
 
 /// Why the inbox or the meeting place refused. `status` is the HTTP status a host answers with,
 /// `code` a stable word for programs; neither is for a person.
@@ -157,6 +231,9 @@ pub struct InboxEntry {
     /// When one of the library's keys or devices answered "Don't Allow".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declined_ms: Option<i64>,
+    /// Whom its caller counts with ([`crowd_mark`]).
+    #[serde(default)]
+    crowd: String,
 }
 
 impl InboxEntry {
@@ -192,8 +269,9 @@ pub enum Posted {
 pub struct Inbox {
     v: u32,
     entries: Vec<InboxEntry>,
-    /// When each new request this hour was taken.
-    posts: Vec<i64>,
+    /// Each new request taken this hour.
+    #[serde(default)]
+    taken: Vec<Taken>,
 }
 
 impl Inbox {
@@ -221,11 +299,11 @@ impl Inbox {
     }
     /// Drop the requests that ended and the posts older than an hour. True when anything went.
     pub fn prune(&mut self, now_ms: i64) -> bool {
-        let before = (self.entries.len(), self.posts.len());
+        let before = (self.entries.len(), self.taken.len());
         self.entries.retain(|e| e.ends_ms > now_ms);
-        self.posts
-            .retain(|&at| at > now_ms.saturating_sub(HOUR_MS) && at <= now_ms);
-        before != (self.entries.len(), self.posts.len())
+        self.taken
+            .retain(|t| t.at > now_ms.saturating_sub(HOUR_MS) && t.at <= now_ms);
+        before != (self.entries.len(), self.taken.len())
     }
     /// Every request held, waiting or declined, oldest first.
     pub fn entries(&self) -> &[InboxEntry] {
@@ -244,20 +322,30 @@ impl Inbox {
             .find(|e| e.id == id && e.ends_ms > now_ms)
     }
 
-    /// Take a device's request to join `account` (the slot's library). See [`check_join_request`].
-    pub fn post(&mut self, account: &str, raw: &[u8], now_ms: i64) -> Result<Posted, InboxRefusal> {
+    /// Take a device's request to join `account` (the slot's library), posted by `caller` (its
+    /// network address, as the host counts requests by). See [`check_join_request`].
+    pub fn post(
+        &mut self,
+        account: &str,
+        raw: &[u8],
+        caller: &str,
+        now_ms: i64,
+    ) -> Result<Posted, InboxRefusal> {
         let request = check_join_request(account, raw, now_ms)?;
         self.prune(now_ms);
         let id = request.member_id();
         let encoded = encode_base64(raw);
         let ends_ms = request.join_ends_ms().unwrap_or(now_ms);
-        let entry = InboxEntry {
+        let crowd = crowd_mark(caller);
+        let caller = caller_mark(caller);
+        let mut entry = InboxEntry {
             id: id.clone(),
             request: encoded,
             asked_ms: request.created_ms,
             posted_ms: now_ms,
             ends_ms,
             declined_ms: None,
+            crowd: crowd.clone(),
         };
         let held = self.entries.iter().position(|e| e.id == id);
         if let Some(i) = held {
@@ -270,16 +358,21 @@ impl Inbox {
             if request.created_ms <= old.asked_ms {
                 return Err(InboxRefusal::Stale);
             }
-        } else if self.entries.len() >= INBOX_ENTRIES {
-            return Err(InboxRefusal::Full);
+            // Asking again keeps its place, and does not make it younger than the others.
+            entry.posted_ms = old.posted_ms;
         }
-        if self.posts.len() >= INBOX_POSTS_PER_HOUR {
-            let oldest = self.posts.iter().copied().min().unwrap_or(now_ms);
-            return Err(InboxRefusal::TooMany {
-                retry_after_ms: (oldest + HOUR_MS - now_ms).max(1_000),
-            });
+        if let Some(retry_after_ms) =
+            wait_of(&self.taken, &caller, INBOX_POSTS_PER_HOUR, HOUR_MS, now_ms)
+        {
+            return Err(InboxRefusal::TooMany { retry_after_ms });
         }
-        self.posts.push(now_ms);
+        if held.is_none() && self.entries.len() >= INBOX_ENTRIES {
+            let came = self.entries.iter().map(|e| (e.crowd.as_str(), e.posted_ms));
+            let gone = makes_room(came, &crowd, now_ms.saturating_sub(INBOX_KEPT_MS))
+                .ok_or(InboxRefusal::Full)?;
+            self.entries.remove(gone);
+        }
+        remember(&mut self.taken, &caller, now_ms);
         match held {
             Some(i) => {
                 self.entries[i] = entry;
@@ -359,13 +452,15 @@ pub fn is_let_in(state: &State, id: &str, now_ms: i64) -> bool {
 /// How long a short code stays open.
 pub const MEETING_LIFETIME_MS: i64 = 10 * 60 * 1000;
 /// The most meetings a home keeps open at once.
-pub const MEETINGS: usize = 4096;
-/// Meetings opened in any minute, home-wide (a host limits each address as well).
-pub const MEETINGS_PER_MINUTE: usize = 120;
+pub const MEETINGS: usize = 1024;
+/// Meetings one caller opens in any minute.
+pub const MEETINGS_PER_MINUTE: usize = 20;
+/// How long a full meeting place keeps a meeting before one of a caller with as many may take its
+/// place.
+pub const MEETING_KEPT_MS: i64 = 3 * 60 * 1000;
 const MINUTE_MS: i64 = 60 * 1000;
 const MEETING_VERSION: u32 = 1;
 const MAX_LABEL: usize = 200;
-const MAX_HOME: usize = 512;
 
 /// Whether `id` names a meeting: the 64 lowercase hex of SHA-256 over
 /// `colophon/meeting/1\n` and the code, so a home never stores a code itself.
@@ -427,6 +522,9 @@ pub struct Meeting {
     /// The new device's request for the answered library, standard base64, once sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// Whom its caller counts with ([`crowd_mark`]).
+    #[serde(default)]
+    crowd: String,
 }
 
 impl Meeting {
@@ -444,7 +542,8 @@ impl Meeting {
 pub struct Meetings {
     v: u32,
     meetings: BTreeMap<String, Meeting>,
-    opened: Vec<i64>,
+    #[serde(default)]
+    taken: Vec<Taken>,
 }
 
 impl Meetings {
@@ -472,18 +571,24 @@ impl Meetings {
     }
     /// Close the meetings that ended. True when anything went.
     pub fn prune(&mut self, now_ms: i64) -> bool {
-        let before = (self.meetings.len(), self.opened.len());
+        let before = (self.meetings.len(), self.taken.len());
         self.meetings.retain(|_, m| m.ends_ms > now_ms);
-        self.opened
-            .retain(|&at| at > now_ms.saturating_sub(MINUTE_MS) && at <= now_ms);
-        before != (self.meetings.len(), self.opened.len())
+        self.taken
+            .retain(|t| t.at > now_ms.saturating_sub(MINUTE_MS) && t.at <= now_ms);
+        before != (self.meetings.len(), self.taken.len())
     }
     /// An open meeting.
     pub fn get(&self, id: &str, now_ms: i64) -> Option<&Meeting> {
         self.meetings.get(id).filter(|m| m.ends_ms > now_ms)
     }
-    /// A new device opens a meeting under its code's ID.
-    pub fn open(&mut self, id: &str, label: &str, now_ms: i64) -> Result<&Meeting, InboxRefusal> {
+    /// A new device opens a meeting under its code's ID; `caller` as for [`Inbox::post`].
+    pub fn open(
+        &mut self,
+        id: &str,
+        label: &str,
+        caller: &str,
+        now_ms: i64,
+    ) -> Result<&Meeting, InboxRefusal> {
         if !is_meeting_id(id) {
             return Err(InboxRefusal::Malformed("not a meeting ID".into()));
         }
@@ -497,21 +602,28 @@ impl Meetings {
         if self.meetings.contains_key(id) {
             return Err(InboxRefusal::Taken);
         }
+        let crowd = crowd_mark(caller);
+        let caller = caller_mark(caller);
+        if let Some(retry_after_ms) =
+            wait_of(&self.taken, &caller, MEETINGS_PER_MINUTE, MINUTE_MS, now_ms)
+        {
+            return Err(InboxRefusal::TooMany { retry_after_ms });
+        }
         if self.meetings.len() >= MEETINGS {
-            return Err(InboxRefusal::Full);
+            let came = self.meetings.values().map(|m| (m.crowd.as_str(), m.opened_ms));
+            let gone = makes_room(came, &crowd, now_ms.saturating_sub(MEETING_KEPT_MS))
+                .and_then(|i| self.meetings.keys().nth(i).cloned())
+                .ok_or(InboxRefusal::Full)?;
+            self.meetings.remove(&gone);
         }
-        if self.opened.len() >= MEETINGS_PER_MINUTE {
-            return Err(InboxRefusal::TooMany {
-                retry_after_ms: MINUTE_MS,
-            });
-        }
-        self.opened.push(now_ms);
+        remember(&mut self.taken, &caller, now_ms);
         let meeting = Meeting {
             label: label.to_string(),
             opened_ms: now_ms,
             ends_ms: now_ms.saturating_add(MEETING_LIFETIME_MS),
             answer: None,
             request: None,
+            crowd,
         };
         Ok(self.meetings.entry(id.to_string()).or_insert(meeting))
     }
@@ -528,12 +640,9 @@ impl Meetings {
         if !is_lower_hex(account, 64) {
             return Err(InboxRefusal::Malformed("not a library ID".into()));
         }
-        if !home.starts_with("https://")
-            || home.len() > MAX_HOME
-            || home.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
+        if !super::terms::valid_address(home) {
             return Err(InboxRefusal::Malformed(
-                "the home is an https:// address of at most 512 bytes".into(),
+                "the home is the https:// address of a home".into(),
             ));
         }
         let from = from.trim();

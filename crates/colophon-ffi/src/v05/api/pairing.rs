@@ -4,8 +4,9 @@
 //!
 //! Approving a member spends a confirmed pairing (§9.1): `AccountEngine.begin_approve`
 //! takes the pairing object, which must be in the `Confirmed` stage on the approving device,
-//! and leaves it `Spent`. Exactly two pairings approve: the six-digit code
-//! confirmed on the approving device (`confirm`), and the canonical request envelope scanned from
+//! and leaves it `Spent`. Exactly two pairings approve: a code confirmed on the approving
+//! device (`confirm`), six digits or the check of a request someone else carried
+//! (`relayed_request`), and the canonical request envelope scanned from
 //! the joining device (`scan_request`), the scan path's one payload (§9.1). The pairing QR
 //! (`existing_scan_qr`) moves the seed and does not approve.
 //!
@@ -21,7 +22,7 @@ use super::types::*;
 use super::{guard, Cell};
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::pairing::{
-    scanned_request, ConfirmedPairing, ExistingAwaitingReveal, ExistingWaiting, FailureLimiter,
+    check_of_request, relayed_request, scanned_request, ConfirmedPairing, ExistingAwaitingReveal, ExistingWaiting, FailureLimiter,
     Joiner, PairingAbort, PairingCode, PermitRefused, QrJoiner, QrPayload, ScannedQr, TransferKey,
 };
 use std::sync::Arc;
@@ -130,6 +131,17 @@ impl PairingFailureLimiter {
     /// Whether a ceremony is live now.
     pub fn is_live(&self, now_ms: i64) -> Result<bool, AccountError> {
         guard(|| Ok(self.l.lock()?.is_live(now_ms)))
+    }
+    /// End the ceremony that is live, if one is: for a host that knows nobody holds it any more (the app that started
+    /// it was closed). It stays counted, like any session that ended without a confirmation.
+    pub fn end_live(&self, now_ms: i64) -> Result<(), AccountError> {
+        guard(|| {
+            let mut ledger = self.l.lock()?;
+            if ledger.is_live(now_ms) {
+                ledger.record_failure(now_ms);
+            }
+            Ok(())
+        })
     }
 }
 #[cfg(feature = "native05")]
@@ -399,6 +411,29 @@ impl AccountPairing {
             }
         })
     }
+    fn relayed_request_inner(
+        account: String,
+        request: Vec<u8>,
+        limiter: &PairingFailureLimiter,
+        now_ms: i64,
+    ) -> R<Self> {
+        guard(|| {
+            bytes_ok(&request, 1 << 16, "a request")?;
+            let acct = account_id(&account)?;
+            let permit = limiter.l.lock()?.permit(now_ms).map_err(permit_error)?;
+            let generation = permit.generation();
+            match relayed_request(&acct, &request, permit) {
+                Ok(code) => {
+                    let id = code.reservation().ok_or_else(|| AccountError::internal("a reservation"))?;
+                    Ok(Self::gated(Stage::Code(code), &limiter.l, id, generation))
+                }
+                Err(e) => {
+                    limiter.l.lock()?.record_failure(now_ms);
+                    Err(abort(e))
+                }
+            }
+        })
+    }
     /// Run `f` on the confirmed pairing, or refuse.
     pub(crate) fn with_confirmed<T>(&self, f: impl FnOnce(&ConfirmedPairing) -> R<T>) -> R<T> {
         match &*self.st.lock()? {
@@ -519,7 +554,8 @@ impl AccountPairing {
             },
         )
     }
-    /// The six digits both devices must show the person to compare.
+    /// What both devices must show the person to compare: six digits, or the check of a relayed
+    /// request (`account_request_check`).
     pub fn digits(&self) -> Result<String, AccountError> {
         guard(|| match &*self.st.lock()? {
             Stage::Revealed(c) | Stage::Code(c) => Ok(c.digits().to_string()),
@@ -616,6 +652,18 @@ impl AccountPairing {
     ) -> Result<std::sync::Arc<Self>, AccountError> {
         Self::scan_request_inner(account, request, &limiter, now_ms).map(std::sync::Arc::new)
     }
+    /// The existing device got a membership request that someone else carried: a home's meeting
+    /// place, its list of requests, a message. `digits` is its check, which the joining device
+    /// shows too (`account_request_check`); `confirm` it only when the person says they match.
+    #[uniffi::constructor]
+    pub fn relayed_request(
+        account: String,
+        request: Vec<u8>,
+        limiter: std::sync::Arc<PairingFailureLimiter>,
+        now_ms: i64,
+    ) -> Result<std::sync::Arc<Self>, AccountError> {
+        Self::relayed_request_inner(account, request, &limiter, now_ms).map(std::sync::Arc::new)
+    }
     /// The existing device received the joiner's reveal: returns the six-digit code. A mismatch
     /// is `pairing:commitmentMismatch` and counts as a failure.
     pub fn receive_reveal(
@@ -678,6 +726,15 @@ impl AccountPairing {
     ) -> Result<AccountPairing, AccountError> {
         Self::scan_request_inner(account, request, limiter, now_ms)
     }
+    /// The existing device got a membership request that someone else carried.
+    pub fn relayed_request(
+        account: String,
+        request: Vec<u8>,
+        limiter: &PairingFailureLimiter,
+        now_ms: i64,
+    ) -> Result<AccountPairing, AccountError> {
+        Self::relayed_request_inner(account, request, limiter, now_ms)
+    }
     /// The existing device received the joiner's reveal: returns the six-digit code.
     pub fn receive_reveal(
         &self,
@@ -692,6 +749,35 @@ impl AccountPairing {
     pub fn reject(&self, limiter: &PairingFailureLimiter, now_ms: i64) -> Result<(), AccountError> {
         self.reject_inner(limiter, now_ms)
     }
+}
+
+/// Whether a membership request can be read and every text in it is one plain line, as it was
+/// signed. Pairing refuses any other; this lets an app say so before it counts as an attempt.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_request_is_plain(request: Vec<u8>) -> bool {
+    colophon_core::v05::pairing::request_is_plain(&request)
+}
+
+/// A name someone else chose, such as a request's label, for a sentence that quotes it: one line of
+/// at most 60 characters, with double curly quotes made straight.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_shown_name(name: String) -> String {
+    colophon_core::v05::names::shown_name(&name)
+}
+
+/// What a joining device shows beside its own membership request, for the person to compare with
+/// what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
+/// groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.
+/// `request` is the request as it was sent, and names the library.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_request_check(request: Vec<u8>) -> Result<String, AccountError> {
+    guard(|| {
+        bytes_ok(&request, 1 << 16, "a request")?;
+        check_of_request(&request).map_err(abort)
+    })
 }
 
 /// The new device's one-use key a seed is sealed to. Its private scalar never leaves the core.
@@ -809,6 +895,17 @@ mod tests {
             !limiter.may_start(0).unwrap(),
             "five failures close the hour"
         );
+    }
+
+    /// A request someone else carried approves nothing until the person has compared its check.
+    #[test]
+    fn a_relayed_request_is_not_a_scan() {
+        let limiter = PairingFailureLimiter::wrap(FailureLimiter::new());
+        let r = AccountPairing::relayed_request_inner(account(), b"{}".to_vec(), &limiter, 0);
+        assert!(
+            matches!(r, Err(AccountError::Malformed { ref code, .. }) if code == "pairing:invalidRequest")
+        );
+        assert!(account_request_check(b"{}".to_vec()).is_err());
     }
 
     /// A second commitment while one ceremony is live is refused and yields no nonce.

@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 import ColophonSession
 import ColophonHosts
 import ColophonSavedKit
@@ -57,6 +58,10 @@ struct SampleView: View {
                 VStack {
                     Text(words.waiting(request).title).font(.headline)
                     Text("Send this device’s request to the library owner. Check again after they approve it.")
+                    if let check = request.check {
+                        Text(check).font(.title3.monospaced()).textSelection(.enabled)
+                        Text("If the owner’s device shows a check for this request, it must be this one.")
+                    }
                     ShareLink("Share Request", item: request.code)
                     ScrollView { Text(request.code).font(.caption.monospaced()).textSelection(.enabled) }
                     Button("Check Again") { Task { await flow.checkAgain() } }
@@ -124,6 +129,7 @@ private struct SampleLinksView: View {
     @State private var title = ""
     @State private var saving = false
     @State private var error: String?
+    @State private var mayAskToNotify = false
     private let query = ItemsQuery(limit: 100)
     init(session: ColophonSession, flow: DeviceLibraryFlow) {
         self.session = session
@@ -134,6 +140,7 @@ private struct SampleLinksView: View {
         NavigationStack {
             libraryView
                 .navigationTitle("Colophon")
+                .task { mayAskToNotify = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus == .notDetermined }
                 .task(id: session.hasUsableContent ? session.namespaceRevisions["reading.saved", default: 0] : nil) {
                     await warmLinks()
                 }
@@ -144,6 +151,16 @@ private struct SampleLinksView: View {
     }
     private var libraryView: some View {
         List {
+            if mayAskToNotify {
+                Section {
+                    Button("Notify Me About Waiting Changes") {
+                        Task {
+                            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                            mayAskToNotify = false
+                        }
+                    }
+                }
+            }
             Section("Library") {
                 if let current = flow.libraryAddress {
                     Text(current).font(.caption.monospaced()).textSelection(.enabled)

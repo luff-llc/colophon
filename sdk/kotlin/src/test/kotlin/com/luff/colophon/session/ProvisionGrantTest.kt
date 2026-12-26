@@ -72,8 +72,29 @@ class ProvisionGrantTest {
         val services = listOf(ServiceTerms(audience, listOf(purpose)))
         val mixed = SessionWorker.terms(listOf("notes"), setOf(AccessKind.READ), null, null, services)
         assertEquals("""{"records":[{"access":"read","namespace":"notes"}]}""", SessionWorker.narrowed(mixed))
+        assertEquals("""{"records":[{"access":"read","namespace":"notes"}]}""", SessionWorker.narrowed(mixed.replaceFirst("{", "{\"depth\":1,")),
+            "without services it may not start sessions either")
         val onlyServices = SessionWorker.terms(listOf(), setOf(AccessKind.READ), null, null, services)
         assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(onlyServices) }
+    }
+
+    @Test fun namingAServiceGivesNoRecordsAndNamingRecordsGivesNoService() {
+        val a = """{"access":"write","kinds":["note.put"],"namespace":"notes"}"""
+        val b = """{"access":"read","namespace":"saved"}"""
+        val given = """{"audience":"$audience","purposes":["$purpose"]}"""
+        val end = """"expires":"2027-01-01T00:00:00Z""" + "\""
+        val asked = """{"depth":1,$end,"import":true,"records":[$a,$b],"serves":["home"],"services":[{"audience":"$audience","purposes":["$purpose","$release"]}],"writes":5}"""
+        val service = listOf(ServiceTerms(audience, listOf(purpose)))
+        fun narrowed(grant: ServiceGrant) = SessionWorker.narrowed(asked, grant)
+        assertEquals("""{"depth":1,$end,"services":[$given]}""", narrowed(ServiceGrant(service)))
+        assertEquals("""{$end,"services":[$given]}""", narrowed(ServiceGrant(service, sessions = false)))
+        assertEquals("""{"depth":1,$end,"records":[$a],"services":[$given],"writes":5}""", narrowed(ServiceGrant(service, records = listOf("notes"))))
+        assertEquals("""{$end,"records":[$b],"writes":5}""", narrowed(ServiceGrant(records = listOf("saved"))))
+        // Neither named: the records as asked, and no service.
+        assertEquals("""{"expires":"2026-12-01T00:00:00Z","records":[$a,$b],"writes":5}""", narrowed(ServiceGrant(expires = "2026-12-01T00:00:00Z")))
+        assertEquals("""{$end,"records":[$a,$b],"writes":5}""", narrowed(ServiceGrant()))
+        assertFailsWith<SessionError.InvalidCommand> { narrowed(ServiceGrant(service, records = listOf("other"))) }
+        assertFailsWith<SessionError.InvalidCommand> { narrowed(ServiceGrant(records = listOf())) }
     }
 
     @Test fun servicesInRequestTermsAndAGrantThatNarrowsThem() {
@@ -89,9 +110,12 @@ class ProvisionGrantTest {
             assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(asked, wider) }
         }
         // Finite requested bounds: an expiry later than requested is refused; the requested write budget is kept as asked.
-        val bounded = """{"expires":"2026-11-01T00:00:00Z","services":[{"audience":"urn:x","purposes":["a"]}],"writes":5}"""
+        val bounded = """{"expires":"2026-11-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}"""
         assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-12-01T00:00:00Z")) }
-        assertEquals("""{"expires":"2026-10-01T00:00:00Z","services":[{"audience":"urn:x","purposes":["a"]}],"writes":5}""",
+        // Milliseconds are later than none, and three zeros are the same moment.
+        assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-11-01T00:00:00.500Z")) }
+        SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-11-01T00:00:00.000Z"))
+        assertEquals("""{"expires":"2026-10-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}""",
             SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-10-01T00:00:00Z")))
     }
 

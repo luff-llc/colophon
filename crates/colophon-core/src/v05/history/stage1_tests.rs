@@ -23,6 +23,7 @@ fn fixture_objects(fixture: &Fixture) -> Objects {
         entries: objects.entries.clone(),
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
+        ..Objects::default()
     }
 }
 
@@ -52,6 +53,7 @@ fn sign(f: &Fixture, before: &State, signer: &str, kind: &Kind) -> Entry {
             protocol: before.protocol().into(),
             seq: before.seq() + 1,
             previous: before.history().last().cloned(),
+            recorded: None,
             issued: format_date(ISSUED),
             by: signer.to_owned(),
         })
@@ -311,8 +313,14 @@ fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
         label: None,
     });
 
+    // Naming the kept library stops the writes only where the law can change at once.
+    assert!(before.closing());
+    let mut slow = before.law_in_force().clone();
+    slow.amend_delay = 3_600;
+    assert!(!adopted(&before, &slow).closing());
+
     let closed = parity(&before, &entry, ISSUED).unwrap();
-    assert!(closed.combined_frozen());
+    assert!(closed.combined_frozen() && closed.closing());
     assert!(closed.combined_history_reader(&member, ISSUED).is_some());
     let after = sign(&f, &closed, &f.d, &Kind::EndSessions { member });
     assert!(matches!(

@@ -5,13 +5,15 @@
 use super::grants::{Access, Scope};
 use super::validators::Standing;
 use super::approvers::{self, Services};
+use super::installed::{self, Module};
 use super::{actors, grants, guards, places, recovery, refuse, validators, Change, Refused};
-use crate::file::{parse_level, parse_validator};
+use crate::file::{check_law, parse_level, parse_validator};
 use crate::model::{Law, Level, Validator};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 /// The named acts that are shapes of one amendment, in the order a surface lists them.
-pub const ACTS: [&str; 28] = [
+pub const ACTS: [&str; 31] = [
     "device.add",
     "device.remove",
     "member.add",
@@ -40,6 +42,9 @@ pub const ACTS: [&str; 28] = [
     "recovery.set",
     "delay.set",
     "level.set",
+    "module.install",
+    "module.upgrade",
+    "module.remove",
 ];
 
 /// The arguments of one act, each read at most once; what is left over is refused.
@@ -160,6 +165,20 @@ impl<'a> Args<'a> {
             .collect()
     }
 
+    /// `{"hours": {"from": "8h"}}`: what the module's rules are set to, where it is not as it suggests.
+    fn settings(&mut self) -> Result<BTreeMap<String, Map<String, Value>>, Refused> {
+        let act = self.act;
+        let bad = || Refused(format!("{act}: \"settings\" maps a rule to its settings"));
+        match self.left.remove("settings") {
+            None => Ok(BTreeMap::new()),
+            Some(Value::Object(m)) => m
+                .into_iter()
+                .map(|(rule, with)| Ok((rule, with.as_object().ok_or_else(bad)?.clone())))
+                .collect(),
+            Some(_) => Err(bad()),
+        }
+    }
+
     fn done(self) -> Result<(), Refused> {
         match self.left.keys().next() {
             None => Ok(()),
@@ -172,6 +191,72 @@ impl<'a> Args<'a> {
 fn founded(mut change: Change, id: String, nonce: String) -> Change {
     change.nonces.insert(id, nonce);
     change
+}
+
+/// The account a module's grants go to when it runs on `keys`, founded for the module as an app's is.
+fn module_actor(account: &str, name: &str, keys: &[String]) -> Result<(String, Law, String), Refused> {
+    let nonce = format!("module:{name}");
+    let law = actors::owned_law(account, keys)?;
+    Ok((crate::store::account_id(&law, &nonce), law, nonce))
+}
+
+/// `module.install` and `module.upgrade`: the grants its asks come to, held by the account it runs
+/// as, and the rules they name. An upgrade keeps who does its work and what its rules were set to.
+fn module_put_in(law: &Law, account: &str, a: &mut Args<'_>, upgrade: bool) -> Result<Change, Refused> {
+    let mut which = json!({"module": a.take("module")?});
+    if let Some(section) = a.left.remove("into") {
+        which["into"] = section;
+    }
+    let module = Module::of(&which).map_err(|e| Refused(format!("{}: {}", a.act, e.0)))?;
+    let called = module.called();
+    let there = installed::installed(law).contains(&called);
+    if there && !upgrade {
+        return refuse(format!("{} is installed already: upgrade it instead", called));
+    }
+    if !there && upgrade {
+        return refuse(format!("no module {} is installed here", called));
+    }
+    if module.asks.is_empty() {
+        return refuse(format!("{} asks for nothing, so no rule of the library changes with it", called));
+    }
+    let mut founding = None;
+    let actor = match (a.left.contains_key("keys"), a.left.contains_key("holder")) {
+        (true, true) => return refuse(format!("{} takes \"keys\" or \"holder\", not both", a.act)),
+        (true, false) => {
+            let (id, own, nonce) = module_actor(account, &called, &a.texts("keys")?)?;
+            let who = Validator::Account(id.clone(), Level::Use);
+            founding = Some((id, own, nonce));
+            who
+        }
+        (false, true) => match a.validator("holder")? {
+            Validator::Anyone | Validator::Nobody => return refuse("a module's grants name their holder"),
+            who => who,
+        },
+        (false, false) if upgrade => installed::actor(law, &called)?,
+        (false, false) => return refuse(format!("{} needs \"keys\": the keys that do what it asks for", a.act)),
+    };
+    let settings = a.settings()?;
+    let grants = if upgrade {
+        module.upgraded_grants(law, &actor, &settings)?
+    } else {
+        module.grants(&actor, &settings)?
+    };
+    let mut change = Change::of(installed::with_module(law, &module.mark(), grants)?);
+    // As for any grant of records: an act the law does not name is an amendment, which no grant
+    // reaches. A level someone set on purpose stays.
+    if change.law.default_level != Level::Use {
+        for act in module.asks.iter().flat_map(|ask| &ask.acts).filter(|act| grants::parse_record_act(act).is_some()) {
+            change.law.levels.entry(act.clone()).or_insert(Level::Use);
+        }
+    }
+    if let Some((id, own, nonce)) = founding {
+        change.created.insert(id.clone(), own);
+        change.nonces.insert(id, nonce);
+    }
+    let named: Vec<_> = change.law.rules();
+    let brought = module.rules.values().filter(|d| named.iter().any(|r| r.digest() == d.digest()));
+    change.rules = brought.map(crate::rules::RuleDocument::to_json).collect();
+    Ok(change)
 }
 
 /// Build the change one named act asks for, against the law in force of `account`.
@@ -284,8 +369,20 @@ pub fn build(law: &Law, account: &str, act: &str, args: &Value) -> Result<Change
                 .map_err(|e| Refused(format!("level.set: \"level\": {}", e.0)))?;
             Change::of(guards::level_set(law, &act_name, level)?)
         }
+        "module.install" => module_put_in(law, account, &mut a, false)?,
+        "module.upgrade" => module_put_in(law, account, &mut a, true)?,
+        "module.remove" => {
+            let name = a.text("name")?;
+            if !installed::installed(law).contains(&name) {
+                return refuse(format!("no module {name} is installed here"));
+            }
+            Change::of(installed::without_module(law, &installed::mark(&name))?)
+        }
         _ => return refuse(format!("no act named {act}")),
     };
     a.done()?;
+    for law in change.created.values().chain([&change.law]) {
+        check_law(law).map_err(|e| Refused(format!("{act}: {e}")))?;
+    }
     Ok(change)
 }

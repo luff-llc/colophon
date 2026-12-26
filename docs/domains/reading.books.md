@@ -104,7 +104,7 @@ Query shapes (`Attributed` adds the README authenticated fields):
 
 | Query(arguments) | Result value | Consumer / index |
 | --- | --- | --- |
-| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. |
+| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, removed?:Bool, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. `removed:true` lists the books the person removed instead, so an import can leave them out. |
 | `findBooks(statuses?:Text[1…7], finishedYear?:Int, place?:Text, notes?:Text, search?:Text, cursor?, limit?)` | Page of compact book rows; with `notes`, each adds `matchedNotes:{count,newest:{id,textPreview}}` | Agents' questions: reading now, read (in a year), at hand or away, paused or set aside, a book by its notes. Every filter given must match; `statuses` matches any. Addition order descending. |
 | `book(id)` | `{book:Attributed, heads:{metadata,plan,progress,loan,holding?,activity},currentReading,loan?,holding?,extensions}` | Detail/save, no embedded notes/history. |
 | `bookCounts()` | `{total,byStatus:{Text:Int},finishedYears:[{year:Int?,count:Int}],conflicts:Int}` | Sidebar/year headings, maintained counts. |

@@ -33,7 +33,7 @@ fn build(
     let account = digest(b"acct");
     let nonce = [7u8; 12];
     let mut plain = json!({"id":"","kind":"addNote","v":1,"clock":7,"authority":3,"created":"2026-11-11T12:00:00Z","payload":{"t":"x"}});
-    let id = operation_id("notes", &author_id, 1, &nonce, &plain).unwrap();
+    let id = operation_id(false, "notes", &author_id, 1, &nonce, &plain).unwrap();
     plain["id"] = json!(id);
     let plain = plain_override.unwrap_or(plain);
     let aad = aad_override.unwrap_or(json!({"account":account,"author":author_id,"authority":3,"clock":7,"created":"2026-11-11T12:00:00Z","epoch":1,"id":id,"level":"write","namespace":"notes","previous":null,"protocol":"colophon/operation/5"}));
@@ -80,23 +80,23 @@ fn header_open_and_aad() {
     assert!(h
         .check_path(&format!("ops/{}/notes/7-{id}.json", h.author))
         .is_err());
-    let v = h.open(&key).unwrap();
+    let v = h.open(&key, false).unwrap();
     assert_eq!(v["id"], json!(id));
     // Wrong key, wrong AAD (previous as "" instead of null), plaintext mismatches.
-    let e = h.open(&[8u8; 32]).unwrap_err();
+    let e = h.open(&[8u8; 32], false).unwrap_err();
     println!("wrong epoch key: {} ({})", e.code(), e.detail());
     let (env2, _) = build(None, Some(json!({"x":1})), &key);
     let (h2, _) = OperationHeader::parse(&env2).unwrap();
-    assert!(h2.open(&key).is_err());
+    assert!(h2.open(&key, false).is_err());
     let mut p = json!({"id":id,"kind":"addNote","v":1,"clock":8,"authority":3,"created":"2026-11-11T12:00:00Z","payload":{"t":"x"}});
     let (env3, _) = build(Some(p.clone()), None, &key);
     let (h3, _) = OperationHeader::parse(&env3).unwrap();
-    assert!(h3.open(&key).is_err(), "clock mismatch");
+    assert!(h3.open(&key, false).is_err(), "clock mismatch");
     p["clock"] = json!(7);
     p["payload"] = json!({"t":"tampered"});
     let (env4, _) = build(Some(p.clone()), None, &key);
     let (h4, _) = OperationHeader::parse(&env4).unwrap();
-    let e4 = h4.open(&key).unwrap_err();
+    let e4 = h4.open(&key, false).unwrap_err();
     println!(
         "payload not matching the operation ID: {} ({})",
         e4.code(),
@@ -106,7 +106,7 @@ fn header_open_and_aad() {
     p["extra"] = json!(1);
     let (env5, _) = build(Some(p), None, &key);
     let (h5, _) = OperationHeader::parse(&env5).unwrap();
-    assert!(h5.open(&key).is_err(), "extra plaintext field");
+    assert!(h5.open(&key, false).is_err(), "extra plaintext field");
     // Deeply nested payload (128 levels): refused by the 127-container parser limit.
     let mut deep = json!(1);
     for _ in 0..128 {
@@ -120,14 +120,14 @@ fn header_open_and_aad() {
             .to_encoded_point(false)
             .as_bytes(),
     );
-    let idd = operation_id("notes", &author_id, 1, &[7u8; 12], &pd).unwrap();
+    let idd = operation_id(false, "notes", &author_id, 1, &[7u8; 12], &pd).unwrap();
     pd["id"] = json!(idd);
     let aad = json!({"account":digest(b"acct"),"author":author_id,"authority":3,"clock":7,"created":"2026-11-11T12:00:00Z","epoch":1,"id":idd,"level":"write","namespace":"notes","previous":null,"protocol":"colophon/operation/5"});
     let (env6, _) = build(Some(pd), Some(aad), &key);
     match OperationHeader::parse(&env6) {
         Ok((h6, _)) => println!(
             "plaintext nested 129 deep: {:?}",
-            h6.open(&key).map(|_| ()).map_err(|e| e.code())
+            h6.open(&key, false).map(|_| ()).map_err(|e| e.code())
         ),
         Err(e) => println!("header parse failed: {e}"),
     }

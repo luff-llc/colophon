@@ -12,6 +12,7 @@ pub(super) fn specs() -> Vec<Spec> {
                 props["finishedYear"]=json!({"type":["integer","null"],"minimum":1,"maximum":9999});
                 props["search"]=json!({"type":"string","maxLength":4096,"description":"Case-insensitive substring in title, creator, or ISBN"});
                 props["ownership"]=json!({"type":"string","enum":specs::OWNERSHIPS,"description":"Filter by declared copy ownership"});
+                props["removed"]=json!({"type":"boolean","description":"With true, the books the person removed instead of those on the shelf"});
                 props["fields"]=json!({"type":"string","enum":["compact"],"description":"Return only identity, reading status, ownership, where the copy is kept, component heads, finish date and year, and note count"});
             },
             "findBooks"=>{
@@ -55,6 +56,7 @@ fn normalize(name: &str, args: &Value) -> Option<Value> {
             "status" => v.as_str().is_some_and(|s| specs::STATUSES.contains(&s)),
             "ownership" => v.as_str().is_some_and(|s| specs::OWNERSHIPS.contains(&s)),
             "fields" => v == "compact",
+            "removed" => v.is_boolean(),
             "statuses" => v.as_array().is_some_and(|a| {
                 !a.is_empty()
                     && a.iter()
@@ -353,7 +355,15 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_co
                 (None, Some(y)) => format!("year:{y:?}"),
                 _ => "all".into(),
             };
-            let set = state.indexes.get(&key);
+            let removed: Option<BTreeSet<Order>> = (args["removed"] == true).then(|| {
+                state
+                    .books
+                    .values()
+                    .filter(|b| b.deleted && b.index_keys().contains(&key))
+                    .map(|b| b.added.clone())
+                    .collect()
+            });
+            let set = removed.as_ref().or_else(|| state.indexes.get(&key));
             let search = s(args, "search").to_lowercase();
             let ownership = args["ownership"].as_str();
             let compact = args["fields"] == "compact";

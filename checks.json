@@ -35,13 +35,32 @@
     },
     {
       "name": "library-law",
-      "command": "cargo test --locked -p colophon-law",
+      "command": "cargo test --locked -p colophon-law -p colophon-rules",
       "timeoutMs": 600000,
       "definedBy": [
         "checks.json",
         "crates/colophon-law/Cargo.toml",
         "crates/colophon-law/tests/",
         "crates/colophon-law/conformance/",
+        "crates/colophon-law/examples/",
+        "crates/colophon-rules/Cargo.toml",
+        "crates/colophon-rules/tests/",
+        "crates/colophon-rules/conformance/",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".cargo/"
+      ]
+    },
+    {
+      "name": "translation",
+      "command": "bash scripts/test-translation.sh",
+      "timeoutMs": 600000,
+      "definedBy": [
+        "checks.json",
+        "scripts/test-translation.sh",
+        "conformance/translation/",
+        "crates/colophon-translate/Cargo.toml",
+        "crates/colophon-translate/tests/",
         "Cargo.toml",
         "Cargo.lock",
         ".cargo/"
@@ -54,6 +73,7 @@
       "definedBy": [
         "checks.json",
         "scripts/test-format.sh",
+        "scripts/fuzz-format.sh",
         "conformance/1.0/",
         "crates/colophon-law/conformance/",
         "crates/colophon-core/tests/v1_format.rs",

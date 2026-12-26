@@ -104,3 +104,36 @@ struct PackWaitTests {
         #expect(await cancelled.value == false)
     }
 }
+
+/// The session's packing job over its folder.
+@MainActor struct PackJobTests {
+    /// Packs that were not merged before the library closed are merged by the next job, with next to nothing loose.
+    @Test func aMergeCutShortGoesOnWithoutNewRecords() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root.appendingPathComponent("library"), coordinated: false)
+        let session = ColophonSession(configuration: .init(memberLabel: "Phone", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root.appendingPathComponent("private"), keys: SoftwareKeys(), ownerController: SoftwareKeys(), createWithoutHome: true,
+            deviceSecrets: MemoryDeviceSecrets()))
+        await session.create()
+        func packs() throws -> Int { try FileManager.default.contentsOfDirectory(atPath: medium.folder.appendingPathComponent("packs").path).count }
+        func save(_ name: String) async throws {
+            _ = try await session.perform(try .saveLink(id: name, url: try #require(URL(string: "https://example.org/\(name)")), title: name),
+                                          observed: session.observedRevision)
+        }
+        for n in 1 ... 12 {
+            try await save("item\(n)")
+            #expect(try medium.pack(minimumLoose: 1, maximumPacks: 100) > 0)
+        }
+        try await save("last")
+        let paths = try medium.listing().map(\.path)
+        #expect(try packs() == 12)
+        await session.worker.packRecords()
+        #expect(try packs() == 1)
+        #expect(try medium.listing().map(\.path) == paths && !medium.packablePaths().isEmpty, "the few loose ones wait for more")
+        await session.refresh()
+        #expect(session.phase == .ready && session.lastError == nil)
+        #expect(try await SavedStore(session: session).load(ItemsQuery(limit: 100)).get().total == 13)
+        await session.lock()
+    }
+}

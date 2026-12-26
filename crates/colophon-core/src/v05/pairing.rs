@@ -40,9 +40,10 @@
 //! names this account, its `E` is exactly the request's `member.signing`, no more than
 //! [`CONFIRMED_PAIRING_LIFETIME_MS`] passed since the approving session began, and it came from
 //! one of exactly two places, each a session H started with a [`Permit`] (so failures are
-//! bounded by the limiter): the six-digit code confirmed on H ([`PairingCode::confirm`]), or the
+//! bounded by the limiter): a code confirmed on H ([`PairingCode::confirm`]), six digits or the
+//! check of a request that someone else carried ([`relayed_request`]), or the
 //! canonical request envelope scanned from J's screen ([`scanned_request`]), the scan path's one
-//! payload (§9.1). The joining side's pairing and the pairing QR ([`ScannedQr`], which moves the
+//! payload (§9.1). A request that came any other way than from J's own screen is never a scan. The joining side's pairing and the pairing QR ([`ScannedQr`], which moves the
 //! seed) do not approve. Nothing approves a member from its ID or a prefix of it.
 use super::descriptor::valid_point;
 use super::encoding::hex;
@@ -134,6 +135,31 @@ pub fn code(
     Ok(format!("{n:06}"))
 }
 
+/// Domain label of a request's check.
+pub const CHECK_LABEL: &[u8] = b"colophon/request-check/1";
+/// What a check is written with: no 0, 1, I or O, which people misread.
+pub const CHECK_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+
+/// What both screens show when a membership request reached the approving device through someone
+/// else, a home's meeting place or its list of requests: twelve characters in three groups, the
+/// first 60 bits of `SHA-256("colophon/request-check/1" ‖ accountID ‖ member.signing)`. Whoever
+/// carries the request could put its own in its place, and could try keys until a short check
+/// matched; at 60 bits it cannot. The request is signed by that key, so the check stands for all
+/// of it. The person compares it before letting the member in, and on the joining device before
+/// it opens the library, so nobody can answer with another library either.
+pub fn request_check(account: &AccountId, signing: &[u8]) -> Result<String, PairingAbort> {
+    check_point(signing)?;
+    let mut h = Sha256::new();
+    h.update(CHECK_LABEL);
+    h.update(account.as_str().as_bytes());
+    h.update(signing);
+    let d: [u8; 32] = h.finalize().into();
+    let bits = d[..8].iter().fold(0u64, |n, b| n << 8 | u64::from(*b)) >> 4;
+    let letter = |i: u32| char::from(CHECK_ALPHABET[(bits >> (55 - 5 * i) & 31) as usize]);
+    let group = |from: u32| (from..from + 4).map(letter).collect::<String>();
+    Ok([0, 4, 8].map(group).join(" "))
+}
+
 /// What the joining side reveals at step 3: `E` and `nB`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reveal {
@@ -150,8 +176,8 @@ pub struct Reveal {
 pub struct PairingCode {
     account: AccountId,
     e: Vec<u8>,
-    na: [u8; 32],
-    nb: [u8; 32],
+    /// `(nA, nB)`; `None` for a relayed request, which has no nonces.
+    nonces: Option<([u8; 32], [u8; 32])>,
     digits: String,
     /// When H's session began (its permit); `None` on the joining side.
     started_ms: Option<i64>,
@@ -159,19 +185,23 @@ pub struct PairingCode {
     reservation: Option<u64>,
 }
 impl PairingCode {
-    /// The six digits to display.
+    /// What to display: six digits, or the check of a relayed request ([`request_check`]).
     pub fn digits(&self) -> &str {
         &self.digits
     }
+    /// H's reservation in its ledger; `None` on the joining side.
+    pub fn reservation(&self) -> Option<u64> {
+        self.reservation
+    }
     /// The person confirmed that the codes match: a pairing that §7.4 may use and, on the
     /// existing side, that may approve the member whose `member.signing` is `E` (§9.1). This,
-    /// [`ScannedQr::send_nonce`], [`QrJoiner::receive_nonce`] and [`scanned_request`] are the
-    /// only ways to obtain a [`ConfirmedPairing`].
+    /// of six digits or of a relayed request's check, [`ScannedQr::send_nonce`],
+    /// [`QrJoiner::receive_nonce`] and [`scanned_request`] are the only ways to obtain a [`ConfirmedPairing`].
     pub fn confirm(self) -> ConfirmedPairing {
         ConfirmedPairing {
             account: self.account,
             e: self.e,
-            nonces: Some((self.na, self.nb)),
+            nonces: self.nonces,
             approving_since_ms: self.started_ms,
             reservation: self.reservation,
         }
@@ -188,7 +218,7 @@ impl PairingCode {
 
 /// A pairing the person confirmed: the only thing from which a seed transfer can be sealed or
 /// opened (§7.4), and the token a member approval spends (§9.1). It has no public constructor:
-/// it exists only after (a) a compared six-digit code ([`PairingCode::confirm`]), (b) the QR
+/// it exists only after (a) a compared code ([`PairingCode::confirm`]), (b) the QR
 /// path of §7.3 ([`ScannedQr`], [`QrJoiner`]), or (c) a membership request scanned from the
 /// requester's screen ([`scanned_request`], approval only: it carries no nonces and moves no
 /// seed). It is not `Clone`: an approval takes it by value and so spends it.
@@ -395,8 +425,7 @@ impl Joiner {
             PairingCode {
                 account: self.account,
                 e: self.e,
-                na,
-                nb: self.nb,
+                nonces: Some((na, self.nb)),
                 digits,
                 started_ms: None,
                 reservation: None,
@@ -511,8 +540,7 @@ impl ExistingAwaitingReveal {
         Ok(PairingCode {
             account: self.account,
             e: e.to_vec(),
-            na: self.na,
-            nb: *nb,
+            nonces: Some((self.na, *nb)),
             digits,
             started_ms: Some(self.started_ms),
             reservation: Some(self.reservation),
@@ -601,19 +629,66 @@ pub fn scanned_request(
     request: &[u8],
     permit: Permit,
 ) -> Result<ConfirmedPairing, PairingAbort> {
-    let req =
-        super::members::Request::parse(request, true).map_err(|_| PairingAbort::InvalidRequest)?;
-    if req.account != *expected {
-        return Err(PairingAbort::WrongAccount);
-    }
-    check_point(&req.signing)?;
+    let request = read_request(expected, request)?;
     Ok(ConfirmedPairing {
-        account: req.account,
-        e: req.signing,
+        account: request.account,
+        e: request.signing,
         nonces: None,
         approving_since_ms: Some(permit.at_ms),
         reservation: Some(permit.id),
     })
+}
+
+/// H got a membership request that someone else carried: a home's meeting place, its list of
+/// requests, a message. Nothing says yet whose it is, so H shows its [`request_check`]
+/// ([`PairingCode::digits`]) and J shows the same of its own request; the person's "they match"
+/// ([`PairingCode::confirm`]) approves that one request, as a scan does, and moves no seed.
+pub fn relayed_request(
+    expected: &AccountId,
+    request: &[u8],
+    permit: Permit,
+) -> Result<PairingCode, PairingAbort> {
+    let request = read_request(expected, request)?;
+    Ok(PairingCode {
+        digits: request_check(&request.account, &request.signing)?,
+        account: request.account,
+        e: request.signing,
+        nonces: None,
+        started_ms: Some(permit.at_ms),
+        reservation: Some(permit.id),
+    })
+}
+
+/// The [`request_check`] of a whole request, which names its library: what J shows of its own.
+pub fn check_of_request(request: &[u8]) -> Result<String, PairingAbort> {
+    let request =
+        super::members::Request::parse(request, true).map_err(|_| PairingAbort::InvalidRequest)?;
+    request_check(&request.account, &request.signing)
+}
+
+fn read_request(expected: &AccountId, request: &[u8]) -> Result<super::members::Request, PairingAbort> {
+    let request =
+        super::members::Request::parse(request, true).map_err(|_| PairingAbort::InvalidRequest)?;
+    if request.account != *expected {
+        return Err(PairingAbort::WrongAccount);
+    }
+    check_point(&request.signing)?;
+    if !plain_words(&request) {
+        return Err(PairingAbort::InvalidRequest);
+    }
+    Ok(request)
+}
+
+/// Its label and terms are shown where the person decides, so every text it signed is one plain line.
+fn plain_words(request: &super::members::Request) -> bool {
+    serde_json::from_slice(&request.body).is_ok_and(|shown| super::names::is_plain(&shown))
+}
+
+/// Whether a request can be read and its words are plain lines, for an app that says why it turns
+/// one away, before it counts as an attempt. [`scanned_request`] and [`relayed_request`] refuse
+/// any other themselves.
+pub fn request_is_plain(request: &[u8]) -> bool {
+    super::members::Request::parse(request, true).is_ok_and(|r| plain_words(&r))
 }
 
 /// How long one ceremony on the existing side may run (§7.3 "a timeout"): ten minutes from its

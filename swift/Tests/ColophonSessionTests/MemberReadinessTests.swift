@@ -15,7 +15,8 @@ import Testing
         let expiry = Date(timeIntervalSince1970: floor(clock.now.timeIntervalSince1970) + 3600)
         let scanned = try await first.session.scanRequest(try await second.session.exportRequest())
         try await first.session.approve(scanned.request, pairing: scanned.pairing,
-                                        services: ServiceGrant(expires: ISO8601DateFormatter().string(from: expiry)))
+                                        services: ServiceGrant(services: services, expires: ISO8601DateFormatter().string(from: expiry)),
+                                        grant: RecordGrantOptions(namespaces: scanned.request.namespaces, access: nil, expires: nil, writeBudget: nil))
         clock.advance(by: expiry.timeIntervalSince(clock.now))
         await second.session.refresh()
         #expect(second.session.phase == .ready, "\(second.session.phase)") // Inclusive expiry bound, like the core.
@@ -23,6 +24,32 @@ import Testing
         await second.session.refresh()
         #expect(second.session.phase == .denied, "\(second.session.phase)")
         #expect(second.session.namespaceRevisions.isEmpty)
+    }
+
+    /// Nobody acts when access runs out: the owner's device makes the new key itself, once (after a clean sync).
+    @Test func accessThatRanOutLeavesAKeyTheOwnersDeviceMakesOnce() async throws {
+        let clock = ReadinessClock()
+        let owner = Device(namespaces: ["notes"], clock: { clock.now })
+        await owner.session.create()
+        try #require(owner.session.phase == .ready)
+        let guest = Device(medium: owner.medium, namespaces: ["notes"], clock: { clock.now })
+        await guest.session.restore()
+        let expiry = Date(timeIntervalSince1970: floor(clock.now.timeIntervalSince1970) + 3600)
+        let scanned = try await owner.session.scanRequest(try await guest.session.exportRequest())
+        try await owner.session.approve(scanned.request, pairing: scanned.pairing,
+                                        grant: RecordGrantOptions(namespaces: nil, access: nil, expires: ISO8601DateFormatter().string(from: expiry), writeBudget: nil))
+        let entries = { try owner.medium.listing().filter { $0.path.hasPrefix("authority/") }.count }
+        let before = try entries()
+        #expect(try await owner.session.worker.keepUp() == false)
+        #expect(try entries() == before, "nothing is owed while the access lasts")
+        clock.advance(by: 3700)
+        await owner.session.refresh()
+        #expect(try await owner.session.worker.keepUp())
+        #expect(try entries() == before + 1)
+        #expect(try await owner.session.worker.keepUp() == false)
+        // The worker wrote behind the session's back: the session may see the folder change and be refreshing just now.
+        for _ in 0..<500 where owner.session.phase != .ready { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(owner.session.phase == .ready, "\(owner.session.phase)")
     }
 
     @Test func provisionalAndRevokedMembersAreDeniedAndMissingEpochKeysStayUnavailable() async throws {
@@ -35,7 +62,7 @@ import Testing
         func changed(provisional: Bool, revokedAt: UInt64?) -> AccountMember {
             AccountMember(id: member.id, label: member.label, kind: member.kind, kindRaw: member.kindRaw, grant: emptyGrant,
                           since: member.since, revokedAt: revokedAt, writes: member.writes, expiresMs: member.expiresMs,
-                          provisional: provisional, home: member.home, session: member.session, grantedBy: member.grantedBy)
+                          provisional: provisional, home: member.home, session: member.session, grantedBy: member.grantedBy, lastMs: member.lastMs)
         }
         for namespaces in [[], ["notes"]] {
             for denied in [changed(provisional: true, revokedAt: nil), changed(provisional: false, revokedAt: 1)] {
@@ -79,6 +106,24 @@ import Testing
             let result = await memberReadiness(member, nowMs: 0, namespaces: ["notes"]) { _ in denial }
             #expect(result.phase == .denied)
             #expect(result.readable.isEmpty)
+        }
+    }
+
+    @Test func aSectionTakenAwayIsSkippedWhileAnotherIsOpen() async throws {
+        let device = Device(namespaces: ["notes"])
+        await device.session.create()
+        let held = try #require(device.session.members.first { $0.id == device.session.memberID })
+        for readable in [["tasks"], []] as [[String]] {
+            let grant = AccountGrant(namespaces: ["notes", "tasks"], declaredWritable: [], limited: true, readable: readable, writable: [],
+                                     proposalOnly: [], expires: nil, writeBudget: nil, import: false)
+            let member = AccountMember(id: held.id, label: held.label, kind: held.kind, kindRaw: held.kindRaw, grant: grant, since: held.since,
+                                       revokedAt: nil, writes: held.writes, expiresMs: nil, provisional: false, home: false,
+                                       session: held.session, grantedBy: held.grantedBy, lastMs: nil)
+            let result = await memberReadiness(member, nowMs: 0, namespaces: ["notes", "tasks"]) {
+                readable.contains($0) ? nil : AccountDenial(reason: .notGranted, reasonRaw: nil, detail: "taken away")
+            }
+            #expect(result.phase == (readable.isEmpty ? .denied : .ready))
+            #expect(result.readable == readable)
         }
     }
 

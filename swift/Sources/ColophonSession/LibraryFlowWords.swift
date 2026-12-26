@@ -166,7 +166,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         let library = waiting.keptLibraryLabel ?? "your library"
         if let declined = waiting.declined {
             return ("Not let in \(Self.onDay(declined, now: now))",
-                    ["A device that has \(library) chose Don’t Allow. If that was a mistake, ask again and allow the new request there. Or start over"
+                    ["A device that has \(library) didn’t let \(thisDevice) in. If that was a mistake, ask again and allow the new request there. Or start over"
                      + (waiting.putsBackLibrary ? " with the library \(thisDevice) had before." : " with a new library on \(thisDevice).")])
         }
         if waiting.hasEnded {
@@ -183,6 +183,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if waiting.approvers.isEmpty {
             lines.append("If you made \(library) with the colophon command on a computer, copy the request and run colophon approve with it there.")
         }
+        if let check = waiting.check {
+            lines.append("\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
+        }
         if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }
         return ("Bring your library here", lines)
     }
@@ -197,6 +200,12 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     /// The waiting line while the library's home can't be reached.
     public var waitingOffline: String { "Not online. \(capitalThisDevice) keeps asking when it’s back." }
+    /// The person who lets a device in compares what both devices show (`DeviceAsking.check`, `WaitingForDevice.check`).
+    public enum Check {
+        public static let title = "Do both devices show this?"
+        public static let match = "They Match"
+        public static let differ = "They Don’t Match"
+    }
     public enum Waiting {
         public static let stopAsking = "Stop Asking"
         public static let askAgain = "Ask Again"
@@ -351,6 +360,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .accessWaiting(let name, let until):
             guard let until else { return "More access for “\(name)” is proposed and takes effect after your library’s waiting period." }
             return "More access for “\(name)” is proposed. It takes effect \(Self.when(until, now: now)), when the computer that made your library enacts it."
+        case .keyRemovedWithMore(let name):
+            return "“\(name)” is being removed with other changes. Read them all in \(Page.waitingChanges), then finish them there."
+        case .changeWaiting(let until):
+            guard let until, until > now else { return "This change takes effect after your library’s waiting period." }
+            return "This change can take effect \(Self.when(until, now: now)), after your library’s waiting period."
+        case .changeStaysWaiting:
+            return "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
+        case .changeReadsDifferently: return "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
+        case .changeNoLongerWaits: return "That change isn’t waiting any more: it took effect, or someone stopped it."
+        case .changeNotFinishedHere:
+            return "\(capitalThisDevice) can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
         case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
@@ -368,8 +388,20 @@ public struct LibraryFlowWords: Sendable, Equatable {
             }
         case .joinStopped(let restored):
             return restored ? "Stopped asking. Your library on \(thisDevice) is back as it was." : "Stopped asking. \(appName) started a new library on \(thisDevice)."
+        case .checkNotCompared(let name):
+            return "Not let in yet. First check that “\(name)” shows the same as \(thisDevice)."
+        case .checkTooLate(let name):
+            return "“\(name)” wasn’t let in: more than 10 minutes passed. Choose Let a Device In and start again."
+        case .checkDiffered(let name, let kind):
+            return "“\(name)” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, "
+                + (kind == .agent ? "update the colophon command there and ask again." : "update it and ask again.")
         case .letInNotSent(let name):
-            return "Allowed. \(name) can open your library once \(thisDevice) is online and syncs."
+            return "Allowed. \(name) gets its access once \(thisDevice) is online and syncs."
+        case .letInWithLess(let name, let sent):
+            return "“\(name)” was let in, but not with everything it asked for."
+                + (sent ? "" : " It gets its access once \(thisDevice) is online and syncs.")
+        case .noServiceAllowed(let name):
+            return "“\(name)” wasn’t let in. It asks only to sign for services, and none was allowed."
         case .cannotLetIn:
             return Page.onlyKeysLetIn
         case .hostedLookup(let failure):
@@ -417,6 +449,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static let advanced = "Advanced"
         public static let home = "Home"
         public static let homes = "Homes"
+        public static let waitingChanges = "Waiting Changes"
         public static let howItWorks = "How this works"
         public static let copyAddress = "Copy Library Address"
         public static let copied = "Copied"
@@ -465,7 +498,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .offline: return Self.notSyncing
         case .refused(.homeFull, _): return "Home full"
         case .refused(.accessEnded, _): return "Read-only at your home"
-        case .refused, .notAccepted: return Self.notSyncing
+        case .refused, .notAccepted, .updateNeeded: return Self.notSyncing
         case .deviceOnly, .synced: break
         }
         // A library with a home is kept there, whoever holds its keys (a device let in to it isn't "this device only").
@@ -488,6 +521,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return since(last) + refusalLine(refusal)
         case .notAccepted(let last):
             return since(last) + "Your home stopped accepting changes from \(thisDevice). They stay here. Open Settings > Library to check your keys and homes."
+        case .updateNeeded(let last):
+            return since(last) + "This version of \(appName) can’t read your library’s latest changes. Yours stay on \(thisDevice) until you update \(appName)."
         }
     }
 
@@ -537,7 +572,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return until <= now ? "Ready to finish adding" : "Waiting: becomes a key \(Self.when(until, now: now))"
         }
         var parts: [String] = []
-        if key.isBeingRemoved { parts.append(key.removingAt.map { "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
+        let finish = key.isRemovedWithMore ? "being removed with other changes: finish them in \(Page.waitingChanges)" : "being removed: remove it again to finish"
+        if key.isBeingRemoved { parts.append(key.removingAt.map { $0 <= now ? finish : "being removed: gone \(Self.when($0, now: now))" } ?? "being removed") }
         if let made = key.made { parts.append("made \(Self.day(made, now: now))") }
         if let used = key.lastUsed { parts.append("used \(Self.day(used, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
@@ -548,6 +584,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let added = device.added { parts.append("added \(Self.day(added, now: now))") }
         if !device.isThisDevice, let seen = device.lastSeen { parts.append("seen \(Self.day(seen, now: now))") }
         if device.keyID != nil { parts.append("a key of your library") }
+        if let services = device.services {
+            parts += services.map { "signs for \(Self.service($0))" }
+        } else {
+            parts.append("may sign for services \(thisDevice) can’t list")
+        }
         if let ends = device.ends { parts.append(ends > now ? "works until \(Self.day(ends, now: now))" : "stopped \(Self.day(ends, now: now))") }
         return Self.sentenceCase(parts.joined(separator: " · "))
     }
@@ -571,6 +612,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !access.reads.isEmpty { lines.append("Reads " + Self.parts(access.reads)) }
         if !access.changes.isEmpty { lines.append("Changes " + Self.parts(access.changes)) }
         if !access.suggests.isEmpty { lines.append(Self.suggestionLine(access.suggests)) }
+        if let services = access.services {
+            lines += services.map { "Signs for \(Self.service($0))" }
+        } else {
+            lines.append("May sign for services \(thisDevice) can’t list")
+        }
         if lines.isEmpty { lines.append("Nothing in your library") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
@@ -586,6 +632,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
         public static func from(_ name: String, part: String) -> String { "From \(name), in \(part)" }
         /// A suggester the library has no name for.
         public static let unknownSuggester = "an app or agent you let in"
+        /// A chat app that asked through a device or agent. Its name is only what it says.
+        public static func chatApp(_ name: String, through suggester: String) -> String {
+            "a chat app that calls itself “\(name)”, through \(suggester)"
+        }
         /// A row that can't be accepted, with why.
         public static let cannotAccept = "You can decline this suggestion. It can’t be accepted here."
         public static func kind(_ kind: String) -> String {
@@ -593,6 +643,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             case "capture": "A saved item"
             case "default": "Which app opens this kind of item"
             case "app": "An app to open items with"
+            case "colophon.suggest": "Several changes at once"
             default: "A change"
             }
         }
@@ -619,10 +670,71 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
     }
 
+    // MARK: Changes that wait
+
+    /// Asked before a waiting change is finished (`finishConfirmation`).
+    public enum FinishChange {
+        public static let title = "Finish this change?"
+        public static let staysWaiting = "If finishing it would take back what someone wrote while it waited, it stays waiting instead."
+        public static let button = "Finish This Change"
+    }
+    /// A waiting change, whole: everything it does, whose it is, and when it can take effect.
+    public func waitingChange(_ change: LibraryWaitingChange, now: Date = Date()) -> (title: String, lines: [String]) {
+        var lines = effects(change.does)
+        lines.append(change.madeBy.isThisDevice ? "You made this change on \(thisDevice)." : "Made by \(Self.party(change.madeBy, or: NoticeWords.unnamedKey, thisDevice: thisDevice)).")
+        if !change.isRecorded {
+            lines.append("Your library’s home hasn’t recorded it yet, and its wait counts from then. It can take effect \(Self.when(change.due, now: now)) at the earliest.")
+        } else {
+            lines.append(change.due <= now ? "Its wait is over." : "It can take effect \(Self.when(change.due, now: now)).")
+        }
+        if change.finish == .elsewhere { lines.append("Finish it on another device that can change your library’s keys.") }
+        let title = !change.does.addsKeys.isEmpty ? NoticeWords.keyBeingAdded
+            : !change.does.removesKeys.isEmpty ? NoticeWords.keyBeingRemoved
+            : NoticeWords.libraryChangeWaiting
+        return (title, lines)
+    }
+    /// All the change does again, before it is finished.
+    public func finishConfirmation(_ change: LibraryWaitingChange) -> (title: String, lines: [String], button: String) {
+        (FinishChange.title, effects(change.does) + [FinishChange.staysWaiting], FinishChange.button)
+    }
+    /// Everything a waiting change does, a sentence each. What can't be told from here is said, never left out.
+    public func effects(_ does: LibraryWaitingChange.Effects) -> [String] { Self.effects(does, thisDevice: thisDevice) }
+    static func effects(_ does: LibraryWaitingChange.Effects, thisDevice: String) -> [String] {
+        let someone = "a device, app or agent without a name"
+        func names(_ parties: [LibraryWaitingChange.Party], or unnamed: String) -> String {
+            andList(parties.map { party($0, or: unnamed, thisDevice: thisDevice) })
+        }
+        var lines: [String] = []
+        if does.isRecovery { lines.append("Is a recovery, which can replace the keys that change your library.") }
+        for new in does.addsKeys {
+            let key = party(new.key, or: NoticeWords.unnamedKey, thisDevice: thisDevice)
+            if new.changesRules { lines.append("Adds \(key) as a key that can change your library’s keys and rules."); continue }
+            lines.append("Adds \(key) as a key.")
+            lines.append("\(sentenceCase(key)) can only let others in\(new.hasLimits ? ", within limits" : "").")
+        }
+        if !does.removesKeys.isEmpty { lines.append("Removes \(names(does.removesKeys, or: NoticeWords.unnamedKey)) as a key.") }
+        if !does.letsIn.isEmpty { lines.append("Lets in \(names(does.letsIn, or: someone)).") }
+        if !does.putsOut.isEmpty { lines.append("Ends access for \(names(does.putsOut, or: someone)).") }
+        else if does.takesWriting { lines.append("Someone can change less of your library than now. Who can’t be shown here.") }
+        if !does.givesMore.isEmpty { lines.append("Gives more access to \(names(does.givesMore, or: someone)).") }
+        if does.changesHomes { lines.append("Changes the homes that keep your library.") }
+        if !does.newHomes.isEmpty { lines.append("Adds a home at \(andList(does.newHomes)).") }
+        if does.mayDoMore {
+            lines.append("It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.")
+        }
+        return lines
+    }
+    private static func party(_ party: LibraryWaitingChange.Party, or unnamed: String, thisDevice: String) -> String {
+        if party.isThisDevice { return thisDevice }
+        guard let name = party.name else { return unnamed }
+        // The date without "today": the sentence reads the same whenever it is read.
+        return "“\(name)”" + (party.made.map { " (made \($0.formatted(.dateTime.day().month().year())))" } ?? "")
+    }
+
     /// Asked before a key on this device stops a change that is waiting to take effect.
     public enum StopChange {
         public static let title = "Stop this change?"
-        public static let message = "It won’t take effect. If you didn’t make it, check your keys and devices afterwards."
+        public static let message = "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."
         public static let button = "Stop This Change"
     }
 
@@ -678,6 +790,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if !request.reads.isEmpty { lines.append("Asks to read \(Self.parts(request.reads)).") }
         if !request.changes.isEmpty { lines.append("Asks to change \(Self.parts(request.changes)).") }
         if !request.suggests.isEmpty { lines.append(Self.suggestionLine(request.suggests)) }
+        lines += request.services.map { "Asks to sign for \(Self.service($0))." }
+        if request.asksForMore { lines.append("Asks for more than can be given here.") }
         if lines.isEmpty { lines.append("It asks for nothing in your library.") }
         lines.append("Asked \(Self.when(request.asked, now: now)). The request ends \(Self.when(request.ends, now: now)).")
         return ("“\(request.name)”", lines)
@@ -690,10 +804,19 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// While Let a Device In waits for the device that showed a code to send its request.
     public func awaitingCode(from name: String) -> String { "Waiting for “\(name)” to send its request…" }
     public func letIn(_ asking: DeviceAsking, now: Date = Date()) -> (title: String, lines: [String]) {
-        var lines: [String] = switch asking.kind {
-        case .device: ["It calls itself “\(asking.name)”."]
-        case .app: ["An app that calls itself “\(asking.name)”."]
-        case .agent: ["An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs."]
+        var lines: [String] = []
+        // Before anything the request itself says. Neither this line nor the title holds its name.
+        if asking.comparesCheck, let check = asking.check {
+            lines.append("The device that is asking must show \(check). Look at it there, and let it in only if it shows the same.")
+            if asking.kind != .device {
+                lines.append(asking.kind == .agent ? "If it shows nothing to compare, update the colophon command where it runs, then ask again."
+                                                   : "If it shows nothing to compare, update it, then ask again.")
+            }
+        }
+        switch asking.kind {
+        case .device: lines.append("It calls itself “\(asking.name)”.")
+        case .app: lines.append("An app that calls itself “\(asking.name)”.")
+        case .agent: lines.append("An agent that calls itself “\(asking.name)”. It acts for you, wherever it runs.")
         }
         if !asking.reads.isEmpty { lines.append("It will read \(Self.parts(asking.reads)).") }
         if !asking.changes.isEmpty { lines.append("It will change \(Self.parts(asking.changes)).") }
@@ -714,17 +837,25 @@ public struct LibraryFlowWords: Sendable, Equatable {
                 lines.append("Outside the usual \(level) permissions for \(part) — \(Self.andList(scope.extra)).")
             }
         }
-        for service in asking.services {
-            let purposes = service.purposes == ["*"] ? "all purposes" : Self.andList(service.purposes)
-            lines.append("It can sign for \(service.audience) — \(purposes).")
+        lines += asking.allowedServices.map { "It can sign for \(Self.service($0))." }
+        lines += asking.servicesLeftOut.map { "It asks to sign for \(Self.service($0)). It won’t get that." }
+        if asking.asksForMore {
+            lines.append("It asks for more than can be given here, such as letting sessions it starts sign for it. It won’t get that.")
         }
-        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty {
+        if asking.reads.isEmpty && asking.changes.isEmpty && asking.suggests.isEmpty && asking.services.isEmpty && !asking.asksForMore {
             lines.append("It asks for nothing in your library.")
         }
         if let ends = asking.ends { lines.append("Its access ends \(Self.day(ends, now: now)).") }
-        return ("Let “\(asking.name)” in?", lines)
+        return ("Let this device in?", lines)
+    }
+    private static func service(_ terms: ServiceTerms) -> String {
+        "\(terms.audience) — \(terms.purposes == ["*"] ? "all purposes" : andList(terms.purposes))"
     }
     public func letInDone(_ name: String) -> String { "\(name) can now open your library." }
+    /// The same, also for a request without records: it can't open the library, only sign for services.
+    public func letInDone(_ asking: DeviceAsking) -> String {
+        asking.reads.isEmpty ? "\(asking.name) can now sign for the services you allowed." : letInDone(asking.name)
+    }
     public func letInProblem(_ problem: LetInProblem, now: Date = Date()) -> String {
         switch problem {
         case .notARequest: LetIn.notForThisLibrary
@@ -733,6 +864,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .keyRequest: LetIn.keyRequest
         case .ended(let at): "That request ended \(Self.when(at, now: now)). On the other device, choose Ask Again for a new code."
         case .codeNotFound: "No device is showing that code now. Check it on the other device, or show a new one there: codes last 10 minutes."
+        case .comparingAnother: "Another request is being checked on this device. Finish that one first, or try again in 10 minutes."
+        case .notPlain: "That request holds characters that can’t be shown safely, so it can’t be let in. Give the other device a plain name, then ask again."
+        case .tooManyTries: "Too many requests were read here and not confirmed. Try again in an hour."
         case .cannotReachHome: "Couldn’t reach your library’s home to look up that code. Check that you’re online, then try again."
         }
     }
