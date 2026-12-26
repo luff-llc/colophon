@@ -34,6 +34,27 @@ staging="$root/headers"
 mkdir -p "$out" "$staging"
 cp swift/Sources/ColophonKit/Generated/ColophonFFI.h "$staging/"
 cp swift/Sources/ColophonKit/Generated/ColophonFFI.modulemap "$staging/module.modulemap"
+# The oldest system each slice may ask for: the package's own floors (Package.swift).
+macos_floor=14.0
+ios_floor=17.0
+visionos_floor=26.0
+# No object of a slice may ask for a newer system than the slice does: an app that supports the older one links code that says it
+# can't run there.
+check_floor() {
+  otool -l "$1" | awk -v library="$1" -v floor="$2" '
+    function newer(a, b,  x, y, i) {
+      split(a, x, "."); split(b, y, ".")
+      for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 > y[i] + 0
+      return 0
+    }
+    /^[^ \t].*:$/ { object = $0 }
+    $1 == "cmd" { old = $2 ~ /^LC_VERSION_MIN_/ }
+    $1 == "minos" || (old && $1 == "version") {
+      seen++
+      if (newer($2, floor)) { print "build-apple: " object " needs " $2 ", newer than " floor > "/dev/stderr"; bad = 1 }
+    }
+    END { if (!seen) { print "build-apple: no system version found in " library > "/dev/stderr"; bad = 1 }; exit bad }'
+}
 args=()
 for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
   if ! rustup target list --installed ${tc[@]+"${tc[@]}"} | grep -qx "$target"; then
@@ -44,8 +65,16 @@ for target in aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim; do
   # those variables also reach the host proc-macro link and produce dylibs dyld refuses to
   # load ("mis-aligned LINKEDIT string pool"). The toolchain's default minimums (macOS 11,
   # iOS 14 or lower) are below the SDK's floors, so the static slices link cleanly into apps.
-  CARGO_TARGET_DIR="$root/$target" \
+  # C and assembly in a dependency (psm) would get the version of the installed SDK instead, so
+  # their compiler is told the floor, which reaches nothing else.
+  case "$target" in
+    *-darwin) floor=$macos_floor; oldest="-mmacosx-version-min=$floor" ;;
+    *-ios-sim) floor=$ios_floor; oldest="-mios-simulator-version-min=$floor" ;;
+    *) floor=$ios_floor; oldest="-miphoneos-version-min=$floor" ;;
+  esac
+  env "CFLAGS_${target//-/_}=$oldest" CARGO_TARGET_DIR="$root/$target" \
     "${cargo_cmd[@]}" build --locked -p colophon-ffi --release --target "$target"
+  check_floor "$root/$target/$target/release/libcolophon_ffi.a" "$floor"
   args+=(-library "$root/$target/$target/release/libcolophon_ffi.a" -headers "$staging")
 done
 if [[ "${SKIP_VISIONOS:-0}" != 1 ]]; then
@@ -57,9 +86,10 @@ if [[ "${SKIP_VISIONOS:-0}" != 1 ]]; then
   fi
   for target in aarch64-apple-visionos aarch64-apple-visionos-sim; do
     if [[ "$target" == *-sim ]]; then sdk=xrsimulator; else sdk=xros; fi
-    SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" XROS_DEPLOYMENT_TARGET=26.0 \
+    SDKROOT="$(xcrun --sdk "$sdk" --show-sdk-path)" XROS_DEPLOYMENT_TARGET=$visionos_floor \
       CARGO_TARGET_DIR="$root/$target" rustup run "$nightly" cargo build --locked -Zbuild-std=std,panic_abort \
         -p colophon-ffi --release --target "$target"
+    check_floor "$root/$target/$target/release/libcolophon_ffi.a" "$visionos_floor"
     args+=(-library "$root/$target/$target/release/libcolophon_ffi.a" -headers "$staging")
   done
 fi
