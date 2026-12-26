@@ -19,6 +19,8 @@ const TOKEN_KEPT_MS = 20 * 60_000;
 /** Apple asks for 15 minutes before a retry after a fault of its own; it is as long for its rate limit. */
 const APPLE_WAIT_MS = 15 * 60_000;
 const SEND_MS = 10_000;
+/** How long an answer on who has access holds for further sends. */
+const CHECKED_MS = 1000;
 /** Waits between tries of one delivery; the last repeats until the notice's deadline. */
 const RETRY_MS = [5_000, 30_000, 120_000, 600_000, 1_800_000];
 /** Deliveries a home holds before it leaves further notices in the queue file until some are done. */
@@ -253,9 +255,7 @@ export class PushQueue {
     do {
       this.again = false;
       const read = await this.take();
-      // Whoever registered a route may have been removed, or have expired, since. Unknown is not sent: the next pass asks again.
-      const known = this.due().length === 0 || await this.home.checkRoutes();
-      const next = (known ? this.batches() : []).values();
+      const next = this.batches().values();
       await Promise.all(Array.from({ length: AT_ONCE }, async () => {
         for (const batch of next) { if (stopping.aborted) return; await this.deliver(batch, stopping); }
       }));
@@ -298,10 +298,24 @@ export class PushQueue {
     return this.sender.can(to) ? to : null;
   }
 
+  /** Whether the routes held are of those who have access now: whoever registered one may have been removed, or have
+   * expired, since. Asked again for a send more than `CHECKED_MS` after the last answer; sends at the same time share one. */
+  async checked() {
+    const now = this.home.clock();
+    if (!this.check || !(now >= this.check.at && now - this.check.at < CHECKED_MS)) {
+      const check = { at: now };
+      check.answer = this.home.checkRoutes().then((known) => { if (!known && this.check === check) this.check = null; return known; });
+      this.check = check;
+    }
+    return this.check.answer;
+  }
+
   /** Sends one push for `batch`: deliveries of one route. */
   async deliver(batch, stopping) {
     const id = batch[0].route;
     const done = (some) => { this.waiting = this.waiting.filter((d) => !some.includes(d)); this.unsaved = true; };
+    if (!await this.checked()) { if (!stopping.aborted) this.later(batch, RETRY_MS[1], {}, 'who has access could not be checked'); return; }
+    if (stopping.aborted) return;
     const address = this.address(id);
     const live = batch.filter(({ deadline }) => address && Date.parse(deadline) > this.home.clock());
     if (live.length < batch.length) done(batch.filter((d) => !live.includes(d)));

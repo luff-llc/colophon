@@ -256,6 +256,48 @@ ended('a member whose access expired is no longer told, though nothing was commi
   advance(ends - fixture.now);
 });
 
+ended('a millisecond after its access ends a member is no longer told', async ({ slot, advance }) => {
+  const ends = Date.parse(JSON.parse(rawBody(fixture.entries[3])).terms.expires);
+  (await slot()).home.push.waiting[0].deadline = new Date(ends + 3_600_000).toISOString();
+  advance(ends - fixture.now - 10_000 + 1);
+});
+home('nothing is sent while who has access can\'t be checked, and the notice waits', async ({ request, signed, slot, advance }) => {
+  await register(signed);
+  const { home: held } = await slot();
+  const prune = held.pruneRoutes;
+  for (const failing of [async () => false, async () => { throw new Error('disk full'); }]) {
+    held.pruneRoutes = failing;
+    if (failing.toString().includes('disk')) advance(30_000);
+    else await change(request).catch(() => {});
+    await held.push.run();
+    const queue = await settled(slot, 1);
+    assert.equal(received.length, 0);
+    assert.ok(queue.waiting[0].at > held.clock(), 'not again at once');
+  }
+  held.pruneRoutes = prune;
+  advance(30_000);
+  await held.push.run();
+  await settled(slot, 0);
+  assert.equal(received.length, 1);
+});
+home('each send asks who has access, also when the one before it took long', async ({ request, signed, slot, advance }) => {
+  await register(signed);
+  answers = [{ status: 503 }];
+  await change(request);
+  await until(() => received.length, 'the first try');
+  const queue = await settled(slot, 1);
+  let checks = 0;
+  const { home: held } = await slot(), check = held.checkRoutes.bind(held);
+  held.checkRoutes = () => { checks += 1; return check(); };
+  const batch = [...queue.waiting], still = new AbortController().signal;
+  advance(10_000);
+  await queue.deliver(batch, still);
+  assert.equal(checks, 1);
+  advance(2_000);
+  await queue.deliver(batch, still);
+  assert.equal(checks, 2);
+});
+
 home('a refusal of the home\'s key waits, with a new token at the next try', async ({ request, signed, slot, advance }) => {
   await register(signed);
   answers = [{ status: 403 }];

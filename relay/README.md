@@ -787,7 +787,7 @@ sends requests. `"services": ["push.example.org"]` in `push.web` adds the push s
 host is registered (201) and never sent to; an app compares its endpoint's host with `services` first.
 
 Android apps that get their address from UnifiedPush need this setting, because the person chooses the push server. Add the host of
-the server they use: `"services": ["ntfy.sh"]` for ntfy's public one, or the name of your own. It must answer at `https` on port 443.
+the server they use: `"services": ["ntfy.sh"]` for ntfy's public one, or the name of your own. It must answer at `https` on port 443. Anyone who can reach `GET {base}` reads these names, so list no host whose name is private.
 
 A push to a browser has no content at all. Its push service gets the address it gave out, your contact, the
 expiry in whole hours, and a topic: 32 characters made from the change and this address under a secret of your key. A later push of one

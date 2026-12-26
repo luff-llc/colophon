@@ -584,8 +584,11 @@ export class HomeSlot {
     return true;
   }
 
-  /** `pruneRoutes` before a push: an access may have expired since the last commit. */
-  checkRoutes() { return this.lock(() => (this.slot.released ? false : this.pruneRoutes())); }
+  /** `pruneRoutes` before a push: an access may have expired since the last commit. Never fails. */
+  async checkRoutes() {
+    try { return await this.lock(() => (this.slot.released ? false : this.pruneRoutes())); }
+    catch (error) { this.note('routes', `routes could not be dropped: ${error.message}`); return false; }
+  }
 
   async flushNotices() {
     if (!this.noticeCommit) return;
