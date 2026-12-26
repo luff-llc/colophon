@@ -247,11 +247,12 @@ Forward brings back as it was looks again at what is kept, and starts over when 
 **The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `notYet`,
 `synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `unfinished`, `updateNeeded`
 or `notAccepted`, with `lastMs`, when one last worked. It is `synced` only after an exchange that finished with no issue and no
-fault at any home, and only then does `state.lastSyncedMs` move; before the first it is `notYet`, and a stopped library is
-`updateNeeded`. A home that
+fault at any home, and only then does `state.lastSyncedMs` move; before the first since the library was opened it is `notYet`
+("Not synced yet"). A stopped library is `updateNeeded`, whatever the last exchange met. A home that
 answers 5xx or "busy" is `homeUnavailable`, not `offline`; one that names why it refused, as a full one does with 507, is
 `refused`. While an exchange is under way the status stays what the one before it came to. `flow.words.rowStatus` and
-`flow.words.syncLine` have the words, and `mountWebLibrary` shows the line over the content while something is wrong.
+`flow.words.syncLine` have the words. `mountWebLibrary` shows the line in its Library section, and over the content while
+something is wrong, which `notYet` is not.
 
 **A namespace this member was never granted.** A session is `denied` only when its own member has lost access it was
 granted, never because the library declares namespaces this member was never granted (`libraryNamespaces` wider than

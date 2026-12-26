@@ -133,15 +133,18 @@ export class LibraryFlowWords {
   /** The Library row: where the library is kept, or what stops it syncing. */
   rowStatus(status: LibrarySyncStatus, homeName: string | undefined): string {
     switch (status.kind) {
-      case 'synced': case 'notYet': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
+      case 'notYet': return 'Not synced yet';
+      case 'synced': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
       case 'refused': if (status.refusal === 'homeFull') return 'Home full'; if (status.refusal === 'accessEnded') return 'Read-only at your home'; return 'Not syncing';
       default: return 'Not syncing';
     }
   }
-  /** One line under the Library page's header, and over the content when something is wrong: when it last synced and what to do. */
+  /** One line under the Library page's header, and over the content when something is wrong (not for `synced` or `notYet`): when it last synced and what to do. */
   syncLine(status: LibrarySyncStatus, nowMs: number = Date.now()): string | undefined {
-    if (status.kind === 'deviceOnly' || status.kind === 'notYet') return undefined;
-    const last = status.lastMs, here = this.thisDevice, app = this.appName;
+    if (status.kind === 'deviceOnly') return undefined;
+    const here = this.thisDevice, app = this.appName;
+    if (status.kind === 'notYet') return `Not synced yet since you opened ${app}. Changes stay on ${here} until it has.`;
+    const last = status.lastMs;
     if (status.kind === 'synced') return nowMs - status.lastMs < 60_000 ? 'Synced just now' : `Synced ${when(status.lastMs, nowMs)}`;
     const line = (): string => {
       switch (status.kind) {

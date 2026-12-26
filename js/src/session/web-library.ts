@@ -83,7 +83,7 @@ export interface WebLibraryMember { id: string; name: string; detail: string; is
 export interface WebLibraryPage {
   title: string;
   address: { label: string; value: string; copy: WebLibraryAction };
-  /** This browser's access end and a test library's end, when there are any. */
+  /** When the library last synced or what keeps it from that, then this browser's access end and a test library's end, when there are any. */
   lines: string[];
   members: { heading: string; note: string; rows: WebLibraryMember[] };
   /** Leave Library; while it asks to confirm, `confirm` is the question and these are Leave and Cancel. */
@@ -690,7 +690,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
             void navigator.clipboard.writeText(address).then(() => { pageNotice.textContent = words.copied; }, () => { pageNotice.textContent = words.copyFailed; });
           }, 'tinted', 'library.copyAddress'),
         },
-        lines: dateLines(),
+        lines: [flowWords.syncLine(librarySyncStatus(session.state, session.homesConfigured)) ?? '', ...dateLines()].filter(Boolean),
         members: { heading: words.membersHeading, note: words.membersNote, rows },
         actions, ...(confirmingLeave ? { confirm: words.leaveConfirm } : {}),
         notice: pageNotice,
@@ -719,7 +719,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     /** What keeps the library from syncing, unless the gate says it. */
     const syncLines = (gateStatus?: string): string[] => {
       const status = librarySyncStatus(session.state, session.homesConfigured);
-      return gateStatus || status.kind === 'synced' ? [] : [flowWords.syncLine(status)].filter(line => line !== undefined);
+      return gateStatus || status.kind === 'synced' || status.kind === 'notYet' ? [] : [flowWords.syncLine(status)].filter(line => line !== undefined);
     };
     const heldLines = (syncSaid: boolean): string[] => {
       const lines = (items: OutboxItem[], count: (n: number) => string): string[] => {

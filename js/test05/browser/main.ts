@@ -494,15 +494,15 @@ async function main(): Promise<void> {
     assert(await settle(owner), () => owner.describe());
     const prefix = `code-${crypto.randomUUID().slice(0, 8)}`;
     const views: WebLibraryScreen[] = [];
-    let opened = false;
+    let opened = false, over: string[] = [], page: string[] = [];
     const mount = () => mountWebLibrary(document.createElement('main'), {
       appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin,
       wasm: new URL('/colophon_wasm_bg.wasm', location.href),
       renderer: {
         screen: view => { views.push(view); return document.createElement('div'); },
-        status: () => document.createElement('div'), page: () => document.createElement('div'),
+        status: view => { over = view.lines; return document.createElement('div'); }, page: view => { page = view.lines; return document.createElement('div'); },
       },
-      content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
+      content: (_session, handle) => { opened = true; handle.page(); return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
     });
     await mount();
     views.at(-1)!.actions.find(a => a.id === 'join.anotherDevice')!.run();
@@ -529,14 +529,16 @@ async function main(): Promise<void> {
     await flow.close();
     Library.shared!.close();
 
-    // The next load, with no network and a session that is busy from the start: what this browser keeps is enough.
+    // The next load, while no home answers and the session is busy from the start: what this browser keeps is enough.
     const online = globalThis.fetch, { requestJoin } = ColophonSession.prototype;
     opened = false;
-    globalThis.fetch = Object.assign(() => Promise.reject(new TypeError('Failed to fetch')), { preconnect: () => {} });
+    globalThis.fetch = Object.assign(() => new Promise<Response>(() => {}), { preconnect: () => {} });
     ColophonSession.prototype.requestJoin = () => new Promise(() => {});
     try {
       await Promise.race([mount(), sleep(10_000)]);
       assert(opened, () => `it opens again offline, not ${views.at(-1)!.id}`);
+      equal(page.join(), 'Not synced yet since you opened Sepia. Changes stay on this browser until it has.', 'its Library section says so');
+      equal(over.join(), '', 'and nothing over the content, as nothing is wrong');
     } finally { globalThis.fetch = online; ColophonSession.prototype.requestJoin = requestJoin; }
     Library.shared!.close(); owner.close();
     localStorage.removeItem(`${prefix}.library`);
