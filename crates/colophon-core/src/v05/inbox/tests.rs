@@ -327,11 +327,16 @@ fn a_meeting_is_answered_once_then_takes_one_request_for_that_library() {
             .expect_err("no answer to receive the request"),
         InboxRefusal::NotAnswered
     );
+    // An address no reader takes answers nothing, and the meeting is still open.
+    for bad in ["https://home.example:443/x", "https://home.example:0", "https://HOME.example", "https://home.example/%2e", "http://home.example"] {
+        let refused = meetings.answer(&id, &library(), bad, "iPad", NOW + 1).expect_err(bad);
+        assert!(matches!(refused, InboxRefusal::Malformed(_)), "{bad}: {refused:?}");
+    }
     meetings
         .answer(
             &id,
             &library(),
-            "https://home.example/v1/libraries/x",
+            "https://home.example:8443/v1/libraries/x",
             "iPad",
             NOW + 1,
         )

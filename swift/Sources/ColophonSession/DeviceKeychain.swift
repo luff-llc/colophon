@@ -84,10 +84,35 @@ public struct DeviceKeychain: Sendable {
         try items.read(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)) != nil
     }
 
-    /// A device that was removed from its library comes back with a new key: the removed one stays removed there. The
-    /// next use makes the new key; every app on this device then uses it.
-    func replaceMemberKey() throws {
-        try items.remove(KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup))
+    private static let earlierKeys = service + ".earlier"
+
+    /// The device key that opens the records of library `id` kept on this device: the one it was let in with, also when
+    /// the device has a new one since (`replaceMemberKey`).
+    func keys(of id: String) throws -> KeychainKeys {
+        guard let member = try savedLibrary(id)?.memberID,
+              try items.read(KeychainItem(service: Self.earlierKeys, account: member, accessGroup: accessGroup)) != nil else { return keys }
+        return KeychainKeys(service: Self.earlierKeys, account: member, accessGroup: accessGroup, backend: backend, items: items)
+    }
+
+    /// A device that was removed from its library comes back with a new key: the removed one, `member`, stays removed
+    /// there. The next use makes the new key; every app on this device then uses it. The earlier one is kept, because what
+    /// this device holds of its earlier libraries opens with nothing else. Does nothing when an app here did it already.
+    func replaceMemberKey(_ member: String) async throws {
+        let current = KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)
+        guard let held = try items.read(current), try await KeyCustody.keyID(of: keys) == member else { return }
+        let kept = items.add(KeychainItem(service: Self.earlierKeys, account: member, accessGroup: accessGroup), secret: held, tag: nil)
+        guard kept == errSecSuccess || kept == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(kept)") }
+        // A saved library that doesn't say which key let this device in was opened with this one.
+        if try readNote() != nil {
+            try changeNote { note in
+                // Another app here is in a library already, with the key it found.
+                guard note.selected == nil else { throw SessionError.destinationChanged }
+                for index in note.accounts.indices where note.accounts[index].memberID == nil {
+                    note.accounts[index].memberID = member
+                }
+            }
+        }
+        try items.remove(current)
     }
 
     func hasOwnerKey() throws -> Bool {
@@ -332,6 +357,7 @@ public struct DeviceKeychain: Sendable {
         try items.remove(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service, account: KeychainKeys.publicAccount("owner"), accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
+        try items.remove(KeychainItem(service: Self.earlierKeys, account: nil, accessGroup: accessGroup))
         try secrets.removeAll()
         try clearAccount()
         try items.remove(KeychainItem(service: Self.service + ".authority", account: nil, accessGroup: accessGroup))

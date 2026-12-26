@@ -1552,6 +1552,7 @@ import ColophonHosts
         #expect(fresh != selected.account)
         #expect(try app.keychain.account()?.account == fresh)
         #expect(try fixture.archive(for: "First").listing(prefix: "authority/").isEmpty == false)
+        #expect(flow.session?.memberID != member, "a removed key is never let in again")
         await flow.session?.lock()
     }
 

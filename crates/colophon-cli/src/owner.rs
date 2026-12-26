@@ -525,15 +525,14 @@ pub(crate) fn split_home(home: &str) -> CliResult<(String, Option<String>)> {
     if authority.is_empty() || authority.contains('@') {
         return Err(bad());
     }
-    // A home's address is its signed calls' audience, which names a host on the default port
-    // (spec §12.3, `valid_audience`): refuse a port here instead of failing later as "invalid
-    // audience". Put a home on a port of its own behind a TLS front with its own host name.
-    if scheme == "https" && authority.contains(':') {
+    let origin = format!("{scheme}://{authority}");
+    // A home's address is its signed calls' audience (spec §12.3): what is none is refused here,
+    // before anything is signed.
+    if scheme == "https" && !colophon_core::v05::terms::valid_audience(&origin) {
         return Err(usage(
-            "a home's https address takes no port: give it a host name of its own on 443",
+            "a home's https address is a host in lowercase, with a port only if it isn't 443: https://home.example or https://home.example:8443",
         ));
     }
-    let origin = format!("{scheme}://{authority}");
     if path.is_empty() {
         return Ok((origin, None));
     }
@@ -5751,6 +5750,13 @@ mod tests {
             split_home("https://h.test/").unwrap(),
             ("https://h.test".into(), None)
         );
+        assert_eq!(
+            split_home("https://h.test:8443/v1/libraries/a-1").unwrap(),
+            ("https://h.test:8443".into(), Some("a-1".into()))
+        );
+        for bad in ["https://h.test:443", "https://h.test:0", "https://h.test:", "https://H.test", "https://h.test:08443"] {
+            assert!(split_home(bad).is_err(), "{bad}");
+        }
         let id = "a".repeat(64);
         assert_eq!(
             library_url("https://h.test", None, &id),

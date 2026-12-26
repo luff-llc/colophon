@@ -23,10 +23,11 @@ public struct DeviceApp: Sendable {
         self.keychain = keychain; self.now = now; self.homeTransport = homeTransport
     }
 
-    func configuration(home: HomeConfiguration?, owner: any AsyncKeyProvider = NoOwnerHere(),
+    /// `keys`: the device key, when the library was opened with an earlier one (`DeviceKeychain.keys(of:)`).
+    func configuration(home: HomeConfiguration?, owner: any AsyncKeyProvider = NoOwnerHere(), keys: KeychainKeys? = nil,
                                    recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = []) -> SessionConfiguration {
         var configuration = SessionConfiguration(memberLabel: deviceLabel, memberKind: .device, namespaces: namespaces, requestNamespaces: deviceNamespaces,
-            libraryNamespaces: libraryNamespaces, location: records, privateContainer: privateContainer, keys: keychain.keys,
+            libraryNamespaces: libraryNamespaces, location: records, privateContainer: privateContainer, keys: keys ?? keychain.keys,
             ownerController: owner, recoveryKeys: recoveryKeys, homes: home.map { [$0] } ?? [], createWithoutHome: home == nil, additionalControllers: additionalControllers,
             deviceSecrets: keychain.secrets, now: now)
         configuration.scheduler = scheduler

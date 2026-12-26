@@ -43,7 +43,9 @@ extension DeviceLibraryFlow {
                 return
             }
             var parts = URLComponents()
-            parts.scheme = address.scheme?.lowercased(); parts.host = host; parts.port = address.port
+            // An address has one spelling: a lowercase host, and no port where https already says it.
+            parts.scheme = address.scheme?.lowercased(); parts.host = host.lowercased()
+            parts.port = parts.scheme == "https" && address.port == 443 ? nil : address.port
             guard let origin = parts.url else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return
