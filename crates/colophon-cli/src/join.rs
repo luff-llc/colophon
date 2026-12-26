@@ -22,6 +22,7 @@ use colophon_core::v05::join::{
     check_history_size, history_page_path, parse_history_page, verify_at_head, AtHead,
 };
 use colophon_core::v05::vault::SoftwareIdentity;
+use colophon_core::v05::terms::{typed_address, typed_library};
 use colophon_core::v05::write::calls::{
     finish_history_read, prepare_history_read, prepare_key_history_read, HistoryReadSpec, RequestSpec,
 };
@@ -79,15 +80,13 @@ pub fn address(account: &str, home: &str) -> String {
     }
 }
 
-/// A home as an address gives it, in its one spelling. A plain `http` one, for a home on this
-/// machine, stays as it is.
-fn typed_home(home: &str) -> CliResult<String> {
-    if home.starts_with("http://") {
-        return Ok(home.trim_end_matches('/').to_string());
-    }
-    colophon_core::v05::terms::typed_address(home).ok_or_else(|| {
+/// A home's address in its one spelling, as every app takes it. A plain `http` one is taken for a
+/// home on this machine; asking it still needs `COLOPHON_ALLOW_LOOPBACK_HTTP=1`.
+pub(crate) fn typed_home(home: &str) -> CliResult<String> {
+    typed_address(home, true).ok_or_else(|| {
         CliError::Usage(format!(
-            "no home can have the address `{home}`: it is https:// and a name of letters, digits, dots and hyphens, such as https://home.example"
+            "no home can have the address `{}`: it is https:// and a name of letters, digits, dots and hyphens, with a port only if it isn't 443, such as https://home.example or https://home.example:8443",
+            home.escape_debug()
         ))
     })
 }
@@ -102,27 +101,22 @@ pub fn parse_invite(text: &str) -> CliResult<Invite> {
 
 fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     let t = text.trim();
-    let parts: Vec<&str> = t.split_whitespace().collect();
-    if let [id, home] = parts.as_slice() {
-        let id = id.to_ascii_lowercase();
-        if is_lower_hex(&id, 64) && (home.starts_with("https://") || home.starts_with("http://")) {
-            let home = typed_home(home)?;
-            let (_, rest) = home.split_once("://").unwrap_or(("", &home));
-            let home = if rest.contains('/') {
-                home
-            } else {
-                format!("{home}/v1/libraries/{id}")
-            };
-            return Ok(Invite {
-                home,
-                account: Some(id),
-                head: None,
-            });
-        }
-    }
-    if t.starts_with("https://") || t.starts_with("http://") {
+    if let Some((id, home)) = typed_library(t, true) {
         return Ok(Invite {
-            home: typed_home(t)?,
+            home,
+            account: Some(id),
+            head: None,
+        });
+    }
+    // A library's ID with a home that no home can be: said as that, not as a missing file.
+    let home = t.split_once(char::is_whitespace).filter(|(id, _)| id.len() == 64).map_or(t, |(_, home)| home);
+    if ["https://", "http://"].iter().any(|scheme| home.get(..scheme.len()).is_some_and(|s| s.eq_ignore_ascii_case(scheme))) {
+        let home = typed_home(home)?;
+        if t.contains(char::is_whitespace) {
+            return Err(CliError::Usage("that is not a library's address (`<library id> <home>`)".into()));
+        }
+        return Ok(Invite {
+            home,
             account: None,
             head: None,
         });
@@ -132,7 +126,6 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
             .map_err(|_| CliError::Usage("that address is not valid JSON".into()))?;
         let home = v["home"]
             .as_str()
-            .filter(|h| h.starts_with("https://") || h.starts_with("http://"))
             .ok_or_else(|| CliError::Usage("that address names no home".into()))?;
         let account = match &v["account"] {
             Value::Null => None,
@@ -817,6 +810,17 @@ mod tests {
         assert!(parse_invite(&format!("{{\"home\":\"{h}\",\"seq\":0,\"head\":\"{d}\"}}")).is_err());
         assert!(parse_invite("{\"home\":\"ftp://x\"}").is_err());
         assert!(parse_invite("not an invite").is_err());
+        // Every way in gives a home its one spelling, or refuses it.
+        for typed in ["HTTPS://Home.Example:443/".to_string(), "{\"home\":\"HTTPS://Home.Example/\"}".into()] {
+            assert_eq!(parse_invite(&typed).unwrap().home, "https://home.example", "{typed}");
+        }
+        assert_eq!(parse_invite("http://LOCALHOST:8080").unwrap().home, "http://localhost:8080");
+        for bad in ["http://home.example", "https://my_home.example", "https://[::1]:8443", "https://home.example//", "https://home.example."] {
+            for typed in [bad.to_string(), format!("{a} {bad}"), format!("{{\"home\":\"{bad}\"}}")] {
+                let Err(CliError::Usage(said)) = parse_invite(&typed) else { panic!("{typed}") };
+                assert!(said.starts_with("no home can have the address"), "{typed}: {said}");
+            }
+        }
         let f = std::env::temp_dir().join(format!("colophon-cli-invite-{}", std::process::id()));
         std::fs::write(&f, &j).unwrap();
         assert_eq!(

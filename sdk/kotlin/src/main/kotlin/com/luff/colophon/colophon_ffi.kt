@@ -867,6 +867,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_typed_address(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_typed_library(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_clock_sample(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_session_default_policy(
@@ -2432,7 +2434,9 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_func_account_shown_name(`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
-    external fun uniffi_colophon_ffi_fn_func_account_typed_address(`typed`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_colophon_ffi_fn_func_account_typed_address(`typed`: RustBuffer.ByValue,`loopbackHttp`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_typed_library(`typed`: RustBuffer.ByValue,`loopbackHttp`: Byte,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_session_clock_sample(`now`: Long,`t`: Long,`echo`: Long,`hold`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
@@ -2693,7 +2697,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_shown_name() and 0xFFFF) != 40092) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_typed_address() and 0xFFFF) != 38327) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_typed_address() and 0xFFFF) != 60563) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_typed_library() and 0xFFFF) != 29464) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_session_clock_sample() and 0xFFFF) != 26025) {
@@ -28802,13 +28809,32 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
          * What a person typed as the address of a home, in the one spelling that signed calls use
          * (lowercase host, no port 443, no last slash), or nothing where no home can have that address.
          * Pass the text as it was typed: a URL parser may turn other letters into ones that pass.
-         */ fun `accountTypedAddress`(`typed`: kotlin.String): kotlin.String? {
+         * `loopback_http` also takes a plain `http` home on this machine, for tests.
+         */ fun `accountTypedAddress`(`typed`: kotlin.String, `loopbackHttp`: kotlin.Boolean): kotlin.String? {
             return FfiConverterOptionalString.lift(
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_func_account_typed_address(
     
         
-        FfiConverterString.lower(`typed`),_status)
+        FfiConverterString.lower(`typed`),
+        FfiConverterBoolean.lower(`loopbackHttp`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * What a person typed as a library's address (`<library ID> <home>`): the ID in lowercase, a
+         * space, and the library's place at that home, or nothing. The home follows the rule of
+         * `account_typed_address`, and the text is passed as it was typed here too.
+         */ fun `accountTypedLibrary`(`typed`: kotlin.String, `loopbackHttp`: kotlin.Boolean): kotlin.String? {
+            return FfiConverterOptionalString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_typed_library(
+    
+        
+        FfiConverterString.lower(`typed`),
+        FfiConverterBoolean.lower(`loopbackHttp`),_status)
 }
     )
     }

@@ -492,28 +492,23 @@ fn create_account(
     }
 }
 
+/// Whether two addresses are one place: a history may hold it in another spelling than a typed one gets.
+fn same_place(a: &str, b: &str) -> bool {
+    let place = |e: &str| crate::join::typed_home(e).unwrap_or_else(|_| e.trim_end_matches('/').to_string());
+    place(a) == place(b)
+}
+
 /// A home given as its origin, `https://host` (the library's place there is then named by the
 /// library's ID, so an address carries no name), or as a full `https://host/v1/libraries/<slot>`:
 /// `(origin, slot if given)`.
 pub(crate) fn split_home(home: &str) -> CliResult<(String, Option<String>)> {
     let bad = || usage("a home is https://host (or https://host/v1/libraries/<slot>)");
-    let home = home.trim_end_matches('/');
-    let (scheme, rest) = home.split_once("://").ok_or_else(bad)?;
-    if scheme != "https" && scheme != "http" {
-        return Err(bad());
-    }
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if authority.is_empty() || authority.contains('@') {
-        return Err(bad());
-    }
-    let origin = format!("{scheme}://{authority}");
     // A home's address is its signed calls' audience (spec §12.3): what is none is refused here,
     // before anything is signed.
-    if scheme == "https" && !colophon_core::v05::terms::valid_audience(&origin) {
-        return Err(usage(
-            "a home's https address is a host in lowercase, with a port only if it isn't 443: https://home.example or https://home.example:8443",
-        ));
-    }
+    let home = crate::join::typed_home(home)?;
+    let (scheme, rest) = home.split_once("://").ok_or_else(bad)?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let origin = format!("{scheme}://{authority}");
     if path.is_empty() {
         return Ok((origin, None));
     }
@@ -1133,7 +1128,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let before = s.engine.account().homes();
     if before
         .iter()
-        .any(|h| h.endpoints.iter().any(|e| e.trim_end_matches('/') == home))
+        .any(|h| h.endpoints.iter().any(|e| same_place(e, &home)))
     {
         return Err(usage(format!(
             "{home} is already one of this library's homes"
@@ -1378,6 +1373,7 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let home = o
         .get("--home")
         .ok_or_else(|| usage("request needs --home <url>"))?;
+    let home = &crate::join::typed_home(home)?;
     let label = o
         .get("--label")
         .ok_or_else(|| usage("request needs --label <what the person sees>"))?;
@@ -5633,7 +5629,8 @@ mod tests {
             split_home("https://h.test:8443/v1/libraries/a-1").unwrap(),
             ("https://h.test:8443".into(), Some("a-1".into()))
         );
-        for bad in ["https://h.test:443", "https://h.test:0", "https://h.test:", "https://H.test", "https://h.test:08443"] {
+        assert_eq!(split_home("https://H.test:443").unwrap(), ("https://h.test".into(), None));
+        for bad in ["http://h.test", "https://h.test:0", "https://h.test:", "https://h.test:08443", "https://a@h.test", "h.test"] {
             assert!(split_home(bad).is_err(), "{bad}");
         }
         let id = "a".repeat(64);

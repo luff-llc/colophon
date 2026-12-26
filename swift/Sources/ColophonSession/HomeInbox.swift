@@ -176,7 +176,7 @@ public enum HomeInbox {
         guard let label = fields["label"] as? String, let ends = date(fields["endsMs"]) else { return nil }
         var meeting = Meeting(label: label, ends: ends, answer: nil, request: nil)
         if let answer = fields["answer"] as? [String: Any], let account = answer["account"] as? String,
-           let text = answer["home"] as? String, let home = URL(string: text), let from = answer["from"] as? String {
+           let text = answer["home"] as? String, let home = DeviceLibraryFlow.typedHome(text, allowingLoopbackHTTP: true), let from = answer["from"] as? String {
             meeting.answer = (account, home, from)
         }
         meeting.request = (fields["request"] as? String).flatMap { Data(base64Encoded: $0) }

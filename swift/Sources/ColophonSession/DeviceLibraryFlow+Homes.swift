@@ -50,7 +50,7 @@ extension DeviceLibraryFlow {
             }
             let provisioning = HomeProvisioning(origin: origin, bearerToken: setupCode)
             let homeAddress = provisioning.libraries.appendingPathComponent(account)
-            guard !homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else { return }
+            guard !homes.contains(where: { Self.place($0.address.absoluteString) == Self.place(homeAddress.absoluteString) }) else { return }
             let configuration = HomeConfiguration(endpoint: homeAddress, label: host, request: { requested in
                 guard requested == account else { throw SessionError.destinationChanged }
                 return try await provisioning.request(account: requested, home: homeAddress)
@@ -71,7 +71,7 @@ extension DeviceLibraryFlow {
             }
             let synced = await session.syncNow()
             // Waiting only when the library does not yet name the home as current (a change that waits out the delay).
-            guard outcome == .done || homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else {
+            guard outcome == .done || homes.contains(where: { Self.place($0.address.absoluteString) == Self.place(homeAddress.absoluteString) }) else {
                 notice = LibraryNotice(kind: .keyPending)
                 return
             }

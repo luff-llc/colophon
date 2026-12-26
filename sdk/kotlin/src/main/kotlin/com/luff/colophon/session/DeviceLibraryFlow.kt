@@ -1927,12 +1927,12 @@ class DeviceLibraryFlow(
     suspend fun addHome(address: String, setupCode: String?) = act {
         val session = openSession()
         val account = session.libraryId ?: throw SessionError.NotReady()
-        val typed = accountTypedAddress(address) ?: run { _notice.value = LibraryFlowNotice.HomeAddressInvalid; return@act }
+        val typed = accountTypedAddress(address, false) ?: run { _notice.value = LibraryFlowNotice.HomeAddressInvalid; return@act }
         // With one key a lost home could never be removed.
         if (keys(session.state.value).count { it.changesKeys && !it.isWaiting } < 2) { _notice.value = LibraryFlowNotice.HomeNeedsSecondKey; return@act }
         val origin = "https://" + typed.removePrefix("https://").substringBefore('/')
         val endpoint = "$origin/v1/libraries/$account"
-        if (homes(session.state.value).any { it.address.trimEnd('/') == endpoint }) return@act
+        if (homes(session.state.value).any { placeOf(it.address) == endpoint }) return@act
         val transport = app.homeTransport ?: HttpHomeTransport()
         val configuration = HomeConfiguration(endpoint, origin.removePrefix("https://").substringBefore(':'), request = { requested ->
             if (requested != account) throw SessionError.DestinationChanged()
@@ -1943,7 +1943,7 @@ class DeviceLibraryFlow(
             _notice.value = LibraryFlowNotice.HomeRefused; return@act
         }
         val synced = session.syncNow()
-        if (outcome !is HomesAppointment.Done && homes(session.state.value).none { it.address.trimEnd('/') == endpoint }) {
+        if (outcome !is HomesAppointment.Done && homes(session.state.value).none { placeOf(it.address) == endpoint }) {
             _notice.value = LibraryFlowNotice.ChangeWaiting(session.notices.waiting.filter { it.homes }.maxOfOrNull { it.dueMs })
             return@act
         }

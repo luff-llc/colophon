@@ -426,11 +426,19 @@ describe('a library address', () => {
     expect(libraryAddress(id, `https://home.example/v1/libraries/${id}`)).toBe(`${id} https://home.example`);
   });
   test('a home has the one spelling the core gives it, or none', () => {
-    const cases = JSON.parse(readFileSync(new URL('../../conformance/device/addresses.json', import.meta.url), 'utf8')) as { typed: string; address: string | null }[];
-    for (const { typed, address } of cases) {
-      const home = address && (address.slice(8).includes('/') ? address : `${address}/v1/libraries/${id}`);
-      expect(parseAddress(`${id} ${typed}`)?.home ?? null).toBe(home);
+    const cases = JSON.parse(readFileSync(new URL('../../conformance/device/addresses.json', import.meta.url), 'utf8')) as
+      { addresses: { typed: string; address: string | null }[]; libraries: { typed: string; library: string | null }[] };
+    expect(cases.addresses.length > 80 && cases.libraries.length > 10).toBe(true);
+    for (const { typed, address } of cases.addresses) expect(glue.account_typed_address(typed, true) ?? null).toBe(address);
+    for (const { typed, library } of cases.libraries) {
+      const parsed = parseAddress(typed);
+      expect(parsed ? `${parsed.libraryId} ${parsed.home}` : null).toBe(library?.includes(' https://') ? library : null);
     }
+  });
+  test('before init() it says what is missing', () => {
+    const script = `import { parseAddress } from ${JSON.stringify(new URL('../src/session/address.ts', import.meta.url).href)};
+      try { parseAddress('x'); } catch (error) { console.log(error.name, error.code); }`;
+    expect(Bun.spawnSync([process.execPath, '-e', script]).stdout.toString().trim()).toBe('AccountFault notReady');
   });
   test('anything else is refused', () => {
     for (const text of [id, `${id} http://home.example`, `${id} https://home.example/?a`, `${id} https://home.example#x`, `${id.slice(1)} https://home.example`]) {

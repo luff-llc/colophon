@@ -24394,12 +24394,28 @@ public func accountShownName(name: String) -> String  {
  * What a person typed as the address of a home, in the one spelling that signed calls use
  * (lowercase host, no port 443, no last slash), or nothing where no home can have that address.
  * Pass the text as it was typed: a URL parser may turn other letters into ones that pass.
+ * `loopback_http` also takes a plain `http` home on this machine, for tests.
  */
-public func accountTypedAddress(typed: String) -> String?  {
+public func accountTypedAddress(typed: String, loopbackHttp: Bool) -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_func_account_typed_address(
-        FfiConverterString.lower(typed),uniffiCallStatus
+        FfiConverterString.lower(typed),
+        FfiConverterBool.lower(loopbackHttp),uniffiCallStatus
+    )
+})
+}
+/**
+ * What a person typed as a library's address (`<library ID> <home>`): the ID in lowercase, a
+ * space, and the library's place at that home, or nothing. The home follows the rule of
+ * `account_typed_address`, and the text is passed as it was typed here too.
+ */
+public func accountTypedLibrary(typed: String, loopbackHttp: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_typed_library(
+        FfiConverterString.lower(typed),
+        FfiConverterBool.lower(loopbackHttp),uniffiCallStatus
     )
 })
 }
@@ -24911,7 +24927,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_shown_name() != 40092) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_typed_address() != 38327) {
+    if (uniffi_colophon_ffi_checksum_func_account_typed_address() != 60563) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_typed_library() != 29464) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {

@@ -2371,7 +2371,12 @@ RustBuffer uniffi_colophon_ffi_fn_func_account_shown_name(RustBuffer name, RustC
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_TYPED_ADDRESS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_TYPED_ADDRESS
-RustBuffer uniffi_colophon_ffi_fn_func_account_typed_address(RustBuffer typed, RustCallStatus *_Nonnull out_status
+RustBuffer uniffi_colophon_ffi_fn_func_account_typed_address(RustBuffer typed, int8_t loopback_http, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_TYPED_LIBRARY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_TYPED_LIBRARY
+RustBuffer uniffi_colophon_ffi_fn_func_account_typed_library(RustBuffer typed, int8_t loopback_http, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_SESSION_CLOCK_SAMPLE
@@ -2951,6 +2956,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_account_shown_name(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_TYPED_ADDRESS
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_TYPED_ADDRESS
 uint16_t uniffi_colophon_ffi_checksum_func_account_typed_address(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_TYPED_LIBRARY
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_TYPED_LIBRARY
+uint16_t uniffi_colophon_ffi_checksum_func_account_typed_library(void
     
 );
 #endif

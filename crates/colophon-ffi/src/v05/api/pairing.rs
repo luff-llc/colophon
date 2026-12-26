@@ -762,10 +762,20 @@ pub fn account_request_is_plain(request: Vec<u8>) -> bool {
 /// What a person typed as the address of a home, in the one spelling that signed calls use
 /// (lowercase host, no port 443, no last slash), or nothing where no home can have that address.
 /// Pass the text as it was typed: a URL parser may turn other letters into ones that pass.
+/// `loopback_http` also takes a plain `http` home on this machine, for tests.
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
-pub fn account_typed_address(typed: String) -> Option<String> {
-    colophon_core::v05::terms::typed_address(&typed)
+pub fn account_typed_address(typed: String, loopback_http: bool) -> Option<String> {
+    colophon_core::v05::terms::typed_address(&typed, loopback_http)
+}
+
+/// What a person typed as a library's address (`<library ID> <home>`): the ID in lowercase, a
+/// space, and the library's place at that home, or nothing. The home follows the rule of
+/// `account_typed_address`, and the text is passed as it was typed here too.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_typed_library(typed: String, loopback_http: bool) -> Option<String> {
+    colophon_core::v05::terms::typed_library(&typed, loopback_http).map(|(id, place)| format!("{id} {place}"))
 }
 
 /// A name someone else chose, such as a request's label, for a sentence that quotes it: one line of

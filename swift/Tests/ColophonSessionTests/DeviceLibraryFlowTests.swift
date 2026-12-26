@@ -1588,7 +1588,7 @@ import ColophonHosts
             #expect(flow.notice?.kind == .homeAddressInvalid, "\(typed)")
         }
         // A good one goes on to what a second home needs.
-        await flow.addHome(address: " HTTPS://10.0.0:443/ ", setupCode: nil)
+        await flow.addHome(address: " HTTPS://Home.Example:443/ ", setupCode: nil)
         #expect(flow.notice?.kind == .homeNeedsSecondKey)
         await flow.session?.lock()
     }
@@ -2159,18 +2159,28 @@ import ColophonHosts
         // One spelling, and none for an address that no home can have.
         let shouted = DeviceLibraryFlow.parseAddress("\(id) https://Home.Example:443")
         #expect(shouted?.home.absoluteString == place)
-        struct Case: Decodable { let typed: String, address: String? }
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: root.appendingPathComponent("conformance/device/addresses.json")))
-        #expect(cases.count > 40)
-        for `case` in cases {
-            let home = DeviceLibraryFlow.typedHome(`case`.typed, allowingLoopbackHTTP: true)
-            // The one plain http address there names another machine, so it stays refused.
-            #expect(home?.absoluteString == `case`.address, "\(`case`.typed)")
+        struct Cases: Decodable {
+            struct Address: Decodable { let typed: String, address: String? }
+            struct Library: Decodable { let typed: String, library: String? }
+            let addresses: [Address], libraries: [Library]
         }
-        let local = DeviceLibraryFlow.typedHome("HTTP://LOCALHOST:8080/V1", allowingLoopbackHTTP: true)
-        #expect(local?.absoluteString == "http://localhost:8080/V1")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cases = try JSONDecoder().decode(Cases.self, from: Data(contentsOf: root.appendingPathComponent("conformance/device/addresses.json")))
+        #expect(cases.addresses.count > 80 && cases.libraries.count > 10)
+        for row in cases.addresses {
+            #expect(DeviceLibraryFlow.typedHome(row.typed, allowingLoopbackHTTP: true)?.absoluteString == row.address, "\(row.typed)")
+        }
+        for row in cases.libraries {
+            let library = DeviceLibraryFlow.parseAddress(row.typed, allowingLoopbackHTTP: true)
+            #expect(library.map { "\($0.account) \($0.home.absoluteString)" } == row.library, "\(row.typed)")
+        }
         #expect(DeviceLibraryFlow.typedHome("http://localhost:8080", allowingLoopbackHTTP: false) == nil)
+        // Where a person types a home to sign in with a passkey, the text is read the same way.
+        #expect(DeviceLibraryFlow.parseHome("https://h\u{f6}me.example", account: id) == nil)
+        #expect(!DeviceLibraryFlow.isLibraryAddress("\(id) https://h\u{43e}me.example"))
+        // A home recorded in another spelling is still the same place.
+        #expect(DeviceLibraryFlow.place("https://Home.Example:443/") == "https://home.example")
+        #expect(DeviceLibraryFlow.place("https://home.example/a%20b/") == "https://home.example/a%20b")
     }
 
     /// Passkey sign-in for a library whose only home is one the person runs: they type the home's address (or the whole
