@@ -1,10 +1,12 @@
 # Your OpenClaw agent follows along
 
 With this plugin your OpenClaw agent knows, before each reply, what you are doing in your library:
-the episode that plays and where it is, what was just said in it, and your latest notes.
+the episode that plays and where it is, what was just said in it, the article, book or note you have
+open, and your latest notes.
 
 1. On the computer that runs OpenClaw, make the key that follows along and approve it: step 1 of
-   [Let an agent follow along](../../docs/cli.md#let-an-agent-follow-along).
+   [Let an agent follow along](../../docs/cli.md#let-an-agent-follow-along). Then turn on Settings >
+   Library > Access > Let Agents Follow Along in an app on each device.
 2. Install the plugin. OpenClaw asks you to accept that it can read conversations, which it needs
    to add to them:
 

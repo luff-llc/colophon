@@ -39,6 +39,9 @@ pub(crate) struct Snapshot {
     pub ended: Option<String>,
     /// What plays, or last played.
     pub playing: Option<Playing>,
+    /// What the apps have open, or last had, the latest first.
+    #[serde(default)]
+    pub open: Vec<Open>,
     /// What was changed lately, newest first.
     pub recent: Vec<Recent>,
 }
@@ -74,6 +77,90 @@ pub(crate) struct Note {
     pub by: String,
 }
 
+/// A thing an app has open: an article, a book, a note.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Open {
+    pub part: String,
+    pub id: String,
+    pub title: String,
+    /// The site, the author or the notebook.
+    pub from: Option<String>,
+    /// Where in it, in the app's words.
+    pub place: Option<String>,
+    pub progress_permille: Option<i64>,
+    /// The words in front of the person.
+    pub text: Option<String>,
+    /// The device it is open on.
+    pub on: Option<String>,
+    pub since_ms: i64,
+    /// Open now. Otherwise it was, until `at_ms`.
+    pub live: bool,
+    pub at_ms: i64,
+}
+
+impl Open {
+    /// What a device said in `part`'s `open` cell (sessions §S13); none when nothing is open there.
+    pub fn told(part: &str, told: &[u8], now: i64) -> Option<Self> {
+        let v: serde_json::Value = serde_json::from_slice(told).ok()?;
+        let o = &v["open"];
+        let text = |v: &serde_json::Value, max| {
+            v.as_str()
+                .map(|t| one_line(t, max))
+                .filter(|t| !t.is_empty())
+        };
+        let since_ms = now - o["forMs"].as_i64().unwrap_or_default().clamp(0, now.max(0));
+        Some(Self {
+            part: part.to_string(),
+            id: o["id"].as_str()?.to_string(),
+            title: text(&o["title"], 200)?,
+            from: text(&o["from"], 200),
+            place: text(&o["place"], 100),
+            progress_permille: o["progressPermille"]
+                .as_i64()
+                .filter(|p| (0..=1_000).contains(p)),
+            text: text(&o["text"], 1_000),
+            on: text(&v["label"], 60),
+            since_ms,
+            live: true,
+            at_ms: since_ms,
+        })
+    }
+
+    fn lines(&self, now: i64) -> Vec<String> {
+        let mut said = format!("\"{}\"", self.title);
+        if let Some(from) = &self.from {
+            said += &format!(" from {from}");
+        }
+        if let Some(place) = &self.place {
+            said += &format!(", {place}");
+        }
+        if let Some(p) = self.progress_permille {
+            said += &format!(", {}% through", p / 10);
+        }
+        let on = self
+            .on
+            .as_deref()
+            .map(|d| format!(" on {d}"))
+            .unwrap_or_default();
+        let part = crate::words::part(&self.part);
+        if !self.live {
+            return vec![format!(
+                "Last open in {part}{on}: {said}, closed {}.",
+                ago(now - self.at_ms)
+            )];
+        }
+        let mut out = vec![format!(
+            "Open now in {part}{on}: {said}, opened {}.",
+            ago(now - self.since_ms)
+        )];
+        if let Some(text) = &self.text {
+            out.push(format!("In front of them there: \"{text}\""));
+        }
+        out
+    }
+}
+
 /// One change to the library.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,7 +175,11 @@ pub(crate) struct Recent {
 impl Playing {
     /// Where playback is at `now`.
     pub fn position_at(&self, now: i64) -> i64 {
-        let gone = if self.live && self.playing { (now - self.at_ms).max(0) } else { 0 };
+        let gone = if self.live && self.playing {
+            (now - self.at_ms).max(0)
+        } else {
+            0
+        };
         let p = self.position_ms + gone.saturating_mul(self.rate_permille) / 1_000;
         self.duration_ms.filter(|d| *d > 0).map_or(p, |d| p.min(d))
     }
@@ -113,9 +204,9 @@ impl Snapshot {
         let Some(bytes) = dir.read(FILE, MAX_FILE)? else {
             return Ok(None);
         };
-        serde_json::from_slice(&bytes)
-            .map(Some)
-            .map_err(|_| CliError::local("what `colophon follow` left can't be read: start it again"))
+        serde_json::from_slice(&bytes).map(Some).map_err(|_| {
+            CliError::local("what `colophon follow` left can't be read: start it again")
+        })
     }
 
     /// Whether the `follow` that wrote it still runs.
@@ -132,11 +223,28 @@ impl Snapshot {
         let current = |at: i64| all || now - at < CURRENT_MS;
         let mut out = Vec::new();
         let mut said: &[Note] = &[];
-        if let Some(p) = self.playing.as_ref().filter(|p| p.live && p.playing || current(p.at_ms)) {
+        if let Some(p) = self
+            .playing
+            .as_ref()
+            .filter(|p| p.live && p.playing || current(p.at_ms))
+        {
             let at = p.position_at(now);
-            let title = p.title.as_deref().map_or("an episode with no title yet".into(), |t| format!("\"{t}\""));
-            let show = p.show.as_deref().map(|s| format!(" from {s}")).unwrap_or_default();
-            let of = p.duration_ms.filter(|d| *d > 0).map(|d| format!(" of {}", clock(d))).unwrap_or_default();
+            let title = p
+                .title
+                .as_deref()
+                .map_or("an episode with no title yet".into(), |t| {
+                    format!("\"{t}\"")
+                });
+            let show = p
+                .show
+                .as_deref()
+                .map(|s| format!(" from {s}"))
+                .unwrap_or_default();
+            let of = p
+                .duration_ms
+                .filter(|d| *d > 0)
+                .map(|d| format!(" of {}", clock(d)))
+                .unwrap_or_default();
             out.push(match (p.live, p.playing) {
                 (true, true) => format!("Listening now: {title}{show}, at {}{of}.", clock(at)),
                 (true, false) => format!("Paused: {title}{show}, at {}{of}, {}.", clock(at), ago(now - p.at_ms)),
@@ -152,17 +260,38 @@ impl Snapshot {
             }
             said = &p.notes;
             for n in said {
-                out.push(format!("A note on it at {} by {}: \"{}\"", clock(n.position_ms), n.by, n.text));
+                out.push(format!(
+                    "A note on it at {} by {}: \"{}\"",
+                    clock(n.position_ms),
+                    n.by,
+                    n.text
+                ));
             }
+        }
+        for o in self.open.iter().filter(|o| o.live || current(o.at_ms)) {
+            out.extend(o.lines(now));
         }
         for r in self.recent.iter().filter(|r| current(r.at_ms)) {
             // A note shown with its episode isn't news a second time.
-            let shown = |t: &String| said.iter().any(|n| n.text.starts_with(t.trim_end_matches('…')));
+            let shown = |t: &String| {
+                said.iter()
+                    .any(|n| n.text.starts_with(t.trim_end_matches('…')))
+            };
             if r.about.as_ref().is_some_and(shown) {
                 continue;
             }
-            let about = r.about.as_deref().map(|t| format!(": \"{t}\"")).unwrap_or_default();
-            out.push(format!("{} {} in {}, {}{about}", r.by, r.what, r.part, ago(now - r.at_ms)));
+            let about = r
+                .about
+                .as_deref()
+                .map(|t| format!(": \"{t}\""))
+                .unwrap_or_default();
+            out.push(format!(
+                "{} {} in {}, {}{about}",
+                r.by,
+                r.what,
+                r.part,
+                ago(now - r.at_ms)
+            ));
         }
         out
     }
@@ -205,7 +334,9 @@ fn followed(env: &Env, wanted: Option<&str>) -> CliResult<Snapshot> {
     let dir = select_member(&env.root, wanted)?.open(false)?;
     match Snapshot::read(&dir)? {
         Some(s) if s.running(env.now()) => Ok(s),
-        Some(Snapshot { ended: Some(why), .. }) => Err(CliError::refused("notFollowing", &why)),
+        Some(Snapshot {
+            ended: Some(why), ..
+        }) => Err(CliError::refused("notFollowing", &why)),
         _ => Err(CliError::refused(
             "notFollowing",
             "`colophon follow` isn't running here, so what the person is doing now isn't known.",
@@ -224,9 +355,13 @@ pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
             "playing": p.live && p.playing, "positionMs": at, "durationMs": p.duration_ms,
             "asOfMs": p.at_ms, "heard": p.heard(at), "notes": p.notes})
     });
-    let text = if lines.is_empty() { "Nothing right now.".into() } else { lines.join("\n") };
+    let text = if lines.is_empty() {
+        "Nothing right now.".into()
+    } else {
+        lines.join("\n")
+    };
     Ok(ok(
-        json!({"ok": true, "connected": s.connected, "parts": s.parts, "playing": playing, "recent": s.recent}),
+        json!({"ok": true, "connected": s.connected, "parts": s.parts, "playing": playing, "open": s.open, "recent": s.recent}),
         text,
     ))
 }
@@ -268,27 +403,79 @@ mod tests {
             rate_permille: 1_500,
             position_ms: 600_000,
             at_ms: 1_000_000,
-            words: vec![(500_000, "old".into()), (610_000, "salt".into()), (614_000, "water".into()), (700_000, "later".into())],
+            words: vec![
+                (500_000, "old".into()),
+                (610_000, "salt".into()),
+                (614_000, "water".into()),
+                (700_000, "later".into()),
+            ],
             notes: Vec::new(),
         }
     }
 
     #[test]
     fn the_position_moves_with_the_clock_and_nothing_ahead_is_shown() {
-        let s = Snapshot { playing: Some(playing()), ..Default::default() };
+        let s = Snapshot {
+            playing: Some(playing()),
+            ..Default::default()
+        };
         let lines = s.lines(1_010_000, false);
-        assert_eq!(lines[0], "Listening now: \"Tides\" from The Sea, at 10:15 of 1:00:00.");
+        assert_eq!(
+            lines[0],
+            "Listening now: \"Tides\" from The Sea, at 10:15 of 1:00:00."
+        );
         assert_eq!(lines[1], "Just said in it: \"salt water\"");
-        assert_eq!(playing().position_at(i64::MAX / 4), 3_600_000, "never past the end");
+        assert_eq!(
+            playing().position_at(i64::MAX / 4),
+            3_600_000,
+            "never past the end"
+        );
     }
 
     #[test]
     fn a_saved_position_does_not_move_and_goes_out_of_date() {
-        let p = Playing { live: false, playing: false, ..playing() };
-        let s = Snapshot { playing: Some(p), ..Default::default() };
+        let p = Playing {
+            live: false,
+            playing: false,
+            ..playing()
+        };
+        let s = Snapshot {
+            playing: Some(p),
+            ..Default::default()
+        };
         assert!(s.lines(1_040_000, false)[0].contains("at 10:00 of 1:00:00, saved 40 seconds ago"));
         assert!(s.lines(1_000_000 + CURRENT_MS, false).is_empty());
         assert!(!s.lines(1_000_000 + CURRENT_MS, true).is_empty());
+    }
+
+    #[test]
+    fn what_is_open_is_said_until_it_is_closed() {
+        let told = br#"{"label":"iPad","open":{"forMs":60000,"from":"tides.example","id":"a","progressPermille":420,"text":"Salt\n- water","title":"Tides"}}"#;
+        let mut o = Open::told("reading.saved", told, 1_000_000).expect("an open article");
+        let said = Snapshot {
+            open: vec![o.clone()],
+            ..Default::default()
+        }
+        .lines(1_000_000, false);
+        assert_eq!(
+            said[0],
+            "Open now in saved articles on iPad: \"Tides\" from tides.example, 42% through, opened 1 minute ago."
+        );
+        assert_eq!(said[1], "In front of them there: \"Salt - water\"");
+        (o.live, o.at_ms) = (false, 1_000_000);
+        let s = Snapshot {
+            open: vec![o],
+            ..Default::default()
+        };
+        assert_eq!(
+            s.lines(1_060_000, false).len(),
+            1,
+            "closed: its words are no longer in front of anyone"
+        );
+        assert!(s.lines(1_060_000, false)[0].starts_with("Last open in saved articles on iPad:"));
+        assert!(s.lines(1_000_000 + CURRENT_MS, false).is_empty());
+        assert_eq!(Open::told("notes", br#"{"label":"iPad"}"#, 5), None);
+        assert_eq!(Open::told("notes", b"no", 5), None);
     }
 
     #[test]

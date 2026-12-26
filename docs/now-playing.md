@@ -87,7 +87,9 @@ first play over the stream the `Library` already keeps, takes the role when it i
 it while it plays and lets it go when paused, and never touches the player. `colophon follow` hears it.
 
 It says nothing until the person turns on **Let Agents Follow Along** (`LibraryFlow.followAlong`, off by default, one
-switch for every app of the device's keychain group).
+switch for every app of the device's keychain group). An app whose person reads or writes rather than listens says what
+is open the same way, with `OpenItemPublisher` in ColophonHosts: `show(_:on:)` when a screen shows or changes an
+article, a book or a note, `close(_:)` when it goes ([§S13](../spec/colophon-0.6-sessions.md#s13-cell-namespaceopen)).
 
 ## 2. The anchor and presence
 

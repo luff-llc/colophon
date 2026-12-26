@@ -2,13 +2,16 @@
   title: Let an agent follow along
   summary: >-
     A key let in only for this keeps a live connection to the home and knows what the person is doing now: the episode
-    that plays and where it is, what was just said in it, their latest notes and what else changed in the parts it may
-    read. Apps say what plays only while the person's switch is on; it is off by default and one for every app on the
-    device. The agent reads that before each message, without the network and without a model turn per change.
+    that plays and where it is, what was just said in it, the article, book or note that is open, their latest notes and
+    what else changed in the parts it may read. Apps say what plays or is open only while the person's switch is on; it
+    is off by default and one for every app on the device. The agent reads that before each message, without the network and
+    without a model turn per change.
   surfaces: [library]
   interactions:
     - trigger: An episode starts, pauses or changes on a device that publishes what plays
       result: "`colophon now` says so at once, with a position that moves with the clock"
+    - trigger: An article, a book or a note opens, moves on or closes on a device that publishes what is open
+      result: "`colophon now` names it, how far through it the person is and the words in front of them, until it closes"
     - trigger: The person turns Let Agents Follow Along on or off
       result: Every app of the group on that device starts or stops saying what it does; nothing is said while it is off
     - trigger: An app only saves its place
@@ -33,16 +36,19 @@
       tests: [crates/colophon-cli/tests/follow_relay.rs#an_agent_follows_what_plays]
     swift:
       status: partial
-      source: [swift/Sources/ColophonListeningKit/NowPlayingPublisher.swift#NowPlayingPublisher, swift/Sources/ColophonHosts/Library.swift#onFollowAlong, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#setFollowAlong]
-      tests: [swift/Tests/ColophonHostsTests/NowPlayingPublisherTests.swift#whatPlaysIsHeardAndTheOneThatPlaysKeepsTheRole, swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#followingAlongIsOffUntilThePersonTurnsItOn]
+      source: [swift/Sources/ColophonListeningKit/NowPlayingPublisher.swift#NowPlayingPublisher, swift/Sources/ColophonHosts/OpenItemPublisher.swift#OpenItemPublisher, swift/Sources/ColophonHosts/Library.swift#onFollowAlong, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#setFollowAlong]
+      tests: [swift/Tests/ColophonHostsTests/NowPlayingPublisherTests.swift#whatPlaysIsHeardAndTheOneThatPlaysKeepsTheRole, swift/Tests/ColophonHostsTests/OpenItemPublisherTests.swift#whatIsOpenIsHeardUntilItCloses, swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#followingAlongIsOffUntilThePersonTurnsItOn]
     kotlin: {status: missing, source: [], tests: []}
     js: {status: missing, source: [], tests: []}
   acceptance:
     - given: An agent's key that may read podcasts, and a phone that publishes what plays
       when: The phone starts, pauses or changes an episode
       then: "`colophon now` says it, with the title and what was just said"
+    - given: The same, and a phone with the switch on
+      when: The person opens an article, reads on and closes it
+      then: "`colophon now` names it, then the new place, then that it was closed"
     - given: A device where the switch was never turned on
-      when: The person plays something
+      when: The person plays or opens something
       then: Nothing is sent
     - given: A running `colophon follow`
       when: The home restarts
