@@ -118,6 +118,19 @@ mod tests {
         }
     }
 
+    /// A grant covers an act by its whole name, so naming a purpose's level gives nobody else the purpose.
+    #[test]
+    fn a_grant_of_everything_gives_no_purpose() {
+        let mut law = Law::single(Validator::Key("owner".into()));
+        let wide = ["*", "production.*", "production", "urn:gate#*"].map(str::to_owned).to_vec();
+        law.grants.push(Grant {
+            id: "wide".into(), holder: Validator::Key("w".into()), acts: wide, pass_on: false, expires: None,
+            reach: Level::Sensitive, since: 0, cap: None, budget: None,
+        });
+        let law = signer_add(&law, "k", &["production.deploy".into()], 100).unwrap();
+        assert!(!permits_at(&world(law), 50, &["w".to_owned()], "me", "production.deploy"));
+    }
+
     #[test]
     fn a_purpose_kept_for_the_amenders_is_not_given() {
         let mut law = Law::single(Validator::Key("owner".into()));

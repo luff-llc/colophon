@@ -319,7 +319,11 @@ const NO_HELPER: &str = "this copy of colophon came without its Touch ID helper 
 impl ThisComputer {
     fn touch_id(&self, verb: &str, input: &Value) -> CliResult<Value> {
         let said = run(&self.helper, &[verb], &input.to_string(), false, NO_HELPER)?
-            .ok_or_else(|| CliError::refused("notTouched", "Touch ID gave no signature: nothing was signed"))?;
+            .ok_or_else(|| match verb {
+                "sign" => CliError::refused("notTouched", "Touch ID gave no signature: nothing was signed"),
+                "create" => CliError::local("Touch ID made no key: nothing was registered"),
+                _ => CliError::local("the Touch ID keys here could not be looked up"),
+            })?;
         serde_json::from_str(&said).map_err(|_| unreadable(&self.helper))
     }
     fn fido(&self, tool: &str, args: &[&str], input: &str, quiet: bool) -> CliResult<Option<String>> {

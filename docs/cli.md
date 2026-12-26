@@ -195,7 +195,8 @@ colophon keys request "$address" --label 'My Mac' --touch touch-id     # or --to
 colophon keys add "$line" --signs production.deploy --expires 365d     # where the library's key is
 call=$(colophon --dir .agent sign --touch --audience https://deploy.example/production \
   --purpose production.deploy --args '{"commit":"4f1c…"}')
-colophon --dir .gate check "$call" --audience https://deploy.example/production --purpose production.deploy --touch
+colophon --dir .gate check "$call" --audience https://deploy.example/production --purpose production.deploy \
+  --touch --key "$key"                                                 # the key ID `keys request` gave with --json
 ```
 
 - The key signs for the purposes in `--signs` until its end, and does nothing else in the library. A purpose is words with
@@ -209,7 +210,10 @@ colophon --dir .gate check "$call" --audience https://deploy.example/production 
   it only, and stops working when a fingerprint is added there: make another.
 - **Whoever adds the key vouches for it.** A request can't prove that it came from Touch ID or a security key: a program could
   make a key that says it was touched. So add only a key you made yourself just now, compare its check, and name it at the gate:
-  `check --touch --key <id>[,<id>]` refuses every other key, one that someone with the library's key added later too.
+  `check --touch --key <id>[,<id>]` refuses every other key. Without `--key` it takes any key that the library's own key ever
+  adds with `--signs`, so a gate that matters names them.
+- Each call is accepted once per `--dir`, so a gate keeps to one folder. While one check runs there, a second is refused as
+  in use: run it again.
 - A security key needs libfido2's tools (`brew install libfido2`, `apt install fido2-tools`). Touch ID needs the helper
   `colophon-touch-id` beside `colophon`. A packaged copy for the Mac has it; from a checkout, `scripts/build-touch-id.sh <folder>`
   makes it.

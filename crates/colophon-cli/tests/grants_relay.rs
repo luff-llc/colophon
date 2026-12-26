@@ -356,7 +356,7 @@ fn a_key_that_is_touched_signs_for_production_and_nothing_else() {
         data[32] = flags;
         client(&mut said);
         let signed = SyntheticAuthenticator::from_scalar(&[41; 32]).unwrap()
-            .sign_bytes(data, serde_json::to_vec(&said).unwrap(), false).unwrap();
+            .sign_bytes(data, colophon_core::records::canonical(&said).unwrap(), false).unwrap();
         call["signature"] = STANDARD.encode(signed.signature).into();
         call["assertion"]["authenticatorData"] = STANDARD.encode(signed.assertion.authenticator_data).into();
         call["assertion"]["clientData"] = STANDARD.encode(signed.assertion.client_data).into();
@@ -366,24 +366,29 @@ fn a_key_that_is_touched_signs_for_production_and_nothing_else() {
     let (mac, usb) = (Kind::TouchId.rp(), Kind::SecurityKey.rp());
     let as_said = |_: &mut Value| {};
     let refusals = [
-        ("nobody touched it", again(0x00, mac, &as_said)),
-        ("a finger checked, and no touch", again(0x04, mac, &as_said)),
-        ("touched, and no finger checked", again(0x01, mac, &as_said)),
-        ("made for another name", again(0x05, usb, &as_said)),
-        ("from a web page", again(0x05, mac, &|c| c["origin"] = "https://deploy.example".into())),
-        ("a registration", again(0x05, mac, &|c| c["type"] = "webauthn.create".into())),
-        ("for another call", again(0x05, mac, &|c| c["challenge"] = "AAAA".into())),
+        ("nobody touched it", "UserPresence", again(0x00, mac, &as_said)),
+        ("a finger checked, and no touch", "UserPresence", again(0x04, mac, &as_said)),
+        ("touched, and no finger checked", "UserVerification", again(0x01, mac, &as_said)),
+        ("made for another name", "RelyingParty", again(0x05, usb, &as_said)),
+        ("from a web page", "Origin", again(0x05, mac, &|c| c["origin"] = "https://deploy.example".into())),
+        ("a registration", "Type", again(0x05, mac, &|c| c["type"] = "webauthn.create".into())),
+        ("for another call", "Challenge", again(0x05, mac, &|c| c["challenge"] = "AAAA".into())),
     ];
-    for (what, said) in refusals {
+    for (what, reason, said) in refusals {
         let why = said.expect_err(what);
-        assert!(["badSignature", "origin"].contains(&why.reason()), "{what}: {why:?}");
+        assert_eq!(why.reason(), "badSignature", "{what}");
+        assert!(format!("{why:?}").contains(&format!("check failed: {reason}\"")), "{what}: {why:?}");
     }
     // Only the keys the gate names, when it names any, and a call it refused is not used up.
     let id = row["key"].as_str().unwrap();
     let other = "0".repeat(32);
     let by = |key: &str| check(&good, "production.deploy", &["--touch", "--key", key]);
     assert_eq!(by(&other).unwrap_err().reason(), "otherKey");
-    assert_eq!(by(&format!("{other},{id}")).unwrap()["id"], id);
+    // Signed again without a lie it is taken, so each lie above was why; and that was the one time for this call.
+    assert_eq!(again(0x05, mac, &as_said).unwrap()["id"], id);
+    assert_eq!(by(&format!("{other},{id}")).unwrap_err().reason(), "replay");
+    let named = check(&touch(&agent, &sign("production.deploy")), "production.deploy", &["--touch", "--key", &format!("{other},{id}")]);
+    assert_eq!(named.unwrap()["id"], id);
 
     // A key that signs without a touch signs nothing.
     hands.0.borrow_mut().untouched = true;
