@@ -96,6 +96,9 @@ class Library(
             private set
     }
 
+    /** Above `init`, which starts what uses it. */
+    private val outboxJob = JobId("outbox")
+
     init {
         shared = this
         flow.onLeft = { outbox.removeAll(it) }
@@ -298,8 +301,6 @@ class Library(
     private fun awaitsLibrary(asked: PushRequest) { _pushState.value = if (asked.endpoint == null) PushState.OFF else PushState.WAITING }
 
     // Following the open library
-
-    private val outboxJob = JobId("outbox")
 
     private fun follow() {
         scope.launch {

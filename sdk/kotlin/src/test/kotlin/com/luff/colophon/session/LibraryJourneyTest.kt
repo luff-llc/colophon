@@ -70,7 +70,7 @@ class LibraryJourneyTest {
             override suspend fun send(request: HttpRequest): HttpAnswer {
                 val close = request.ticket == 0uL && request.url.endsWith("/authority")
                 if (refusesClose && close) return HttpAnswer(503u, listOf(), ByteArray(0))
-                return namingServices(request, inner.send(request)).also { if (losesAnswer && close) throw HomeTransportException.Offline("the answer was lost") }
+                return inner.send(request).also { if (losesAnswer && close) throw HomeTransportException.Offline("the answer was lost") }
             }
             override suspend fun delete(url: String, headers: List<Header>) = inner.delete(url, headers).also { deleted += url to it.status.toInt() }
         } }

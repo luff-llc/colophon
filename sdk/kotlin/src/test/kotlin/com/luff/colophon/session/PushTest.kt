@@ -23,15 +23,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** [answer] with the push services the home sends to in its base, for a relay that doesn't name them itself yet. */
-internal fun namingServices(request: HttpRequest, answer: HttpAnswer): HttpAnswer {
-    val fields = Json.obj(answer.body.toString(Charsets.UTF_8))
-    val push = fields?.obj("push")
-    if (push?.string("web") == null || "services" in push) return answer
-    val named = fields + ("push" to push + ("services" to listOf("fcm.googleapis.com", "*.push.services.mozilla.com")))
-    return HttpAnswer(answer.status, answer.headers, Json.write(named).toByteArray())
-}
-
 /** An address a push service gave the app, at the real relay: registered with the key it was made for, and deleted when the person turns pushes off or leaves. */
 class PushTest {
     private fun phones(name: String, pushes: Boolean = true, body: suspend (PhonesAtAHome, PhonesAtAHome.Phone, Library) -> Unit) = runBlocking<Unit> {
@@ -43,7 +34,6 @@ class PushTest {
             file.writeText("-----BEGIN PRIVATE KEY-----\n${Base64.getMimeEncoder().encodeToString(key.encoded)}\n-----END PRIVATE KEY-----\n")
             if (pushes) test.relay.settings = mapOf("push" to mapOf("web" to mapOf("keyFile" to file.path, "contact" to "mailto:home@example.org")))
             val phone = test.Phone("Phone")
-            phone.answered = ::namingServices
             test.library(phone)
             phone.session.stopSync()
             body(test, phone, Library(phone.flow.app, phone.flow, scope))
