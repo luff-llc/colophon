@@ -271,10 +271,10 @@ An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> 
 command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
 
 - Colophon keeps it running, and sends one `initialize`, `notifications/initialized` and one `tools/list` of its
-  own at each start. After that it passes on `tools/list` and `tools/call` only, one at a time, under message IDs
+  own at each start. After that it passes on `tools/list` and `tools/call` only (and what is about pages, below), one at a time, under message IDs
   of its own. It answers each chat app's `initialize` and `ping` itself, and gives the program's `instructions`
   (the first 8,000 characters) as the app's own words, to those that may use one of its tools. Answers pass unchanged, `_meta` included, except for the
-  tools left out below.
+  tools left out below and for pages.
 - Put what a chat app has to know in the descriptions of the tools: those always pass. The relay may put its own
   `instructions` in place of the program's. Ligature does so at `/mcp` and at an app's own address, and passes them on
   only at a library's own address (`/t/<library>/mcp`).
@@ -292,6 +292,18 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   later, or a pairing approved before the server ran with `--through`, waits for
   `mcp-approve --tools <a,b> <pairing id>`; `mcp-pairings` lists what waits. What a known tool does can change
   without another yes.
+- A tool can bring a page that the chat app shows (MCP Apps). The program says `"resources": {}` in the capabilities of its `initialize`
+  answer, names the page in the tool's `_meta.ui.resourceUri` and answers `resources/read`. The address is `ui://<section>/<name>`: the
+  section of one of its tools, the name in letters, digits, `.`, `_` and `-`, with `/` between parts, 200 characters in all. Any
+  other address is taken out of the tool, and the tool stays. Name the same page to every caller: the last list decides. A chat app
+  can read a page only while it may use a tool that names it, and `resources/list` shows it no others. `mcp-approve` says which tools bring a
+  page. A tool that has a yes can bring another page later without a new one. A chat app that connects before the program
+  has started isn't told of pages until it connects again.
+- The answer has one entry in `contents`: the address asked for, the `mimeType` `text/html;profile=mcp-app` and the page as `text`, never `blob`,
+  at most 1 MiB. Of its `_meta` only `ui.prefersBorder` passes. `csp`, `permissions` and `domain` don't, so the chat app's default holds,
+  which gives the page no network: put everything into the page. What is left out is said in the terminal. The default is the chat app's to
+  keep. The relay has to pass `resources/list` and `resources/read` on, and take messages of the page's size: sealed, about two and a half
+  times the page, at most just under 16 MiB. A program that doesn't say `resources` is served as before, and what its tools name is left as it is.
 - For the library, the program asks back on the same pipe while it answers, naming the message by the `id` it got:
   `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"message": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`
   (`input` and `requestId` may be left out). `tool` is the CLI's name, dots included. Chat apps get only the program's

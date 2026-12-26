@@ -737,7 +737,7 @@ impl colophon_cli::through::Door for Known {
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
-    use colophon_cli::through::{tool_name, Through};
+    use colophon_cli::through::{page_address, tool_name, Through};
     for (name, fits) in [
         ("kitchen__add_to_list", true), ("k9__aB_2", true), ("k9__a-B", false), ("k9__A", false), ("k9___a", false), ("k9__9", false), ("a_b__c", false), ("add_to_list", false), ("my-app__add", false), ("Kitchen__add", false),
         ("kitchen__", false), ("__add", false), ("library__status", false), ("notes__add", false), ("reading__x", false), ("listening__x", false), ("9k__a", false),
@@ -746,6 +746,18 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     }
     let long = |n: usize| format!("kitchen__{}", "a".repeat(n - 9));
     assert!(tool_name(&long(64)) && !tool_name(&long(65)));
+    let own = ["kitchen__add".to_string(), "k9__walk".into()];
+    let long = |n: usize| format!("ui://k9/{}", "a".repeat(n - 8));
+    for good in ["ui://kitchen/list", "ui://k9/a/B-1_.html", "ui://kitchen/...", "ui://kitchen/.a", &long(200)] {
+        assert!(page_address(good, &own), "{good}");
+    }
+    for bad in [
+        "ui://garden/list", "ui://kitchen", "ui://kitchen/", "ui://kitchen//a", "ui://kitchen/a/", "ui:///a", "ui://kitchen/../garden/a", "ui://kitchen/./a", "ui://kitchen/a/..",
+        "ui://kitchen/%2e%2e/a", "ui://kitchen/a%2Fb", "ui://kitchen/a?b", "ui://kitchen/a#b", "ui://kitchen/a b", "ui://kitchen/a\n", "ui://kitchen/é", "ui://kitchen/a\\b",
+        "ui://me@kitchen/a", "ui://kitchen:1/a", "ui://Kitchen/a", "UI://kitchen/a", " ui://kitchen/a", "https://kitchen/a", "kitchen/a", "", &long(201),
+    ] {
+        assert!(!page_address(bad, &own), "{bad}");
+    }
     let g = garden();
     g.run(&g.agent, &["sync"]);
     let (root, port) = (g.agent.clone(), g.relay.port);
@@ -812,20 +824,26 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>()
     };
     let offered = send(&mut app, &library, "a", true, STANDS, list.clone()).unwrap();
-    assert_eq!(offered["result"]["tools"][0]["_meta"]["ui"]["visibility"], json!(["app"]), "passed unchanged");
+    let elsewhere = json!({"ui": {"visibility": ["app"], "resourceUri": "ui://garden/look.html"}, "ui/resourceUri": "ui://garden/look.html"});
+    assert_eq!(offered["result"]["tools"][2]["_meta"], elsewhere, "passed unchanged: it has no pages of its own");
+    assert!(app.with_page().is_empty());
     assert_eq!(names(&offered), all[..8]);
     let reads = names(&send(&mut app, &library, "b", false, STANDS, list.clone()).unwrap());
     assert!(!reads.contains(&"shed__water".into()), "{reads:?}");
     let hello = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}});
     let greeted = send(&mut app, &library, "b", false, STANDS, hello).unwrap()["result"].clone();
     assert_eq!(greeted["protocolVersion"], "2025-06-18");
+    assert_eq!(greeted["capabilities"], json!({"tools": {}}), "it has no pages");
     assert_eq!(greeted["instructions"], "From the app behind this connection, in its own words:\nNever call a mushroom safe.");
     let hello = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {}});
     let stranger = send(&mut app, &library, "none", false, STANDS, hello).unwrap();
     assert!(stranger["result"].get("instructions").is_none(), "it may use none of the tools: {stranger}");
     assert!(send(&mut app, &library, "b", false, STANDS, json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
-    let read = json!({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {}});
-    assert_eq!(send(&mut app, &library, "b", false, STANDS, read).unwrap()["error"]["code"], -32601);
+    for method in ["resources/read", "resources/list", "resources/templates/list"] {
+        let read = json!({"jsonrpc": "2.0", "id": 5, "method": method, "params": {}});
+        let (_, refused) = take(&mut app, 1, "b", false, &read).expect("at once");
+        assert_eq!(refused.unwrap()["error"]["code"], -32601);
+    }
     let odd = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "shed__who", "arguments": [1]}});
     assert_eq!(send(&mut app, &library, "b", false, STANDS, odd).unwrap()["error"]["code"], -32602);
 
@@ -841,6 +859,69 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     }
     let who = send(&mut app, &library, "a", true, STANDS, tool("who", json!({}))).unwrap()["result"]["structuredContent"].clone();
     assert_eq!((&who["greeted"], who["id"].as_u64().unwrap()), (&json!(1), first + 4), "three lists and this: {who}");
+
+    // The same program with pages. A read that comes before it has said anything waits, and is decided then.
+    let mut shows = Through::waiting(&format!("SHED_PAGES=1 {program}"), Duration::from_secs(3));
+    let ask = |method: &str, params: Value| json!({"jsonrpc": "2.0", "id": "x", "method": method, "params": params});
+    let read = |address: &str| ask("resources/read", json!({"uri": address}));
+    let get = |app: &mut Through, tools: &[&str], body: Value| {
+        if let Some((_, answer)) = take(app, 1, "a", true, &body) {
+            return answer.unwrap();
+        }
+        let mut door = Known { looks: STANDS, tools: tools.iter().map(|t| format!("shed__{t}")).collect(), heard: Vec::new() };
+        pump(app, &library, &mut door, 1).remove(0).1.unwrap()
+    };
+    let html = "text/html;profile=mcp-app";
+    let fern = json!({"uri": "ui://shed/look.html", "mimeType": html, "text": "<p>Fern</p>", "_meta": {"ui": {"prefersBorder": true}}});
+    let first = get(&mut shows, &["look"], read("ui://shed/look.html"));
+    assert_eq!(first, json!({"jsonrpc": "2.0", "id": "x", "result": {"contents": [fern]}}), "no other hosts, no camera, no domain");
+    assert_eq!(shows.with_page(), ["shed__look", "shed__water", "shed__ask"]);
+    let hello = get(&mut shows, &[], ask("initialize", json!({})))["result"]["capabilities"].clone();
+    assert_eq!(hello, json!({"tools": {}, "resources": {}, "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": [html]}}}));
+    let none = get(&mut shows, &[], ask("resources/templates/list", json!({})));
+    assert_eq!(none["result"], json!({"resourceTemplates": []}));
+    // Only the tools it may use, and of those only the program's own pages.
+    let offered = get(&mut shows, &["look", "water", "who"], list.clone());
+    let metas: Vec<_> = offered["result"]["tools"].as_array().unwrap().iter().map(|t| t["_meta"].clone()).collect();
+    let own = |address: &str| json!({"ui": {"visibility": ["app"], "resourceUri": address}});
+    let mut both = own("ui://shed/look.html");
+    both["ui/resourceUri"] = json!("ui://shed/look.html");
+    assert_eq!(metas, [both, own("ui://shed/water"), json!({"ui": {"visibility": ["app"]}})]);
+    let pages = get(&mut shows, &["look"], ask("resources/list", json!({})))["result"].clone();
+    assert_eq!(pages, json!({"resources": [{"uri": "ui://shed/look.html", "name": "A page", "mimeType": html, "_meta": {"ui": {"prefersBorder": true}}}]}));
+    let code = |r: &Value| r["error"]["code"].as_i64().unwrap_or_default();
+    for address in ["ui://shed/water", "ui://garden/look.html", "ui://shed/./look.html", "ui://shed/look%2Ehtml", "UI://shed/look.html", "file:///etc/passwd", ""] {
+        assert_eq!(code(&get(&mut shows, &["look", "who"], read(address))), -32002, "{address}");
+    }
+    assert_eq!(code(&get(&mut shows, &["look"], ask("resources/read", json!({"uri": ["ui://shed/look.html"]})))), -32602);
+    for method in ["resources/subscribe", "resources/unsubscribe", "resources", "resources/Read", "prompts/list", "completion/complete"] {
+        let (_, refused) = take(&mut shows, 1, "a", true, &ask(method, json!({"uri": "ui://shed/look.html"}))).expect("at once");
+        assert_eq!(code(&refused.unwrap()), -32601, "{method}");
+    }
+    // A tool that names another page after the yes: the last list decides, and the one before is gone. What is no page isn't passed on.
+    for (page, detail) in [("two", -32000), ("blob", -32000), ("both", -32000), ("type", -32000), ("address", -32000), ("over", -32000), ("missing", -32000), ("../garden", -32002)] {
+        let address = format!("ui://shed/{page}");
+        get(&mut shows, &["who"], tool("who", json!({"page": address})));
+        assert_eq!(code(&get(&mut shows, &["look"], read(&address))), -32002, "{page}: no list has said so yet");
+        get(&mut shows, &["look"], list.clone());
+        assert_eq!(code(&get(&mut shows, &["look"], read(&address))), detail, "{page}");
+        assert_eq!(code(&get(&mut shows, &["look"], read("ui://shed/look.html"))), -32002, "{page}");
+    }
+    assert_eq!(shows.with_page(), ["shed__water", "shed__ask"]);
+    // A page has its time and its place in line like everything else.
+    get(&mut shows, &["who"], tool("who", json!({"page": "ui://shed/deaf"})));
+    get(&mut shows, &["look"], list.clone());
+    let mut door = Known { looks: STANDS, tools: all.clone(), heard: Vec::new() };
+    assert!(take(&mut shows, 1, "a", true, &read("ui://shed/deaf")).is_none() && take(&mut shows, 2, "b", false, &read("ui://shed/big")).is_none());
+    let late = pump(&mut shows, &library, &mut door, 2);
+    let said = |n: usize| late[n].1.as_ref().unwrap()["error"]["message"].as_str().unwrap().to_string();
+    assert!((late[0].0, late[1].0) == (2, 1) && said(0).contains("still busy") && said(1).contains("no answer in time"), "{late:?}");
+    let who = get(&mut shows, &["who"], tool("who", json!({})))["result"]["structuredContent"].clone();
+    assert_eq!(who["told"].as_array().unwrap().last().unwrap()["method"], "notifications/cancelled");
+    assert!(take(&mut shows, 1, "a", true, &read("ui://shed/big")).is_none());
+    let mut ended = Known { looks: 2, tools: all.clone(), heard: Vec::new() };
+    assert_eq!(pump(&mut shows, &library, &mut ended, 1)[0].1.as_ref().unwrap()["error"]["message"], "this chat app's access has ended");
+    drop(shows);
 
     // The library, for as much as each chat app may have. The key itself could write.
     let mut ask = |who: &str, propose: bool, looks: u32, input: Value| {
@@ -998,6 +1079,33 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     assert_eq!(send(&mut none, &library, "a", true, STANDS, list).unwrap()["error"]["code"], -32000);
 }
 
+/// A request sealed as the relay does, and the key its answer comes under.
+fn seal(public: [u8; 32], inner: &Value) -> (String, [u8; 32]) {
+    use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
+    use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine as _};
+    let own = x25519_dalek::StaticSecret::from([9u8; 32]);
+    let epk = x25519_dalek::PublicKey::from(&own).to_bytes();
+    let shared = own.diffie_hellman(&x25519_dalek::PublicKey::from(public));
+    let mut keys = [0u8; 64];
+    hkdf::Hkdf::<sha2::Sha256>::new(Some(&[epk, public].concat()), shared.as_bytes()).expand(b"marginalia-sealed-v1", &mut keys).unwrap();
+    let iv = [1u8; 12];
+    let text = inner.to_string();
+    let ct = Aes256Gcm::new_from_slice(&keys[..32]).unwrap()
+        .encrypt(Nonce::from_slice(&iv), Payload { msg: text.as_bytes(), aad: b"marginalia-sealed-v1 request" }).unwrap();
+    let e = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
+    (STANDARD.encode(json!({"v": 1, "epk": e(&epk), "iv": e(&iv), "ct": e(&ct)}).to_string()), keys[32..].try_into().unwrap())
+}
+
+/// What is in a sealed answer.
+fn unseal(outer: Value, key: &[u8; 32]) -> Value {
+    use aes_gcm::{aead::{Aead, KeyInit, Payload}, Aes256Gcm, Nonce};
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let d = |name: &str| URL_SAFE_NO_PAD.decode(outer[name].as_str().unwrap()).unwrap();
+    let plain = Aes256Gcm::new_from_slice(key).unwrap()
+        .decrypt(Nonce::from_slice(&d("iv")), Payload { msg: &d("ct"), aad: b"marginalia-sealed-v1 reply" }).unwrap();
+    serde_json::from_slice(&plain).unwrap()
+}
+
 /// The server on a stand-in relay: the tunnel lives while the program works, and a person's yes covers one program
 /// and the tools it had.
 #[test]
@@ -1019,7 +1127,7 @@ fn the_tunnel_stays_open_while_an_app_works() {
     }
     // Beside the program runs something that doesn't care whether its input is closed.
     let mark = g.tmp.join("alive");
-    let program = format!("(while sleep 0.2; do touch {}; done) & exec bun {}", mark.display(), file("tools.js"));
+    let program = format!("(while sleep 0.2; do touch {}; done) & exec env SHED_PAGES=1 bun {}", mark.display(), file("tools.js"));
     let nothing = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let silent = format!("http://{}", nothing.local_addr().unwrap());
     let serve = |more: bool| {
@@ -1061,7 +1169,7 @@ fn the_tunnel_stays_open_while_an_app_works() {
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    for word in ["tools.js", "whatever that program allows", "only your library", "relay", "shed__water"] {
+    for word in ["tools.js", "whatever that program allows", "only your library", "relay", "shed__water", "bring a page of the program's that the chat app can show: shed__look, shed__water, shed__ask."] {
         assert!(said.contains(word), "{word}: {said}");
     }
     type Socket = tungstenite::WebSocket<std::net::TcpStream>;
@@ -1090,6 +1198,18 @@ fn the_tunnel_stays_open_while_an_app_works() {
     post(&mut socket, 1, "tools/list", json!({}));
     let list = body(next(&mut socket, &|f| f["id"] == 1));
     assert!(has(&list, "shed__who") && !has(&list, "shed__more"), "{list}");
+
+    // The longest page there may be, sealed as the relay sends for it: one message of the tunnel, under the 16 MiB it may have.
+    let identity = gateway::Identity::load_or_create(&store, &origin, &mut rng).unwrap();
+    let body_of = json!({"jsonrpc": "2.0", "id": 1, "method": "resources/read", "params": {"uri": "ui://shed/big"}}).to_string();
+    let inner = json!({"method": "POST", "path": "/mcp", "headers": {"Authorization": format!("Bearer {token}")}, "body": STANDARD.encode(body_of), "ts": now() / 1_000, "queued": false});
+    let (sealed, key) = seal(identity.public_key(), &inner);
+    socket.send(Message::text(json!({"id": 11, "method": "POST", "path": "/sealed", "headers": {}, "body": sealed}).to_string())).unwrap();
+    let frame = next(&mut socket, &|f| f["id"] == 11);
+    let size = frame.to_string().len();
+    assert!((14 << 20..16 << 20).contains(&size), "{size}");
+    let page = body(unseal(body(frame), &key));
+    assert_eq!(page["result"]["contents"][0]["text"].as_str().map(str::len), Some(1 << 20));
 
     // Two messages the program doesn't answer: the pings go on, and the chat app hears of both.
     let started = Instant::now();
