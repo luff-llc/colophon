@@ -13,7 +13,7 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use colophon_core::v05::account::{AccessRequest, Change};
-use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::encoding::{canonical, decode_base64, encode_base64};
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::pairing::{
     check_of_request, relayed_request, request_check, request_is_plain, scanned_request, ConfirmedPairing, ExistingWaiting, FailureLimiter, Joiner, PairingAbort,
@@ -360,19 +360,35 @@ fn a_scanned_request_must_verify_and_name_the_account() {
     );
 }
 
+/// The same signature written its second way, `(r, n - s)`.
+fn other_form(signature: &[u8]) -> Vec<u8> {
+    let sig = p256::ecdsa::Signature::from_slice(signature).unwrap();
+    let (r, s) = sig.split_scalars();
+    p256::ecdsa::Signature::from_scalars(r, -s).unwrap().to_bytes().to_vec()
+}
+
 #[test]
 fn a_relayed_request_approves_only_once_its_check_is_confirmed() {
     let (f, _m, req) = with_request();
     let now = f.account.now_ms();
     let permit = || FailureLimiter::new().permit(now).unwrap();
     let code = relayed_request(f.account.id(), &req.raw, permit()).unwrap();
-    // The joining device makes the same of its own key and the library it was told.
+    // The joining device makes the same of the request it sent.
     assert_eq!(code.digits(), check_of_request(&req.raw).unwrap());
-    // A home that swaps in its own request, or answers for another library, shows another check.
+    // It is the check of every byte: the same key asking the same library again has another one, and
+    // so has the same request with its signature in the other form, which is valid too.
+    assert_eq!(code.digits(), request_check(&req.raw));
+    let mut envelope: Value = serde_json::from_slice(&req.raw).unwrap();
+    let signature = decode_base64(envelope["signature"].as_str().unwrap(), 64).unwrap();
+    envelope["signature"] = json!(encode_base64(&other_form(&signature)));
+    let rewritten = canonical(&envelope).unwrap();
+    let again = relayed_request(f.account.id(), &rewritten, permit()).unwrap();
+    assert_eq!(again.digits(), request_check(&rewritten));
+    assert_ne!(again.digits(), code.digits());
+    // Spelled in any other way it is no request.
+    let spaced = serde_json::to_vec_pretty(&envelope).unwrap();
+    assert_eq!(relayed_request(f.account.id(), &spaced, permit()).unwrap_err(), PairingAbort::InvalidRequest);
     let other = create_v(&["notes"], 4);
-    let signing = colophon_core::v05::members::Request::parse(&req.raw, true).unwrap().signing;
-    assert_eq!(code.digits(), request_check(f.account.id(), &signing).unwrap());
-    assert_ne!(code.digits(), request_check(other.account.id(), &signing).unwrap());
     assert_eq!(
         relayed_request(other.account.id(), &req.raw, permit()).unwrap_err(),
         PairingAbort::WrongAccount
