@@ -55,7 +55,7 @@
       expect: {exit: 3, json: {$.reason: revoked}}
 
 - id: owners.two-computers
-  proves: [owners.ask, owners.add, owners.keys, records.write, records.read]
+  proves: [account.sync, owners.ask, owners.add, owners.keys, records.write, records.read]
   steps:
     - do: account.create
       keep: {address: "$.address"}
@@ -65,6 +65,8 @@
     - do: owners.add
       with: {request: "{request}"}
       expect: {json: {$.key: "{key}", $.done: true}}
+    - do: account.sync
+      with: {actor: second}
     - do: owners.keys
       expect: {json: {"$.keys[key={key}].thisComputer": true, "$.keys[key={key}].changesKeys": true}, stdout: {contains: Owner}}
     - do: records.write
@@ -76,7 +78,7 @@
 
 # Neither owner lets anyone in alone. Each signs what the other started, from their own copy.
 - id: owners.decide-together
-  proves: [owners.ask-together, owners.add, owners.keys, owners.waiting, owners.cosign, owners.approve]
+  proves: [account.sync, owners.ask-together, owners.add, owners.keys, owners.waiting, owners.cosign, owners.approve]
   steps:
     - do: account.create
       keep: {account: "$.account", home: "$.home", address: "$.address"}
@@ -86,6 +88,8 @@
     - do: owners.add
       with: {request: "{request}"}
       expect: {json: {$.key: "{key}", $.done: true}}
+    - do: account.sync
+      with: {actor: second}
     - do: owners.keys
       expect: {json: {$.together: true}}
     - do: owners.waiting

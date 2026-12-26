@@ -241,7 +241,7 @@
   interactions: [{trigger: Sync a member, result: Report the agent’s identity without sync faults}]
   control:
     inputs:
-      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper]}
+      - {name: actor, label: Member directory, type: string, choices: [owner, player, helper, second]}
     argv: [--json, --dir, {input: actor}, sync]
   states: [ready, completed, refused]
   settings: []
