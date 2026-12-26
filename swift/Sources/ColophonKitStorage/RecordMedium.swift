@@ -102,13 +102,20 @@ public enum RecordPaths {
 
     /// A relative path of at most 512 bytes, in components that are neither empty nor hidden.
     public static func validate(_ path: String) throws {
-        let bytes = Array(path.utf8)
-        guard !bytes.isEmpty, bytes.count <= 512, !bytes.contains(0), !bytes.contains(92), bytes.first != 47, bytes.last != 47 else {
-            throw StorageError.invalidPath(path)
+        // One pass and no copy: a listing asks this for every file of the library.
+        var part = 0, total = 0
+        for byte in path.utf8 {
+            total += 1
+            if byte == 47 {
+                guard part > 0 else { throw StorageError.invalidPath(path) }
+                part = 0
+            } else {
+                guard byte != 0, byte != 92, part > 0 || byte != 46 else { throw StorageError.invalidPath(path) }
+                part += 1
+            }
+            guard part <= 255, total <= 512 else { throw StorageError.invalidPath(path) }
         }
-        for part in bytes.split(separator: 47, omittingEmptySubsequences: false) {
-            guard !part.isEmpty, part.count <= 255, part.first != 46 else { throw StorageError.invalidPath(path) }
-        }
+        guard part > 0 else { throw StorageError.invalidPath(path) }
     }
     /// Live slots and head marks are replaced by newer bytes; everything else is immutable.
     public static func isReplaceable(_ path: String) -> Bool { path.hasPrefix("state/") || path.hasPrefix("heads/") }
