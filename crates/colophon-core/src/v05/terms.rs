@@ -48,6 +48,23 @@ pub fn valid_audience(s: &str) -> bool {
     s.strip_prefix("urn:").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b == b':' || unreserved(b)))
 }
 
+/// An address of a home in a history from before 1.0. Its host is letters, digits, `.` and `-`, so the
+/// text says which one it is; it may still be one [`valid_address`] refuses, such as a host in capitals,
+/// port 443 or a path that isn't plain, and then no call goes to it. Nothing decodes a `%` in it: it is
+/// shown and compared as it stands.
+pub(crate) fn older_address(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://").filter(|_| s.len() <= 512) else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (name, port) = host.split_once(':').unwrap_or((host, "0"));
+    name.bytes().any(|b| b.is_ascii_alphanumeric())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        && (1..=5).contains(&port.len())
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && path.bytes().all(|b| unreserved(b) || b"/%".contains(&b))
+}
+
 /// A port as an address names it: 1 to 65535 with no leading zero, and never 443.
 fn valid_port(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0') && s != "443" && s.parse::<u16>().is_ok()
@@ -746,6 +763,26 @@ mod tests {
             assert_eq!(address.as_deref(), case["address"].as_str(), "{typed}");
             // What it gives, it gives again.
             assert_eq!(address.as_deref().and_then(typed_address), address, "{typed}");
+        }
+    }
+
+    #[test]
+    fn older_addresses() {
+        let long = |n: usize| format!("https://home.example/{}", "x".repeat(n - 21));
+        for good in ["https://home.example", "https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", &long(512),
+            "https://h:0", "https://h:00000", "https://h:99999", "https://.h", "https://h.", "https://-h-", "https://a..b", "https://127.1/../x", "https://h/%"] {
+            assert!(older_address(good), "{good}");
+        }
+        // Nothing the rule for a new address takes is lost.
+        for good in ["https://a", "https://a:1", "https://a:65535/b", "https://xn--a-0.example/B/~c_1.d-e/", "https://127.0.0.1:8443/"] {
+            assert!(valid_address(good) && older_address(good), "{good}");
+        }
+        for bad in ["", "https://", "https:///x", "https://:443", "http://home.example", "https://good.example@evil.example/",
+            "https://h\\x", "https://h?x", "https://h#x", "https://h /x", "https://h\t", "https://h\r\n", "https://h\0", "https://h\u{202e}",
+            "https://h\u{ff0e}example", &long(513), "https://good.example%2eevil.example/", "https://%65vil.example", "https://a%40b/",
+            "https://.", "https://...", "https://-", "https://%", "https://h:", "https://h:x", "https://h:99999999", "https://h:1:2",
+            "https://[::1]/", "https://]", "https://h/<img/src=x/onerror=alert(1)>", "https://h/;x", "https://h/\"", "https://h/$(x)"] {
+            assert!(!older_address(bad), "{bad:?}");
         }
     }
 
