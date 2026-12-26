@@ -143,6 +143,7 @@ impl Rig {
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
             confirm: None,
             answer: None,
+            touch: Box::new(colophon_cli::touch::ThisComputer::default()),
         }
     }
     fn with(&self, env: &mut Env, argv: &[&str]) -> CliResult<Reply> {
