@@ -94,6 +94,8 @@ internal data class SessionSnapshot(
     val ownerSlots: List<Set<String>> = listOf(),
     /** The position of the library's history: it moves with every change of keys or access. */
     val head: ULong = 0uL,
+    /** What each device, app and agent may sign for, by member; one that isn't there can't be listed. */
+    val memberServices: Map<String, List<ServiceTerms>> = mapOf(),
 ) {
     val usable: Boolean get() = phase.usable
 }
@@ -439,7 +441,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (phase != lastPhase || revisions.filterValues { it != 0uL } != lastRevisions.filterValues { it != 0uL }) revision++
         lastPhase = phase; lastRevisions = revisions
         return SessionSnapshot(phase, revision, revisions, accountId, memberId, members, requests, notices, homes, duties, combinedInto,
-            controllers, ownerSlots, lastHead)
+            controllers, ownerSlots, lastHead, memberServices)
     }
 
     /**
@@ -460,6 +462,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (revisions.isNotEmpty()) revisions["colophon.authority"] = standingFence(standing.member)
         }
         return snapshot(SessionPhase.Stopped(stop.seq.toLong(), stop.layout?.toLong()), members, revisions = revisions, homes = homes)
+    }
+
+    private var memberServices: Map<String, List<ServiceTerms>> = mapOf()
+    /** The history's head and the members [memberServices] was read for: what they may sign for changes with these only. */
+    private var servicesReadFor: Pair<String, List<String>>? = null
+    /** Each review reads the whole history of keys and access: only when something changed. */
+    private suspend fun readServices(engine: ColophonEngine, members: List<AccountMember>) {
+        val ids = members.filter { it.kind in setOf(AccountMemberKind.DEVICE, AccountMemberKind.APP, AccountMemberKind.AGENT) && it.revokedAt == null && !it.provisional }.map { it.id }
+        val now = engine.run { it.headDigest() } to ids
+        if (now == servicesReadFor) return
+        memberServices = engine.run { e ->
+            ids.mapNotNull { id -> try { LibraryRenewal.of(e, id)?.let { id to it.services.map { s -> ServiceTerms(s.audience, s.purposes ?: listOf("*")) } } } catch (_: AccountException) { null } }.toMap()
+        }
+        servicesReadFor = now
     }
 
     private suspend fun build(): SessionSnapshot {
@@ -496,6 +512,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val revisions = HashMap<String, ULong>()
         if (phase == SessionPhase.Ready) for (r in engine.run { it.revisions() }) if (r.namespace in readable) revisions[r.namespace] = r.revision
         val notices = currentNotices()
+        readServices(engine, members)
         lastHead = engine.run { it.headSeq() }
         if (phase == SessionPhase.Ready) revisions["colophon.authority"] = standingFence(standing.member)
         val duties = hostDuties(notices, homes)
@@ -1133,9 +1150,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         ActPlan(e.headDigest(), held, closing, homes)
     }
 
-    /** [approved]: the rows of the preview's `endsWriting` a person agreed to, with a last sync first. The member may see only part of the library. Collect the departing member's writes as the owner. */
+    /** What [member] has, for the person to read before it is given more, or given again; null when a date alone wouldn't restore it. */
+    suspend fun renewalReview(member: String): LibraryRenewal? = gated {
+        reconcile()
+        (engine ?: throw SessionError.NotReady()).run { LibraryRenewal.of(it, member) }
+    }
+
+    /** [judge] is asked about the library as the signing key sees it, right before it signs. [approved]: the rows of the preview's `endsWriting` a person agreed to, with a last sync first. The member may see only part of the library. Collect the departing member's writes as the owner. */
+    @JvmSynthetic
     suspend fun performAct(act: String, argsJson: String, requireRemoval: Boolean = false, keeping: List<AsyncKeyProvider> = listOf(),
-                           approved: List<Any?> = listOf()): SessionSnapshot = onLane {
+                           approved: List<Any?> = listOf(), judge: (AccountEngine) -> Unit = {}): SessionSnapshot = onLane {
         val draft = actJson(act, argsJson, false)
         val (device, plan) = gated {
             // A sibling may have written new authority to the shared folder.
@@ -1151,6 +1175,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (current.head != plan.head || current.held != plan.held || current.endsMembership != plan.endsMembership ||
                 current.homes != plan.homes) throw SessionError.StaleRevision()
             check()
+            owner.run(judge)
             val held = current.held
             val removing = !held && (act == "device.remove" || act == "key.remove")
             suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
@@ -1209,9 +1234,28 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         }
         return performAct("key.remove", Json.write(mapOf("key" to id)), keeping = keeping)
     }
-    /** Gives a member already in a new end for its access (`member.access`), signed by the owner key: an access that ended starts again. */
-    suspend fun renew(member: String, expiresMs: Long): SessionSnapshot =
-        performAct("member.access", Json.write(mapOf("member" to member, "expires" to accountFormatDate(expiresMs))))
+    /**
+     * Gives a member already in a new end for its access (`member.access`), signed by the owner key: an access that ended
+     * starts again, only as [reviewed] shows it and it still is. [extendingActive]: only while it hasn't ended.
+     */
+    suspend fun renew(member: String, expiresMs: Long, reviewed: LibraryRenewal? = null, extendingActive: Boolean = false): SessionSnapshot {
+        val checkedAt = nowMs
+        return performAct("member.access", Json.write(mapOf("member" to member, "expires" to accountFormatDate(expiresMs)))) { engine ->
+            val had = engine.members().firstOrNull { it.id == member && it.revokedAt == null && !it.provisional }?.expiresMs
+            if (had == null || had >= expiresMs || expiresMs <= checkedAt) throw SessionError.StaleRevision()
+            if (reviewed == null) { if (had < checkedAt) throw SessionError.StaleRevision(); return@performAct }
+            val limit = reviewed.latestEndMs
+            if (limit != null && limit <= had) throw SessionError.InvalidCommand("The library’s own limit ends this access. Change that limit to give it more time.")
+            if ((had >= checkedAt) != extendingActive || limit != null && expiresMs > limit) throw SessionError.StaleRevision()
+            stillAs(reviewed, engine)
+        }
+    }
+    /** Gives a member more ([args] of `member.access`), where it still has what [reviewed] shows. */
+    suspend fun editAccess(args: String, reviewed: LibraryRenewal?): SessionSnapshot =
+        performAct("member.access", args) { engine -> reviewed?.let { stillAs(it, engine) } }
+    private fun stillAs(reviewed: LibraryRenewal, engine: AccountEngine) {
+        if (LibraryRenewal.of(engine, reviewed.member) != reviewed) throw SessionError.StaleRevision()
+    }
     /** How long the library's own rules make a change wait (`amendDelay`), in seconds; zero when changes take effect at once. */
     suspend fun lawDelaySeconds(): Double = onLane {
         val law = Json.obj((engine ?: throw SessionError.NotReady()).run { it.lawShowJson() })?.obj("law")

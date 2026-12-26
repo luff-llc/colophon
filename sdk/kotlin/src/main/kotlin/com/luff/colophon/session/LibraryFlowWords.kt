@@ -283,6 +283,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.ChangeNoLongerWaits -> "That change isn’t waiting any more: it took effect, or someone stopped it."
         LibraryFlowNotice.ChangeNotFinishedHere -> "$capitalThisDevice can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
+        LibraryFlowNotice.AccessChanged -> "This access changed since you looked, or can’t be given like this. Nothing changed. Look at it again."
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
         is LibraryFlowNotice.LetInWithLess -> "“${kind.name}” was let in, but not with everything it asked for." +
             if (kind.sent) "" else " It gets in once $thisDevice syncs."
@@ -354,6 +355,7 @@ class LibraryFlowWords(
         const val checkKeys = "Check Now"                      // checkKeys()
         const val removeDevice = "Remove Device"
         const val editAccess = "Edit Access"
+        const val giveAccessAgain = "Give Access Again"        // renewalReview(access), then giveAccessAgain(review, untilMs)
         const val removeAccess = "End Access"
         const val addHome = "Add Home"
         const val homeAddress = "Home address"
@@ -445,8 +447,22 @@ class LibraryFlowWords(
         if (a.suggests.isNotEmpty()) add("suggests changes to ${a.suggests.joinToString(", ")}")
         val reads = readOnly(a.reads, a.changes, a.suggests)
         if (reads.isNotEmpty()) add("reads ${reads.joinToString(", ")}")
+        a.services?.forEach { add("signs for ${service(it)}") } ?: add("may sign for services $thisDevice can’t list")
         a.endsMs?.let { add(if (a.hasEnded) "access ended ${day(it, nowMs)}" else "until ${day(it, nowMs)}") }
     }.joinToString(" · ")
+
+    /** What an app or agent has, or gets back with Give Access Again: all of it, to read before it is given. */
+    fun renewal(r: LibraryRenewal): List<String> = r.records.map { record ->
+        val part = part(record.part)
+        val only = record.kinds?.let { " Only: ${it.joinToString(", ")}." } ?: ""
+        when (record.level) {
+            LibraryRenewal.Level.READ -> "Reads $part.$only"
+            LibraryRenewal.Level.PROPOSE -> "Suggests changes to $part; you approve them.$only"
+            LibraryRenewal.Level.WRITE -> "Reads and changes $part.$only"
+        }
+    } + r.services.map { "Signs for ${service(ServiceTerms(it.audience, it.purposes ?: listOf("*")))}." } + listOfNotNull(
+        r.remaining?.let { "Can make ${count(it.toLong().coerceIn(0L, Int.MAX_VALUE.toLong()).toInt())} more." },
+        r.latestEndMs?.let { "Your library’s rules end it ${moment(it)} at the latest." })
 
     /** A waiting change, whole: everything it does, whose it is, and when it can take effect. */
     fun waitingChange(c: LibraryWaitingChange, nowMs: Long = System.currentTimeMillis()): Screen = Screen(

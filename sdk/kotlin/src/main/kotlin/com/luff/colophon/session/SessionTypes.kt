@@ -428,6 +428,8 @@ data class SessionState(
     val homeFaults: List<HomeFault> = listOf(),
     val homeIssues: List<HomeIssue> = listOf(),
     val combinedInto: LibrarySuccessor? = null,
+    /** What each device, app and agent may sign for, by member; one that isn't there can't be listed. */
+    val memberServices: Map<String, List<ServiceTerms>> = mapOf(),
     /** The library's keys, as its verified history names them (passkeys, security keys, device keys). */
     val libraryKeys: List<Controller> = listOf(),
     /** The slots that open the library and hold a key that changes keys, each as its keys' IDs. */

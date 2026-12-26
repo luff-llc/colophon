@@ -1205,8 +1205,11 @@ class DeviceLibraryFlow(
         return st.members.filter { (it.kind == AccountMemberKind.APP || it.kind == AccountMemberKind.AGENT) && it.revokedAt == null && !it.provisional }
             .map { m ->
                 val ends = end(m.expiresMs)
+                val hasEnded = ends?.let { it < now } ?: false
                 LibraryAccess(m.id, m.label, m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(),
-                    ends, hasEnded = ends?.let { it < now } ?: false)
+                    // They are read from what a renewal would give back: none holds once the access ended.
+                    ends, hasEnded, services = if (hasEnded || m.grant?.import == true) listOf() else st.memberServices[m.id],
+                    isAgent = m.kind == AccountMemberKind.AGENT, account = st.libraryId, since = m.since)
             }
     }
 
@@ -1279,7 +1282,7 @@ class DeviceLibraryFlow(
         _entryDates.value = dates
     }
 
-    private fun end(ms: Long?): Long? = ms?.takeIf { it < NO_END_MS }
+    internal fun end(ms: Long?): Long? = ms?.takeIf { it < NO_END_MS }
 
     /** When the waiting change that adds key [id] takes effect, when known. */
     internal fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
@@ -1596,40 +1599,22 @@ class DeviceLibraryFlow(
         session.knownChangeDelaySeconds().takeIf { it > 0 }?.let { settings.now() + (it * 1000).toLong() }
 
     /**
-     * Changes what device or app [id] may do: [reads], [suggests] and [changes] only widen it here (each part at the
-     * highest level asked). [endsMs]: the end it has now or a later one (null: no end). Access that ended is refused here:
-     * [ColophonSession.renewAccess] starts it again, with everything it had.
+     * Gives device, app or agent [id] more: [reads], [suggests] and [changes] only widen what it may do (each part at the
+     * highest level asked). [endsMs]: the end it has now or a later one (null: no end). An agent's needs [reviewed], what the
+     * person read of it, and gets the operations that review offers, never more; its end is moved by itself. Access that
+     * ended is refused here: [giveAccessAgain] starts it again.
      */
-    suspend fun changeAccess(id: String, reads: List<String>, suggests: List<String>, changes: List<String>, endsMs: Long?) = act {
-        val session = openSession()
-        val member = session.state.value.members.firstOrNull { it.id == id && it.revokedAt == null && !it.provisional && !it.home }
-        if (member == null || id == session.memberId) throw SessionError.InvalidCommand()
-        val writes = member.grant?.writable.orEmpty().toSet()
-        val proposes = member.grant?.proposalOnly.orEmpty().toSet()
-        val readsNow = member.grant?.readable.orEmpty().toSet()
-        val records = ArrayList<Map<String, String>>()
-        for (p in changes.toSet()) if (p !in writes) records.add(mapOf("namespace" to p, "access" to "write"))
-        for (p in suggests.toSet()) if (p !in changes && p !in writes && p !in proposes) records.add(mapOf("namespace" to p, "access" to "propose"))
-        for (p in reads.toSet()) if (p !in changes && p !in suggests && p !in writes && p !in proposes && p !in readsNow)
-            records.add(mapOf("namespace" to p, "access" to "read"))
-        records.sortBy { it["namespace"] }
-        val had = end(member.expiresMs)
-        val now = settings.now()
-        if (had != null && had < now) throw SessionError.StaleRevision()
-        val renew = if (endsMs == had) null else endsMs ?: NO_END_MS
-        // Nothing here takes access away, so an earlier end is refused, never passed over.
-        if (renew != null && (had == null || renew <= had)) throw SessionError.InvalidCommand()
-        if (renew != null || records.isNotEmpty()) {
-            val waitsUntil = delayEnd(session)
-            // One change of law: where changes wait, a second one would be judged without the first.
-            val change = buildMap<String, Any?> {
-                put("member", id); put("records", records)
-                if (renew != null) put("expires", accountFormatDate(renew))
-            }
-            session.performAct("member.access", Json.write(change))
-            if (waitsUntil != null) _notice.value = LibraryFlowNotice.AccessWaiting(member.label, waitsUntil)
-        }
-        if (session.homes.isNotEmpty()) session.syncNow()
+    suspend fun changeAccess(id: String, reads: List<String>, suggests: List<String>, changes: List<String>, endsMs: Long?, reviewed: LibraryRenewal? = null) =
+        act { accessStep { changeAccessNow(id, reads, suggests, changes, endsMs, reviewed) } }
+
+    /** What [access] has, or had and would get back, for the person to read first. Null when it is current and no agent's, or can't be told whole. */
+    suspend fun renewalReview(access: LibraryAccess): LibraryRenewal? = reviewOf(access)
+
+    /** Gives the access [review] shows again, until [untilMs] (null: no end), only while it is still what the person read. */
+    suspend fun giveAccessAgain(review: LibraryRenewal, untilMs: Long?): LibraryRenewal.Result {
+        var result = LibraryRenewal.Result.REVIEW_AGAIN
+        act { accessStep { giveAgainNow(review, untilMs) { result = it } } }
+        return result
     }
 
     // Keys

@@ -58,6 +58,8 @@ sealed class LibraryFlowNotice {
     data object ChangeNotFinishedHere : LibraryFlowNotice()
     /** A wider access for [name] that the library's rules hold until [untilMs]. */
     data class AccessWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** The access is not what the person read any more, or can't be given this way. Nothing was signed; read it again. */
+    data object AccessChanged : LibraryFlowNotice()
     /** [name] was let in, but the change has not reached the home yet: it gets in once this device syncs. */
     data class LetInNotSent(val name: String) : LibraryFlowNotice()
     /** [name] was let in without everything it asked for. Not [sent]: the change has not reached the home yet. */
@@ -178,6 +180,12 @@ data class LibraryAccess(
     val suggests: List<String> = listOf(),
     val endsMs: Long? = null,
     val hasEnded: Boolean = false,
+    /** The services it may sign for; null when this device can't list them. Empty once its access ended. */
+    val services: List<ServiceTerms>? = listOf(),
+    /** An agent gets more only from a review of what it has ([DeviceLibraryFlow.renewalReview]). */
+    val isAgent: Boolean = false,
+    internal val account: String? = null,
+    internal val since: ULong = 0uL,
 )
 
 /** A home the library names. [isMain]: it puts changes to keys and homes in order. */

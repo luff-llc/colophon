@@ -502,8 +502,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      */
     suspend fun removeLibraryKey(id: String, keeping: List<AsyncKeyProvider> = listOf()) = syncMutex.withLock { owner { worker.removeLibraryKey(id, keeping) } }
 
-    /** Gives [memberId] a new end for its access (`member.access`): later than it had, or again after it ended. */
-    suspend fun renewAccess(memberId: String, untilMs: Long) = syncMutex.withLock { owner { worker.renew(memberId, untilMs) } }
+    /**
+     * Gives [memberId] a new end for its access (`member.access`), later than it had. Access that ended starts again only
+     * with [reviewed], what the person read of it: when it is not that any more, nothing is signed ([SessionError.StaleRevision]).
+     */
+    suspend fun renewAccess(memberId: String, untilMs: Long, reviewed: LibraryRenewal? = null, extendingActive: Boolean = reviewed == null) =
+        syncMutex.withLock { owner { worker.renew(memberId, untilMs, reviewed, extendingActive) } }
+    internal suspend fun editAccess(argsJson: String, reviewed: LibraryRenewal?) = syncMutex.withLock { owner { worker.editAccess(argsJson, reviewed) } }
 
     /** How long this library's rules make a change wait before it takes effect, in seconds; zero when at once. */
     suspend fun changeDelaySeconds(): Double = facade { restore(); try { worker.lawDelaySeconds() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0.0 } }
@@ -940,7 +945,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
                 libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests, combinedInto = s.combinedInto,
-                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
+                notices = s.notices, homes = s.homes, memberServices = s.memberServices, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
         }
         usable = !lost
         planDue()
@@ -948,7 +953,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, sentUpToMs = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, sentUpToMs = null, notices = SessionNotices.empty, memberServices = mapOf(), libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
     }
     internal fun handleCommandError(e: Exception) {
         // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.

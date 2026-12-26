@@ -140,6 +140,12 @@ the device is out and its key is not, as after a closed prompt or where changes 
 `RemovedDeviceKeyWaits` says so, and `facts(…).removedDeviceKeys` goes on listing it from the library's own state, after a
 relaunch too: show `words.removedDeviceKey(key)` over the page until it is empty.
 
+`changeAccess(id, reads, suggests, changes, endsMs, reviewed)` only widens what a device, app or agent may do, or moves its
+end later. An agent's needs `reviewed`: show `renewalReview(access)` whole (`words.renewal`) and give that back. The agent gets
+the operations the review offers, never more. Access that ended starts again only with `giveAccessAgain(review, untilMs)`.
+When the access is not what the person read any more, nothing is signed: `AccessChanged`, or `REVIEW_AGAIN`.
+`LibraryAccess.services` is null when this phone can't list what somebody may sign for: say so (`words.access` does).
+
 `replaceKey(id)` makes a new passkey or security key, adds it, then removes the old one. Stopped by a closed prompt or a
 crash, the same call goes on with the key already made. The other apps on the device take the new passkey from the history.
 

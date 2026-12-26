@@ -56,11 +56,14 @@
         "tests": []
       },
       "kotlin": {
-        "status": "partial",
+        "status": "implemented",
         "source": [
-          "sdk/kotlin/src/main/kotlin/com/luff/colophon/colophon_ffi.kt"
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/SessionWorker.kt#editAccess"
         ],
-        "tests": []
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/AccessTest.kt#moreAccessReachesWhatWasThereBefore"
+        ]
       },
       "js": {
         "status": "implemented",
@@ -87,7 +90,7 @@
       }
     ],
     "notes": [
-      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses it only for the shared catalog so far; Kotlin has the generated binding only. The approve card row and `colophon widen` are planned in the 0.6.0 train.",
+      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses `prepare_widen` only for the shared catalog so far; Kotlin has its generated binding only. In both, `DeviceLibraryFlow.changeAccess` widens a member by a change of law (`member.access`). The approve card row and `colophon widen` are planned in the 0.6.0 train.",
       "A home must run a widen-aware build before a library uses widen."
     ]
   },
