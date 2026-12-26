@@ -79,6 +79,28 @@ A library asked for beside the one here (`askForExistingLibrary`) has the same: 
 `declinedAtMs` and `hasEnded(now)`, `checkExistingLibrary()`, `askAgainForExistingLibrary()` and `stopAskingForExistingLibrary()`. The words are
 `LibraryFlowWords.screen(state)` and `LibraryFlowWords.Waiting`.
 
+## Using a library the person already has
+
+`flow.waysIn` lists the ways, first-party first, each with its heading and line (`words.wayIn`). They work from the first
+choice and beside a library this app has already (`canUseAnotherLibrary`):
+
+```kotlin
+flow.contentsBeforeAnother()?.let { words.confirmUseAnother(it) } // ask first, when the library here holds anything
+flow.signInWithPasskey()              // PASSKEY: the passkey names its library; one prompt picks it
+flow.findHostedLibrary()              // FIND_MY_LIBRARY: the library the purchase pays for, then a request to join it
+flow.askAnotherDevice()               // ANOTHER_DEVICE: a short code
+flow.askAnotherDevice(address)        // ADDRESS, from the first choice; askForExistingLibrary(address) beside a library
+```
+
+`HomeLocator(origin, purchase = …)` asks the app's service where a library it hosts lives; give the settings
+`locate = locator::locate` and, where the app sells access, `findHosted = locator::find`. The answer is a location only: the
+history read there is checked with the person's key. The library here stays open until the other one let this app in. A join
+that fails says why (`JoinFailed`), and `stopAskingForExistingLibrary()` says `JoinStopped`; nothing here changed. A home that
+doesn't hold the library is not waited for. Once in, `flow.journey` asks what to do with what is here.
+
+A device that can't change the library's keys (`facts(…).canChangeKeys`) gets no passkey suggestion, and `addPasskey` and
+`addSecurityKey` say `OwnerChangesKeys` before anything is made.
+
 ## Letting a device in
 
 ```kotlin

@@ -148,6 +148,22 @@ class LibraryFlowWords(
         LibraryJourneyFailure.COULD_NOT_FINISH -> "That didn’t finish. Nothing here is lost. Try again."
     }
 
+    /** Use a Library You Already Have: a way in's heading and the line under it, in the order `flow.waysIn` lists them. */
+    fun wayIn(way: LibraryWayIn): Screen = when (way) {
+        LibraryWayIn.PASSKEY -> Screen("With a Passkey", listOf("Use your library’s passkey."))
+        LibraryWayIn.FIND_MY_LIBRARY -> Screen("From Your Purchase", listOf(
+            "Your purchase in this app finds the library it pays for. A device that has your library then lets this one in."))
+        LibraryWayIn.ANOTHER_DEVICE -> Screen(AnotherDevice.title, listOf("A device that has your library lets this one in."))
+        LibraryWayIn.ADDRESS -> Screen("By Its Address", listOf(
+            "Paste the library’s address. You can copy it from the library page on a device that has it, or with the colophon command."))
+    }
+
+    /** Asked before any way to another library, when the one here holds something ([contentsBeforeAnother]). */
+    fun confirmUseAnother(contents: LibraryContents): Screen = Screen("Use another library on $thisDevice?", listOf(
+        "The library here holds ${names(contents.parts.entries.sortedByDescending { it.value }.map { part(it.key) }, "and")} " +
+            "(${if (contents.total == 1) "1 saved change" else "${contents.total} saved changes"}). They stay on $thisDevice. $appName asks before it brings them into the other library.",
+        "Other LUFF apps on $thisDevice keep using this library."))
+
     /** One library to choose, named by the apps in it ("The library Taupe and Sepia use"). */
     fun choice(choice: LibraryChoice): String =
         "The library ${names(choice.apps, "and")} ${if (choice.apps.size == 1) "uses" else "use"}"
@@ -167,6 +183,8 @@ class LibraryFlowWords(
         const val leave = "Leave Library"                      // leave()
         const val tryAgain = "Try Again"                       // start()
         const val dismiss = "Dismiss"                          // dismissNotice()
+        const val findLibrary = "Find My Library"              // findHostedLibrary()
+        const val useAnother = "Continue"                      // after confirmUseAnother: the way in the person chose
         const val useExisting = "Use a Library You Have"       // useExistingLibrary(address) / askForExistingLibrary(address)
         const val bringIn = "Bring Them In"                    // reviewBringIn(), then bringIn()
         const val notNow = "Not Now"                           // continueWithoutCombining()
@@ -283,6 +301,22 @@ class LibraryFlowWords(
         LibraryFlowNotice.ChangeNoLongerWaits -> "That change isn’t waiting any more: it took effect, or someone stopped it."
         LibraryFlowNotice.ChangeNotFinishedHere -> "$capitalThisDevice can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         is LibraryFlowNotice.AccessWaiting -> "The new access for ${kind.name} takes effect ${at(kind.untilMs)}."
+        LibraryFlowNotice.PasskeyNotForLibrary -> "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose ${Controls.askAnother} instead."
+        LibraryFlowNotice.AlreadyThisLibrary -> "That passkey opens the library you’re using now."
+        is LibraryFlowNotice.JoinFailed -> when (kind.problem) {
+            JoinProblem.OFFLINE -> "Not online. Try again when $thisDevice is online."
+            JoinProblem.HOME_UNREACHABLE -> "Couldn’t reach that library’s home. Check the address, or try again later."
+            JoinProblem.HOME_BUSY -> "That library’s home is busy. Try again in a few minutes."
+            JoinProblem.OTHER -> "Asking to join didn’t finish."
+        } + " Your library on $thisDevice is as it was."
+        LibraryFlowNotice.JoinStopped -> "Stopped asking. Your library on $thisDevice is as it was."
+        is LibraryFlowNotice.HostedLibraryNotFound -> when (kind.why) {
+            HomeLookupFailure.NOT_FOUND -> "No library was found for that purchase. Try your library’s passkey. On a device that has your library, open Library and tap Copy Library Address, then paste it here."
+            HomeLookupFailure.UNREACHABLE -> "Couldn’t reach LUFF to look for your library. Check that $thisDevice is online and try again."
+            HomeLookupFailure.NO_PURCHASE -> "$appName found no purchase here that pays for a library. Try a passkey, or ask a device that has your library."
+            HomeLookupFailure.CODE_USED -> "That setup code has already been used. Ask for a new one where you got it."
+        }
+        LibraryFlowNotice.OwnerChangesKeys -> "Passkeys are added from a device that can change your library’s keys, such as the one that made it."
         LibraryFlowNotice.AccessChanged -> "This access changed since you looked, or can’t be given like this. Nothing changed. Look at it again."
         is LibraryFlowNotice.LetInNotSent -> "${kind.name} was let in, but the change hasn’t reached your library’s home yet. It gets in once $thisDevice syncs."
         is LibraryFlowNotice.LetInWithLess -> "“${kind.name}” was let in, but not with everything it asked for." +

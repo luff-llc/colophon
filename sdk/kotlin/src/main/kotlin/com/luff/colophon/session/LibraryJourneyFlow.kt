@@ -652,14 +652,14 @@ internal class LibraryJourneyFlow(
     }
 
     /** Lets this app into the library at [target] with its passkey, beside the one it has. */
-    suspend fun joinWithPasskey(target: LibraryAddress): LibraryPair {
+    suspend fun joinWithPasskey(target: LibraryAddress, passkey: PasskeyAuthenticator = passkeys.authenticator()): LibraryPair {
         val own = ownLibrary(target)
         val noted = joining(target.libraryId)
         val before = noted.notes.read()
         // A request this app still waits on stays noted as it was asked until this app is in, also when it is stopped at a prompt.
         val app = if (before?.asked == null) noted else keptApp(target.libraryId, NoteOfOneAttempt())
         app.notes.write(DeviceNote(target.libraryId, target.home, settings.homeLabel, before?.takeIf { it.home == target.home }?.passkey))
-        return joined(own, app, signIn(app))
+        return joined(own, app, signIn(app, passkey))
     }
     /** The note of a sign-in that may not get in: nothing of it outlives the attempt. */
     private class NoteOfOneAttempt : DeviceNoteStore {
@@ -668,9 +668,9 @@ internal class LibraryJourneyFlow(
         @Synchronized override fun write(note: DeviceNote) { this.note = note }
         @Synchronized override fun clear() { note = null }
     }
-    private suspend fun signIn(app: DeviceApp): ColophonSession =
+    private suspend fun signIn(app: DeviceApp, passkey: PasskeyAuthenticator): ColophonSession =
         (if (ColophonDevice.hasAuthority(app.medium)) quietly { ColophonDevice.openOwn(app, libraryOwner(app)) as? OwnOpening.Opened }?.session else null)
-            ?: ColophonDevice.letIn(app, passkeys.authenticator()) { found ->
+            ?: ColophonDevice.letIn(app, passkey) { found ->
                 passkeys.restore(found.registrationDescriptor().also { AtomicFile.write(passkeyFile(app), it) })
             }.also { ColophonDevice.keepsItsOwnSigner(app, it, deviceOwner) }
 

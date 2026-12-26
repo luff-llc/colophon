@@ -593,9 +593,14 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/HomeProvisioning.kt#locate",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#signInWithPasskey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaysInTest.kt#aLocateAnswerGivesOnlyThisLibrarysHttpsHome"
+        ]
       },
       "js": {
         "status": "partial",
@@ -694,9 +699,15 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowWaysIn.kt#waysIn",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#findHostedLibrary",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#wayIn"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaysInTest.kt#everyWayInLeavesTheLibraryHereAsItWas"
+        ]
       },
       "js": {
         "status": "partial",
@@ -774,9 +785,14 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#canChangeKeys",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#addPasskey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaysInTest.kt#aPhoneThatOnlyUsesTheLibraryAddsNoKeys"
+        ]
       },
       "js": {
         "status": "implemented",
@@ -871,9 +887,15 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowWaysIn.kt#contentsBeforeAnother",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowWaysIn.kt#beside",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#stopAskingForExistingLibrary"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaysInTest.kt#everyWayInLeavesTheLibraryHereAsItWas"
+        ]
       },
       "js": {
         "status": "not-applicable",

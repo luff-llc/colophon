@@ -58,6 +58,18 @@ sealed class LibraryFlowNotice {
     data object ChangeNotFinishedHere : LibraryFlowNotice()
     /** A wider access for [name] that the library's rules hold until [untilMs]. */
     data class AccessWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** The passkey the person chose names no library. */
+    data object PasskeyNotForLibrary : LibraryFlowNotice()
+    /** The library the passkey opens is the one open here. */
+    data object AlreadyThisLibrary : LibraryFlowNotice()
+    /** Joining a library beside the one here did not finish. The one here is as it was. */
+    data class JoinFailed(val problem: JoinProblem) : LibraryFlowNotice()
+    /** Stop Asking, for a library asked for beside the one here, which is as it was. */
+    data object JoinStopped : LibraryFlowNotice()
+    /** Find My Library found none. */
+    data class HostedLibraryNotFound(val why: HomeLookupFailure) : LibraryFlowNotice()
+    /** This device uses the library and can't change its keys, so it can't add one. */
+    data object OwnerChangesKeys : LibraryFlowNotice()
     /** The access is not what the person read any more, or can't be given this way. Nothing was signed; read it again. */
     data object AccessChanged : LibraryFlowNotice()
     /** [name] was let in, but the change has not reached the home yet: it gets in once this device syncs. */
@@ -365,3 +377,21 @@ data class LibraryPageFacts(
     /** Those of [keys] whose device was removed and that are still keys, as the library says it: `words.removedDeviceKey` over the page, until they are gone. */
     val removedDeviceKeys: List<LibraryKey> = listOf(),
 )
+
+/** Why joining a library beside the one here did not finish. */
+enum class JoinProblem {
+    /** This device is not online. */
+    OFFLINE,
+    /** The library's home did not answer, or does not hold that library. */
+    HOME_UNREACHABLE,
+    HOME_BUSY,
+    OTHER,
+}
+
+/** One way to a library the person already has ([DeviceLibraryFlow.waysIn]). */
+enum class LibraryWayIn { PASSKEY, FIND_MY_LIBRARY, ANOTHER_DEVICE, ADDRESS }
+
+/** What the library on this device holds, said before this app uses another one: saved changes by part. */
+data class LibraryContents(val parts: Map<String, Int>) {
+    val total: Int get() = parts.values.sum()
+}

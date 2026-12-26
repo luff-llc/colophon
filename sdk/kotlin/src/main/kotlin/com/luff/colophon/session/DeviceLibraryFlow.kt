@@ -59,6 +59,10 @@ class LibraryFlowSettings(
      * associated with the app, other than [relyingParty]. Null: Add Security Key says it isn't available here.
      */
     val securityKeyRelyingParty: String? = null,
+    /** Where the app's service keeps a library it hosts ([HomeLocator.locate]): asked for the library a passkey names. */
+    val locate: (suspend (account: String) -> String?)? = null,
+    /** Finds the library the person's purchase or a setup code pays for ([HomeLocator.find]). Null: Find My Library isn't offered. */
+    val findHosted: (suspend (setupCode: String?) -> HostedLookup)? = null,
 ) {
     @get:JvmSynthetic @set:JvmSynthetic
     internal var testLibraryExpiry: TestLibraryExpiry? = null
@@ -359,19 +363,49 @@ class DeviceLibraryFlow(
      */
     suspend fun useExistingLibrary(address: String) = act {
         val target = secondLibrary(address) ?: return@act
-        journeys.joinWithPasskey(target)
-        beginJourney()
+        beside { journeys.joinWithPasskey(target); beginJourney() }
+    }
+
+    /**
+     * Finds the library the person's purchase or [setupCode] pays for and asks to join it, as by its address. Nothing
+     * changes when none is found: the notice says why. Cancelling the caller stops the lookup.
+     */
+    suspend fun findHostedLibrary(setupCode: String? = null) = act {
+        val find = settings.findHosted ?: throw SessionError.InvalidCommand()
+        if (!canUseAnotherLibrary) throw SessionError.DestinationChanged()
+        when (val found = find(setupCode?.trim()?.takeIf { it.isNotEmpty() })) {
+            is HostedLookup.Failed -> _notice.value = LibraryFlowNotice.HostedLibraryNotFound(found.why)
+            is HostedLookup.Found -> { requests.codes.drop(); askFound(found.address) }
+        }
+    }
+    /** Asks the library at [target]: as this app's first, or beside the one it has. [comparesCheck]: a home's meeting place named it. */
+    private suspend fun askFound(target: LibraryAddress, comparesCheck: Boolean = false) = when (state.value) {
+        is LibraryFlowState.FirstOpen, is LibraryFlowState.AppsNotAnswering -> ask(target, comparesCheck)
+        else -> askBeside(secondLibrary(target.toString()) ?: throw SessionError.DestinationChanged(), comparesCheck)
     }
 
     /** As [useExistingLibrary], by asking a device that has the library: [existingLibraryRequest] is what to show it. */
     suspend fun askForExistingLibrary(address: String) = act { secondLibrary(address)?.let { askBeside(it) } }
     private suspend fun askBeside(target: LibraryAddress, comparesCheck: Boolean = false) {
-        journeys.ask(target, comparesCheck)
-        existingAtHome()
+        beside {
+            journeys.ask(target, comparesCheck)
+            existingAtHome()
+            // A home that let this app in already opens the library, once the check was compared where it has to be. One that
+            // neither kept the request nor knows the library is not waited for.
+            val pair = try { journeys.checkAsked(::wasLetIn) } catch (e: Exception) {
+                if (e !is CancellationException && existingLibraryRequest.value?.atHome == true) null
+                else { withContext(NonCancellable) { journeys.stopAsking() }; throw e }
+            }
+            if (pair != null) beginJourney() else existingSays()
+        }
     }
     private suspend fun existingAtHome() {
         val asked = existingLibraryRequest.value ?: return
         requests.askAtHome(asked.code, asked.address)
+        existingSays()
+    }
+    private fun existingSays() {
+        val asked = existingLibraryRequest.value ?: return
         journeys.homeSaid(asked.code, requests.said(asked.code), requests.codes.answeredBy(asked.address.libraryId),
             letIn = requests.letInCode == asked.code)
     }
@@ -416,9 +450,12 @@ class DeviceLibraryFlow(
         existingAtHome()
     }
 
+    /** Gives up on the second library: the one here is as it was, and the notice says so. */
     suspend fun stopAskingForExistingLibrary() = act {
+        val asked = existingLibraryRequest.value != null
         journeys.stopAsking()
         requests.codes.stopWaiting()
+        if (asked) _notice.value = LibraryFlowNotice.JoinStopped
     }
 
     private fun secondLibrary(address: String): LibraryAddress? {
@@ -731,23 +768,37 @@ class DeviceLibraryFlow(
      * Opens the library at [address] (the line a Library page shows) with the person's passkey: one system prompt. The
      * passkey must be one of the library's; nothing is made when it is not.
      */
-    suspend fun signInWithPasskey(address: String) = act {
-        val target = choosable(address) ?: return@act
+    suspend fun signInWithPasskey(address: String) = act { signIn(choosable(address) ?: return@act, passkeys.authenticator()) }
+
+    /**
+     * Opens the person's library with its passkey alone: the passkey names the library, and [LibraryFlowSettings.locate]
+     * says where it lives, else it is asked for at the app's own home. One system prompt picks the passkey. Beside the
+     * library this app has, when there is one, as [useExistingLibrary].
+     */
+    suspend fun signInWithPasskey() = act {
+        if (!canUseAnotherLibrary) throw SessionError.DestinationChanged()
+        val (target, passkey) = libraryOfPasskey() ?: run { _notice.value = LibraryFlowNotice.PasskeyNotForLibrary; return@act }
+        if (state.value !is LibraryFlowState.Open) return@act signIn(target, passkey)
+        if (target.libraryId == session?.libraryId) { _notice.value = LibraryFlowNotice.AlreadyThisLibrary; return@act }
+        beside { journeys.joinWithPasskey(target, passkey); beginJourney() }
+    }
+
+    private suspend fun signIn(target: LibraryAddress, passkey: PasskeyAuthenticator) {
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
         val previous = app.notes.read()
         val found = state.value as? LibraryFlowState.FoundRecords
         // Another library than these records': it opens beside them, and the journey asks what to do with them.
         if (local != null && local == found?.library && local != target.libraryId && (previous == null || previous.account == local)) {
-            journeys.joinWithPasskey(target)
+            journeys.joinWithPasskey(target, passkey)
             beginJourney()
-            return@act
+            return
         }
         if (found != null && (local == null || local != found.library) ||
             local != null && local != target.libraryId ||
             previous != null && previous.account != target.libraryId) throw SessionError.DestinationChanged()
         val attempt = DeviceNote(target.libraryId, target.home, settings.homeLabel, previous?.passkey)
         app.notes.write(attempt)
-        try { letInWithPasskey(attempt) }
+        try { letInWithPasskey(attempt, passkey) }
         catch (e: Exception) {
             // Never clear a different selection, or a passkey already saved by a successful sign-in.
             if (app.notes.read() == attempt) {
@@ -806,11 +857,8 @@ class DeviceLibraryFlow(
     internal suspend fun askAnswered(target: LibraryAddress): Boolean {
         var asked = false
         act {
-            when (state.value) {
-                is LibraryFlowState.FirstOpen, is LibraryFlowState.AppsNotAnswering -> ask(target, comparesCheck = true)
-                else -> askBeside(secondLibrary(target.toString()) ?: return@act, comparesCheck = true)
-            }
-            asked = true
+            askFound(target, comparesCheck = true)
+            asked = state.value is LibraryFlowState.Waiting || existingLibraryRequest.value != null
         }
         return asked
     }
@@ -942,17 +990,17 @@ class DeviceLibraryFlow(
         // The other apps' library: this app takes their note (and, without a home, their verified history) first.
         val before = app.notes.read()
         if (before == null) ColophonDevice.adopt(app, LibraryChoice(note, needs?.apps ?: listOf()))
-        try { letInWithPasskey(note) } catch (e: Exception) {
+        try { letInWithPasskey(note, passkeys.authenticator()) } catch (e: Exception) {
             // A request this app waits on stays asked.
             if (before?.asked == null && DeviceAuthority.localLibrary(app.medium, app.now()) == null) app.notes.clear()
             throw e
         }
     }
 
-    private suspend fun letInWithPasskey(note: DeviceNote) {
+    private suspend fun letInWithPasskey(note: DeviceNote, passkey: PasskeyAuthenticator) {
         if (app.notes.read()?.account != note.account) throw SessionError.DestinationChanged()
         var descriptor: ByteArray? = null
-        val session = ColophonDevice.letIn(app, passkeys.authenticator()) { found ->
+        val session = ColophonDevice.letIn(app, passkey) { found ->
             found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore)
         }
         descriptor?.let(::storeDescriptor)
@@ -968,6 +1016,8 @@ class DeviceLibraryFlow(
         val session = session ?: throw SessionError.NotReady()
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
         val account = session.libraryId ?: throw SessionError.NotReady()
+        // Before a passkey is made: a device that only uses the library can't add one.
+        if (!canChangeKeys(session.state.value)) { _notice.value = LibraryFlowNotice.OwnerChangesKeys; return@act }
         if (addsAnother(session, LibraryKey.Kind.PASSKEY)) { _notice.value = LibraryFlowNotice.KeyPending; return@act }
         val home = if (note.home != null) null else {
             val endpoint = settings.homeFor(account)
@@ -1623,6 +1673,7 @@ class DeviceLibraryFlow(
     suspend fun addSecurityKey(name: String) = act {
         val session = openSession()
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
+        if (!canChangeKeys(session.state.value)) { _notice.value = LibraryFlowNotice.OwnerChangesKeys; return@act }
         if (note.home == null) { _notice.value = LibraryFlowNotice.NeedsHomeFirst; return@act }
         val rp = settings.securityKeyRelyingParty?.takeIf { it.isNotEmpty() && !it.equals(settings.relyingParty, ignoreCase = true) }
         if (rp == null) { _notice.value = LibraryFlowNotice.NotAvailableYet; return@act }

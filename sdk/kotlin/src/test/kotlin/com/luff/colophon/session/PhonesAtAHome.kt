@@ -8,9 +8,11 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Phones of one person at one REAL relay, all on one clock ([now]): each is a LUFF app with its own files and the shared
- * flow. [library] makes the first one's library, with a passkey and this home.
+ * flow. [library] makes the first one's library, with a passkey and this home. [service] answers in the place of the
+ * service that says where a library lives.
  */
-class PhonesAtAHome(name: String) {
+class PhonesAtAHome(name: String, service: HomeTransport? = null) {
+    private val locator = service?.let { HomeLocator("https://service.test", it) { mapOf("store" to "test") } }
     val base = "https://phones.test/v1/accounts/$name"
     val now = AtomicLong(System.currentTimeMillis())
     val relay = RelayHome(base, clockSource = now::get)
@@ -73,7 +75,10 @@ class PhonesAtAHome(name: String) {
                 privateDirectory = File(dir, "session"), memberKeys = memberKeys, deviceSecrets = secrets,
                 notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get)
             val passkeys = object : LibraryPasskeys {
-                override suspend fun register(account: String, name: String) = RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+                override suspend fun register(account: String, name: String): RegisteredPasskey {
+                    passkey.userHandle = account.toByteArray()
+                    return RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+                }
                 override suspend fun registerSecurityKey(account: String, name: String, relyingParty: String): RegisteredPasskey {
                     registered++
                     return RegisteredPasskey(securityKey, OwnerPasskey.of(securityKey.keyDescriptor())!!.registrationDescriptor())
@@ -90,7 +95,8 @@ class PhonesAtAHome(name: String) {
                 override fun isCancellation(error: Throwable) = error is PromptClosed
             }
             flow = DeviceLibraryFlow(app, LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, securityKeyRelyingParty = securityKey.rp, homeFor = { "$base/" }, homeLabel = "Home",
-                homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }, now = now::get), passkeys, ownerKeys)
+                homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }, now = now::get,
+                locate = locator?.let { it::locate }, findHosted = locator?.let { it::find }), passkeys, ownerKeys)
             return flow
         }
 
