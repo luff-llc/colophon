@@ -125,15 +125,15 @@ export class BrowserPush {
   }
 
   /** Whether every home deleted this browser's address. Whatever they answer, the browser gives the address up. */
-  turnOff(within?: AbortSignal): Promise<boolean> {
+  turnOff(homesUntil?: AbortSignal): Promise<boolean> {
     this.begin(this.registration);
     const { signal } = this.turn;
     return this.inTurn(async () => {
       const ended = this.endSubscription();
       await this.worker.pushAsked(false);
       this.offOwed = !signal.aborted;
-      await this.askHomesToForget(within);
-      await ended;
+      await this.askHomesToForget(homesUntil);
+      await within(ended, FORGET_MS); // a browser that never answers must not hold up what comes after
       if (this.current.kind !== 'unsupported' && this.current.kind !== 'blocked') this.show({ kind: 'off' });
       return !this.offOwed;
     });
