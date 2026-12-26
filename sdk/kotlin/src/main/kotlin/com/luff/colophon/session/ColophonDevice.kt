@@ -268,6 +268,8 @@ object ColophonDevice {
             }
         }
         val session = restore(app, app.configuration(note, owner), note)
+        // It asks for the library it left, and was stopped before it took up the records it kept.
+        if (note.asked != null && session.phase == SessionPhase.NoLibrary) app.rejoin(session)
         // Let in again beside the records it kept: its home serves this app's new key the history.
         if (session.phase == SessionPhase.WaitingForApproval && note.home != null) {
             note.asked?.let { asked -> DeviceLibraryFlow.requestEnvelope(asked.code)?.let { OwnRequest.keep(it, app.medium, app.memberKeyId()) } }
@@ -566,15 +568,16 @@ object ColophonDevice {
         val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
         if (!home.isAllowed) throw SessionError.InsecureHome()
         val note = DeviceNote(address.libraryId, address.home, "", null)
-        if (here) ColophonSession(app.configuration(note, NoOwner)).let { session ->
-            try { app.rejoin(session) } finally { session.shutdown() }
-        }
         // One an earlier try left counts while a device can still allow it; one for another library, or past its end, doesn't.
         val stored = try { app.medium.read(OwnRequest.path(app.memberKeyId())) } catch (_: StorageException) { null }
             ?.takeIf { raw -> OwnRequest.account(raw) == note.account && (DeviceLibraryFlow.requestEnd(raw) ?: 0) > app.now() }
         val request = stored ?: newRequest(app, note)
         app.notes.write(note.copy(asked = JoinAsked(P256.base64url(request), app.now(), comparesCheck)))
         OwnRequest.keep(request, app.medium, app.memberKeyId())
+        // After the note: records that are in use again always have one that says for what. [openOwn] finishes this.
+        if (here) ColophonSession(app.configuration(note, NoOwner)).let { session ->
+            try { app.rejoin(session) } finally { session.shutdown() }
+        }
         return request
     }
 
@@ -612,11 +615,12 @@ object ColophonDevice {
         val note = waitingOn(app, code) ?: return false
         // A request given up on is never the one a later ask shows. One that stays asked is stored again from the note.
         app.medium.forget(OwnRequest.path(app.memberKeyId()))
-        if (!app.notes.replace(note, null)) return false
-        // Records it kept from before it asked are again those of a library it left.
+        // Records it kept from before it asked are again those of a library it left, before the note goes. Where it
+        // stays, [openOwn] takes them up again.
         if (hasAuthority(app.medium)) ColophonSession(app.configuration(note, NoOwner)).let { session ->
             try { session.leave() } finally { session.shutdown() }
         }
+        if (!app.notes.replace(note, null)) return false
         app.deviceSecrets.remove(note.account)
         return true
     }

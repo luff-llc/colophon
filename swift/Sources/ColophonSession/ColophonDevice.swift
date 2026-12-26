@@ -102,7 +102,7 @@ public struct DeviceRequest: Sendable {
 
     /// How this device reads the library of `note` at `home`: never less of the history than it knows the library had.
     private static func joining(_ app: DeviceApp, note: DeviceAccount, at home: URL, configuration: SessionConfiguration) throws -> ColophonJoin {
-        let known = KnownHead.further(note.knownHead, try KnownHistory.head(of: note.account, in: app.privateContainer))
+        let known = KnownHead.further(note.knownHead, try app.keychain.historyMark(of: note.account))
         return ColophonJoin(configuration: configuration, account: note.account, home: home,
                             seq: known?.seq ?? 1, head: known?.digest ?? note.account)
     }

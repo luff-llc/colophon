@@ -3688,7 +3688,7 @@ import os
         // How far the history went is known of the library, wherever the address came from.
         let notes = [asking, try app.keychain.selected(), try app.keychain.savedLibrary(account)]
         let known = KnownHead.further(notes.first { $0?.account == account }??.knownHead,
-                                      try KnownHistory.head(of: account, in: app.privateContainer))
+                                      try app.keychain.historyMark(of: account))
         var anchor = (seq: known?.seq ?? 1, digest: known?.digest ?? account)
         while admitted == nil {
             attempt += 1
@@ -4094,12 +4094,12 @@ import os
             let passkeys = withPasskey
                 ? await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now()) : []
             let keychain = app.keychain
-            let head = try await LibraryRecords.knownHead(app.records, account: removed.account,
-                                                          privateContainer: app.privateContainer, now: settings.now())
+            let head = try await LibraryRecords.knownHead(app.records, account: removed.account, keychain: app.keychain,
+                                                          now: settings.now())
             // Stopped between the move and the note, the device finds no records and asks: it must know its key is gone.
             try keychain.updateAccount(removed.account) {
                 $0.leftWith = removed.member
-                if let head { $0.knownHead = head }
+                $0.knownHead = KnownHead.further($0.knownHead, head)
             }
             let revision = try keychain.selectionRevision(for: removed.account, member: removed.member)
             try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {

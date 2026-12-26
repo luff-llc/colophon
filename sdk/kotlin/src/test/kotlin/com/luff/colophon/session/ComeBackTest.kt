@@ -37,11 +37,21 @@ class ComeBackTest {
         /** The home's answers are of no use, though it is there. */
         var garbled = false
         private val transport = relay.transport()
+        /** The home went back: it has this many entries, with the head it had signed then. */
+        var wentBack: Pair<Int, com.luff.colophon.HttpAnswer>? = null
         private val line = object : HomeTransport by transport {
-            override suspend fun send(request: com.luff.colophon.HttpRequest) =
+            override suspend fun send(request: com.luff.colophon.HttpRequest): com.luff.colophon.HttpAnswer {
                 if (garbled) throw IllegalStateException("garbled")
-                else if (online) transport.send(request) else throw HomeTransportException.Offline("test")
+                if (!online) throw HomeTransportException.Offline("test")
+                val answer = transport.send(request)
+                val (count, head) = wentBack?.takeIf { answer.status == 200u } ?: return answer
+                if (request.url.endsWith("/head")) return head
+                if ("/authority?after=0&" !in request.url) return answer
+                val page = Json.obj(answer.body.toString(Charsets.UTF_8))!!
+                return answer.copy(body = Json.write(mapOf("entries" to (page["entries"] as List<*>).take(count), "more" to false)).toByteArray())
+            }
         }
+        suspend fun head() = transport.send(com.luff.colophon.HttpRequest(0uL, "", com.luff.colophon.HttpMethod.GET, "$base/head", listOf(), ByteArray(0)))
         var flow = made(); private set
         /** The app starts again. */
         suspend fun restart() { runCatching { flow.session?.shutdown() }; flow = made(); flow.start() }
@@ -73,7 +83,7 @@ class ComeBackTest {
 
     private class World(base: String) {
         val relay = RelayHome(base)
-        private val passkey = TestPasskey()
+        val passkey = TestPasskey()
         /** The person closes the next passkey prompts. */
         var closesPrompts = false
         val owner = Phone("Taupe", relay, passkey, base)
@@ -244,6 +254,51 @@ class ComeBackTest {
         settled(asker.open())
         assertNull(member(asker.keys.id).revokedAt)
         assertNotNull(member(removed).revokedAt)
+    }
+
+    /** The home went back since: the passkey signs nothing over less than the app still holds of the history. */
+    @Test(timeout = 300_000)
+    fun thePasskeySignsNothingOverAShorterHistory() = inWorld {
+        fun entries(medium: MemoryMedium) = medium.listing().count { it.path.startsWith("authority/") }
+        val back = asker.head()
+        val then = entries(owner.medium)
+        library.addController(SoftwareKeys(), "Tablet", listOf(com.luff.colophon.ControllerRole.APPROVE, com.luff.colophon.ControllerRole.CONTROL))
+        settled(library)
+        settled(asker.open())
+        val held = entries(asker.medium)
+        assertTrue(held > then)
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        val whole = entries(owner.medium)
+        asker.flow.askToBeLetInAgain()
+        asker.wentBack = then to back
+        asker.flow.letIn()
+        assertIs<LibraryFlowState.Waiting>(asker.flow.state.value)
+        val why = assertFailsWith<JoinError.Rejected> { ColophonDevice.letIn(asker.device, passkey.authenticator()) { passkey } }
+        assertEquals("refused:conflict", why.code)
+        assertEquals(held, entries(asker.medium), "nothing is signed here")
+        settled(library)
+        assertEquals(whole, entries(owner.medium), "nor at the home")
+        asker.wentBack = null
+        asker.flow.letIn()
+        assertEquals(library.libraryId, asker.open().libraryId, "${asker.flow.notice.value}")
+    }
+
+    /** Stopped while it asked or gave up: its records are never left without what they are for. */
+    @Test(timeout = 300_000)
+    fun anAskStoppedHalfwayGoesOnWithItsRecords() = inWorld {
+        val key = asker.keys.id
+        asker.flow.leave()
+        asker.flow.askAnotherDevice(address)
+        val note = assertNotNull(asker.device.notes.read())
+        // As it is when the app stops before it takes the records up, and before the note of a given up ask is gone.
+        val left = ColophonSession(asker.device.configuration(note, SoftwareKeys()))
+        left.leave(); left.shutdown()
+        asker.restart()
+        assertEquals(library.libraryId, asker.open().libraryId, "it was never removed")
+        assertEquals(key, asker.keys.id)
     }
 
     /** The person's passkey lets the app in at once, with its new key. */
