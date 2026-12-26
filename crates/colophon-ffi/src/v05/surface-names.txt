@@ -125,8 +125,8 @@ AccountEngine.members
 AccountEngine.missing_covered
 AccountEngine.module_list_json
 AccountEngine.module_preview_json
-AccountEngine.module_translations_json
 AccountEngine.module_read_json
+AccountEngine.module_translations_json
 AccountEngine.namespaces_json
 AccountEngine.notices
 AccountEngine.offer_change
@@ -594,6 +594,7 @@ fn:account_format_date
 fn:account_history_page
 fn:account_history_page_path
 fn:account_key_id
+fn:account_labels_read_alike
 fn:account_member_link_claim
 fn:account_new_key_statement
 fn:account_passkey_points

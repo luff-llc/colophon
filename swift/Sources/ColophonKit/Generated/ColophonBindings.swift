@@ -24353,6 +24353,19 @@ public func nowPlayingProjection(bytes: Data, nowMs: Int64, offsetMs: Int64, err
 })
 }
 /**
+ * Whether a person would take two labels for the same one: they may differ in case, width, spaces and characters that
+ * don't show. For a rule that must hold when someone chose a label to look like another's.
+ */
+public func accountLabelsReadAlike(a: String, b: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_labels_read_alike(
+        FfiConverterString.lower(a),
+        FfiConverterString.lower(b),uniffiCallStatus
+    )
+})
+}
+/**
  * What a joining device shows beside its own membership request, for the person to compare with
  * what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
  * groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.
@@ -24887,6 +24900,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_now_playing_projection() != 43322) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_labels_read_alike() != 6662) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_request_check() != 21044) {

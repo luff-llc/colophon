@@ -279,7 +279,7 @@ import Testing
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
         #expect(mac.rowStatus(.deviceOnly, home: nil) == "On this Mac only")
-        #expect(mac.removeDeviceConfirmation("Sam’s iPhone").message
+        #expect(mac.removeDeviceConfirmation(LibraryDevice(id: "a", name: "Sam’s iPhone", isThisDevice: false, added: nil, lastSeen: nil)).message
                 == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
 
@@ -338,7 +338,7 @@ import Testing
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
                                          .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
-                                         .keyRemovedWithMore(name: "Yubi"), .changeWaiting(until: nil), .changeStaysWaiting,
+                                         .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"), .changeWaiting(until: nil), .changeStaysWaiting,
                                          .changeReadsDifferently, .waitingChanged, .changesStopped(StoppedChanges(gone: ["a"], isAtHome: false, moreWaits: true)),
                                          .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere] {
             sentences.append(words.notice(kind))

@@ -2354,6 +2354,11 @@ RustBuffer uniffi_colophon_ffi_fn_func_now_playing_decode_presence(RustBuffer by
 RustBuffer uniffi_colophon_ffi_fn_func_now_playing_projection(RustBuffer bytes, int64_t now_ms, int64_t offset_ms, int64_t error_ms, int64_t sample_age_ms, int64_t maximum_projection_ms, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_LABELS_READ_ALIKE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_LABELS_READ_ALIKE
+int8_t uniffi_colophon_ffi_fn_func_account_labels_read_alike(RustBuffer a, RustBuffer b, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_REQUEST_CHECK
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_FUNC_ACCOUNT_REQUEST_CHECK
 RustBuffer uniffi_colophon_ffi_fn_func_account_request_check(RustBuffer request, RustCallStatus *_Nonnull out_status
@@ -2922,6 +2927,12 @@ uint16_t uniffi_colophon_ffi_checksum_func_now_playing_decode_presence(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_NOW_PLAYING_PROJECTION
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_NOW_PLAYING_PROJECTION
 uint16_t uniffi_colophon_ffi_checksum_func_now_playing_projection(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_LABELS_READ_ALIKE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_FUNC_ACCOUNT_LABELS_READ_ALIKE
+uint16_t uniffi_colophon_ffi_checksum_func_account_labels_read_alike(void
     
 );
 #endif

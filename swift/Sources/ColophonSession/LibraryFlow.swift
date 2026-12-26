@@ -416,6 +416,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// Removing the key `name` is part of a change that does more: the person sees all of it in Waiting Changes and
         /// finishes it there.
         case keyRemovedWithMore(name: String)
+        /// The device `name` was removed, and a key with its name stays: it may be the device's.
+        case deviceMayHoldKey(name: String)
         /// The change still waits: until `until`, when a home recorded it.
         case changeWaiting(until: Date?)
         /// Finishing the change would take back what someone wrote while it waited, or put out someone let in since: it
@@ -483,6 +485,9 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     public var lastSeen: Date?
     /// The key of the library this device holds (it was made a key), removed with it. Nil when it holds none.
     public var keyID: String?
+    /// The library has a key with this device's name that names no device, and nothing says whose it is. Removing the device
+    /// leaves that key: say so before, and point to Keys.
+    public var mayHoldKey = false
     /// The parts it reads, changes and may only suggest changes to.
     public var reads: [String] = []
     public var changes: [String] = []
@@ -993,8 +998,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// check still has to be compared (`DeviceAsking.comparesCheck`) is refused.
     func allow(_ asking: DeviceAsking) async
     func refuse(_ asking: DeviceAsking) async
-    /// Removes a device and, when it holds one, its key of the library.
-    func removeDevice(_ id: String) async
+    /// Removes a device and, when it holds one, its key of the library. `shown` is its row as the person saw it when they
+    /// were asked: when its key reads differently by now, nothing is removed.
+    func removeDevice(_ shown: LibraryDevice) async
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal?
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result
     func removeAccess(_ id: String) async

@@ -859,6 +859,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_now_playing_projection(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_labels_read_alike(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_request_check(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_request_is_plain(
@@ -2424,6 +2426,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_now_playing_projection(`bytes`: RustBuffer.ByValue,`nowMs`: Long,`offsetMs`: Long,`errorMs`: Long,`sampleAgeMs`: Long,`maximumProjectionMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_labels_read_alike(`a`: RustBuffer.ByValue,`b`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     external fun uniffi_colophon_ffi_fn_func_account_request_check(`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_request_is_plain(`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2678,6 +2682,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_projection() and 0xFFFF) != 43322) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_labels_read_alike() and 0xFFFF) != 6662) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_request_check() and 0xFFFF) != 21044) {
@@ -28738,6 +28745,22 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
         FfiConverterLong.lower(`errorMs`),
         FfiConverterLong.lower(`sampleAgeMs`),
         FfiConverterLong.lower(`maximumProjectionMs`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Whether a person would take two labels for the same one: they may differ in case, width, spaces and characters that
+         * don't show. For a rule that must hold when someone chose a label to look like another's.
+         */ fun `accountLabelsReadAlike`(`a`: kotlin.String, `b`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_labels_read_alike(
+    
+        
+        FfiConverterString.lower(`a`),
+        FfiConverterString.lower(`b`),_status)
 }
     )
     }

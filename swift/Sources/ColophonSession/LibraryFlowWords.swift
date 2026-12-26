@@ -369,6 +369,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "More access for “\(name)” is proposed. It takes effect \(Self.when(until, now: now)), when the computer that made your library enacts it."
         case .keyRemovedWithMore(let name):
             return "“\(name)” is being removed with other changes. Read them all in \(Page.waitingChanges), then finish them there."
+        case .deviceMayHoldKey(let name):
+            return "“\(name)” is removed. A key named “\(name)” is still in your library, and this device may hold it. If you don’t know that key, remove it in Keys: whoever holds it can change your library."
         case .changeWaiting(let until):
             guard let until, until > now else { return "This change takes effect after your library’s waiting period." }
             return "This change can take effect \(Self.when(until, now: now)), after your library’s waiting period."
@@ -601,6 +603,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let added = device.added { parts.append("added \(Self.day(added, now: now))") }
         if !device.isThisDevice, let seen = device.lastSeen { parts.append("seen \(Self.day(seen, now: now))") }
         if device.keyID != nil { parts.append("a key of your library") }
+        if device.mayHoldKey { parts.append("may hold a key of your library") }
         if let services = device.services {
             parts += services.map { "signs for \(Self.service($0))" }
         } else {
@@ -610,13 +613,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return Self.sentenceCase(parts.joined(separator: " · "))
     }
     public static let removeDevice = "Remove"
-    public func removeDeviceConfirmation(_ name: String) -> (title: String, message: String) {
-        removeDeviceConfirmation(name, holdsKey: false)
-    }
-    /// `holdsKey`: the device is also a key of the library, and its key is removed with it.
-    public func removeDeviceConfirmation(_ name: String, holdsKey: Bool) -> (title: String, message: String) {
-        let key = holdsKey ? " It is also a key of your library: its key is removed too, so it can’t change your library’s keys." : ""
-        return ("Remove “\(name)”?",
+    /// Says what becomes of the device's key of the library too.
+    public func removeDeviceConfirmation(_ device: LibraryDevice) -> (title: String, message: String) {
+        let key = device.keyID != nil ? " It is also a key of your library: its key is removed too, so it can’t change your library’s keys."
+            : device.mayHoldKey ? " It may also hold the key named “\(device.name)” in Keys, which stays. If that key is this device’s, remove it there too, or the device can still change your library." : ""
+        return ("Remove “\(device.name)”?",
                 "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
     }
 

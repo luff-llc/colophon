@@ -73,7 +73,7 @@ extension DeviceLibraryFlow {
         return members.map { member in
             var device = LibraryDevice(id: member.id, name: member.label, isThisDevice: member.id == session?.memberID,
                                        added: dates[member.since], lastSeen: nil)
-            device.keyID = deviceKey(of: member, among: deviceKeys)
+            (device.keyID, device.mayHoldKey) = deviceKey(of: member, among: deviceKeys)
             device.reads = member.grant?.readable ?? []
             device.changes = member.grant?.writable ?? []
             device.suggests = member.grant?.proposalOnly ?? []
@@ -89,16 +89,19 @@ extension DeviceLibraryFlow {
     }
 
     /// The key of the library a device holds: the one that names it as its holder (`keyRequest` does), or, for a key
-    /// made before keys named their device, the one device key with its name, when no other device, app or agent ever had
-    /// that name: a key of one that was removed would otherwise go with the next one of the same name.
-    private func deviceKey(of member: AccountMember, among keys: [Controller]) -> String? {
+    /// made before keys named their device, the one with its name, added while the device was in, when nobody else who was
+    /// ever let in, device, app or agent, had a name that reads like it. Someone who only asks is no member, so
+    /// a request under that name changes nothing. Otherwise a key that reads like the device is only one it may hold.
+    private func deviceKey(of member: AccountMember, among keys: [Controller]) -> (id: String?, mayHold: Bool) {
         if member.id == session?.memberID {
-            return keys.first { $0.id == deviceOwnerID }?.id
+            return (keys.first { $0.id == deviceOwnerID }?.id, false)
         }
-        if let held = keys.first(where: { $0.holder == member.id }) { return held.id }
-        let named = keys.filter { $0.label == member.label && $0.holder == nil && $0.id != deviceOwnerID }
-        guard named.count == 1, (session?.members ?? []).filter({ $0.label == member.label }).count == 1 else { return nil }
-        return named[0].id
+        if let held = keys.first(where: { $0.holder == member.id }) { return (held.id, false) }
+        let alike = keys.filter { $0.holder == nil && $0.id != deviceOwnerID && accountLabelsReadAlike(a: $0.label, b: member.label) }
+        guard let key = alike.first else { return (nil, false) }
+        let others = (session?.members ?? []).contains { $0.id != member.id && accountLabelsReadAlike(a: $0.label, b: member.label) }
+        let its = alike.count == 1 && key.label == member.label && key.addedSeq >= member.since && !others
+        return its ? (key.id, false) : (nil, true)
     }
 
     public var access: [LibraryAccess] {
@@ -549,19 +552,22 @@ extension DeviceLibraryFlow {
         }
     }
 
-    public func removeDevice(_ id: String) async {
+    public func removeDevice(_ shown: LibraryDevice) async {
         await manage { session in
-            guard let device = devices.first(where: { $0.id == id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
+            guard let device = devices.first(where: { $0.id == shown.id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
+            // The person said yes to what becomes of its key too.
+            guard device.keyID == shown.keyID, device.mayHoldKey == shown.mayHoldKey else { throw SessionError.staleRevision }
             // Its key of the library goes with it, or a lost phone could still change the library's keys and homes.
             let key = device.keyID.flatMap { keyID in keys.first { $0.id == keyID && !$0.isLastOwner } }
             do {
-                try await session.revoke(memberID: id, publish: true)
+                try await session.revoke(memberID: device.id, publish: true)
             } catch let refused as SessionError where refused == .needsProposal {
                 let delay = await session.changeDelay()
                 notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
                 return
             }
             if let key { try await removeLibraryKey(key, in: session) }
+            if device.mayHoldKey, notice == nil { notice = LibraryNotice(kind: .deviceMayHoldKey(name: device.name)) }
         }
     }
 

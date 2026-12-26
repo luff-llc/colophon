@@ -1948,31 +1948,67 @@ import ColophonHosts
         await session.lock()
     }
 
-    /// A key made before keys named their device goes with the device of its name, unless another one ever had that name.
+    /// A key made before keys named their device goes with the device of its name when it was added while the device was in
+    /// and nobody else let in ever had that name. Else it stays, and the row, the question and a notice say so.
     @Test func anOlderKeyIsNotTakenForTheNextDeviceOfItsName() async throws {
         let fixture = try Fixture()
         let app = fixture.app("Owner")
         let flow = fixture.flow(app, named: "Owner")
         await flow.start()
         let session = try #require(flow.session), account = try #require(session.libraryID)
-        try await session.addController(SoftwareKeys(), label: "Sam’s iPhone", roles: [.approve, .control])
-        let key = try #require(session.libraryKeys.first { $0.label == "Sam’s iPhone" })
-        try #require(key.holder == nil)
-        func letIn() async throws -> LibraryDevice {
-            let line = try await requestLine(fixture, account: account, label: "Sam’s iPhone", kind: .device,
-                                             terms: ["records": [["namespace": "reading.saved", "access": "write"]]])
-            let asking = try #require(await flow.read(code: line, from: .camera))
-            await flow.allow(asking)
-            return try #require(flow.devices.first { $0.id == asking.id }, "\(String(describing: flow.notice))")
+        func line(_ label: String, _ kind: AccountMemberKind = .device) async throws -> String {
+            try await requestLine(fixture, account: account, label: label, kind: kind,
+                                  terms: ["records": [["namespace": "reading.saved", "access": "write"]]])
         }
-        let first = try await letIn()
-        #expect(first.keyID == key.id)
-        try await session.revoke(memberID: first.id, publish: true)
-        let second = try await letIn()
-        #expect(second.keyID == nil)
-        await flow.removeDevice(second.id)
-        #expect(!flow.devices.contains { $0.id == second.id })
-        #expect(session.libraryKeys.contains { $0.id == key.id }, "the key stays")
+        func letIn(_ label: String, _ kind: AccountMemberKind = .device) async throws -> String {
+            let asking = try #require(await flow.read(code: try await line(label, kind), from: .camera))
+            await flow.allow(asking)
+            try #require(session.members.contains { $0.id == asking.id && !$0.provisional }, "\(String(describing: flow.notice))")
+            return asking.id
+        }
+        func row(_ id: String) throws -> LibraryDevice { try #require(flow.devices.first { $0.id == id }) }
+        func addKey(_ label: String) async throws -> String {
+            let before = Set(session.libraryKeys.map(\.id))
+            try await session.addController(SoftwareKeys(), label: label, roles: [.approve, .control])
+            return try #require(session.libraryKeys.first { !before.contains($0.id) && $0.holder == nil }).id
+        }
+        let words = LibraryFlowWords(appName: "Owner", collection: "list", items: "items", device: "iPhone")
+
+        // Its own: one that only asks under that name changes nothing, and it is removed with the device.
+        let phone = try await letIn("Sam’s iPhone")
+        let phoneKey = try await addKey("Sam’s iPhone")
+        _ = try #require(await flow.read(code: try await line("sam’s\u{200B} iphone"), from: .camera))
+        let first = try row(phone)
+        #expect(first.keyID == phoneKey && !first.mayHoldKey)
+        // An agent whose name reads the same is let in after the person was asked: nothing is removed.
+        let agent = try await letIn("sam’s iphone", .agent)
+        let doubted = try row(phone)
+        #expect(doubted.keyID == nil && doubted.mayHoldKey)
+        await flow.removeDevice(first)
+        #expect(flow.notice != nil && flow.devices.contains { $0.id == phone })
+        flow.dismissNotice()
+        #expect(words.deviceLine(doubted).localizedCaseInsensitiveContains("may hold a key of your library"))
+        #expect(words.removeDeviceConfirmation(doubted).message.contains("It may also hold the key named “Sam’s iPhone”"))
+        await flow.removeDevice(doubted)
+        #expect(!flow.devices.contains { $0.id == phone } && session.libraryKeys.contains { $0.id == phoneKey })
+        #expect(flow.notice?.kind == .deviceMayHoldKey(name: "Sam’s iPhone"), "\(String(describing: flow.notice))")
+        flow.dismissNotice()
+        try await session.revoke(memberID: agent, publish: true)
+
+        // The next device of that name doesn't take it along.
+        let next = try row(try await letIn("Sam’s iPhone"))
+        #expect(next.keyID == nil && next.mayHoldKey)
+
+        // A key that was there before the first device of its name, made on the computer for one.
+        let deskKey = try await addKey("Desk")
+        let desk = try row(try await letIn("Desk"))
+        #expect(desk.keyID == nil && desk.mayHoldKey)
+        // And one that is a device's own goes with it.
+        let tablet = try await letIn("Tablet")
+        let tabletKey = try await addKey("Tablet")
+        await flow.removeDevice(try row(tablet))
+        #expect(flow.notice == nil && !session.libraryKeys.contains { $0.id == tabletKey } && session.libraryKeys.contains { $0.id == deskKey },
+                "\(String(describing: flow.notice))")
         await session.lock()
     }
 
