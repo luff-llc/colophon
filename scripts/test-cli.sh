@@ -34,6 +34,8 @@ cargo test --locked -p colophon-cli --no-fail-fast -- --include-ignored
 cargo build --locked -p colophon-cli --features test-hooks
 cli="$work/colophon"
 cp "$target/debug/colophon" "$cli"
+# The Rust reader of translations, for scripts/translate-record.ts.
+cargo build --locked -p colophon-translate --example answer
 # Leave a normal binary in the build directory.
 cargo build --locked -p colophon-cli
 bun scripts/test-cli-tls.ts "$target/debug/colophon" "$work"
@@ -49,11 +51,16 @@ export COLOPHON_TEST_HOME_PORT="$local_home_port" COLOPHON_PROVISION_TOKEN="$loc
 # Concordance clears each step's environment and keeps the values it is given out of its
 # record, so the settings travel in a launcher in the private directory. The launcher takes
 # the binary as its first argument, which puts the binary's digest in the record.
+# `test-translate` in place of a command is scripts/translate-record.ts, for the chain that applies
+# a translation, and a standing agent's stand-in for a model is run by the path given here.
+export COLOPHON_TRANSLATE_READER="$target/debug/examples/answer"
+export COLOPHON_TEST_AGENT="$PWD/crates/colophon-cli/tests/agent/program.js"
 {
   echo '#!/bin/bash'
-  for name in COLOPHON_HOME COLOPHON_TEST_HOME_PORT COLOPHON_PROVISION_TOKEN; do
+  for name in COLOPHON_HOME COLOPHON_TEST_HOME_PORT COLOPHON_PROVISION_TOKEN COLOPHON_TRANSLATE_READER COLOPHON_TEST_AGENT PATH; do
     printf 'export %s=%q\n' "$name" "${!name}"
   done
+  printf 'if [[ "${2:-}" == test-translate ]]; then exec bun %q "${@:3}"; fi\n' "$PWD/scripts/translate-record.ts"
   echo 'exec "$@"'
 } > "$work/launch"
 chmod 700 "$work/launch"

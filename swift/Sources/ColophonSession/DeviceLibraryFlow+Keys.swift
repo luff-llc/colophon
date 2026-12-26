@@ -210,9 +210,9 @@ extension DeviceLibraryFlow {
     }
 
     private func reloadPendingKey() {
-        let stored: Data? = try? app.keychain.account()?.ownerPasskey
+        let stored: Data? = try? app.keychain.selected()?.ownerPasskey
         ownerPasskeyID = stored.flatMap { try? KeyDescriptor(stored: $0) }.flatMap { try? accountKeyId(signing: $0.signing) }
-        guard let note = try? app.keychain.account()?.pendingLibraryKey,
+        guard let note = try? app.keychain.selected()?.pendingLibraryKey,
               let descriptor = try? KeyDescriptor(stored: note.descriptor),
               let id = try? accountKeyId(signing: descriptor.signing) else {
             if pendingKeyHeld != nil { pendingKeyHeld = nil }
@@ -267,7 +267,7 @@ extension DeviceLibraryFlow {
 
     func addHostedKey(_ kind: CredentialKind, relyingParty: String, named name: String,
                       to session: ColophonSession, homes: [HomeConfiguration] = [], replacing: String? = nil) async throws {
-        guard let account = session.libraryID, let note = try app.keychain.account(),
+        guard let account = session.libraryID, let note = try app.keychain.selected(),
               note.account == account, note.home != nil else { throw SessionError.destinationChanged }
         let context = session.context
         if let replacing {
@@ -396,7 +396,7 @@ extension DeviceLibraryFlow {
         guard session.libraryKeys.contains(where: { $0.id == id }) else { return }
 
         let keys = try retainedPasskeys(in: session, excluding: [id, replacementID])
-        if let stored = try app.keychain.account()?.ownerPasskey,
+        if let stored = try app.keychain.selected()?.ownerPasskey,
            try accountKeyId(signing: KeyDescriptor(stored: stored).signing) == id {
             // Registration and home approval can span a law change.
             let context = session.context

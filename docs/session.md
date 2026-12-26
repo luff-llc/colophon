@@ -160,7 +160,9 @@ that holds its own verified revocation is `denied`, as before.
     joining device shows `accountRequestCheck(request:)` of the request it sent (`WaitingForDevice.check`). The same on
     both: `confirmPairing(_:)`, then `approve`. Different: `rejectPairing(_:)`. The library flow does this with
     `read(code:from:)`, `confirmCheck(of:)` and `checkDoesNotMatch(of:)`; pass `.camera` only for the camera reading the
-    other screen. Before a host shows a request it asks `accountRequestIsPlain(request:)` and refuses one that isn't, and it shows
+    other screen. A device that joins by a short code asks its person too, as the library's address came through a home:
+    while `WaitingForDevice.comparesCheck` is true nothing of that library is stored or opened there, until
+    `joiningCheckMatches(_:)`; `joiningCheckDiffers(_:)` stops asking. Before a host shows a request it asks `accountRequestIsPlain(request:)` and refuses one that isn't, and it shows
     the name as `accountShownName(name:)` gives it. The check comes first on the screen, without the name.
   * **Six-digit code:** the joining device calls `beginJoinPairing()` and sends `commitment()` (with its request); the owner
     device's person starts the ceremony with `beginApproval(commitment:)` and sends back its `nonce`; the joining device's
