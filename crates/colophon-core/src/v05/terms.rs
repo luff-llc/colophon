@@ -65,14 +65,24 @@ pub(crate) fn valid_address(s: &str) -> bool {
 }
 
 /// What a person typed or pasted as the address of a home, in the one spelling a signed call can
-/// name: `https://` and the host in lowercase, and no port 443. `None` where no home can have it.
+/// name: `https://` and the host in lowercase, no port 443, no last slash, and a library's ID in
+/// lowercase where it names the library's place. Blanks around it don't count. `None` where no home
+/// can have it. Every SDK and the `colophon` command ask this, on the text as it was typed: a URL
+/// parser may already have turned other letters into ones that pass here.
+/// The cases are `conformance/device/addresses.json`.
 pub fn typed_address(typed: &str) -> Option<String> {
-    let (scheme, rest) = typed.split_once("://")?;
+    let (scheme, rest) = typed.trim().split_once("://")?;
     let (host, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
     let host = host.to_ascii_lowercase();
     let host = host.strip_suffix(":443").unwrap_or(&host);
+    let named_by_id = path
+        .strip_prefix("/v1/libraries/")
+        .map(|id| id.strip_suffix('/').unwrap_or(id))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    let path = if named_by_id { path.to_ascii_lowercase() } else { path.to_owned() };
     let address = format!("{}://{host}{path}", scheme.to_ascii_lowercase());
-    valid_address(&address).then_some(address)
+    // Checked with its last slash: a second one before it makes no address.
+    valid_address(&address).then(|| address.strip_suffix('/').unwrap_or(&address).to_owned())
 }
 
 /// Record access (`write` ⊃ `propose` ⊃ `read`).
@@ -728,33 +738,17 @@ mod tests {
 
     #[test]
     fn a_typed_address_gets_its_one_spelling() {
-        for (typed, address) in [
-            ("https://home.example", "https://home.example"),
-            ("HTTPS://Home.Example:443/V1/Lib_a/", "https://home.example/V1/Lib_a/"),
-            ("https://home.example:8443/", "https://home.example:8443/"),
-            ("https://192.168.1.5", "https://192.168.1.5"),
-        ] {
-            assert_eq!(typed_address(typed).as_deref(), Some(address));
-        }
-        for refused in [
-            "",
-            "home.example",
-            "http://home.example",
-            "https://",
-            "https://:443",
-            "https://[::1]",
-            "https://my_home.example",
-            "https://home.example:0",
-            "https://home.example:443:443",
-            "https://a@home.example",
-            "https://home.example?x",
-            "https://home.example/a//b",
-            "https://home.example/%61",
-            "https://h\u{f6}me.example",
-        ] {
-            assert_eq!(typed_address(refused), None, "{refused}");
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../../conformance/device/addresses.json")).unwrap();
+        for case in cases {
+            let typed = case["typed"].as_str().unwrap();
+            let address = typed_address(typed);
+            assert_eq!(address.as_deref(), case["address"].as_str(), "{typed}");
+            // What it gives, it gives again.
+            assert_eq!(address.as_deref().and_then(typed_address), address, "{typed}");
         }
     }
+
     #[test]
     fn grammar() {
         assert!(valid_audience(AUD));

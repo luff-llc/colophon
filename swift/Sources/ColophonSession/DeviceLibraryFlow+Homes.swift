@@ -30,11 +30,10 @@ extension DeviceLibraryFlow {
 
     // MARK: Homes
 
-    public func addHome(address: URL, setupCode: String?) async {
+    public func addHome(address: String, setupCode: String?) async {
         await manage { session in
             guard let account = session.libraryID else { throw SessionError.notReady }
-            guard HomeLimits.isAllowed(address, allowingLoopbackHTTP: allowsLoopbackHome), let typed = Self.typedHome(address.absoluteString),
-                  let host = typed.host(), !host.isEmpty else {
+            guard let typed = Self.typedHome(address, allowingLoopbackHTTP: allowsLoopbackHome), let host = typed.host(), !host.isEmpty else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return
             }

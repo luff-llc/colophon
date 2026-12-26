@@ -79,6 +79,19 @@ pub fn address(account: &str, home: &str) -> String {
     }
 }
 
+/// A home as an address gives it, in its one spelling. A plain `http` one, for a home on this
+/// machine, stays as it is.
+fn typed_home(home: &str) -> CliResult<String> {
+    if home.starts_with("http://") {
+        return Ok(home.trim_end_matches('/').to_string());
+    }
+    colophon_core::v05::terms::typed_address(home).ok_or_else(|| {
+        CliError::Usage(format!(
+            "no home can have the address `{home}`: it is https:// and a name of letters, digits, dots and hyphens, such as https://home.example"
+        ))
+    })
+}
+
 /// Parse an invite: a library's address `<library ID> <home>` (see [`address`]),
 /// `https://…` (a home's base), a JSON object
 /// `{"home","account","seq","head"}` (`account`, `seq` and `head` optional, `seq` and `head`
@@ -93,10 +106,10 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     if let [id, home] = parts.as_slice() {
         let id = id.to_ascii_lowercase();
         if is_lower_hex(&id, 64) && (home.starts_with("https://") || home.starts_with("http://")) {
-            let home = home.trim_end_matches('/');
-            let (_, rest) = home.split_once("://").unwrap_or(("", home));
+            let home = typed_home(home)?;
+            let (_, rest) = home.split_once("://").unwrap_or(("", &home));
             let home = if rest.contains('/') {
-                home.to_string()
+                home
             } else {
                 format!("{home}/v1/libraries/{id}")
             };
@@ -109,7 +122,7 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
     }
     if t.starts_with("https://") || t.starts_with("http://") {
         return Ok(Invite {
-            home: t.trim_end_matches('/').to_string(),
+            home: typed_home(t)?,
             account: None,
             head: None,
         });
@@ -141,7 +154,7 @@ fn parse_invite_at(text: &str, may_read_file: bool) -> CliResult<Invite> {
             }
         };
         return Ok(Invite {
-            home: home.trim_end_matches('/').to_string(),
+            home: typed_home(home)?,
             account,
             head,
         });

@@ -253,6 +253,11 @@ class DeviceAppsTest {
             assertEquals(false, opened.hasPasskey)
             assertEquals(0, passkey.assertCount)
             write(opened.session, "notes", "a")
+            // An address no home can have is refused as typed; a good one goes on to what a second home needs.
+            first.addHome("https://h\u00f6me.example", null)
+            assertEquals(LibraryFlowNotice.HomeAddressInvalid, first.notice.value)
+            first.addHome(" HTTPS://10.0.0:443/ ", null)
+            assertEquals(LibraryFlowNotice.HomeNeedsSecondKey, first.notice.value)
 
             // Two independent libraries. Empty counts still have a review bound to the exact pair and head.
             val source = local.keep(ColophonDevice.create(local.device, null, SoftwareKeys()))
@@ -682,8 +687,13 @@ class DeviceAppsTest {
             assertEquals(null, LibraryAddress.parse("$id http://home.example"))
             // One spelling, and none for an address that no home can have.
             assertEquals(LibraryAddress(id, "https://home.example/v1/libraries/$id"), LibraryAddress.parse("$id https://Home.Example:443"))
-            for (address in listOf("https://my_home.example", "https://[::1]", "https://home.example:0"))
-                assertEquals(null, LibraryAddress.parse("$id $address"), address)
+            val repo = generateSequence(File(".").absoluteFile) { it.parentFile }.first { File(it, "conformance/device").isDirectory }
+            @Suppress("UNCHECKED_CAST")
+            for (case in Json.parse(File(repo, "conformance/device/addresses.json").readText()) as List<Map<String, Any?>>) {
+                val typed = case["typed"] as String
+                val home = (case["address"] as String?)?.let { if (it.removePrefix("https://").contains('/')) it else "$it/v1/libraries/$id" }
+                assertEquals(home, LibraryAddress.parse("$id $typed")?.home, typed)
+            }
 
             // Existing records without a note can be opened only with their own library’s passkey.
             val now = System.currentTimeMillis()

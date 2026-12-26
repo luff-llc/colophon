@@ -1573,6 +1573,26 @@ import ColophonHosts
         await flow.session?.lock()
     }
 
+    /// The text goes to the core as it was typed: `URL` would make the first two into names that pass.
+    @Test func anAddressNoHomeCanHaveIsRefusedAsTyped() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let app = fixture.app("First", transport: hosted)
+        let ceremonies = FlowPasskey(passkey: TestPasskey(rp: "example.org"), handle: nil, admission: hosted)
+        let flow = fixture.flow(app, named: "First", ceremonies: ceremonies, homeRequest: { account, address in
+            try await hosted.request(account: account, address: address)
+        })
+        await flow.start()
+        for typed in ["https://h\u{f6}me.example", "https://h\u{43e}me.example", "http://home.example"] {
+            await flow.addHome(address: typed, setupCode: nil)
+            #expect(flow.notice?.kind == .homeAddressInvalid, "\(typed)")
+        }
+        // A good one goes on to what a second home needs.
+        await flow.addHome(address: " HTTPS://10.0.0:443/ ", setupCode: nil)
+        #expect(flow.notice?.kind == .homeNeedsSecondKey)
+        await flow.session?.lock()
+    }
+
     /// Add a Key on a device where the system can't make a passkey (Taupe on the simulator, Dec 13: nothing happened,
     /// nothing was logged). The failure is said plainly and nothing changes; a person's own cancel still reads as one.
     @Test func aPasskeyTheSystemCannotMakeSaysSoAndChangesNothing() async throws {
@@ -2125,7 +2145,7 @@ import ColophonHosts
     }
 
     /// Mike, 7 December 2026: an address shouldn't carry a name. It is the library's ID and its home's origin.
-    @Test func aLibraryAddressIsItsIDAndItsHomesOrigin() {
+    @Test func aLibraryAddressIsItsIDAndItsHomesOrigin() throws {
         let id = String(repeating: "cd", count: 32)
         let place = "https://home.example/v1/libraries/\(id)"
         let parsed = DeviceLibraryFlow.parseAddress("\(id) https://home.example/")
@@ -2139,9 +2159,18 @@ import ColophonHosts
         // One spelling, and none for an address that no home can have.
         let shouted = DeviceLibraryFlow.parseAddress("\(id) https://Home.Example:443")
         #expect(shouted?.home.absoluteString == place)
-        for address in ["https://my_home.example", "https://[::1]", "https://home.example:0"] {
-            #expect(DeviceLibraryFlow.parseAddress("\(id) \(address)") == nil, "\(address)")
+        struct Case: Decodable { let typed: String, address: String? }
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cases = try JSONDecoder().decode([Case].self, from: Data(contentsOf: root.appendingPathComponent("conformance/device/addresses.json")))
+        #expect(cases.count > 40)
+        for `case` in cases {
+            let home = DeviceLibraryFlow.typedHome(`case`.typed, allowingLoopbackHTTP: true)
+            // The one plain http address there names another machine, so it stays refused.
+            #expect(home?.absoluteString == `case`.address, "\(`case`.typed)")
         }
+        let local = DeviceLibraryFlow.typedHome("HTTP://LOCALHOST:8080/V1", allowingLoopbackHTTP: true)
+        #expect(local?.absoluteString == "http://localhost:8080/V1")
+        #expect(DeviceLibraryFlow.typedHome("http://localhost:8080", allowingLoopbackHTTP: false) == nil)
     }
 
     /// Passkey sign-in for a library whose only home is one the person runs: they type the home's address (or the whole

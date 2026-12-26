@@ -1927,15 +1927,14 @@ class DeviceLibraryFlow(
     suspend fun addHome(address: String, setupCode: String?) = act {
         val session = openSession()
         val account = session.libraryId ?: throw SessionError.NotReady()
-        val uri = accountTypedAddress(address.trim())?.let { runCatching { URI(it) }.getOrNull() }
-        if (uri == null || uri.host.isNullOrEmpty()) { _notice.value = LibraryFlowNotice.HomeAddressInvalid; return@act }
+        val typed = accountTypedAddress(address) ?: run { _notice.value = LibraryFlowNotice.HomeAddressInvalid; return@act }
         // With one key a lost home could never be removed.
         if (keys(session.state.value).count { it.changesKeys && !it.isWaiting } < 2) { _notice.value = LibraryFlowNotice.HomeNeedsSecondKey; return@act }
-        val origin = "https://${uri.host}${if (uri.port > 0) ":${uri.port}" else ""}"
+        val origin = "https://" + typed.removePrefix("https://").substringBefore('/')
         val endpoint = "$origin/v1/libraries/$account"
         if (homes(session.state.value).any { it.address.trimEnd('/') == endpoint }) return@act
         val transport = app.homeTransport ?: HttpHomeTransport()
-        val configuration = HomeConfiguration(endpoint, uri.host, request = { requested ->
+        val configuration = HomeConfiguration(endpoint, origin.removePrefix("https://").substringBefore(':'), request = { requested ->
             if (requested != account) throw SessionError.DestinationChanged()
             provision(transport, origin, setupCode, account, endpoint)
         }, transport = app.homeTransport)

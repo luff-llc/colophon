@@ -24392,7 +24392,8 @@ public func accountShownName(name: String) -> String  {
 }
 /**
  * What a person typed as the address of a home, in the one spelling that signed calls use
- * (lowercase host, no port 443), or nothing where no home can have that address.
+ * (lowercase host, no port 443, no last slash), or nothing where no home can have that address.
+ * Pass the text as it was typed: a URL parser may turn other letters into ones that pass.
  */
 public func accountTypedAddress(typed: String) -> String?  {
     return try!  FfiConverterOptionString.lift(try! rustCall() {
@@ -24910,7 +24911,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_account_shown_name() != 40092) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_typed_address() != 42202) {
+    if (uniffi_colophon_ffi_checksum_func_account_typed_address() != 38327) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {

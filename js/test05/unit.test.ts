@@ -425,6 +425,13 @@ describe('a library address', () => {
     expect(parseAddress(`${id} https://home.example/named/place`)).toEqual({ libraryId: id, home: 'https://home.example/named/place' });
     expect(libraryAddress(id, `https://home.example/v1/libraries/${id}`)).toBe(`${id} https://home.example`);
   });
+  test('a home has the one spelling the core gives it, or none', () => {
+    const cases = JSON.parse(readFileSync(new URL('../../conformance/device/addresses.json', import.meta.url), 'utf8')) as { typed: string; address: string | null }[];
+    for (const { typed, address } of cases) {
+      const home = address && (address.slice(8).includes('/') ? address : `${address}/v1/libraries/${id}`);
+      expect(parseAddress(`${id} ${typed}`)?.home ?? null).toBe(home);
+    }
+  });
   test('anything else is refused', () => {
     for (const text of [id, `${id} http://home.example`, `${id} https://home.example/?a`, `${id} https://home.example#x`, `${id.slice(1)} https://home.example`]) {
       expect(parseAddress(text)).toBeUndefined();

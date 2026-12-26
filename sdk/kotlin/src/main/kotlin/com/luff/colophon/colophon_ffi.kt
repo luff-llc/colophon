@@ -2693,7 +2693,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_account_shown_name() and 0xFFFF) != 40092) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_typed_address() and 0xFFFF) != 42202) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_typed_address() and 0xFFFF) != 38327) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_session_clock_sample() and 0xFFFF) != 26025) {
@@ -28800,7 +28800,8 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
 
         /**
          * What a person typed as the address of a home, in the one spelling that signed calls use
-         * (lowercase host, no port 443), or nothing where no home can have that address.
+         * (lowercase host, no port 443, no last slash), or nothing where no home can have that address.
+         * Pass the text as it was typed: a URL parser may turn other letters into ones that pass.
          */ fun `accountTypedAddress`(`typed`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
     uniffiRustCall() { _status ->

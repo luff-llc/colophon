@@ -760,7 +760,8 @@ pub fn account_request_is_plain(request: Vec<u8>) -> bool {
 }
 
 /// What a person typed as the address of a home, in the one spelling that signed calls use
-/// (lowercase host, no port 443), or nothing where no home can have that address.
+/// (lowercase host, no port 443, no last slash), or nothing where no home can have that address.
+/// Pass the text as it was typed: a URL parser may turn other letters into ones that pass.
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn account_typed_address(typed: String) -> Option<String> {

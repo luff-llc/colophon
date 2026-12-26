@@ -330,7 +330,7 @@ extension DeviceLibraryFlow {
     nonisolated static func parseAddress(_ text: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
         let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
-              let url = typedHome(parts[1]), HomeLimits.isAllowed(url, allowingLoopbackHTTP: allowingLoopbackHTTP),
+              let url = typedHome(parts[1], allowingLoopbackHTTP: allowingLoopbackHTTP),
               url.query == nil, url.fragment == nil else { return nil }
         let account = parts[0].lowercased()
         let path = url.path(percentEncoded: false)
@@ -341,12 +341,17 @@ extension DeviceLibraryFlow {
         return (account, place)
     }
 
-    /// The address of a home as signed calls spell it; nil where no home can have the one typed. A plain `http` one, for
-    /// a home on this machine, stays as it is.
-    nonisolated static func typedHome(_ text: String) -> URL? {
-        guard let url = URL(string: text) else { return nil }
-        guard url.scheme?.lowercased() == "https" else { return url }
-        return accountTypedAddress(typed: url.absoluteString).flatMap { URL(string: $0) }
+    /// The address of a home as signed calls spell it; nil where no home can have the one typed. The core reads the
+    /// text before `URL` does, because `URL` turns letters from other alphabets into ones that pass.
+    /// `allowingLoopbackHTTP` also takes a plain `http` home on this machine.
+    nonisolated static func typedHome(_ typed: String, allowingLoopbackHTTP: Bool) -> URL? {
+        if let address = accountTypedAddress(typed: typed) { return URL(string: address) }
+        let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard allowingLoopbackHTTP, text.allSatisfy(\.isASCII), let scheme = text.range(of: "://") else { return nil }
+        let end = text[scheme.upperBound...].firstIndex(of: "/") ?? text.endIndex
+        guard let url = URL(string: text[..<end].lowercased() + text[end...]), url.scheme == "http", url.user() == nil,
+              HomeLimits.isAllowed(url, allowingLoopbackHTTP: true) else { return nil }
+        return url
     }
 
     /// The address another device or app takes: `<library ID> <home>`, with the home's origin when the library's place
