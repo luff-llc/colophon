@@ -17,7 +17,8 @@ use relay_support::{env, start, strs, ORIGIN, TOKEN};
 
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
-use colophon_cli::host::Env;
+use colophon_cli::dir::MemberDir;
+use colophon_cli::host::{Env, Preview, Session};
 use colophon_cli::transport::{HttpRequest, Transport};
 use colophon_core::v05::engine::exchange::Response;
 use serde_json::Value;
@@ -224,6 +225,31 @@ fn a_dry_run_syncs_signs_and_sends_nothing() {
         .filter(|k| before.get(*k) != after.get(*k))
         .collect();
     assert!(changed.is_empty(), "a dry run changed {changed:?}");
+
+    // Under a preview the owner's key signs a read of its home, and nothing else.
+    {
+        let _preview = Preview::begin(true);
+        let mut s = Session::open(&later, MemberDir::new(&owner, &account, "owner").unwrap()).unwrap();
+        let now = later.now();
+        s.sign_home_call("GET", "/requests", b"", now).unwrap();
+        for refused in [
+            s.sign_home_call("POST", "/requests", b"", now),
+            s.sign_call("https://service.example", "sessions", serde_json::json!({})),
+            s.sign_raw(b"statement"),
+        ] {
+            assert_eq!(refused.unwrap_err().reason(), "preview");
+        }
+    }
+
+    // A device that was let in and has not opened the library yet: a dry run there takes nothing up.
+    let asked = asked["request"].as_str().unwrap();
+    run(&owner, p, &["approve", asked, "--write", "reading.books", "--yes"]).unwrap();
+    let export = tmp.join("books.csv");
+    std::fs::write(&export, "").unwrap();
+    let waiting = files(&tablet);
+    let dry = run(&tablet, p, &["import", "books", export.to_str().unwrap(), "--dry-run"]);
+    assert_eq!(dry.unwrap_err().reason(), "preview");
+    assert!(waiting == files(&tablet), "a dry run took up the library");
 
     // The same command without --dry-run syncs and does the work that is due.
     run_in(

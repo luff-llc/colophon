@@ -175,8 +175,9 @@ thread_local! {
 }
 
 /// While it lives, this thread runs a preview (`--dry-run`): a sync reads nothing from a home
-/// and publishes nothing, and nothing that changes the library is signed or stored. A preview
-/// shows this computer's copy of the library.
+/// and publishes nothing, and nothing is stored. The one thing signed is a call that reads this
+/// member's home (`GET`: the requests waiting there), which leaves nothing behind on either side.
+/// A preview shows this computer's copy of the library.
 pub struct Preview(bool);
 
 impl Preview {
@@ -194,6 +195,13 @@ impl Drop for Preview {
     fn drop(&mut self) {
         PREVIEW.with(|p| p.set(self.0));
     }
+}
+
+fn preview_refused() -> CliError {
+    CliError::refused(
+        "preview",
+        "a dry run changes nothing: run it again without --dry-run to make the change",
+    )
 }
 
 /// Sign steps that the member key must sign, raw. A step for any other signer, or one that
@@ -477,10 +485,7 @@ impl Session {
     /// A [`Self::trial`] keeps and sends nothing in any case.
     fn refuse_in_preview(&self) -> CliResult<()> {
         if Preview::active() && self.lock.is_some() {
-            return Err(CliError::refused(
-                "preview",
-                "a dry run changes nothing: run it again without --dry-run to make the change",
-            ));
+            return Err(preview_refused());
         }
         Ok(())
     }
@@ -916,13 +921,21 @@ impl Session {
     }
 
     /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
-    pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
-        self.identity.sign(bytes).to_vec()
+    /// A dry run signs none.
+    pub fn sign_raw(&self, bytes: &[u8]) -> CliResult<Vec<u8>> {
+        self.refuse_in_preview()?;
+        Ok(self.identity.sign(bytes).to_vec())
     }
 
-    /// Sign and persist an action that returns an envelope, such as a proof or service call. A
-    /// dry run may still sign a call that reads (the requests waiting at a home), but keeps nothing.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
+        if Preview::active() {
+            return Err(preview_refused());
+        }
+        self.signed_artifact(action)
+    }
+
+    fn signed_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
         if !Preview::active() {
@@ -957,10 +970,14 @@ impl Session {
     }
 
     /// A call for `method path` at this member's home with exactly `body`, signed by this
-    /// member's key and judged by the home's own rule before it is sent (§14).
+    /// member's key and judged by the home's own rule before it is sent (§14). In a dry run only
+    /// a call that reads is signed, and nothing of it is kept.
     pub fn sign_home_call(&mut self, method: &str, path: &str, body: &[u8], now: i64) -> CliResult<Vec<u8>> {
         use colophon_core::v05::account::HomeCall;
         use colophon_core::v05::encoding::digest;
+        if Preview::active() && method != "GET" {
+            return Err(preview_refused());
+        }
         self.engine.advance(now)?;
         let call = HomeCall {
             audience: self.member.home.trim_end_matches('/').to_owned(),
@@ -972,7 +989,7 @@ impl Session {
         let action = self.engine.account().begin_home_call(
             &self.identity.public().signing, &call, fresh()?,
         )?;
-        self.sign_artifact(action)
+        self.signed_artifact(action)
     }
 
     /// A call this member signs for a service (§12.3): the envelope's bytes, for the service to
