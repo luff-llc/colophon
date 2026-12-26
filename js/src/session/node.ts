@@ -279,6 +279,7 @@ export class FilePrivateStore implements PrivateStore {
     syncDirectory(this.directory);
   }
   async remove(name: string): Promise<void> { fs.rmSync(this.path(name), { force: true }); }
+  async list(prefix: string): Promise<string[]> { return fs.readdirSync(this.directory, { withFileTypes: true }).map(file => file.name).filter(name => !name.startsWith('.') && name.startsWith(prefix)).sort(); }
 }
 
 function hasCode(error: unknown, code: string): boolean {

@@ -26,6 +26,11 @@ public enum StorageError: Error, Equatable, Sendable {
     /// Immutable bytes already exist at the path and differ.
     case conflict(String)
     case limitExceeded
+    /// The write failed after its batch was recorded. Every write of the batch is stored, or will be at the next open,
+    /// except the ones at the paths in `missing`: another program's file is there, and they are not stored. (What is still
+    /// to be put in place gives way too, if another program puts a file of its own at that path before the next open. And
+    /// a batch the next open completes looks at every path again: it stores a missing one where that file is gone by then.)
+    case recorded(missing: [String], String)
 }
 extension StorageError: LocalizedError {
     public var errorDescription: String? {
@@ -36,6 +41,9 @@ extension StorageError: LocalizedError {
         case .invalidPath(let path): "Invalid record path: \(path)"
         case .conflict(let path): "Immutable record conflict: \(path)"
         case .limitExceeded: "Storage limit exceeded"
+        case .recorded(let missing, let reason):
+            missing.isEmpty ? "Recorded, and completed the next time the library opens: \(reason)"
+                : "Recorded, except \(missing.joined(separator: ", ")): \(reason)"
         }
     }
 }
@@ -56,10 +64,15 @@ public protocol RecordMedium: Sendable {
     func read(_ paths: [String]) throws -> [String: Data]
     /// A blob chunk's ciphertext; empty means "not held here" (the engine fetches it from a home).
     func readBlob(_ path: String) throws -> Data
-    /// Stores every write, in order, or none: a failure removes what this call created and restores
-    /// what it replaced. Exact duplicates are idempotent; different bytes at an existing path are
-    /// `conflict` except at a replaceable path (`state/`, `heads/`).
+    /// Stores every write, in order, or none. Exact duplicates are idempotent; different bytes at an existing path are
+    /// `conflict` except at a replaceable path (`state/`, `heads/`). `StorageError.recorded` is the only error after
+    /// which anything of the batch is stored, and it says what isn't; after any other nothing is, now or later.
     func write(_ writes: [MediumWrite]) throws
+    /// Deletes blob chunks, and is the only call that does. `choose` gets every path held and answers with the chunks to
+    /// delete: exactly those go. From the listing to the last deletion no other process writes, so `choose` must be short
+    /// and must not use the medium. An answer that names anything but held chunks is `invalidPath`, and nothing is
+    /// deleted. Each deletion stands alone: one cut short leaves the rest of the chunks as they were.
+    func removeBlobs(_ choose: ([String]) throws -> [String]) throws -> (chunks: Int, bytes: Int)
     /// Wake-up hints when something changes (including this process's own writes). A hint carries
     /// nothing: the consumer lists again.
     func changes() -> AsyncStream<Void>
@@ -70,6 +83,9 @@ public protocol RecordMedium: Sendable {
 
 public extension RecordMedium {
     var isPacking: Bool { false }
+    func removeBlobs(_ choose: ([String]) throws -> [String]) throws -> (chunks: Int, bytes: Int) {
+        throw StorageError.unavailable("This store does not delete chunks")
+    }
     func listing(prefix: String) throws -> [MediumEntry] {
         try listing().filter { $0.path.hasPrefix(prefix) }
     }
@@ -97,4 +113,10 @@ public enum RecordPaths {
     /// Live slots and head marks are replaced by newer bytes; everything else is immutable.
     public static func isReplaceable(_ path: String) -> Bool { path.hasPrefix("state/") || path.hasPrefix("heads/") }
     public static func isBlob(_ path: String) -> Bool { path.hasPrefix("blobs/") }
+    /// The answer of a `removeBlobs` choice, in path order, once all of it is held chunks.
+    static func chunks(_ chosen: [String], of held: [String]) throws -> [String] {
+        let held = Set(held)
+        for path in chosen where !isBlob(path) || !held.contains(path) { throw StorageError.invalidPath(path) }
+        return Set(chosen).sorted()
+    }
 }

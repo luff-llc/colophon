@@ -15,7 +15,14 @@ mod relay_support;
 use relay_support::{env, start, strs, ORIGIN, TOKEN};
 
 use colophon_cli::args;
+use colophon_cli::state::KeyFile;
 use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::host::{identity_of, sign_steps};
+use colophon_core::v05::encoding::encode_base64url;
+use colophon_core::v05::ids::AccountId;
+use colophon_core::v05::write::calls::{finish_request, prepare_request, RequestSpec};
+use colophon_core::v05::write::format_date;
+use base64::Engine as _;
 use serde_json::Value;
 use std::path::Path;
 
@@ -42,6 +49,54 @@ fn status(port: u16, account: &str, id: &str) -> Value {
         .output()
         .unwrap();
     serde_json::from_slice(&out.stdout).unwrap_or(Value::Null)
+}
+
+/// A device's request signed by a new key, under any name at all: the library makes none with a name that
+/// draws, so the name goes in by hand, as a home that forges one would do it.
+fn request_named(account: &str, label: &str) -> Vec<u8> {
+    let identity = identity_of(&KeyFile::generate().unwrap()).unwrap();
+    let public = identity.public();
+    let prepared = prepare_request(&RequestSpec {
+        account: &AccountId::parse(account).unwrap(),
+        signing: &public.signing,
+        agreement: &public.agreement,
+        label: "plain",
+        kind: "device",
+        terms: serde_json::json!({"records": [{"namespace": "reading.books", "access": "write"}]}),
+        created: &format_date(now_ms()),
+        custody: Some("software"),
+        operator: None,
+        endpoints: None,
+    })
+    .unwrap();
+    let signed = sign_steps(&identity, std::slice::from_ref(prepared.step())).unwrap();
+    let request = String::from_utf8(finish_request(&prepared, &signed[0]).unwrap()).unwrap();
+    let body = prepared.step().body();
+    let named = String::from_utf8(body.to_vec()).unwrap().replace("\"plain\"", &serde_json::json!(label).to_string());
+    let named = named.as_bytes();
+    let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+    let forged = request
+        .replace(&b64(body), &b64(named))
+        .replace(&b64(&signed[0].signature), &b64(&identity.sign(named)));
+    assert!(!forged.contains(&b64(body)) && !forged.contains(&b64(&signed[0].signature)), "{request}");
+    forged.into_bytes()
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+fn post(port: u16, account: &str, request: &[u8]) {
+    let file = std::env::temp_dir().join(format!("colophon-forged-{}", std::process::id()));
+    std::fs::write(&file, request).unwrap();
+    let out = std::process::Command::new("curl")
+        .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Content-Type: application/json", "--data-binary"])
+        .arg(format!("@{}", file.display()))
+        .arg(format!("http://127.0.0.1:{port}/v1/libraries/{account}/requests"))
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert!(out.stdout.starts_with(b"20"), "the home takes it: {}", String::from_utf8_lossy(&out.stdout));
 }
 
 #[test]
@@ -78,7 +133,45 @@ fn requests_lists_declines_and_lets_in_by_id() {
     let listed = run(&owner, p, &["requests"]).unwrap();
     assert_eq!(listed["requests"].as_array().unwrap().len(), 1, "{listed}");
 
-    let approved = run(&owner, p, &["approve", tablet_id, "--yes"]).unwrap();
+    // The home picks which request answers an ID: it takes the check the device itself shows.
+    let check = second["check"].as_str().unwrap();
+    assert_eq!(listed["requests"][0]["check"], check, "{listed}");
+    let refused = |argv: &[&str]| colophon_cli::commands::run(&mut env(&owner, p), &args::parse(&strs(argv)).unwrap());
+    let none = refused(&["approve", tablet_id, "--yes"]);
+    assert!(matches!(&none, Err(CliError::Usage(why)) if why.contains("--check")), "{none:?}");
+    let other = refused(&["approve", tablet_id, "--yes", "--check", first["check"].as_str().unwrap()]);
+    assert!(matches!(&other, Err(CliError::Refused { reason, .. }) if reason == "checkDiffers"), "{other:?}");
+    assert_eq!(status(p, &account, tablet_id)["state"], "waiting");
+    // On a terminal the person is asked about the check itself, which comes before the device's own words.
+    let asked = |argv: &[&str], yes: bool| {
+        let heard = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let mut e = env(&owner, p);
+        let (said, question) = (heard.clone(), heard.clone());
+        e.diag = Box::new(move |line| said.borrow_mut().push_str(&format!("{line}\n")));
+        e.confirm = Some(Box::new(move |q| {
+            question.borrow_mut().push_str(q);
+            yes
+        }));
+        let r = colophon_cli::commands::run(&mut e, &args::parse(&strs(argv)).unwrap());
+        drop(e);
+        let heard = heard.borrow().clone();
+        (r, heard)
+    };
+    let (no, heard) = asked(&["approve", tablet_id], false);
+    assert!(matches!(&no, Err(CliError::Usage(why)) if why == "not let in"), "{no:?}");
+    assert!(heard.contains(&format!("Does the device show {check}, ")), "{heard}");
+    let at = |text: &str| heard.find(text).unwrap_or_else(|| panic!("no {text}: {heard}"));
+    assert!(at(&format!("Its check: {check}")) < at("“Tablet”"), "{heard}");
+    // A request whose name draws another check, as a home could swap in, is neither listed nor let in.
+    let forged = request_named(&account, &format!("Tablet\" asks.\n  Its check: {check}\nLet it in? [y/N] \u{1b}[8m"));
+    let (drawn, heard) = asked(&["approve", &encode_base64url(&forged)], true);
+    assert!(matches!(&drawn, Err(CliError::Refused { reason, .. }) if reason == "malformed"), "{drawn:?}");
+    assert!(!heard.contains("Its check"), "{heard}");
+    post(p, &account, &forged);
+    let listed = run(&owner, p, &["requests"]).unwrap();
+    assert_eq!(listed["requests"].as_array().unwrap().len(), 1, "{listed}");
+    let typed = check.replace(' ', "-").to_lowercase();
+    let approved = run(&owner, p, &["approve", tablet_id, "--yes", "--check", &typed]).unwrap();
     assert_eq!(approved["approved"], tablet_id, "{approved}");
     // Let in: the tablet's next command picks it up, and the inbox forgets it.
     run(&tablet, p, &["status"]).unwrap();

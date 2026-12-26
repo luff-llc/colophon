@@ -59,6 +59,13 @@ public enum SessionError: Error, Equatable, Sendable {
     case notReady, staleRevision, destinationChanged, syncRequired, publicationUncertain, finalSyncDeclined
     case invalidCommand(String)
     public static var invalidCommand: Self { .invalidCommand("This command or extension envelope is invalid.") }
+    /// The change that waited stays waiting (`enactChange`): made now, it would take back what someone wrote, or put out
+    /// someone let in since.
+    public static var wouldTakeBack: Self {
+        .invalidCommand("This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.")
+    }
+    /// The library's own rules make changes wait, and what was asked for has to take effect at once.
+    static var needsProposal: Self { .invalidCommand("This library requires a proposal before a key can be removed.") }
     /// New in 0.5: the account was created without a home and the host did not opt out (spec §18).
     case noHome
     /// New in 0.5: a step needs the owner controller (the person's passkey or owner key) and this
@@ -66,6 +73,9 @@ public enum SessionError: Error, Equatable, Sendable {
     case ownerRequired
     /// New in 0.5: a configured home's endpoint is not `https` (see `HomeConfiguration.allowsLoopbackHTTP`).
     case insecureHome
+    /// The library's homes refused the change just made (their code, or `fork` where another device's change came first),
+    /// so this device didn't keep it.
+    case changeRefused(String)
 }
 
 /// A command is bound to the context and revision observed before the user's action began.
@@ -283,16 +293,19 @@ public struct ServiceTerms: Equatable, Hashable, Sendable {
     public init(audience: String, purposes: [String]) { self.audience = audience; self.purposes = purposes }
 }
 
-/// What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3), beside
-/// `RecordGrantOptions`: `services` keeps entries for audiences the request names with purposes it asks (nil: as requested);
-/// `expires` (a §2.2 date) and `conditionsJSON` (a JSON array of §10.4 predicates) are added. A grant wider than the
+/// What an approver grants of a request beside `RecordGrantOptions`, narrowing it (spec §10.1, §10.3): `services` names the
+/// services given, each an audience the request names with purposes it asks (nil: none). Once a service is named, the
+/// request's records are given only when the `RecordGrantOptions` name `namespaces` or an `access`. `sessions: false` gives
+/// the services without letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditionsJSON` (a
+/// JSON array of §10.4 predicates) are added. Importing or serving the library is never given. A grant wider than the
 /// request is `SessionError.invalidCommand`, and nothing is signed.
 public struct ServiceGrant: Equatable, Sendable {
     public let services: [ServiceTerms]?
+    public let sessions: Bool
     public let expires: String?
     public let conditionsJSON: String?
-    public init(services: [ServiceTerms]? = nil, expires: String? = nil, conditionsJSON: String? = nil) {
-        self.services = services; self.expires = expires; self.conditionsJSON = conditionsJSON
+    public init(services: [ServiceTerms]? = nil, sessions: Bool = true, expires: String? = nil, conditionsJSON: String? = nil) {
+        self.services = services; self.sessions = sessions; self.expires = expires; self.conditionsJSON = conditionsJSON
     }
 }
 
@@ -316,22 +329,58 @@ public struct AdditionalController: Sendable {
     }
 }
 
-/// A member's request for access, as an approver sees it. It carries no code: approving it spends a
-/// confirmed pairing for exactly its key (spec §9.1), from the six-digit code (`beginApproval`,
-/// `approvalCode`) or from scanning the request on the joining device's screen (`scanRequest`).
 /// A change an app or agent with propose access suggested (spec §11.6), waiting for a person: its operation, namespace,
-/// kind, who suggested it (a member's key ID) and the payload as signed (JSON).
+/// kind, who suggested it (a member's key ID) and the payload as signed (JSON). A chat app's suggestion in a 1.0 library
+/// has the kind `colophon.suggest`, also when it is one change: `alone` is that change. Whoever suggests writes the name
+/// and the title in such a payload, so show `chatApp` and `list`, never the payload's `from` and `list`.
 public struct Suggestion: Equatable, Sendable, Identifiable {
     public let id: String
     public let namespace: String
     public let kind: String
     public let proposer: String
     public let payload: Data
-    public init(id: String, namespace: String, kind: String, proposer: String, payload: Data) {
+    /// The chat app that asked the suggester for it.
+    public let chatApp: ChatApp?
+    /// The list it is on, when a chat app suggested several at once.
+    public let list: List?
+    public init(id: String, namespace: String, kind: String, proposer: String, payload: Data, chatApp: ChatApp? = nil, list: List? = nil) {
         self.id = id; self.namespace = namespace; self.kind = kind; self.proposer = proposer; self.payload = payload
+        self.chatApp = chatApp; self.list = list
+    }
+
+    /// A chat app as one plain line of text may name it.
+    public struct ChatApp: Equatable, Sendable {
+        /// Its pairing's ID, without dashes.
+        public let id: String
+        /// What it calls itself: its own claim, so say it as one.
+        public let callsItself: String
+        public init(id: String, callsItself: String) { self.id = id; self.callsItself = callsItself }
+    }
+
+    public struct List: Equatable, Sendable {
+        public let id: String
+        /// The chat app's words for it, fit to show.
+        public let title: String?
+        public init(id: String, title: String?) { self.id = id; self.title = title }
+    }
+
+    /// The change itself where this is a `colophon.suggest` of just one; otherwise the suggestion as it is. It keeps the
+    /// ID, and only that is needed to answer it. One that is left out where its record is there already (`ifThere`) stays
+    /// as it is too: a yes may then change nothing, which `ColophonSession.review` says.
+    public var alone: Suggestion {
+        guard self.kind == "colophon.suggest",
+              let object = try? JSONSerialization.jsonObject(with: self.payload) as? [String: Any],
+              let children = object["children"] as? [[String: Any]], children.count == 1,
+              children[0]["ifThere"] == nil, let changeKind = children[0]["kind"] as? String, let value = children[0]["payload"],
+              let change = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) else { return self }
+        return Suggestion(id: id, namespace: namespace, kind: changeKind, proposer: proposer, payload: change, chatApp: chatApp, list: list)
     }
 }
 
+/// A member's request for access, as an approver sees it. It carries no code: approving it spends a
+/// confirmed pairing for exactly its key (spec §9.1): from the six-digit code (`beginApproval`,
+/// `approvalCode`), from scanning the request on the joining device's screen (`scanRequest`), or from
+/// comparing the check of a request that came another way (`relayedRequest`, `confirmPairing`).
 public struct AccessRequest: Equatable, Sendable, Identifiable {
     /// The member's key ID.
     public let id: String
@@ -348,17 +397,28 @@ public struct AccessRequest: Equatable, Sendable, Identifiable {
     public var namespaces: [String] { records.map(\.namespace) }
     /// The access it asks for: read, plus write when any record entry asks for it.
     public var access: [AccessKind] { writeNamespaces.isEmpty ? [.read] : [.read, .write] }
-    var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
+    /// The namespaces it asks to change.
+    public var writeNamespaces: [String] { records.filter { $0.access == "write" }.map(\.namespace) }
     /// The namespaces it asks to suggest changes to (`propose` access, spec §11.6): its changes wait for a person.
-    var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
+    public var proposeNamespaces: [String] { records.filter { $0.access == "propose" }.map(\.namespace) }
     /// The end the request itself asks for (`terms.expires`), if any.
-    var requestedEnd: Date? {
+    public var requestedEnd: Date? {
         guard let object = try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8)) as? [String: Any],
               let text = object["expires"] as? String else { return nil }
         return try? Date(text, strategy: .iso8601)
     }
     /// The services it asks for (spec §10.1), read from its terms.
     public var services: [ServiceTerms] { SessionWorker.requestedServices(termsJSON) }
+    /// It asks for something Let a Device In never gives (`SessionWorker.letInTerms`): sessions of its own that sign for its
+    /// services (`terms.depth`), importing, serving the library, or a term this version doesn't know.
+    var asksForMore: Bool {
+        guard let terms = (try? JSONSerialization.jsonObject(with: Data(termsJSON.utf8))) as? [String: Any] else { return false }
+        return terms.contains { key, value in
+            // Sessions sign only for services, so `depth` asks for nothing without them.
+            if key == "depth" { return (value as? NSNumber)?.intValue != 0 && !services.isEmpty }
+            return !SessionWorker.letInFields.contains(key)
+        }
+    }
     struct Record: Decodable, Sendable {
         let namespace: String
         let access: String
@@ -388,6 +448,17 @@ public struct ScannedRequest: @unchecked Sendable {
     public let pairing: AccountPairing
 }
 
+/// A request that came another way than this device's camera: through a home, a message or the clipboard
+/// (`ColophonSession.relayedRequest(_:)`). Its pairing approves nothing until the person has compared `check` with what
+/// the asking device shows of its own request (`accountRequestCheck(request:)`) and `ColophonSession.confirmPairing(_:)`
+/// ran; when they differ, `ColophonSession.rejectPairing(_:)`. Nothing is stored for it.
+public struct RelayedRequest: @unchecked Sendable {
+    public let request: AccessRequest
+    public let pairing: AccountPairing
+    /// Twelve characters in three groups, such as `K7QF 9M2T XC4D`.
+    public let check: String
+}
+
 /// A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect
 /// (`ColophonSession.cancelChanges()`).
 public struct WaitingChange: Equatable, Sendable, Decodable {
@@ -405,7 +476,9 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     /// The key that signed it.
     public let by: String
     public let issuedMs: Int64
-    /// The earliest it can take effect. The delay counts from the home's recording, so it may be a little later.
+    /// A home recorded it, which is what its delay counts from: `dueMs` is exact. Before that it is the earliest it can be.
+    public let recorded: Bool
+    /// When it can take effect.
     public let dueMs: Int64
     /// A recovery: it waits the recovery delay.
     public let recovery: Bool
@@ -413,20 +486,28 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     public let admits: [Key]
     /// The members whose access it ends.
     public let removes: [String]
+    /// It ends someone's writing, as far as this device can tell now. What they wrote since it was signed is not taken back unasked (`enactChange`).
+    public let endsWriting: Bool
     /// The members it gives more.
     public let widens: [String]
     /// The library's own keys it adds.
     public let addsKeys: [Key]
+    /// Those of `addsKeys` that may change the library's rules; the others only let someone in.
+    public let addsOwners: [String]
+    /// Those of `addsKeys` that may let others in only within limits of their own.
+    public let addsLimited: [String]
     /// The library's own keys it removes.
     public let dropsKeys: [String]
+    /// It takes that one key out and does nothing beside it: removing the key again finishes it (`removeLibraryKey`).
+    public let removesKeyOnly: Bool
     /// It changes which homes keep the library, or which one orders it.
     public let homes: Bool
     /// The addresses of the homes it lets in.
     public let homeEndpoints: [String]
-    public init(id: String, by: String, issuedMs: Int64, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [],
-                widens: [String] = [], addsKeys: [Key] = [], dropsKeys: [String] = [], homes: Bool = false, homeEndpoints: [String] = []) {
-        self.id = id; self.by = by; self.issuedMs = issuedMs; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
-        self.removes = removes; self.widens = widens; self.addsKeys = addsKeys; self.dropsKeys = dropsKeys; self.homes = homes
+    public init(id: String, by: String, issuedMs: Int64, recorded: Bool = true, dueMs: Int64, recovery: Bool = false, admits: [Key] = [], removes: [String] = [], endsWriting: Bool = false,
+                widens: [String] = [], addsKeys: [Key] = [], addsOwners: [String] = [], addsLimited: [String] = [], dropsKeys: [String] = [], removesKeyOnly: Bool = false, homes: Bool = false, homeEndpoints: [String] = []) {
+        self.id = id; self.by = by; self.issuedMs = issuedMs; self.recorded = recorded; self.dueMs = dueMs; self.recovery = recovery; self.admits = admits
+        self.removes = removes; self.endsWriting = endsWriting; self.widens = widens; self.addsKeys = addsKeys; self.addsOwners = addsOwners; self.addsLimited = addsLimited; self.dropsKeys = dropsKeys; self.removesKeyOnly = removesKeyOnly; self.homes = homes
         self.homeEndpoints = homeEndpoints
     }
     /// `lawWaitingJson`'s rows.
@@ -444,8 +525,21 @@ public struct SessionNotices: Equatable, Sendable {
     public let waiting: [WaitingChange]
     /// This device holds a key that may call them off.
     public let mayCancelWaiting: Bool
-    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false) {
+    /// Changes the homes refused (`SessionError.changeRefused`) that were made after all. Nobody should make them
+    /// again. Answered as `cameSecond` is.
+    public let madeAfterAll: [LostChange]
+    /// The code with which the homes refused what this device does for the library by itself. It tries again a day later,
+    /// when the library changes, or with `retryHeldOff`.
+    public let heldOff: String?
+    /// The changes in `waiting` that this app's own session signed. One signed elsewhere with a key this device also holds
+    /// (a synced passkey) is not among them.
+    package let madeHere: Set<String>
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [LostChange] = [], heldOff: String? = nil) {
+        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeAfterAll: madeAfterAll, heldOff: heldOff, madeHere: [])
+    }
+    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [LostChange] = [], heldOff: String? = nil, madeHere: Set<String>) {
         self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
+        self.madeAfterAll = madeAfterAll; self.heldOff = heldOff; self.madeHere = madeHere
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
@@ -454,7 +548,9 @@ public struct SessionNotices: Equatable, Sendable {
     /// The account names no home: warn (spec §18, guide §5). Without a home there is no witness of time or order.
     public var noHome: Bool { notices.noHome }
     public var owed: [Owed] { notices.owed }
-    public static let empty = SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false, noHome: false))
+    /// Changes made on this device that lost to another device's, and what it wrote under them.
+    public var cameSecond: CameSecond? { notices.cameSecond }
+    public static let empty = SessionNotices(notices: Notices(pending: [], activations: [], owed: [], controllersWithoutSlot: [], vaultRetiring: false, noHome: false, cameSecond: nil))
 }
 
 extension SessionError: LocalizedError {
@@ -469,6 +565,8 @@ extension SessionError: LocalizedError {
         case .invalidCommand(let reason): reason
         case .noHome: "This account has no home. Without one there is no witness of time or order for your changes; add a home before relying on it."
         case .ownerRequired: "This step needs the account owner's key."
+        case .changeRefused("fork"): "Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it."
+        case .changeRefused(let code): "The library’s home didn’t take this change (\(code.hasPrefix("refused:") ? String(code.dropFirst(8)) : code)), so this device didn’t keep it either."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."
         }
     }

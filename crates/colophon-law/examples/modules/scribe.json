@@ -1,0 +1,57 @@
+{
+  "format": "colophon/module/1",
+  "name": "scribe",
+  "about": "Tidies notes, in office hours only",
+  "kinds": {
+    "notes.tidy": [
+      {
+        "name": "tidied",
+        "version": 1,
+        "merge": "fields",
+        "fields": {
+          "note": {
+            "type": "ref"
+          },
+          "how": {
+            "type": "string",
+            "max": 200
+          }
+        },
+        "required": [
+          "note"
+        ],
+        "maxBytes": 1024
+      }
+    ]
+  },
+  "rules": {
+    "hours": {
+      "format": "colophon/rule/1",
+      "engine": "cedar/4",
+      "source": "// Yes between two times of day. \"offset\" is the distance from UTC where the clock hangs.\npermit(principal, action, resource) when {\n  context.now.offset(duration(context.settings.offset)).toTime() >= duration(context.settings.from) &&\n  context.now.offset(duration(context.settings.offset)).toTime() < duration(context.settings.to)\n};"
+    }
+  },
+  "asks": [
+    {
+      "id": "read",
+      "acts": [
+        "notes.read",
+        "notes.tidy.read"
+      ]
+    },
+    {
+      "id": "write",
+      "acts": [
+        "notes.write",
+        "notes.tidy.write"
+      ],
+      "rules": {
+        "hours": {
+          "from": "9h",
+          "to": "17h",
+          "offset": "0h"
+        }
+      }
+    }
+  ]
+}

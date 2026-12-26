@@ -18,6 +18,8 @@ use base64::Engine as _;
 use colophon_core::v05::account::Account;
 use colophon_core::v05::encoding::encode_base64url;
 use colophon_core::v05::ids::AccountId;
+use colophon_core::v05::descriptor::Controller;
+use colophon_core::v05::pairing::request_check;
 use colophon_core::v05::join::{verify_with_key, AtHead};
 use colophon_core::v05::Failure;
 use colophon_law::Grant;
@@ -80,10 +82,20 @@ pub enum Asks {
     Approver,
 }
 
+/// The device beside a key called `label`: at most the 200 bytes a label may have.
+pub(crate) fn device_name(label: &str) -> String {
+    const OF: &str = "'s device";
+    let mut end = label.len().min(200 - OF.len());
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{OF}", &label[..end])
+}
+
 /// `keys request <address> --label <name> [--owner | --approver]`. Running it again prints the same line.
 pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResult<Reply> {
     let (approver, together) = (asks == Asks::Approver, asks == Asks::Owner);
-    if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
+    if label.is_empty() || label.len() > 200 || colophon_core::v05::names::check_label(label).is_err() {
         return Err(usage("a label is 1 to 200 bytes, without control characters"));
     }
     let invite = parse_invite(address)?;
@@ -103,7 +115,8 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
             if m.joined {
                 return Ok(ok(
                     json!({"ok": true, "account": account, "key": m.member, "joined": true}),
-                    "This computer already has a key of that library.".into(),
+                    "This computer already has a key of that library. For another one here, give it a folder of its \
+                     own: `colophon --dir <new folder> keys request …`.".into(),
                 ));
             }
             let asked: Value = serde_json::from_slice(&m.request_bytes()?).unwrap_or_default();
@@ -165,7 +178,10 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
             file
         }
     };
-    let line = encode_base64url(&file.request_bytes()?);
+    let raw = file.request_bytes()?;
+    let check = check_of(&account, &raw)?;
+    let line = encode_base64url(&raw);
+    env.say(&format!("Its check: {check}. Whoever adds this key should see the same one."));
     env.say(&format!(
         "Give the line below to the person who keeps the library. {}\nThen run any command here; it \
          picks up the answer itself.",
@@ -173,9 +189,42 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
     ));
     Ok(ok(
         json!({"ok": true, "account": file.account, "home": file.home, "key": file.member,
-               "label": file.label, "roles": roles, "request": line, "joined": false}),
+               "label": file.label, "roles": roles, "request": line, "check": check, "joined": false}),
         line,
     ))
+}
+
+/// `keys request <address> --label <name> --security-key`: only a browser or an app can reach a
+/// security key, so this says what to do there. Nothing is made or sent.
+pub fn security_key_steps(address: &str, label: &str) -> CliResult<Reply> {
+    let account = parse_invite(address)?.account.ok_or_else(|| {
+        usage("a key is asked for with the library's address, `<library id> <home>`: `colophon address` prints it")
+    })?;
+    let steps = [
+        "On an iPhone, iPad or Mac with an app that has this library open: Library > Keys > Make This Device a Key, \
+         and Copy Request (skip this if the device is a key already)."
+            .to_owned(),
+        "On the computer that keeps the library's key: `colophon keys add <request>`.".to_owned(),
+        format!("On that device again: Library > Keys > Add a Key > Security Key, with the name \"{label}\". The key needs a PIN or a fingerprint. Touch it each time the app asks."),
+        "Here: `colophon keys` lists it.".to_owned(),
+    ];
+    let text = steps.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect::<Vec<_>>().join("\n");
+    Ok(ok(
+        json!({"ok": true, "account": account, "label": label, "registered": false, "steps": steps}),
+        format!(
+            "Nothing is registered yet: this program can't reach a security key, an app can.\n{text}\n\
+             An app or page that prints a key request for the security key instead: `colophon keys add <request>`."
+        ),
+    ))
+}
+
+/// The check of a key request: what the computer that asks and the one that adds the key both show.
+fn check_of(account: &str, request: &[u8]) -> CliResult<String> {
+    let bad = || CliError::local("this computer's own key request can't be read");
+    let asked: Value = serde_json::from_slice(request).map_err(|_| bad())?;
+    let controller = Controller::parse(asked["controller"].clone(), "controller").map_err(|_| bad())?;
+    let account = AccountId::parse(account).map_err(|_| bad())?;
+    request_check(&account, controller.key().signing()).map_err(|_| bad())
 }
 
 fn where_to_add(approver: bool, line: &str) -> String {
@@ -276,8 +325,8 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
     } else if !device.exists() {
         let now = env.now();
         let made = make_device(
-            &env.root, &mut owner, &file.account, &file.home,
-            &format!("{}'s device", file.label), &spaces, DEVICE, None, now,
+            env, &mut owner, &file.account, &file.home,
+            &device_name(&file.label), &spaces, DEVICE, None, now,
         );
         match made {
             // This computer's device comes in as anyone does where owners decide together.

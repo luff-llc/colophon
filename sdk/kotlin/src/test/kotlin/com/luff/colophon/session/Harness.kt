@@ -4,6 +4,8 @@ import com.luff.colophon.AccountPairing
 import com.luff.colophon.accountRequestInfo
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -37,6 +39,10 @@ class Device(
     val session = ColophonSession(configuration)
 
     suspend fun close() { session.shutdown(); dir.deleteRecursively() }
+
+    /** The phase once no pass of the session's own is under way. */
+    suspend fun settledPhase(): SessionPhase =
+        (withTimeoutOrNull(20_000) { session.state.first { it.phase != SessionPhase.Refreshing } } ?: session.state.value).phase
 
     fun describe(): String = session.state.value.let { s ->
         "phase ${s.phase} error ${s.lastError ?: "-"} issues ${s.homeIssues} faults ${s.homeFaults.map { "${it.fault.kind} ${it.fault.status ?: ""} ${it.fault.code ?: ""}" }}"

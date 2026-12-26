@@ -1,0 +1,16 @@
+[package]
+name = "colophon-agent"
+description = "A standing agent in an app: what it is told, what it may do, and what it may only offer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+colophon-core = { path = "../colophon-core", default-features = false }

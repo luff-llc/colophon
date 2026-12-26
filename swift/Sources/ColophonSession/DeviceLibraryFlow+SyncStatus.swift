@@ -7,16 +7,26 @@ import os
 extension DeviceLibraryFlow {
     public var isOffline: Bool {
         guard let session else { return false }
-        if case .offline = session.settledSyncState { return true }
-        return session.homeIssues.contains { $0.problem.isUnavailable }
-            || session.homeFaults.contains { Self.isUnavailable(status: $0.fault) }
+        return Self.isOffline(session)
     }
 
     public var syncStatus: LibrarySyncStatus {
-        guard let session, session.hasConfiguredHomes else { return .deviceOnly }
+        guard let session else { return .deviceOnly }
+        return Self.syncStatus(of: session)
+    }
+
+    private static func isOffline(_ session: ColophonSession) -> Bool {
+        if case .offline = session.settledSyncState { return true }
+        return session.homeIssues.contains { $0.problem.isUnavailable }
+            || session.homeFaults.contains { isUnavailable(status: $0.fault) }
+    }
+
+    static func syncStatus(of session: ColophonSession) -> LibrarySyncStatus {
+        guard session.hasConfiguredHomes else { return .deviceOnly }
         let last = session.lastSynced
-        if isOffline { return .offline(lastSynced: last) }
-        if let refusal = Self.refusal(in: session) { return .refused(refusal, lastSynced: last) }
+        if isOffline(session) { return .offline(lastSynced: last) }
+        if let refusal = refusal(in: session) { return .refused(refusal, lastSynced: last) }
+        if session.homeFaults.contains(where: \.cannotReadHistory) { return .updateNeeded(lastSynced: last) }
         switch session.settledSyncState {
         case .unauthorized, .error: return .notAccepted(lastSynced: last)
         default: return .synced(at: last)

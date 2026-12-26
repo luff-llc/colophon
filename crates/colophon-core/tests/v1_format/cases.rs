@@ -2,9 +2,23 @@
 //!
 //! Nothing here calls the verifier or the law crate. The expected law after each accepted entry
 //! is computed by [`install`] below, from the rule alone.
+mod bringing;
+mod closing;
+mod combined;
+mod ending;
+mod epochs;
+mod forks;
+mod founding;
+mod going;
+mod kinds;
+mod recording;
+pub mod records;
+mod rules;
+pub mod limits;
+
 use crate::kit::*;
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const DOMAIN: &str = "colophon-law/v1";
 const PLAIN: u8 = 0x05;
@@ -36,6 +50,8 @@ fn member_grant(k: &Key) -> Value {
         json!({"reach": "sensitive"}),
     )
 }
+/// Names nobody is shown: more than a line, one that turns the writing, and two that show nothing.
+pub(super) const NOT_SHOWN: [&str; 6] = ["a\nb", "a\u{1b}[2Jb", "\u{202e}a", "\u{2028}", " \u{a0}", "\u{200b}\u{2060}"];
 fn with(v: &Value, fields: Value) -> Value {
     let mut v = v.clone();
     for (k, x) in fields.as_object().unwrap() {
@@ -64,9 +80,19 @@ fn install(old: &Value, next: &Value) -> Value {
     out
 }
 
-/// The law a library has before its first law entry: one device key that approves and controls.
-fn derived_law(owner: &Key) -> Value {
-    let k = key(owner);
+/// The law a library has from its first entry on, read off the keys it is founded with.
+fn first_law(ring: &Value) -> Value {
+    let having = |roles: &[&str]| -> Vec<Value> {
+        let of = ring["controllers"].as_array().unwrap().iter();
+        of.filter(|c| c["roles"].as_array().unwrap().iter().any(|r| roles.contains(&r.as_str().unwrap())))
+            .map(|c| json!({"key": cid(c)}))
+            .collect()
+    };
+    let any = |of: Vec<Value>| match of.as_slice() {
+        [] => json!("nobody"),
+        [one] => one.clone(),
+        _ => at_least(1, &of),
+    };
     let mut levels = Map::new();
     for act in [
         "rekey",
@@ -79,12 +105,19 @@ fn derived_law(owner: &Key) -> Value {
     }
     levels.insert("read".into(), json!("use"));
     levels.insert("member".into(), json!("use"));
-    json!({"use": k, "sensitive": k, "amend": at_least(1, std::slice::from_ref(&k)),
+    let mut law = json!({"use": any(having(&["approve", "control", "recover"])), "sensitive": any(having(&["approve"])),
+           "amend": at_least(ring["threshold"].as_u64().unwrap(), &having(&["control"])),
            "defaultLevel": "amend", "levels": levels,
-           "grants": [{"id": "colophon.rekey", "holder": k, "acts": ["rekey"], "passOn": false,
+           "grants": [{"id": "colophon.rekey", "holder": any(having(&["control", "recover"])), "acts": ["rekey"], "passOn": false,
                        "reach": "sensitive", "since": 0}],
            "revision": 0, "amendDelay": 0, "veto": "nobody", "recovery": "nobody",
-           "recoveryDelay": 0, "version": 1})
+           "recoveryDelay": 0, "version": 1});
+    let recover = having(&["recover"]);
+    if !recover.is_empty() {
+        law["recovery"] = at_least(ring["recoverThreshold"].as_u64().unwrap(), &recover);
+        law["recoveryDelay"] = ring["policy"]["recoveryDelay"].clone();
+    }
+    law
 }
 
 pub fn law_digest(law: &Value) -> String {
@@ -117,11 +150,26 @@ fn cast() -> Vec<Box<dyn Signer>> {
         Box::new(K1.clone()),
         Box::new(K2.clone()),
         Box::new(derived("v1/session")),
+        Box::new(derived("v1/app")),
         Box::new(passkey()),
     ]
 }
+/// Whoever signs anything in the cases.
+pub fn everyone() -> Vec<Box<dyn Signer>> {
+    let names = ["home", "other-home", "late", "stranger", "app/next", "hands/first", "hands/second"];
+    let mut all = cast();
+    all.push(Box::new(AGENT_K.clone()));
+    all.push(Box::new(passkey_kit()));
+    all.extend(names.map(|name| Box::new(derived(&format!("v1/{name}"))) as Box<dyn Signer>));
+    all
+}
 fn passkey() -> Authenticator {
     Authenticator::new("v1/passkey", "id.example", json!({}))
+}
+
+/// A passkey that signs for its library at an address of its own.
+fn passkey_kit() -> Authenticator {
+    Authenticator::new("v1/kit", "id.example", json!({"authorityOrigins": ["https://keys.id.example"]}))
 }
 
 /// What a new key signs to prove it is held.
@@ -151,6 +199,17 @@ struct Entry<'a> {
     edit: Box<dyn Fn(&mut Value) + 'a>,
 }
 
+fn seen_list(seen: &[(&str, u64)]) -> Value {
+    let mut seen = seen.to_vec();
+    seen.sort();
+    seen.iter().map(|(account, revision)| json!({"account": account, "revision": revision})).collect()
+}
+/// What is kept of a member that wrote nothing.
+fn nothing_kept(member: &Key) -> Value {
+    json!({"member": member.id, "kept": [], "heads": []})
+}
+
+#[derive(Clone)]
 struct Case {
     title: &'static str,
     rule: &'static str,
@@ -158,48 +217,79 @@ struct Case {
     aside: Vec<(Value, &'static str)>,
     /// Entries of another history: neither in the branch nor set aside.
     unjudged: Vec<Value>,
-    held: Option<Value>,
+    /// The entry the history stops at, and what that is called.
+    stops: Option<(Value, &'static str)>,
     receipts: Vec<Value>,
     heads: Vec<Value>,
+    /// The home that records every entry of the case at the entry's own time, unless the case has
+    /// a receipt for it already.
+    recorder: Option<Key>,
+    /// The keys that may sign an entry for a time or by a rule only, so that a home records it.
+    timed: Vec<String>,
     libraries: BTreeMap<String, Vec<Value>>,
     now: i64,
     law: Value,
     owned: Map<String, Value>,
     waiting: Vec<String>,
     members: Vec<String>,
+    /// The grants that ended without a change of law: account, id and `since`.
+    ended: Vec<(String, String, u64)>,
     answers: Vec<Value>,
+    /// Each epoch, and the entry's own name for its key.
+    epochs: BTreeMap<String, Vec<String>>,
+    /// The kinds this reader can't read, by namespace.
+    newer_kinds: BTreeMap<String, Vec<String>>,
+    /// Who can open which epoch with what it was sent.
+    readers: Vec<Value>,
+    /// What the engine says to each question a reader has to ask it.
+    engine: Vec<Value>,
+    /// Signed records, in the order they arrive, and what each is and they make together.
+    records: Vec<Value>,
+    made: Value,
+}
+
+fn fstr_in(value: &Value, field: &str) -> String {
+    value[field].as_str().unwrap().to_owned()
 }
 
 impl Case {
     fn new(title: &'static str, rule: &'static str, owner: &Key) -> Case {
+        Self::founded(title, rule, owner, &["approve", "control"], Kr::default())
+    }
+    fn founded(title: &'static str, rule: &'static str, owner: &Key, roles: &[&str], ring: Kr) -> Case {
         let mut chain = Chain::new();
-        let mut ring = keyring(
-            vec![ctrl(
-                owner,
-                &["approve", "control"],
-                Some("Owner"),
-                json!({}),
-            )],
-            Kr::default(),
-        );
+        let mut ring = keyring(vec![ctrl(owner, roles, Some("Owner"), json!({}))], ring);
         ring["slots"][0]["controllers"] = json!([owner.id]);
         found(&mut chain, &ring, owner);
+        Self::starting(title, rule, chain, &ring)
+    }
+    /// The library whose one entry `chain` holds, founded with the keys of `ring`.
+    fn starting(title: &'static str, rule: &'static str, chain: Chain, ring: &Value) -> Case {
         Case {
             title,
             rule,
             chain,
             aside: vec![],
             unjudged: vec![],
-            held: None,
+            stops: None,
             receipts: vec![],
             heads: vec![],
+            recorder: None,
+            timed: vec![],
             libraries: BTreeMap::new(),
             now: 86_400,
-            law: derived_law(owner),
+            law: first_law(ring),
             owned: Map::new(),
             waiting: vec![],
             members: vec![],
+            ended: vec![],
             answers: vec![],
+            epochs: BTreeMap::new(),
+            newer_kinds: BTreeMap::new(),
+            readers: vec![],
+            engine: vec![],
+            records: vec![],
+            made: Value::Null,
         }
     }
     fn id(&self) -> String {
@@ -248,10 +338,58 @@ impl Case {
             ..self.change(operation, &json!(null), signers, at)
         }
     }
+    /// The holder of `grant` in the law of `account` ends it, having seen these accounts.
+    fn leave<'a>(&self, account: &str, grant: &str, since: u64, seen: &[(&str, u64)], signers: &[&'a dyn Signer], at: i64) -> Entry<'a> {
+        Entry {
+            fields: json!({}),
+            statement: json!({"domain": DOMAIN, "target": account,
+                              "leave": {"grant": grant, "since": since}, "seen": seen_list(seen)}),
+            ..self.change("leave", &json!(null), signers, at)
+        }
+    }
+    /// One act of several accounts.
+    fn together<'a>(&self, parts: &[(&str, &str)], seen: &[(&str, u64)], signers: &[&'a dyn Signer], at: i64) -> Entry<'a> {
+        let mut parts = parts.to_vec();
+        parts.sort();
+        let parts: Vec<Value> =
+            parts.iter().map(|(account, act)| json!({"target": account, "act": act})).collect();
+        Entry {
+            fields: json!({}),
+            statement: json!({"domain": DOMAIN, "parts": parts, "seen": seen_list(seen)}),
+            ..self.change("act", &json!(null), signers, at)
+        }
+    }
+    /// The entry joins the history and a grant ends. The law's text stays as it is.
+    fn left(&mut self, env: Value, account: &str, grant: &str, since: u64) {
+        self.accept(env);
+        self.ended.push((account.into(), grant.into(), since));
+        self.members.retain(|id| id != grant);
+    }
     fn header(&self, by: &str, at: i64) -> Value {
-        json!({"protocol": "colophon/authority/6", "kind": "law", "seq": self.chain.envs.len() + 1,
+        let mut header = json!({"protocol": "colophon/authority/6", "kind": "law", "seq": self.chain.envs.len() + 1,
                "previous": sha(&self.chain.last()), "issued": ts(at), "by": by,
-               "revision": self.revision()})
+               "revision": self.revision()});
+        if let Some(recorded) = self.recording() {
+            header["recorded"] = json!(recorded);
+        }
+        header
+    }
+    /// The recording that the next entry carries, where the last entry needs one: it is an act, or by
+    /// keys that may sign for a time or by a rule only. It is the first that the home made.
+    fn recording(&self) -> Option<String> {
+        let last = self.chain.envs.last().filter(|env| self.chain.envs.len() > 1 && env.get("signature").is_some())?;
+        let body = body_json(last);
+        let others = last["cosignatures"].as_array().into_iter().flatten().map(|one| fstr_in(one, "signer"));
+        let timed = others.chain([fstr_in(&body, "by")]).all(|id| self.timed.contains(&id));
+        // A holder gives its grant up whether it still has it or not.
+        if body["operation"] == "leave" || body["operation"] != "act" && !timed {
+            return None;
+        }
+        let object = sha(&body_of(last));
+        let known = self.receipts.iter().filter(|r| fstr(r, "object") == object).min_by_key(|r| fstr(r, "received"));
+        let made = || self.recorder.as_ref().map(|home| self.received(home, last, &fstr_in(&body, "issued")));
+        let receipt = known.cloned().or_else(made).expect("a receipt for the last entry");
+        Some(carried(&receipt))
     }
     fn sign(&self, e: &Entry) -> Value {
         let mut body = with(&self.header(&e.signers[0].id(), e.issued), e.fields.clone());
@@ -300,11 +438,20 @@ impl Case {
         }
         env
     }
-    /// The unsigned entry that puts a waiting proposal in force.
+    /// The unsigned entry that puts a waiting proposal in force, with the first of the receipts
+    /// held for it.
     fn enact(&self, proposal: &Value, at: i64) -> Value {
+        let id = json!(sha(&body_of(proposal)));
+        let receipts = self.receipts.iter().filter(|r| body_json(r)["object"] == id);
+        let first = receipts.min_by_key(|r| fstr(r, "received"));
+        self.enact_with(proposal, first.expect("a receipt for the proposal"), at)
+    }
+    /// The same with this receipt, whatever it says.
+    fn enact_with(&self, proposal: &Value, receipt: &Value, at: i64) -> Value {
         let body = with(
             &self.header(&fstr(proposal, "by"), at),
-            json!({"operation": "enact", "proposal": sha(&body_of(proposal))}),
+            json!({"operation": "enact", "proposal": sha(&body_of(proposal)),
+                   "receipt": b64(&env_bytes(&low(receipt)))}),
         );
         json!({"body": b64(&canonical(&body))})
     }
@@ -356,17 +503,36 @@ impl Case {
     }
     /// A home that orders the library's entries: a member with its place in the law.
     fn home(&mut self, owner: &Key, at: i64) -> Key {
+        self.home_by(&[owner], at)
+    }
+    /// The same, where several change the law together.
+    fn home_by(&mut self, owners: &[&dyn Signer], at: i64) -> Key {
+        let (home, law, item) = self.homed(&self.law, json!({"serves": ["home"]}));
+        let mut e = self.change("amend", &law, owners, at);
+        e.fields["members"] = json!([item]);
+        let env = self.sign(&e);
+        self.installed(env, &law);
+        self.members.push(home.id.clone());
+        home
+    }
+    /// The library's home, `law` with its two grants, and its item with these terms.
+    fn homed(&self, law: &Value, terms: Value) -> (Key, Value, Value) {
+        let address = format!("https://home.example/v1/accounts/{}", self.id());
+        self.homed_at(law, terms, json!([address]))
+    }
+    /// The same, for a home at these addresses.
+    fn homed_at(&self, law: &Value, terms: Value, endpoints: Value) -> (Key, Value, Value) {
         let (home, agree) = (derived("v1/home"), derived("v1/home/agreement"));
         let request = request(
             &self.id(),
             &home,
             &agree,
             "server",
-            json!({"serves": ["home"]}),
+            terms.clone(),
             "Home",
-            Some(json!({"endpoints": [format!("https://home.example/v1/accounts/{}", self.id())]})),
+            Some(json!({"endpoints": endpoints})),
         );
-        let mut law = self.law.clone();
+        let mut law = law.clone();
         let grants = law["grants"].as_array_mut().unwrap();
         grants.push(grant(
             &format!("home:{}", home.id),
@@ -374,18 +540,24 @@ impl Case {
             &["home.carry", "home.order"],
         ));
         grants.push(member_grant(&home));
-        let mut e = self.change("amend", &law, &[owner], at);
-        e.fields["members"] =
-            json!([{"request": request, "terms": {"serves": ["home"]}, "shares": []}]);
-        let env = self.sign(&e);
-        self.installed(env, &law);
-        self.members.push(home.id.clone());
-        home
+        (home, law, json!({"request": request, "terms": terms, "shares": []}))
     }
     fn receipt(&self, home: &Key, entry: &Value, at: i64) -> Value {
+        self.received(home, entry, &ts(at))
+    }
+    fn received(&self, home: &Key, entry: &Value, at: &str) -> Value {
         envelope(
             &json!({"protocol": "colophon/receipt/5", "account": self.id(),
-                    "object": sha(&body_of(entry)), "received": ts(at), "by": home.id}),
+                    "object": sha(&body_of(entry)), "received": at, "by": home.id}),
+            home,
+        )
+    }
+    /// The home's head over the last entry.
+    fn head(&self, home: &Key, at: i64) -> Value {
+        envelope(
+            &json!({"protocol": "colophon/head/5", "account": self.id(),
+                    "authority": {"seq": self.chain.envs.len(), "digest": sha(&self.chain.last())},
+                    "issued": ts(at), "by": home.id}),
             home,
         )
     }
@@ -397,7 +569,16 @@ impl Case {
     fn write(mut self, out: &mut Out, name: &str) {
         let mut entries = self.chain.envs.clone();
         entries.extend(self.aside.iter().map(|(e, _)| e.clone()));
-        entries.extend(self.unjudged.iter().cloned().chain(self.held.clone()));
+        entries.extend(self.unjudged.iter().cloned().chain(self.stops.iter().map(|(e, _)| e.clone())));
+        if let Some(home) = self.recorder.clone() {
+            let mut known: BTreeSet<String> = self.receipts.iter().map(|r| fstr(r, "object")).collect();
+            for env in entries.iter().skip(1).filter(|e| e.get("signature").is_some()) {
+                if known.insert(sha(&body_of(env))) {
+                    let received = fstr(env, "issued");
+                    self.receipts.push(self.received(&home, env, &received));
+                }
+            }
+        }
         let aside: Map<String, Value> = self
             .aside
             .iter()
@@ -413,7 +594,7 @@ impl Case {
         let mut case = json!({
             "title": self.title, "rule": self.rule, "now": ts(self.now), "entries": entries,
             "expect": {
-                "result": if self.held.is_some() { "held" } else { "ok" },
+                "result": self.stops.as_ref().map_or("ok", |(_, code)| code),
                 "library": self.id(),
                 "branch": self.chain.envs.iter().map(|e| sha(&body_of(e))).collect::<Vec<_>>(),
                 "setAside": aside, "law": self.law, "lawDigest": law_digest(&self.law),
@@ -421,7 +602,27 @@ impl Case {
                 "answers": self.answers,
             },
         });
-        for (field, list) in [("receipts", &self.receipts), ("heads", &self.heads)] {
+        if !self.epochs.is_empty() {
+            case["expect"]["epochs"] = json!(self.epochs);
+            case["expect"]["readers"] = json!(self.readers);
+        }
+        if !self.newer_kinds.is_empty() {
+            case["expect"]["newerKinds"] = json!(self.newer_kinds);
+        }
+        if !self.records.is_empty() {
+            case["records"] = json!(self.records);
+            case["reader"] = if self.members.contains(&records::PHONE.id) { records::reader() } else { records::other_reader() };
+            case["expect"]["records"] = self.made;
+        }
+        self.ended.sort();
+        if !self.ended.is_empty() {
+            case["expect"]["ended"] = self
+                .ended
+                .iter()
+                .map(|(account, grant, since)| json!({"account": account, "grant": grant, "since": since}))
+                .collect();
+        }
+        for (field, list) in [("receipts", &self.receipts), ("heads", &self.heads), ("engine", &self.engine)] {
             if !list.is_empty() {
                 case[field] = json!(list);
             }
@@ -434,6 +635,24 @@ impl Case {
             "{name} twice"
         );
     }
+}
+
+/// The receipt with the lower of the two forms of its signature, or `other` the higher.
+pub fn form(receipt: &Value, other: bool) -> Value {
+    let raw = p256::ecdsa::Signature::from_slice(&unb64(receipt["signature"].as_str().unwrap()));
+    let Ok(raw) = raw else { return receipt.clone() };
+    let low = raw.normalize_s().unwrap_or(raw);
+    let (r, s) = low.split_scalars();
+    let s = if other { -s } else { s };
+    let wanted = p256::ecdsa::Signature::from_scalars(r, s).unwrap();
+    with(receipt, json!({"signature": b64(&wanted.to_bytes())}))
+}
+pub fn low(receipt: &Value) -> Value {
+    form(receipt, false)
+}
+/// The receipt as the entry after the one it records carries it.
+pub fn carried(receipt: &Value) -> String {
+    b64(&canonical(&low(receipt)))
 }
 
 fn pretty(v: &Value) -> Vec<u8> {
@@ -454,6 +673,7 @@ pub fn build(format: &Value) -> Out {
     statements(&mut out);
     laws(&mut out);
     grants(&mut out);
+    choices(&mut out);
     keys(&mut out);
     key_proofs(&mut out);
     session_keys(&mut out);
@@ -462,6 +682,22 @@ pub fn build(format: &Value) -> Out {
     delays(&mut out);
     acts(&mut out);
     owned_accounts(&mut out);
+    joint_acts(&mut out);
+    departures(&mut out);
+    departures_while_waiting(&mut out);
+    bringing::cases(&mut out);
+    closing::cases(&mut out);
+    combined::cases(&mut out);
+    ending::cases(&mut out);
+    epochs::cases(&mut out);
+    forks::cases(&mut out);
+    founding::cases(&mut out);
+    going::cases(&mut out);
+    kinds::cases(&mut out);
+    recording::cases(&mut out);
+    records::cases(&mut out);
+    rules::cases(&mut out);
+    limits::cases(&mut out);
     members(&mut out);
     approvers(&mut out);
     links(&mut out);
@@ -635,6 +871,59 @@ fn statements(out: &mut Out) {
     c.write(out, "statement");
 }
 
+/// A name in a law has one form, so that another form can be given a meaning later.
+fn names_in_laws(out: &mut Out) {
+    let (a, b) = (A.clone(), B.clone());
+    let mut c = Case::new(
+        "The names in a law",
+        "A key is named by its ID, 32 hex digits, and an account by its own, 64 hex digits or those of an owned account after an a. An act, in a law or a statement, is 1 to 1024 visible ASCII characters. A grant's id is 1 to 200 bytes on one plain line that show something; after home: it is a member's ID. What starts with colophon. is for a later version, but for the grant colophon.rekey.",
+        &a,
+    );
+    let good = law(key(&a));
+    let open = |rule: Value| with(&good, json!({"use": {"either": [key(&a), rule]}}));
+    let act = |act: &str| with(&good, json!({"grants": [grant("reader", key(&b), &[act])]}));
+    let level = |act: &str| with(&good, json!({"levels": {act: "use"}}));
+    let id = |id: &str| with(&good, json!({"grants": [grant(id, key(&b), &["read"])]}));
+    let hex = |n: usize| "a".repeat(n);
+    let keys = ["", "rule:x", "constructor", &hex(31), &hex(33), &"A".repeat(32), &hex(64)].map(|k| open(json!({"key": k})));
+    let accounts = ["", "constructor", &hex(63), &format!("b{}", hex(64)), &hex(66), &"A".repeat(64)].map(|x| open(account(x, "use")));
+    let acts = ["", "a b", "\u{e9}", "a\nb", "colophon.accept", "colophon.", &"x".repeat(1_025)];
+    let ids = ["", " ", "a\nb", "\u{202e}a", "\u{200b}", "colophon.", "colophon.rekeys", "home:", "home:x", &format!("home:{}", "A".repeat(32)), &"x".repeat(201)];
+    let bad = keys.into_iter().chain(accounts).chain(acts.map(act)).chain(acts.map(level)).chain(ids.map(id));
+    for l in bad {
+        c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
+    }
+    // The law of an account the library owns is held to the same.
+    let mut owned = law(json!({"key": "constructor"}));
+    owned["amend"] = account(&c.id(), "amend");
+    let mut e = c.change("amend", &good, sg![a], 60);
+    let named = account_of(&owned, "app");
+    e.fields["accounts"] = json!({named.clone(): owned});
+    e.fields["founded"] = json!({named: "app"});
+    c.refuse(c.sign(&e), "malformed");
+    for l in [open(json!({"key": hex(32)})), open(account(&hex(64), "use")), open(account(&hex(65), "use"))] {
+        c.amend(&l, sg![a], 90);
+    }
+    let longest = "~".repeat(1_024);
+    for l in [act(&longest), level(&longest), id("Ada\u{2019}s notes"), id("agent:\u{1f4d6}"), id(&"x".repeat(200)), id("rekey.colophon.")] {
+        c.amend(&l, sg![a], 90);
+    }
+    let (home, l, item) = c.homed(&good, json!({"serves": ["home"]}));
+    let mut e = c.change("amend", &l, sg![a], 100);
+    e.fields["members"] = json!([item]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(home.id.clone());
+    for name in ["", "a b", "\u{e9}", &"x".repeat(1_025)] {
+        c.refuse(c.sign(&c.act("act", name, sg![a], 110)), "malformed");
+    }
+    // A statement may name an act that no law can: it is only ever the default level's.
+    let env = c.sign(&c.act("act", "colophon.accept", sg![a], 110));
+    c.receipts.push(c.receipt(&home, &env, 110));
+    c.accept(env);
+    c.write(out, "names-in-a-law");
+}
+
 fn laws(out: &mut Out) {
     let (a, b) = (A.clone(), B.clone());
     let mut c = Case::new(
@@ -644,7 +933,8 @@ fn laws(out: &mut Out) {
     );
     let good = law(key(&a));
     let mut bad: Vec<Value> = vec![];
-    for field in good.as_object().unwrap().keys() {
+    let fields: BTreeSet<&String> = good.as_object().unwrap().keys().collect();
+    for field in fields {
         let mut l = good.clone();
         l.as_object_mut().unwrap().remove(field);
         bad.push(l);
@@ -663,25 +953,44 @@ fn laws(out: &mut Out) {
         json!({"grants": [g, g]}),
         json!({"grants": [with(&g, json!({"note": "more"}))]}),
         json!({"grants": [{"id": "reader", "holder": key(&b), "acts": ["read"]}]}),
+        // An act can always be given a level, and a level's name stands before a colon.
+        json!({"grants": [with(&g, json!({"acts": ["read \"all\""]}))]}),
+        json!({"veto": at_least(9_007_199_254_740_992, &[key(&b)])}),
+        // More than there are is nobody, and none of them is anyone: each has its own word.
+        json!({"veto": at_least(2, &[key(&b)])}),
+        json!({"use": at_least(0, &[key(&b)])}),
+        json!({"use": at_least(1, &[])}),
+        json!({"use": at_least(2, &[key(&a), key(&a)])}),
+        json!({"sensitive": {"both": [key(&a), at_least(1, &[key(&b), key(&b)])]}}),
+        // Everyone may use a library, and nobody at all may not change its law.
+        json!({"amend": "anyone"}),
+        json!({"veto": "anyone"}),
+        json!({"recovery": {"either": [key(&b), "anyone"]}}),
     ] {
         bad.push(with(&good, change));
     }
+    // A body is 64 objects and lists deep and no deeper, itself counted, whatever version of the
+    // language its law is in. Each count of a list is two of them, and so are the body and the law.
+    let deep = |inner: Value| {
+        let rule = (0..31).fold(inner, |inner, _| at_least(1, &[inner, json!("nobody")]));
+        with(&good, json!({"use": rule}))
+    };
+    bad.extend([deep(key(&a)), with(&good, json!({"version": 2, "later": deep(json!("anyone"))["use"], "more": deep(key(&a))["use"]}))]);
     for l in bad {
         c.refuse(c.sign(&c.change("amend", &l, sg![a], 60)), "malformed");
     }
+    c.amend(&deep(json!("anyone")), sg![a], 90);
     c.amend(&good, sg![a], 120);
     c.write(out, "law-file");
+    names_in_laws(out);
 
     let mut c = Case::new(
         "A law in a later version of the language",
-        "A later version is newerFormat only when the signers could have made the change; the law in force stays, and the history goes on.",
+        "A later version is newerFormat only when the signers could have made the change; the history stops there, for past it the law this reader has is not the law.",
         &a,
     );
     let later = with(&law(key(&a)), json!({"version": 2, "somethingNew": true}));
-    c.refuse(
-        c.sign(&c.change("amend", &later, sg![a], 60)),
-        "newerFormat",
-    );
+    c.stops = Some((c.sign(&c.change("amend", &later, sg![a], 60)), "newerFormat"));
     let mut e = c.change("amend", &later, sg![a], 60);
     e.statement = c.statement(json!({"amend": law_digest(&law(key(&a)))}));
     c.refuse(c.sign(&e), "malformed");
@@ -690,6 +999,21 @@ fn laws(out: &mut Out) {
     c.refuse(c.sign(&e), "badSignature");
     c.answer(sg![a], "read", 60, true);
     c.write(out, "law-later-version");
+}
+
+/// Two choices of a list may be open to one key. The list counts choices, not keys.
+fn choices(out: &mut Out) {
+    let mut c = Case::new(
+        "One key that meets two choices",
+        "`atLeast` counts the choices that are met. No choice is given twice, but two may be open to one key, which then meets both by itself: whoever writes the rule says so.",
+        &A,
+    );
+    let l = c.next(json!({"use": at_least(2, &[key(&*A), json!({"either": [key(&*A), key(&*B)]})])}));
+    c.amend_with(&l, vec![descriptor(&*B, "Second")], sg![A], 60);
+    c.answer(sg![A], "publish", 70, true);
+    c.answer(sg![B], "publish", 70, false);
+    c.answer(sg![A, B], "publish", 70, true);
+    c.write(out, "choices-one-key-meets");
 }
 
 fn grants(out: &mut Out) {
@@ -751,18 +1075,50 @@ fn keys(out: &mut Out) {
     );
     let wanted = law(at_least(1, &[key(&a), key(&b)]));
     let good = descriptor(&b, "Second");
+    let pass = descriptor(&passkey, "Passkey");
+    let with_key = |d: &Value, fields: Value| with(d, json!({"key": with(&d["key"], fields)}));
     for keys in [
         vec![descriptor(&a, "Again")],
         vec![good.clone(), good.clone()],
         vec![with(&good, json!({"note": "more"}))],
         vec![json!({"label": "No key", "roles": ["control"]})],
         vec![json!("not a descriptor")],
+        vec![with(&good, json!({"label": ""}))],
+        vec![with(&good, json!({"label": "x".repeat(201)}))],
+        vec![with(&good, json!({"roles": []}))],
+        vec![with(&good, json!({"roles": ["owner"]}))],
+        vec![with(&good, json!({"roles": ["control", "approve"]}))],
+        vec![with(&good, json!({"roles": ["sign"]}))],
+        vec![with(&good, json!({"roles": ["sign"], "audiences": [AUD]}))],
+        vec![with(&good, json!({"audiences": [AUD]}))],
+        vec![with(&good, json!({"verification": true}))],
+        vec![with(&good, json!({"holder": ""}))],
+        vec![with_key(&good, json!({"agreement": good["key"]["signing"]}))],
+        vec![with_key(&good, json!({"agreement": ""}))],
+        vec![with_key(&pass, json!({"rp": "ID.example"}))],
+        vec![with_key(&pass, json!({"credential": ""}))],
+        vec![with_key(&pass, json!({"origins": []}))],
+        vec![with_key(&pass, json!({"origins": ["http://id.example"]}))],
+        vec![with_key(&pass, json!({"authorityOrigins": ["https://other.example"]}))],
+        vec![with(&pass, json!({"verification": false}))],
     ] {
         let mut e = c.change("amend", &wanted, sg![a], 60);
         e.keys = keys;
         c.refuse(c.sign(&e), "malformed");
     }
-    c.amend_with(&wanted, vec![good], sg![a], 60);
+    for name in NOT_SHOWN {
+        for field in ["label", "holder"] {
+            let mut e = c.change("amend", &wanted, sg![a], 60);
+            e.keys = vec![with(&good, json!({field: name}))];
+            c.refuse(c.sign(&e), "malformed");
+        }
+    }
+    // Here a key of another form is malformed: such a key comes with a law of a later version.
+    let mut e = c.change("amend", &wanted, sg![a], 60);
+    e.keys = vec![with(&good, json!({"key": {"form": "lattice", "signing": "AA=="}}))];
+    c.refuse(c.sign(&e), "malformed");
+    let shown = json!({"label": "Ada\u{2019}s \u{1f511}\u{fe0f}", "holder": "Ada \u{5d0}"});
+    c.amend_with(&wanted, vec![with(&good, shown)], sg![a], 60);
     c.amend(&law(key(&b)), sg![b], 120);
     c.answer(sg![a], "publish", 120, false);
     c.answer(sg![b], "publish", 120, true);
@@ -808,8 +1164,82 @@ fn keys(out: &mut Out) {
         });
         c.refuse(c.sign(&e), "malformed");
     }
+    for field in ["signature", "authenticatorData", "clientData"] {
+        let id = passkey.id.clone();
+        let mut e = c.change("amend", &wanted, sg![passkey], 120);
+        e.edit = Box::new(move |body| body["evidence"][&id][field] = json!("not base64"));
+        c.refuse(c.sign(&e), "badSignature");
+    }
     c.amend(&wanted, sg![passkey], 180);
     c.write(out, "passkey");
+    client_data(out);
+}
+
+/// What a passkey signs is JSON that a browser wrote: read strictly, in whatever spelling.
+fn client_data(out: &mut Out) {
+    let pass = passkey();
+    let mut c = Case::new(
+        "What a passkey signs is read strictly",
+        "clientData is one JSON object in UTF-8 of at most 8,192 bytes, with no name twice at any depth, no half of a surrogate pair, no number too large for a double and at most 64 levels. crossOrigin is false or left out. Its spelling is free, and so are fields nobody knows. An envelope whose assertion is longer is malformed.",
+        &A,
+    );
+    c.amend_with(&law(key(&pass)), vec![descriptor(&pass, "Passkey")], sg![A], 60);
+    let client = |over: &[u8], tail: &[u8]| {
+        let mut text = format!(
+            r#"{{"type":"webauthn.get","challenge":"{}","origin":"https://id.example""#,
+            b64url(&sha_raw(over))
+        )
+        .into_bytes();
+        text.extend(tail);
+        text
+    };
+    let filled = |most: usize, tail: &str| {
+        let short = client(b"", tail.replace('~', "").as_bytes()).len();
+        tail.replace('~', &"x".repeat(most - short)).into_bytes()
+    };
+    let deep = |levels: usize| format!(r#","a":{}{}"#, "[".repeat(levels - 1), "]".repeat(levels - 1));
+    let wanted = law(at_least(1, &[key(&pass)]));
+    // Both assertions of the entry, or one of them, over a `clientData` that ends this way.
+    let signs = |c: &Case, tail: &[u8], inside: bool, outside: bool| {
+        let mut e = c.change("amend", &wanted, sg![pass], 120);
+        let (der, assertion) = pass.sign_client(&client(&canonical(&e.statement), tail), PLAIN);
+        let (id, odd) = (pass.id.clone(), with(&assertion, json!({"signature": b64(&der)})));
+        if inside {
+            e.edit = Box::new(move |body| body["evidence"][&id] = odd.clone());
+        }
+        let mut env = c.sign(&e);
+        if outside {
+            let (der, assertion) = pass.sign_client(&client(&body_of(&env), tail), PLAIN);
+            env["signature"] = json!(b64(&der));
+            env["assertion"] = assertion;
+        }
+        env
+    };
+    let refused: Vec<Vec<u8>> = vec![
+        br#","crossOrigin":true}"#.to_vec(),
+        br#","crossOrigin":null}"#.to_vec(),
+        br#","crossOrigin":0}"#.to_vec(),
+        br#","origin":"https://id.example"}"#.to_vec(),
+        br#","a":[{"b":1,"\u0062":2}]}"#.to_vec(),
+        br#","a":"\ud800"}"#.to_vec(),
+        br#","\udc00":1}"#.to_vec(),
+        br#","a":1e999}"#.to_vec(),
+        b",\"a\":\"\xff\"}".to_vec(),
+        br#","a":1} {}"#.to_vec(),
+        format!("{}}}", deep(65)).into_bytes(),
+    ];
+    for tail in &refused {
+        for inside in [true, false] {
+            c.refuse(signs(&c, tail, inside, !inside), "badSignature");
+        }
+    }
+    let long = filled(8_193, r#","a":"~"}"#);
+    c.refuse(signs(&c, &long, true, false), "badSignature");
+    c.refuse(signs(&c, &long, false, true), "malformed");
+    let free = format!("{} , \"crossOrigin\" : false,\n\"b\":[1.5e300,\"\\ud83d\\ude00 é\",{{\"a\":{{\"b\":null}}}}],\"c\":\"~\"}}", deep(64));
+    let env = signs(&c, &filled(8_192, &free), true, true);
+    c.installed(env, &wanted);
+    c.write(out, "passkey-client-data");
 }
 
 fn key_proofs(out: &mut Out) {
@@ -1171,7 +1601,7 @@ fn delays(out: &mut Out) {
     };
     const SENT: i64 = 120;
     const SEEN: i64 = 150;
-    let wait = "A change waits from the moment the ordering home recorded it, not from the time its author wrote.";
+    const DATED: &str = "A change waits from the moment the ordering home recorded it, not from the time its author wrote. Its enactment carries the home's receipt, so the history says by itself when the wait was over, and the receipt determines the enactment's one time: when the wait ends, or the time of the entry before it if that is later. Any other is malformed, before its time it is set aside, and nobody signs one, so none stops anything.";
 
     let (mut c, _) = setup(
         "A law with a wait refuses a direct change",
@@ -1200,123 +1630,145 @@ fn delays(out: &mut Out) {
     c.answer(sg![b], "publish", SENT, false);
     c.write(out, "delay-waiting");
 
-    for (name, title, recovery, by_head) in [
-        (
-            "delay-enacted",
-            "A proposal takes effect after its wait",
-            false,
-            false,
-        ),
-        (
-            "delay-enacted-by-head",
-            "The home's signed head records a proposal too",
-            false,
-            true,
-        ),
-        (
-            "recovery-enacted",
-            "Recovery has its own signers and its own wait",
-            true,
-            false,
-        ),
+    for (name, title, recovery) in [
+        ("delay-enacted", "A proposal takes effect after its wait", false),
+        ("recovery-enacted", "Recovery has its own signers and its own wait", true),
     ] {
-        let (mut c, home) = setup(title, wait);
+        let (mut c, home) = setup(title, DATED);
         let wanted = c.next(json!({"amend": key(&b)}));
-        let (operation, delay) = if recovery {
-            ("proposeRecovery", 200)
+        let (p, delay) = if recovery {
+            (c.propose("proposeRecovery", &wanted, sg![b], SENT), 200)
         } else {
-            ("propose", 100)
+            (c.propose("propose", &wanted, sg![a], SENT), 100)
         };
-        let p = if recovery {
-            c.propose(operation, &wanted, sg![b], SENT)
-        } else {
-            c.propose(operation, &wanted, sg![a], SENT)
-        };
-        if by_head {
-            for at in [SEEN + 20, SEEN] {
-                c.heads.push(envelope(
-                    &json!({"protocol": "colophon/head/5", "account": c.id(),
-                            "authority": {"seq": c.chain.envs.len(), "digest": sha(&body_of(&p))},
-                            "issued": ts(at), "by": home.id}),
-                    &home,
-                ));
-            }
-        } else {
-            c.receipts = vec![c.receipt(&home, &p, SEEN + 20), c.receipt(&home, &p, SEEN)];
-        }
+        c.receipts.push(c.receipt(&home, &p, SEEN));
         let due = SEEN + delay;
-        c.refuse(c.enact(&p, due - 1), "malformed");
+        for at in [due - 1, due + 1, due + 500] {
+            c.refuse(c.enact(&p, at), "malformed");
+        }
         let done = c.enact(&p, due);
         let by = if recovery { &a } else { &b };
-        c.refuse(
-            json!({"body": b64(&canonical(&with(&body_json(&done), json!({"by": by.id}))))}),
-            "malformed",
-        );
+        let edited = |fields: Value| json!({"body": b64(&canonical(&with(&body_json(&done), fields)))});
+        c.refuse(edited(json!({"by": by.id})), "malformed");
         c.refuse(
             with(&done, json!({"signature": b64(&a.sign(&body_of(&done)))})),
             "malformed",
         );
+        // The other form of the receipt's signature verifies too, and anyone can make it.
+        let high = form(&c.receipts[0], true);
+        c.refuse(edited(json!({"receipt": emb(&high)})), "malformed");
+        // So does another way to write its time, which nobody signs.
+        for part in [".0Z", ".000Z"] {
+            let issued = fstr(&done, "issued").replace('Z', part);
+            c.refuse(edited(json!({"issued": issued})), "malformed");
+        }
         c.installed(done, &wanted);
-        c.now = due;
+        // Nothing beside the entries: they are the whole history.
+        c.receipts.clear();
         c.write(out, name);
     }
 
-    type Prepare = fn(&mut Case, &Key, &Value);
-    let held: [(&str, &str, i64, Prepare); 5] = [
-        (
-            "delay-unrecorded",
-            "Nobody recorded the proposal",
-            86_400,
-            |_, _, _| {},
-        ),
-        (
-            "delay-recorded-by-another",
-            "A key that is not the ordering home recorded it",
-            86_400,
-            |c, _, p| {
-                let r = c.receipt(&B, p, SEEN);
-                c.receipts.push(r);
-            },
-        ),
-        (
-            "delay-recorded-too-late",
-            "The home recorded it after the window",
-            86_400,
+    type Prepare = fn(&Case, &Key, &Value) -> Value;
+    let held: [(&str, &str, i64, &str, Prepare); 7] = [
+        ("delay-recorded-by-another", "A key that is not the ordering home recorded it", 86_400, "malformed",
+            |c, _, p| c.enact_with(p, &c.receipt(&B, p, SEEN), SEEN + 100)),
+        ("delay-recorded-in-the-homes-name", "Another key signed the receipt in the home's name", 86_400, "badSignature",
             |c, home, p| {
-                let r = c.receipt(home, p, SENT + 301);
-                c.receipts.push(r);
-            },
-        ),
-        (
-            "delay-recorded-elsewhere",
-            "The home's receipt names another entry",
-            86_400,
-            |c, home, _| {
-                let first = c.chain.envs[0].clone();
-                let r = c.receipt(home, &first, SEEN);
-                c.receipts.push(r);
-            },
-        ),
-        (
-            "delay-not-yet",
-            "The wait is over only at a later clock",
-            SEEN + 99,
-            |c, home, p| {
-                let r = c.receipt(home, p, SEEN);
-                c.receipts.push(r);
-            },
-        ),
+                let theirs = envelope(&body_json(&c.receipt(home, p, SEEN)), &B);
+                c.enact_with(p, &theirs, SEEN + 100)
+            }),
+        ("delay-recorded-too-late", "The home recorded it after the window", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, p, SENT + 301), SENT + 401)),
+        ("delay-recorded-too-early", "The home recorded it before it was made", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, p, SENT - 1), SENT + 99)),
+        ("delay-recorded-elsewhere", "The home's receipt names another entry", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, &c.chain.envs[0], SEEN), SEEN + 100)),
+        ("delay-recorded-by-head", "The home's head covers it, and there is no receipt", 86_400, "malformed",
+            |c, home, p| c.enact_with(p, &c.head(home, SEEN), SEEN + 100)),
+        ("delay-not-yet", "The wait is over only at a later clock", SEEN + 99, "malformed",
+            |c, home, p| c.enact_with(p, &c.receipt(home, p, SEEN), SEEN + 100)),
     ];
-    for (name, title, now, prepare) in held {
+    for (name, title, now, code, prepare) in held {
+        let (mut c, home) = setup(title, DATED);
+        let wanted = c.next(json!({"amend": key(&b)}));
+        let p = c.propose("propose", &wanted, sg![a], SENT);
+        c.refuse(prepare(&c, &home, &p), code);
+        if name == "delay-recorded-by-head" {
+            c.heads.push(c.head(&home, SEEN));
+        }
+        c.now = now;
+        c.write(out, name);
+    }
+
+    let (mut c, home) = setup("An enactment without the receipt", DATED);
+    let wanted = c.next(json!({"amend": key(&b)}));
+    let p = c.propose("propose", &wanted, sg![a], SENT);
+    // The receipt is there, beside the entries. That is not enough: another reader may not have it.
+    c.receipts.push(c.receipt(&home, &p, SEEN));
+    let mut body = body_json(&c.enact(&p, SEEN + 100));
+    body.as_object_mut().unwrap().remove("receipt");
+    c.refuse(json!({"body": b64(&canonical(&body))}), "malformed");
+    c.write(out, "delay-unrecorded");
+
+    // Anyone can write an enactment, and hand it to a device.
+    let rule = "Nobody signs an enactment, so none can stop the library: beside a signed entry it counts only where a home's head covers it.";
+    let (mut c, home) = setup("A change is cancelled though an enactment dated a year ahead is there", rule);
+    let wanted = c.next(json!({"amend": key(&b)}));
+    let p = c.propose("propose", &wanted, sg![a], SENT);
+    c.receipts.push(c.receipt(&home, &p, SEEN));
+    c.refuse(c.enact(&p, 31_536_000), "malformed");
+    let env = c.sign(&c.act("cancel", "cancel", sg![a], SEEN + 50));
+    c.accept(env);
+    c.law["revision"] = json!(c.revision() + 1);
+    c.waiting.clear();
+    c.write(out, "enactment-a-year-ahead");
+
+    let (mut c, home) = setup("An enactment beside a signed entry, and one after it", rule);
+    let wanted = c.next(json!({"amend": key(&b)}));
+    let p = c.propose("propose", &wanted, sg![a], SENT);
+    c.receipts.push(c.receipt(&home, &p, SEEN));
+    c.unjudged.push(c.enact(&p, SEEN + 100));
+    let act = c.sign(&c.act("act", "publish", sg![a], SEEN + 110));
+    c.receipts.push(c.receipt(&home, &act, SEEN + 111));
+    c.accept(act);
+    // The wait was over before the act was made: the enactment has the act's time.
+    c.refuse(c.enact(&p, SEEN + 100), "malformed");
+    c.refuse(c.enact(&p, SEEN + 120), "malformed");
+    let env = c.enact(&p, SEEN + 110);
+    c.installed(env, &wanted);
+    c.write(out, "enactment-beside-a-signed-entry");
+
+    // A home that signed two receipts for one proposal, at different times.
+    for (name, title, act_at) in [
+        ("enactment-of-two-receipts", "A home recorded one change at two times", None),
+        ("enactment-of-two-receipts-later", "Two receipts, and an entry later than both waits", Some(SEEN + 200)),
+    ] {
         let (mut c, home) = setup(
             title,
-            "Without the ordering home's signed recording inside 300 s of the entry, or before its time, an enactment is held: not refused, and not applied.",
+            "One change has one enactment at one place, for a home signs one receipt for it. A home that signs two, with different times, makes a second enactment possible: the earlier stands, and of two at one time the lower digest, whatever heads a reader holds. Such a home can so put another enactment in the place of one that stood, and what was built on that is no longer in the history.",
         );
         let wanted = c.next(json!({"amend": key(&b)}));
         let p = c.propose("propose", &wanted, sg![a], SENT);
-        prepare(&mut c, &home, &p);
-        c.held = Some(c.enact(&p, SEEN + 100));
-        c.now = now;
+        if let Some(at) = act_at {
+            let act = c.sign(&c.act("act", "publish", sg![a], at));
+            c.receipts.push(c.receipt(&home, &act, at));
+            c.accept(act);
+        }
+        let mut two: Vec<Value> = [SEEN, SEEN + 1]
+            .into_iter()
+            .map(|seen| c.enact_with(&p, &c.receipt(&home, &p, seen), act_at.unwrap_or(seen + 100)))
+            .collect();
+        two.sort_by_key(|e| (fstr(e, "issued"), sha(&body_of(e))));
+        let other = two.pop().unwrap();
+        c.installed(two.pop().unwrap(), &wanted);
+        // The home's head is over the other one.
+        c.heads.push(envelope(
+            &json!({"protocol": "colophon/head/5", "account": c.id(),
+                    "authority": {"seq": c.chain.envs.len(), "digest": sha(&body_of(&other))},
+                    "issued": ts(SEEN + 210), "by": home.id}),
+            &home,
+        ));
+        c.unjudged.push(other);
         c.write(out, name);
     }
 
@@ -1438,8 +1890,26 @@ fn acts(out: &mut Out) {
     c.write(out, "acts-refused");
 
     let (mut c, _) = setup("An act nobody recorded");
-    c.held = Some(c.sign(&c.act("act", "note", sg![b], 120)));
+    c.stops = Some((c.sign(&c.act("act", "note", sg![b], 120)), "held"));
     c.write(out, "act-unrecorded");
+
+    let mut c = Case::new(
+        "The home's head covers an act, and there is no receipt",
+        "Only the ordering home's receipt says when an act was recorded. A head does not: readers that hold different heads would judge the act at different times. So the receipt of an act belongs to the history and is kept and passed on with it. Without it the act waits.",
+        &a,
+    );
+    let home = c.home(&a, 10);
+    let l = c.next(json!({"defaultLevel": "use"}));
+    c.amend(&l, sg![a], 60);
+    let act = c.sign(&c.act("act", "note", sg![a], 120));
+    c.heads.push(envelope(
+        &json!({"protocol": "colophon/head/5", "account": c.id(),
+                "authority": {"seq": c.chain.envs.len() + 1, "digest": sha(&body_of(&act))},
+                "issued": ts(130), "by": home.id}),
+        &home,
+    ));
+    c.stops = Some((act, "held"));
+    c.write(out, "act-recorded-by-head");
 }
 
 /// The ID of an account from its founding law and nonce.
@@ -1489,7 +1959,6 @@ fn owned_accounts(out: &mut Out) {
         with(&founding, json!({"amend": key(&app_key)})),
         with(&founding, json!({"recovery": key(&app_key)})),
         with(&founding, json!({"amend": account(&me, "use")})),
-        with(&founding, json!({"version": 2})),
     ] {
         let id = account_of(&wrong, "notes");
         c.refuse(
@@ -1578,6 +2047,376 @@ fn owned_accounts(out: &mut Out) {
     gone.amend(&law(key(&a)), sg![a], 180);
     gone.answer(sg![next_key], "notes.write", 180, false);
     gone.write(out, "owned-account-removed");
+
+    let mut c = Case::new(
+        "An app whose law has no revision left",
+        "A revision is a whole number up to 2^53 - 1. A law that has the last one stays as it is, for the next would be a law no file holds; the library can still let the account go.",
+        &a,
+    );
+    let last = with(&founding, json!({"revision": 9_007_199_254_740_991_u64}));
+    let id = account_of(&last, "notes");
+    let named = with(
+        &law(key(&a)),
+        json!({"grants": [grant("app:notes", account(&id, "use"), &["notes.write"])]}),
+    );
+    let env = carry(&c, &named, json!({id.clone(): last}), json!({id.clone(): "notes"}), 60);
+    c.installed(env, &named);
+    c.owned.insert(id.clone(), last);
+    let same = c.law.clone();
+    c.refuse(carry(&c, &same, json!({id.clone(): replaced}), json!(null), 120), "malformed");
+    c.answer(sg![app_key], "notes.write", 120, true);
+    c.write(out, "owned-account-last-revision");
+
+    let mut c = Case::new(
+        "An app whose law is in a later version of the language",
+        "A later version of an owned account's law is newerFormat as one of the library's own is: only when the signers could have made the change, and the history stops there. What is wrong whatever the version is still malformed.",
+        &a,
+    );
+    let later = with(&founding, json!({"version": 2, "somethingNew": true}));
+    let id = account_of(&later, "notes");
+    let named = with(&l, json!({"grants": [grant("app:notes", account(&id, "use"), &["notes.write"])]}));
+    let founds = |c: &Case, founded: Value| carry(c, &named, json!({id.clone(): later}), founded, 60);
+    c.refuse(founds(&c, json!({me.clone(): "notes"})), "malformed");
+    c.refuse(founds(&c, json!({id.clone(): ""})), "malformed");
+    let mut e = c.change("amend", &named, sg![B], 60);
+    e.keys = vec![descriptor(&*B, "Other")];
+    e.fields["accounts"] = json!({id.clone(): later});
+    e.fields["founded"] = json!({id.clone(): "notes"});
+    c.refuse(c.sign(&e), "badSignature");
+    c.stops = Some((founds(&c, json!({id.clone(): "notes"})), "newerFormat"));
+    c.write(out, "owned-account-later-version");
+}
+
+/// A library with a home, an app it owns, and a helper in the app's own law. The app may write
+/// notes and publish; the owner alone publishes for the library otherwise.
+struct Shared {
+    case: Case,
+    home: Key,
+    app: String,
+    app_key: Key,
+}
+fn shared(title: &'static str, rule: &'static str) -> Shared {
+    let app_key = derived("v1/app");
+    let mut c = Case::new(title, rule, &A);
+    let home = c.home(&A, 10);
+    let founding = with(&law(key(&app_key)), json!({
+        "amend": account(&c.id(), "amend"),
+        "levels": {"open": "use", "share": "sensitive", "change": "amend"},
+        "grants": [with(&grant("helper", key(&*B), &["open"]), json!({}))],
+    }));
+    let app = account_of(&founding, "notes");
+    let mut l = c.next(json!({"use": key(&*A), "sensitive": key(&*A), "amend": key(&*A),
+        "defaultLevel": "use", "levels": {"publish": "sensitive", "change": "amend"}}));
+    l["grants"].as_array_mut().unwrap().push(grant("app:notes", account(&app, "use"), &["notes.write"]));
+    let mut e = c.change("amend", &l, sg![A], 60);
+    e.keys = vec![descriptor(&app_key, "Notes"), descriptor(&*B, "Helper")];
+    e.fields["accounts"] = json!({app.clone(): founding});
+    e.fields["founded"] = json!({app.clone(): "notes"});
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.owned.insert(app.clone(), founding);
+    Shared { case: c, home, app, app_key }
+}
+
+fn joint_acts(out: &mut Out) {
+    const RULE: &str = "An act of several accounts is one statement with a part for each, in rising order of account ID. Each part is judged under its own account's law by the keys that signed the whole; one part refused refuses all. No part may be at the amend level, and only an act with every part at the use level may have seen older revisions. Every account named is the library or one it owns.";
+    let a = A.clone();
+    let Shared { case: mut c, home, app, app_key } = shared("One act of a library and its app", RULE);
+    let me = c.id();
+    let now = c.revision();
+    let seen = [(me.as_str(), now), (app.as_str(), 0)];
+    let parts = [(me.as_str(), "publish"), (app.as_str(), "share")];
+    let env = c.sign(&c.together(&parts, &seen, sg![a, app_key], 120));
+    c.receipts.push(c.receipt(&home, &env, 130));
+    c.accept(env);
+    // One account is enough for the shape.
+    let env = c.sign(&c.together(&[(&me, "notes.write")], &seen, sg![app_key], 140));
+    c.receipts.push(c.receipt(&home, &env, 150));
+    c.accept(env);
+    // Every part everyday: seen one revision ago is good enough.
+    let l = c.next(json!({"veto": key(&a)}));
+    c.amend(&l, sg![a], 160);
+    let env = c.sign(&c.together(&[(&me, "notes.write"), (&app, "open")], &seen, sg![app_key], 170));
+    c.receipts.push(c.receipt(&home, &env, 180));
+    c.accept(env);
+    let env = c.sign(&c.together(&parts, &seen, sg![a, app_key], 190));
+    c.receipts.push(c.receipt(&home, &env, 200));
+    c.refuse(env, "badSignature");
+    c.write(out, "joint-act");
+
+    let Shared { case: mut c, home, app, app_key } = shared("Joint acts that are refused", RULE);
+    let me = c.id();
+    let seen = [(me.as_str(), c.revision()), (app.as_str(), 0)];
+    let parts = [(me.as_str(), "publish"), (app.as_str(), "share")];
+    let elsewhere = "0".repeat(64);
+    let good = c.together(&parts, &seen, sg![a, app_key], 120).statement;
+    let backwards = |list: &str| {
+        let mut s = good.clone();
+        s[list].as_array_mut().unwrap().reverse();
+        s
+    };
+    let twice = with(&good, json!({"parts": [good["parts"][0], good["parts"][0]]}));
+    for (statement, code) in [
+        (with(&good, json!({"parts": []})), "badSignature"),
+        (backwards("parts"), "badSignature"),
+        (backwards("seen"), "badSignature"),
+        (twice, "badSignature"),
+        // No law can name an act that needs an escape, so nobody states one.
+        (c.together(&[(&me, "say \"yes\""), (&app, "share")], &seen, sg![a], 0).statement, "malformed"),
+        (with(&good, json!({"seen": seen_list(&seen[..1])})), "badSignature"),
+        (with(&good, json!({"domain": "colophon-law/v2"})), "badSignature"),
+        (with(&good, json!({"target": me})), "malformed"),
+        (with(&good, json!({"parts": [with(&good["parts"][0], json!({"note": "more"}))]})), "malformed"),
+        (c.together(&[(&me, "publish"), (&elsewhere, "share")], &seen, sg![a], 0).statement, "malformed"),
+        (c.together(&parts, &[seen[0], seen[1], (&elsewhere, 0)], sg![a], 0).statement, "malformed"),
+        (c.together(&[(&me, "cancel"), (&app, "share")], &seen, sg![a], 0).statement, "malformed"),
+        (c.together(&[(&me, "change"), (&app, "share")], &seen, sg![a], 0).statement, "badSignature"),
+        (c.together(&[(&me, "publish"), (&app, "change")], &seen, sg![a], 0).statement, "badSignature"),
+    ] {
+        let env = c.sign(&Entry { statement, ..c.together(&parts, &seen, sg![a, app_key], 120) });
+        c.receipts.push(c.receipt(&home, &env, 130));
+        c.refuse(env, code);
+    }
+    // Each account's own key is needed.
+    for signers in [sg![a], sg![app_key]] {
+        let env = c.sign(&c.together(&parts, &seen, signers, 120));
+        c.receipts.push(c.receipt(&home, &env, 130));
+        c.refuse(env, "badSignature");
+    }
+    let mut keys = c.together(&parts, &seen, sg![a, app_key], 120);
+    keys.keys = vec![descriptor(&*K2, "More")];
+    c.refuse(c.sign(&keys), "malformed");
+    // The two shapes belong to their own operations.
+    let mut wrong = c.together(&parts, &seen, sg![a, app_key], 120);
+    wrong.operation = "leave";
+    c.refuse(c.sign(&wrong), "malformed");
+    let mut wrong = c.leave(&me, "app:notes", 1, &seen, sg![app_key], 120);
+    wrong.operation = "act";
+    c.refuse(c.sign(&wrong), "malformed");
+    c.stops = Some((c.sign(&c.together(&parts, &seen, sg![a, app_key], 120)), "held"));
+    c.write(out, "joint-act-refused");
+}
+
+fn departures(out: &mut Out) {
+    let (a, b, agent) = (A.clone(), B.clone(), AGENT_K.clone());
+    let mut c = Case::new(
+        "A member ends its own access",
+        "The holder of a grant ends it by its own word: leave names the grant and its since. Nobody else can, and nobody's permission is needed; a grant that anyone holds is nobody's to end. The law and its revision stay; the grant no longer counts, though the text still has it. A member's own membership is the grant with its ID, and removed says what is kept of it.",
+        &a,
+    );
+    let open = [grant("open", json!("anyone"), &["read"]), grant("wide", json!({"either": [key(&a), "anyone"]}), &["read"])];
+    let l = with(&law(key(&a)), json!({"grants": [member_grant(&agent), open[0], open[1]]}));
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.fields["members"] = json!([agent_item(&c.id(), &agent)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(agent.id.clone());
+    let me = c.id();
+    for id in ["open", "wide"] {
+        for by in [&a, &agent] {
+            let mut e = c.leave(&me, id, 1, &[(&me, 1)], &[by], 65);
+            e.fields = json!({});
+            c.refuse(c.sign(&e), "badSignature");
+        }
+    }
+    // What it signed holds whatever changed since: the revision it saw may be old.
+    let same = c.law.clone();
+    c.amend(&same, sg![a], 70);
+    let kept = json!({"removed": [nothing_kept(&agent)]});
+    let leaves = |c: &Case, edit: &dyn Fn(&mut Entry)| {
+        let mut e = c.leave(&me, &AGENT_K.id, 1, &[(&me, 1)], sg![AGENT_K], 120);
+        e.fields = kept.clone();
+        edit(&mut e);
+        c.sign(&e)
+    };
+    let agent_id = agent.id.clone();
+    type Edit = Box<dyn Fn(&mut Entry)>;
+    let refused: Vec<(Edit, &str)> = vec![
+        (Box::new(|e| e.signers = sg![A].to_vec()), "badSignature"),
+        (Box::new(|e| e.signers = sg![B].to_vec()), "badSignature"),
+        (Box::new(|e| e.statement["leave"]["since"] = json!(2)), "badSignature"),
+        (Box::new(|e| e.statement["leave"]["grant"] = json!("other")), "badSignature"),
+        (Box::new(|e| e.statement["seen"] = json!([])), "badSignature"),
+        (Box::new(|e| e.statement["domain"] = json!("colophon-law/v2")), "badSignature"),
+        (Box::new(|e| e.statement["leave"]["note"] = json!("more")), "malformed"),
+        (Box::new(|e| e.statement["target"] = json!("0".repeat(64))), "malformed"),
+        (Box::new(|e| e.keys = vec![descriptor(&*K2, "More")]), "malformed"),
+        (Box::new(|e| e.fields = json!({})), "malformed"),
+        (Box::new(|e| e.fields = json!({"removed": [nothing_kept(&A)]})), "malformed"),
+        (Box::new(|e| e.operation = "act"), "malformed"),
+    ];
+    for (edit, code) in &refused {
+        let env = leaves(&c, edit);
+        c.refuse(env, code);
+    }
+    let env = leaves(&c, &|_| {});
+    c.left(env, &me, &agent_id, 1);
+    let mut again = Case { title: "Writing the grant again brings nobody back", chain: c.chain.clone(), law: c.law.clone(),
+        ended: c.ended.clone(),
+        ..Case::new("", "A later law that repeats the grant as it was leaves it ended, and removed has nobody to name. Written anew it is another grant, but a member that ended stays out.", &a) };
+    c.answer(sg![agent], "member", 120, false);
+    let env = leaves(&c, &|e| e.issued = 130);
+    c.refuse(env, "badSignature");
+    c.write(out, "leave");
+    let same = again.law.clone();
+    let mut named = again.change("amend", &same, sg![a], 180);
+    named.fields = with(&named.fields, kept.clone());
+    again.refuse(again.sign(&named), "malformed");
+    again.amend(&same, sg![a], 180);
+    let mut widened = again.law.clone();
+    widened["grants"][0]["passOn"] = json!(true);
+    let mut anew = Case { title: "The grant is written anew", chain: again.chain.clone(), law: again.law.clone(),
+        ended: again.ended.clone(), ..Case::new("", again.rule, &a) };
+    again.answer(sg![agent], "member", 180, false);
+    again.write(out, "leave-repeated");
+    anew.amend(&widened, sg![a], 240);
+    anew.answer(sg![agent], "member", 240, true);
+    anew.write(out, "leave-written-anew");
+
+    let mut c = Case::new("A home does not leave", "The home that orders the entries goes by a change of law, which can name another.", &a);
+    let home = c.home(&a, 10);
+    let me = c.id();
+    let mut e = c.leave(&me, &home.id, 1, &[(&me, 1)], sg![home], 120);
+    e.fields = json!({"removed": [nothing_kept(&home)]});
+    c.refuse(c.sign(&e), "malformed");
+    // Nor does it give up its place alone.
+    let place = format!("home:{}", home.id);
+    c.refuse(c.sign(&c.leave(&me, &place, 1, &[(&me, 1)], sg![home], 120)), "malformed");
+    c.write(out, "leave-home");
+
+    const RULE: &str = "A grant held by an account is ended by whoever speaks for that account at the level the grant names. seen lists the account whose law has the grant and each account its holder relies on. The law may be the library's or that of an account it owns.";
+    let Shared { case: mut c, app, app_key, .. } = shared("An account ends what it was given", RULE);
+    let me = c.id();
+    let now = c.revision();
+    let all = [(me.as_str(), now), (app.as_str(), 0)];
+    c.refuse(c.sign(&c.leave(&me, "app:notes", now, &all, sg![a], 120)), "badSignature");
+    // It has not seen the law it speaks through.
+    c.refuse(c.sign(&c.leave(&me, "app:notes", now, &all[..1], sg![app_key], 120)), "badSignature");
+    let env = c.sign(&c.leave(&me, "app:notes", now, &all, sg![app_key], 120));
+    c.left(env, &me, "app:notes", now);
+    // A grant in the app's own law, by the key that holds it.
+    c.refuse(c.sign(&c.leave(&app, "helper", 0, &[(&app, 0)], sg![app_key], 130)), "badSignature");
+    let env = c.sign(&c.leave(&app, "helper", 0, &[(&app, 0)], sg![b], 130));
+    c.left(env, &app, "helper", 0);
+    c.answer(sg![app_key], "notes.write", 130, false);
+    c.write(out, "leave-account");
+
+    let mut c = Case::new("A grant that anyone reaches through an account", "Whether anyone at all speaks for a holder is read from every law in force, and not only from what the statement lists: leaving the open account out of seen ends nothing.", &a);
+    let me = c.id();
+    let founding = with(&law(key(&a)), json!({"use": "anyone", "amend": account(&me, "amend")}));
+    let app = account_of(&founding, "door");
+    let mut l = c.next(json!({"defaultLevel": "use"}));
+    l["grants"].as_array_mut().unwrap().push(grant("door", at_least(1, &[key(&b), account(&app, "use")]), &["read"]));
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&*B, "Helper")];
+    e.fields["accounts"] = json!({app.clone(): founding});
+    e.fields["founded"] = json!({app.clone(): "door"});
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.owned.insert(app.clone(), founding);
+    let all = [(me.as_str(), 1), (app.as_str(), 0)];
+    for seen in [&all[..], &all[..1]] {
+        let mut e = c.leave(&me, "door", 1, &[(&me, 1)], sg![b], 120);
+        e.statement["seen"] = json!(seen_list(seen));
+        c.refuse(c.sign(&e), "badSignature");
+    }
+    c.write(out, "leave-open-account");
+
+    let mut c = Case::new(
+        "A grant that several hold is left by all of them",
+        "A grant is left only by keys that together are all who may ever hold it, themselves or through an account the library owns. One of several cannot end it for the others, though it uses the grant alone: that takes an end or a change of law.",
+        &a,
+    );
+    let me = c.id();
+    let founding = with(&law(at_least(1, &[key(&b), key(&*K2)])), json!({"amend": account(&me, "amend")}));
+    let app = account_of(&founding, "desk");
+    let (one, two) = (key(&b), key(&*K1));
+    let mut l = c.next(json!({"defaultLevel": "use"}));
+    l["grants"].as_array_mut().unwrap().extend([
+        grant("either", at_least(1, &[one.clone(), two.clone()]), &["notes.write"]),
+        grant("both", at_least(2, &[one, two]), &["notes.write"]),
+        grant("desk", account(&app, "use"), &["notes.write"]),
+    ]);
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&b, "Two"), descriptor(&*K1, "Desk"), descriptor(&*K2, "Tablet")];
+    e.fields["accounts"] = json!({app.clone(): founding});
+    e.fields["founded"] = json!({app.clone(): "desk"});
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.owned.insert(app.clone(), founding);
+    let seen = [(me.as_str(), 1), (app.as_str(), 0)];
+    for (id, some, all) in [("either", sg![b], sg![b, K1]), ("both", sg![K1], sg![K1, b]), ("desk", sg![K2], sg![K2, b])] {
+        for signers in [some, sg![a]] {
+            c.refuse(c.sign(&c.leave(&me, id, 1, &seen, signers, 120)), "badSignature");
+        }
+        let env = c.sign(&c.leave(&me, id, 1, &seen, all, 120));
+        c.left(env, &me, id, 1);
+    }
+    c.answer(sg![b], "notes.write", 130, false);
+    c.write(out, "leave-shared");
+}
+
+/// A change waits that writes a grant anew, in the library's law and in its app's, and the
+/// holder of both ends them before it takes effect.
+fn departures_while_waiting(out: &mut Out) {
+    const RULE: &str = "A grant that ended after a change was signed stays ended when that change writes it anew for the same holder, whatever else it changes. A change that gives the ID to another holder makes another grant, and nobody has ended that one.";
+    let (a, b, k1) = (A.clone(), B.clone(), K1.clone());
+    for (name, title, holder, acts) in [
+        ("leave-then-other-holder", "The change that waited gives the ended grant to someone else",
+            key(&k1), &["notes.write"][..]),
+        ("leave-then-other-acts", "The change that waited gives the same holder other acts",
+            key(&b), &["notes.write", "notes.read"][..]),
+    ] {
+        let mut c = Case::new(title, RULE, &a);
+        let home = c.home(&a, 10);
+        let me = c.id();
+        let founding = with(&law(key(&a)), json!({
+            "amend": account(&me, "amend"), "grants": [grant("helper", key(&b), &["notes.write"])],
+        }));
+        let app = account_of(&founding, "notes");
+        let mut l = c.next(json!({"use": at_least(1, &[key(&a), account(&app, "sensitive")]),
+            "sensitive": key(&a), "amend": key(&a), "defaultLevel": "use", "amendDelay": 100}));
+        l["grants"].as_array_mut().unwrap().push(grant("helper", key(&b), &["notes.write"]));
+        let mut e = c.change("amend", &l, sg![a], 60);
+        e.keys = vec![descriptor(&b, "Helper"), descriptor(&k1, "Other")];
+        e.fields["accounts"] = json!({app.clone(): founding});
+        e.fields["founded"] = json!({app.clone(): "notes"});
+        let env = c.sign(&e);
+        c.installed(env, &l);
+        c.owned.insert(app.clone(), founding.clone());
+
+        let anew = |law: &Value| {
+            let mut law = law.clone();
+            for g in law["grants"].as_array_mut().unwrap() {
+                if g["id"] == "helper" {
+                    *g = grant("helper", holder.clone(), acts);
+                }
+            }
+            law
+        };
+        let (wanted, replaced) = (anew(&c.law), anew(&founding));
+        let mut e = c.change("propose", &wanted, sg![a], 120);
+        e.fields["accounts"] = json!({app.clone(): replaced});
+        let p = c.sign(&e);
+        c.accept(p.clone());
+        c.receipts.push(c.receipt(&home, &p, 130));
+        let env = c.sign(&c.leave(&me, "helper", 2, &[(&me, 2)], sg![b], 140));
+        c.left(env, &me, "helper", 2);
+        let env = c.sign(&c.leave(&app, "helper", 0, &[(&app, 0)], sg![b], 150));
+        c.left(env, &app, "helper", 0);
+
+        let env = c.enact(&p, 230);
+        c.installed(env, &wanted);
+        c.owned.insert(app.clone(), install(&founding, &replaced));
+        let same = holder == key(&b);
+        if same {
+            c.ended.extend([(me, "helper".into(), 3), (app, "helper".into(), 1)]);
+        }
+        c.answer(sg![k1], "notes.write", 300, !same);
+        c.answer(sg![b], "notes.write", 300, false);
+        c.answer(sg![b], "notes.read", 300, false);
+        c.write(out, name);
+    }
 }
 
 /// An agent as an entry lets it in: its request to `library`, its terms and no shares.
@@ -1612,16 +2451,18 @@ fn members(out: &mut Out) {
         carry(&c, &l, "members", json!([good, good]), 60),
         "malformed",
     );
-    c.refuse(
-        carry(
-            &c,
-            &l,
-            "members",
-            json!([with(&good, json!({"note": "more"}))]),
-            60,
-        ),
-        "newerFormat",
+    let mut later = Case::new(
+        "A member written in a later version",
+        "A field of a member this reader does not know is newerFormat, and the history stops there, only when the signers could have let a member in.",
+        &a,
     );
+    let more = json!([with(&good, json!({"note": "more"}))]);
+    later.stops = Some((carry(&later, &l, "members", more.clone(), 60), "newerFormat"));
+    let mut e = later.change("amend", &l, sg![B], 60);
+    e.keys = vec![descriptor(&*B, "Other")];
+    e.fields["members"] = more;
+    later.refuse(later.sign(&e), "badSignature");
+    later.write(out, "member-later-version");
     c.refuse(
         carry(
             &c,
@@ -1673,7 +2514,18 @@ fn members(out: &mut Out) {
         gone.sign(&gone.change("amend", &bare, sg![A], 120)),
         "malformed",
     );
-    let env = carry(&gone, &bare, "removed", json!([removed]), 120);
+    // So does a change that leaves the grant and takes only its act member away.
+    let mut idle = gone.law.clone();
+    for g in idle["grants"].as_array_mut().unwrap() {
+        if g["id"] == agent.id.as_str() {
+            g["acts"] = json!(["publish"]);
+        }
+    }
+    gone.refuse(gone.sign(&gone.change("amend", &idle, sg![A], 120)), "malformed");
+    let env = carry(&gone, &idle, "removed", json!([removed]), 120);
+    gone.installed(env, &idle);
+    gone.refuse(carry(&gone, &bare, "removed", json!([removed]), 130), "malformed");
+    let env = gone.sign(&gone.change("amend", &bare, sg![A], 130));
     gone.installed(env, &bare);
     gone.write(out, "member-removed");
 }
@@ -1705,6 +2557,9 @@ fn approvers(out: &mut Out) {
         }));
         l["grants"].as_array_mut().unwrap().push(approver.clone());
         c.amend_with(&l, vec![descriptor(&*B, "Recovery"), descriptor(&*K1, "CI")], sg![A], 60);
+        // The approver's grant has an end, so what it lets in is judged when the home records it.
+        c.recorder = Some(home.clone());
+        c.timed = vec![K1.id.clone()];
         (c, home)
     };
     let reads = |at: i64| json!({"services": [{"audience": AUD, "purposes": ["task.read"]}], "expires": ts(at)});
@@ -1737,6 +2592,8 @@ fn approvers(out: &mut Out) {
         // More than the member's own request asks for.
         json!([{"audience": OTHER_AUD, "purposes": ["*"]}]),
         json!([{"audience": "https://third.example", "purposes": ["task.read"]}]),
+        // An address with a last slash is another address.
+        json!([{"audience": format!("{AUD}/"), "purposes": ["task.read"]}]),
     ] {
         let env = lets_in(&c, &a, agent(&c, with(&reads(300), json!({"services": services}))), 120);
         c.refuse(env, "malformed");
@@ -1750,6 +2607,7 @@ fn approvers(out: &mut Out) {
     let env = lets_in(&c, &a, asks(&c.id(), &late, &late_agree, reads(90_000)), 3_700);
     c.admitted(env, &late);
     c.write(out, "approver");
+    whole_service(out);
 
     let (mut c, _) = setup(
         "Dropping an approver's grant ends whoever it let in",
@@ -1785,7 +2643,16 @@ fn approvers(out: &mut Out) {
     grants.push(member_grant(&late));
     let mut e = c.change("proposeRecovery", &wanted, sg![b], 120);
     e.keys = vec![descriptor(&new_owner, "New phone")];
-    e.fields["members"] = json!([asks(&c.id(), &late, &late_agree, reads(90_000))]);
+    // The same member twice, and two members with one agreement key: it could never take effect.
+    let brings = asks(&c.id(), &late, &late_agree, reads(90_000));
+    for other in [brings.clone(), asks(&c.id(), &AGENT_K, &late_agree, reads(90_000))] {
+        e.fields["members"] = json!([brings, other]);
+        c.refuse(c.sign(&e), "malformed");
+    }
+    // Nor can a change that brings one key in as an owner's and as a member's.
+    e.fields["members"] = json!([asks(&c.id(), &late, &new_owner, reads(90_000))]);
+    c.refuse(c.sign(&e), "malformed");
+    e.fields["members"] = json!([brings]);
     let p = c.sign(&e);
     c.accept(p.clone());
     c.waiting.push(sha(&body_of(&p)));
@@ -1804,6 +2671,8 @@ fn approvers(out: &mut Out) {
         chain: c.chain.clone(),
         law: c.law.clone(),
         receipts: c.receipts.clone(),
+        recorder: Some(home.clone()),
+        timed: c.timed.clone(),
         ..Case::new("", "", &a)
     };
     c.write(out, "admit-while-waiting");
@@ -1811,13 +2680,101 @@ fn approvers(out: &mut Out) {
     done.installed(env, &wanted);
     done.members = vec![home.id.clone(), late.id.clone()];
     done.write(out, "admit-then-recovery");
+
+    let (mut c, home) = setup(
+        "An approver gives up its grant while a change waits",
+        "Whoever came in under a grant ends with it, and removed says what is kept of them. A change that was waiting still takes effect: what it says of a member that is already out is passed over, and it does not bring back a grant that ended after it was signed, not even by writing it anew.",
+    );
+    let me = c.id();
+    let env = lets_in(&c, &ci, agent(&c, reads(3_000)), 70);
+    c.admitted(env, &AGENT_K);
+    let mut wanted = c.next(json!({"use": key(&b)}));
+    for g in wanted["grants"].as_array_mut().unwrap() {
+        if g["id"] == approver["id"] {
+            g["cap"] = json!(1_800);
+        }
+    }
+    let mut e = c.change("proposeRecovery", &wanted, sg![b], 80);
+    e.fields["removed"] = json!([nothing_kept(&AGENT_K)]);
+    let p = c.sign(&e);
+    c.accept(p.clone());
+    c.waiting.push(sha(&body_of(&p)));
+    c.receipts.push(c.receipt(&home, &p, 90));
+    let id = approver["id"].as_str().unwrap().to_owned();
+    let mut e = c.leave(&me, &id, 2, &[(&me, 2)], sg![ci], 120);
+    c.refuse(c.sign(&e), "malformed");
+    e.fields = json!({"removed": [nothing_kept(&AGENT_K)]});
+    let env = c.sign(&e);
+    c.left(env, &me, &id, 2);
+    c.ended.push((me.clone(), AGENT_K.id.clone(), 2));
+    c.members.retain(|member| *member != AGENT_K.id);
+    let mut done = Case {
+        title: "The change that waited does not bring the approver back",
+        rule: c.rule,
+        chain: c.chain.clone(),
+        law: c.law.clone(),
+        receipts: c.receipts.clone(),
+        members: c.members.clone(),
+        ended: c.ended.clone(),
+        recorder: Some(home),
+        timed: c.timed.clone(),
+        ..Case::new("", "", &a)
+    };
+    let env = lets_in(&c, &ci, asks(&c.id(), &late, &late_agree, reads(3_000)), 130);
+    c.refuse(env, "badSignature");
+    c.write(out, "leave-while-waiting");
+    let env = done.enact(&p, 290);
+    done.installed(env, &wanted);
+    // Written anew by the change, at the revision it brings, and ended all the same.
+    done.ended.push((me, id, 3));
+    let env = lets_in(&done, &ci, asks(&done.id(), &late, &late_agree, reads(3_000)), 400);
+    done.refuse(env, "badSignature");
+    done.write(out, "leave-then-recovery");
+}
+
+/// An approver that holds every purpose at a service, but for what the law names there.
+fn whole_service(out: &mut Out) {
+    let (ci, late, late_agree) = (K1.clone(), derived("v1/late"), derived("v1/late/agreement"));
+    let mut c = Case::new(
+        "A purpose the law names is not given under the whole service",
+        "A grant of every purpose at a service gives each of them, but one the law names a level for only where the grant reaches that level, and never one kept for whoever changes the law. It gives every purpose at once only where it gives each that is named.",
+        &A,
+    );
+    let mut l = c.next(json!({
+        "use": key(&*A), "sensitive": key(&*A), "amend": key(&*A), "defaultLevel": "use",
+        "levels": {"member": "use", "member.add": "use", format!("{AUD}#task.write"): "amend",
+                   format!("{AUD}#task.admin"): "sensitive", format!("{AUD}#task.list"): "use"},
+    }));
+    l["grants"].as_array_mut().unwrap().push(json!({"id": format!("approver:{}", ci.id), "holder": key(&ci),
+        "acts": ["member.add", format!("{AUD}#*")], "passOn": true, "reach": "use", "since": 0}));
+    c.amend_with(&l, vec![descriptor(&*K1, "CI")], sg![A], 60);
+    let lets_in = |c: &Case, (member, agreement): (&Key, &Key), purposes: &[&str], at: i64| {
+        let terms = json!({"services": [{"audience": AUD, "purposes": purposes}], "expires": ts(at + 100)});
+        let mut e = c.act("admit", "member.add", sg![K1], at);
+        e.fields["members"] = json!([asks(&c.id(), member, agreement, terms)]);
+        c.sign(&e)
+    };
+    let (first, second) = ((&*AGENT_K, &*AGENT_A), (&late, &late_agree));
+    for purposes in [&["task.write"][..], &["task.admin"], &["*"], &["task.read", "task.write"]] {
+        c.refuse(lets_in(&c, first, purposes, 120), "badSignature");
+    }
+    let env = lets_in(&c, first, &["task.list", "task.read"], 120);
+    c.admitted(env, &AGENT_K);
+    // The law no longer keeps anything back that the grant does not reach.
+    let mut l = c.law.clone();
+    let levels = l["levels"].as_object_mut().unwrap();
+    levels.retain(|act, level| act.starts_with("member") || level == "use");
+    c.amend(&l, sg![A], 130);
+    let env = lets_in(&c, second, &["*"], 140);
+    c.admitted(env, &late);
+    c.write(out, "approver-of-a-whole-service");
 }
 
 fn links(out: &mut Out) {
     let (a, b, stranger) = (A.clone(), B.clone(), derived("v1/stranger"));
     let mut c = Case::new(
         "A change of law says which person a member is",
-        "links carries colophon/member.link/1 proofs, each signed by a controller of the person's library and naming a current member here that is not a home. A person's own library checks the signature, the key and the place in the history it cites; a link into another library is judged with that library.",
+        "links carries colophon/member.link/1 proofs, each signed by a controller of the person's library and naming a current member here that is not a home. A person's own library checks the signature, the key and the place in the history it cites; a link into another library is judged with that library, and names a home it can be found at.",
         &a,
     );
     let home = c.home(&a, 10);
@@ -1851,6 +2808,8 @@ fn links(out: &mut Out) {
         json!({"seq": 0}),
         json!({"seq": 2}),
         json!({"seq": 9}),
+        json!({"seq": 4_294_967_297_u64, "head": c.id()}),
+        json!({"head": [good["head"]]}),
         json!({"head": "0".repeat(64)}),
         json!({"note": "more"}),
     ];
@@ -1874,7 +2833,47 @@ fn links(out: &mut Out) {
     e.fields["links"] = json!([envelope(&theirs, &stranger)]);
     let env = c.sign(&e);
     c.installed(env, &next);
+    // Only a library's link to its own member needs no address: it is judged right here.
+    let nowhere = json!({"home": ""});
+    let env = carry(&c, json!([envelope(&with(&theirs, nowhere.clone()), &stranger)]), 240);
+    c.refuse(env, "malformed");
+    let same = c.law.clone();
+    let mut e = c.change("amend", &same, sg![a], 240);
+    e.fields["links"] = json!([envelope(&with(&good, nowhere), &a)]);
+    let env = c.sign(&e);
+    c.installed(env, &same);
     c.write(out, "member-link");
+
+    let mut c = Case::new(
+        "A key links from when it speaks for the library",
+        "A key that signs a link was one of those the law's use, sensitive or amend rule names at the entry the link cites. One that came earlier, for recovery alone, was not yet.",
+        &a,
+    );
+    let mut l = c.next(json!({"use": key(&a), "sensitive": key(&a), "amend": key(&a),
+                              "defaultLevel": "use", "recovery": key(&b)}));
+    l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K));
+    let mut e = c.change("amend", &l, sg![a], 60);
+    e.keys = vec![descriptor(&b, "Recovery")];
+    e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+    let env = c.sign(&e);
+    c.installed(env, &l);
+    c.members.push(AGENT_K.id.clone());
+    // The law may name a key that nobody described yet, and such a key signs nothing.
+    let l = c.next(json!({"amend": at_least(1, &[key(&a), key(&b), key(&stranger)])}));
+    c.amend(&l, sg![a], 120);
+    let link = |c: &Case, by: &Key, seq: usize| {
+        let link = json!({"protocol": "colophon/member.link/1", "person": c.id(), "project": c.id(),
+            "member": AGENT_K.id, "home": "https://home.example/v1", "by": by.id,
+            "seq": seq, "head": sha(&body_of(&c.chain.envs[seq - 1]))});
+        let mut e = c.change("amend", &l, sg![A], 180);
+        e.fields["links"] = json!([envelope(&link, by)]);
+        c.sign(&e)
+    };
+    c.refuse(link(&c, &b, 2), "malformed");
+    c.refuse(link(&c, &stranger, 3), "badSignature");
+    let env = link(&c, &b, 3);
+    c.installed(env, &l);
+    c.write(out, "member-link-by-a-key-that-came-to-speak");
 }
 
 /// For every operation: each required field left out, and every field that is not its own put in.
@@ -1902,11 +2901,22 @@ fn fields(out: &mut Out, format: &Value) {
         let rule = "Each operation has its own closed set of fields: one missing or one more is malformed.";
         let mut c = Case::new(title, rule, &a);
         let home = c.home(&a, 10);
-        let l = c.next(
-            json!({"recovery": key(&b), "amend": key(&a), "use": key(&a), "sensitive": key(&a),
-                              "defaultLevel": "use"}),
-        );
-        c.amend_with(&l, vec![descriptor(&b, "Recovery")], sg![a], 60);
+        let l = c.next(json!({"recovery": key(&b), "amend": key(&a), "use": key(&a), "sensitive": key(&a),
+                              "defaultLevel": "use"}));
+        let mut l = l;
+        match operation.as_str() {
+            "leave" => l["grants"].as_array_mut().unwrap().push(grant("own", key(&a), &["note"])),
+            "end" => l["grants"].as_array_mut().unwrap().push(member_grant(&AGENT_K)),
+            _ => {}
+        }
+        let mut e = c.change("amend", &l, sg![a], 60);
+        e.keys = vec![descriptor(&b, "Recovery")];
+        if operation == "end" {
+            e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
+            c.members.push(AGENT_K.id.clone());
+        }
+        let env = c.sign(&e);
+        c.installed(env, &l);
         let wanted = c.next(json!({"sensitive": key(&b)}));
         let proposal = c.sign(&c.change("propose", &wanted, sg![a], 70));
         if operation == "enact" {
@@ -1916,7 +2926,7 @@ fn fields(out: &mut Out, format: &Value) {
         }
         let sign = |c: &Case, edit: Box<dyn Fn(&mut Value)>| {
             if operation == "enact" {
-                let mut body = body_json(&c.enact(&proposal, 120));
+                let mut body = body_json(&c.enact(&proposal, 80));
                 edit(&mut body);
                 return json!({"body": b64(&canonical(&body))});
             }
@@ -1927,12 +2937,14 @@ fn fields(out: &mut Out, format: &Value) {
             };
             let signers = &[signer];
             let mut e = match operation.as_str() {
-                "cancel" | "act" => c.act(
-                    operation,
-                    if operation == "act" { "note" } else { "cancel" },
-                    signers,
-                    120,
-                ),
+                "cancel" | "act" => c.act(operation, if operation == "act" { "note" } else { "cancel" }, signers, 120),
+                "settle" => c.settling(3, signers, 120),
+                "leave" => c.leave(&c.id(), "own", 2, &[(&c.id(), 2)], signers, 120),
+                "end" => {
+                    let mut e = c.act(operation, "member.remove", signers, 120);
+                    e.fields["removed"] = json!([nothing_kept(&AGENT_K)]);
+                    e
+                }
                 "admit" => {
                     let mut e = c.act(operation, "member.add", signers, 120);
                     e.fields["members"] = json!([agent_item(&c.id(), &AGENT_K)]);
@@ -1976,7 +2988,7 @@ fn fields(out: &mut Out, format: &Value) {
         let env = sign(&c, Box::new(|_| {}));
         match operation.as_str() {
             "amend" | "enact" => c.installed(env, &wanted),
-            "cancel" => {
+            "cancel" | "settle" => {
                 let same = c.law.clone();
                 c.installed(env, &same);
             }
@@ -1984,9 +2996,9 @@ fn fields(out: &mut Out, format: &Value) {
                 c.receipts.push(c.receipt(&home, &env, 130));
                 c.accept(env);
             }
-            "admit" => {
-                c.admitted(env, &AGENT_K);
-            }
+            "admit" => c.admitted(env, &AGENT_K),
+            "leave" => c.left(env, &c.id(), "own", 2),
+            "end" => c.left(env, &c.id(), &AGENT_K.id, 2),
             _ => {
                 c.waiting.push(sha(&body_of(&env)));
                 c.accept(env);

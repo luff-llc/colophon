@@ -237,6 +237,17 @@ import ColophonHosts
         #expect(flow.session?.libraryID == id, "Keep Separate: \(flow.state), \(flow.lastFailure ?? "-")")
         #expect(flow.journey?.step == .separate)
 
+        // Going to the other library gives up a comparison under way: back here, it keeps no other request waiting.
+        let asks = fixture.app("Asks", items: MemoryKeychainItems())
+        let request = SessionWorker.base64url(try await OwnRequest.make(asks.configuration(home: nil), keys: asks.keychain.keys, account: id,
+                                                                        nowMs: Int64(Date().timeIntervalSince1970 * 1000)))
+        _ = try #require(await flow.read(code: request, from: .relayed), "\(String(describing: flow.letInProblem))")
+        await flow.keepSeparate(using: .kept)
+        #expect(flow.session?.libraryID == pair.kept && flow.pendingApproval == nil)
+        await flow.keepSeparate(using: .earlier)
+        let scanned = try #require(await flow.read(code: request, from: .camera), "\(String(describing: flow.letInProblem))")
+        await flow.refuse(scanned)
+
         await flow.continueWithoutCombining()
         #expect(try reader.keychain.account()?.account == pair.kept)
         #expect(flow.notice == nil, "Not Now failed: \(flow.lastFailure ?? "no failure recorded")")
@@ -455,18 +466,31 @@ import ColophonHosts
         let ready = try await complete.previewCombineAside(pair)
         try #require(ready.canCloseSource)
         if interrupt {
-            // The signed close reaches disk, but cannot reach its home. A launch must
-            // neither publish it nor offer to undo the imported items.
+            // A home out of reach stops the close before anything is frozen: what other devices sent
+            // meanwhile could not be read. The app offers the same close again.
             await home.blockAuthority(at: leftPlace)
             await #expect(throws: (any Error).self) { try await complete.closeAside(pair) }
-            #expect(complete.asideLibraries == nil)
-            #expect(complete.importedLibraries == nil)
-            try #require(complete.pendingClosePublication == pair)
-            await #expect(throws: (any Error).self) { try await complete.retryClosePublication(pair) }
-            #expect(complete.pendingClosePublication == pair)
+            #expect(complete.asideLibraries == pair)
+            #expect(complete.pendingClosePublication == nil)
             await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
-            await complete.session?.lock()
+            // Nor can the kept library close before this one has: it would never finish. The app closes only
+            // the library in its own records, which is still this one.
+            await #expect(throws: SessionError.destinationChanged) { _ = try await complete.previewCombineAside(reversed) }
+            await #expect(throws: (any Error).self) { try await complete.closeAside(reversed) }
+
             await home.blockAuthority(at: nil)
+            let again = try await complete.previewCombineAside(pair)
+            try #require(again.canCloseSource)
+
+            // The home takes the freeze but its answer is lost: this device keeps no freeze of its own.
+            await home.loseCloseAnswer(at: leftPlace)
+            await #expect(throws: (any Error).self) { try await complete.closeAside(pair) }
+            #expect(complete.asideLibraries == pair)
+            #expect(complete.pendingClosePublication == nil)
+            await #expect(throws: SessionError.destinationChanged) { try await complete.removeImported(pair) }
+            // The next sync of the earlier library brings the freeze in: it reads as closed.
+            _ = try? await complete.previewCombineAside(pair)
+            await complete.session?.lock()
             // Only verified history supplies this endpoint on the next launch.
             try writer.keychain.updateAccount(left, requiringSelection: false) { $0.home = nil }
             let interrupted = fixture.flow(writer, named: "Reader")
@@ -475,8 +499,6 @@ import ColophonHosts
             #expect(interrupted.asideLibraries == nil)
             #expect(interrupted.importedLibraries == nil)
             try #require(interrupted.pendingClosePublication == pair)
-            try #require(await otherSession.syncNow())
-            #expect(other.combinedInto == nil)
             await #expect(throws: SessionError.destinationChanged) { try await interrupted.retryClosePublication(reversed) }
             try await interrupted.retryClosePublication(pair)
             #expect(interrupted.pendingClosePublication == nil)
@@ -743,17 +765,9 @@ import ColophonHosts
         #expect(remaining.map(\.id) == [pending.id])
         #expect(remaining.first?.dueMs == due)
         clock.set(due + 1_000)
-        // A different session can put the change in force before the owner supplies the shares.
+        // The session that signed it puts it in force together with the keys it gives: nobody asks or approves again.
         _ = try await kept.worker.recordDue()
         try #require(await kept.syncNow())
-        let afterWait = try await repair.previewCombineAside(pair)
-        #expect(afterWait.importAccessNamespaces == blocked.importAccessNamespaces)
-        if let request {
-            #expect(afterWait.importRequest?.code.flatMap(DeviceLibraryFlow.requestEnvelope) == request)
-            try await kept.worker.approveImportRequest(request, spaces: blocked.importAccessNamespaces)
-        } else {
-            try await repair.requestImportAccess(pair)
-        }
         let ready = try await repair.previewCombineAside(pair)
         try #require(ready.canBringIn)
         #expect(ready.importRequest == nil)
@@ -977,6 +991,63 @@ import ColophonHosts
         }
     }
 
+    /// A Bring Them In that only the earlier library records, and a later stop that waits on this device: the older record
+    /// neither starts the copy nor takes the stop away. It can, once the two agree.
+    @Test(arguments: [PairDecisions.Choice.separate, .notNow], [false, true])
+    func anEarlierLibrarysBringInNeverStartsOverAWaitingStop(stop: PairDecisions.Choice, bringing: Bool) async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: stop, working: .earlier))
+        defer { device.stop() }
+        var older = PairDecisions(choice: .bringIn, working: .earlier)
+        older.bringing = bringing
+        try #require(await device.source.keepPairDecisions(older, pair: device.pair, declaring: true))
+        await device.home.answer()
+        for _ in 0..<3 {
+            let flow = await device.launch()
+            await flow.choiceCheckFinished()
+            await flow.journeyRefreshFinished()
+            await flow.refreshJourney()
+            #expect(flow.state == .open(.returning))
+            #expect(flow.session?.libraryID == device.pair.source)
+            #expect(flow.combineState == .idle)
+            #expect(flow.decisions(device.pair)?.choice == nil)
+            #expect(device.waits, "the stop is still known")
+        }
+    }
+
+    /// With access given, a confirmed Bring Them In goes on by itself at the next launch. A stop recorded in either library,
+    /// or a waiting file that can't be read, keeps it from starting.
+    @Test(arguments: ["agreed", "stop in the earlier library", "unreadable file"])
+    func aCopyStartsByItselfOnlyWhereEveryPlaceAgrees(found: String) async throws {
+        let device = try await WaitingChoice(PairDecisions(choice: .separate, working: .earlier))
+        defer { device.stop() }
+        try FileManager.default.removeItem(at: device.file)
+        await device.home.answer()
+        var flow = await device.launch()
+        // Right after the join the first checks can still find a collection of the kept library locked: ask again.
+        var seen: CombinePlan?
+        for _ in 0..<5 where seen == nil { seen = try? await flow.previewCombineAside(device.pair) }
+        let review = try #require(seen)
+        try #require(!review.importAccessNamespaces.isEmpty && review.catalogToSetUp.isEmpty)
+        try await flow.requestImportAccess(device.pair)
+        try #require(flow.decisions(device.pair)?.choice == .bringIn)
+        try #require(try await flow.previewCombineAside(device.pair).canBringIn)
+        try #require(flow.combineState == .idle)
+        switch found {
+        case "stop in the earlier library":
+            try #require(await device.source.keepPairDecisions(PairDecisions(choice: .notNow, working: .earlier), pair: device.pair, declaring: true))
+        case "unreadable file": try Data("no".utf8).write(to: device.file)
+        default: break
+        }
+        flow = await device.launch()
+        await flow.journeyRefreshFinished()
+        await flow.refreshJourney()
+        await flow.refreshJourney()
+        defer { flow.session?.stopSync() }
+        #expect(flow.combineState == (found == "agreed" ? .done(successor: nil) : .idle), "\(flow.combineState)")
+        #expect(flow.session?.libraryID == (found == "agreed" ? device.pair.kept : device.pair.source))
+        #expect(flow.decisions(device.pair)?.choice == (found == "agreed" ? .bringIn : nil))
+    }
+
     @Test(arguments: [false, true])
     func keepSeparateLeavesTheDeviceOnItsLibrary(hosted: Bool) async throws {
         let fixture = try Fixture()
@@ -1027,7 +1098,7 @@ import ColophonHosts
         let fixture = try Fixture()
         let medium = MemoryMedium()
         let app = fixture.app("Taupe", records: .memory(medium))
-        let roles: [ControllerRole] = cannotReadRecords ? [.control, .approve, .recover] : [.approve, .recover]
+        let roles: [ControllerRole] = cannotReadRecords ? [.control, .approve, .recover] : [.approve]
         let (old, existing) = try await fixture.existingLibrary(in: app, hosted: false, roles: roles)
         defer { old.stopSync(); medium.setFault(.none) }
         let flow = fixture.flow(app, named: "Taupe")
@@ -1198,6 +1269,38 @@ import ColophonHosts
         #expect(flow.session?.libraryID == second.libraryID, "\(flow.state) \(flow.lastFailure ?? "-")")
         #expect(flow.journey?.step == .separate)
         #expect(try await LibraryRecords.inspect(app.records, now: Date()).account == first.libraryID)
+        await flow.session?.lock()
+        await second.lock()
+    }
+
+    /// Another device's item can arrive while the kept library is checked at its opening. It opens all the same.
+    @Test func theKeptLibraryOpensWhileSomethingArrives() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", folder: true)
+        let original = fixture.flow(app, named: "First")
+        await original.start()
+        await original.session?.lock()
+
+        let currentItems = MemoryKeychainItems()
+        let current = fixture.flow(fixture.app("Current", items: currentItems), named: "Current")
+        await current.start()
+        let second = try #require(current.session)
+        var otherApp = app
+        otherApp.keychain = fixture.keychain(currentItems)
+        let flow = fixture.flow(otherApp, named: "First")
+        await flow.start()
+        var arrived = 0, reads = 0
+        flow.candidateForTests = { candidate in
+            candidate.afterViewForTests = { [weak candidate] in
+                reads += 1
+                guard arrived < 4, let candidate, let link = URL(string: "https://example.org/\(arrived)") else { return }
+                if (try? await candidate.perform(.saveLink(url: link, title: "Arrived"), observed: candidate.observedRevision)) != nil { arrived += 1 }
+            }
+        }
+        await flow.keepSeparate(using: .kept)
+        flow.session?.afterViewForTests = nil
+        #expect(arrived == 4 && reads > 4, "read until nothing arrived")
+        #expect(flow.session?.libraryID == second.libraryID, "\(flow.state) \(flow.lastFailure ?? "-")")
         await flow.session?.lock()
         await second.lock()
     }
@@ -1569,6 +1672,38 @@ import ColophonHosts
         await other.session?.lock()
     }
 
+    /// The home takes another device's change just before this one's own: the sign-in reads the library again.
+    @Test func signingInWithAPasskeyGoesOnWhenTheLibraryChangesMeanwhile() async throws {
+        let fixture = try Fixture()
+        let hosted = FlowHome()
+        let passkey = TestPasskey(rp: "example.org")
+        let ceremonies = FlowPasskey(passkey: passkey, handle: nil, admission: hosted)
+        let flow = fixture.flow(fixture.app("First", transport: hosted), named: "First", ceremonies: ceremonies,
+                                homeRequest: { account, address in try await hosted.request(account: account, address: address) })
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        await flow.addPasskey()
+        try #require(await session.syncNow())
+        session.stopSync()
+        let keys = session.libraryKeys.count
+
+        await hosted.beforeNextChange { @MainActor in
+            do {
+                try await session.addController(SoftwareKeys(), label: "Added meanwhile")
+                _ = await session.syncNow()
+            } catch { Issue.record(error) }
+        }
+        let next = fixture.flow(fixture.app("Next", items: MemoryKeychainItems(), transport: hosted), named: "Next",
+                                ceremonies: FlowPasskey(passkey: passkey, handle: await ceremonies.handle))
+        await next.signInWithPasskey()
+        #expect(next.state == .open(.welcomedBack(itemsOnTheirWay: nil)), "\(String(describing: next.lastFailure))")
+        #expect(next.session?.libraryID == account)
+        #expect(next.session?.libraryKeys.count == keys + 1)
+        await next.session?.lock()
+        await session.lock()
+    }
+
     @Test func addsAPasskeyToASilentLibraryAndSignsInOnAFreshDevice() async throws {
         let fixture = try Fixture()
         let hosted = FlowHome()
@@ -1866,10 +2001,10 @@ import ColophonHosts
         let raw = try await OwnRequest.make(newcomer.configuration(home: nil), keys: newcomer.keychain.keys,
                                             account: account, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         let code = try #require(String(data: raw, encoding: .utf8))
-        let refused = try #require(await flow.read(code: code))
+        let refused = try #require(await flow.read(code: code, from: .camera))
         await flow.refuse(refused)
         #expect(!flow.devices.contains { $0.id == refused.id })
-        let asking = try #require(await flow.read(code: code))
+        let asking = try #require(await flow.read(code: code, from: .camera))
         await flow.allow(asking)
         #expect(flow.devices.contains { $0.id == asking.id && !$0.isThisDevice })
         await session.lock()
@@ -1877,6 +2012,168 @@ import ColophonHosts
 
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
     /// signed request), with an end it chooses, and the agent then shows under Access with that end.
+    /// A request signed by a new key, asking for `terms`, as the line `read(code:from:)` takes.
+    private func requestLine(_ fixture: Fixture, account: String, label: String, kind: AccountMemberKind, terms: [String: Any]) async throws -> String {
+        let requester = fixture.app(label, items: MemoryKeychainItems()).keychain.keys
+        let keys = try await requester.publicKeys()
+        let spec = RequestSpec(account: account, signing: keys.signing, agreement: keys.agreement, label: label,
+                               kind: kind, termsJson: try #require(SessionWorker.canonicalJSON(terms)),
+                               created: try accountFormatDate(ms: Int64(Date().timeIntervalSince1970 * 1000) - 1000),
+                               custody: nil, operator: nil, endpoints: [])
+        let request = try AccountRequest.prepare(spec: spec)
+        let sig = try await requester.sign(body: try request.step().body)
+        return SessionWorker.base64url(try request.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw)
+    }
+
+    /// Setting up the catalog gives other devices the part their own choices are kept in, but not one that has no records.
+    @Test func aDeviceLetInForAServiceAloneIsGivenNoRecordsLater() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("First"), named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Frame", kind: .device,
+                                         terms: ["services": [["audience": "https://service.test", "purposes": ["photos.read"]]]])
+        let scanned = try await session.scanRequest(try #require(DeviceLibraryFlow.requestEnvelope(line)))
+        try await session.approve(scanned.request, pairing: scanned.pairing, services: ServiceGrant(services: scanned.request.services))
+        try await session.ensureCatalog()
+        await session.refresh()
+        let member = try #require(session.members.first { $0.id == scanned.request.id })
+        #expect(member.grant?.namespaces == [])
+        await session.lock()
+    }
+
+    /// Sessions of its own are asked for with the services, and Allow never gives them: the review of what it holds would
+    /// be nil if it did.
+    @Test func allowNeverLetsAnAgentStartSessions() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("First"), named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Helper", kind: .agent, terms: [
+            "records": [["namespace": "reading.saved", "access": "read"]],
+            "services": [["audience": "https://service.test", "purposes": ["photos.read"]]], "depth": 2,
+        ])
+        let asking = try #require(await flow.read(code: line, from: .camera))
+        await flow.allow(asking)
+        await session.refresh()
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        let held = try #require(await flow.renewalReview(for: entry))
+        #expect(held.services.isEmpty)
+        #expect(held.records.map(\.namespace) == ["reading.saved"])
+        // Nothing was named, as by an app that shows no services: none is given, and that is said.
+        #expect(asking.asksForMore && asking.allowedServices.isEmpty)
+        #expect(entry.services == [])
+        #expect(flow.notice?.kind == .letInWithLess(name: "Helper", sent: true))
+        await session.lock()
+    }
+
+    /// Allow gives the services the screen named with the purposes it named, and none it didn't name.
+    @Test func allowGivesOnlyTheServicesTheScreenShowed() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First")
+        let flow = fixture.flow(app, named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let photos = ServiceTerms(audience: "https://photos.test", purposes: ["photos.read", "photos.write"])
+        let mail = ServiceTerms(audience: "https://mail.test", purposes: ["*"])
+        let terms: [String: Any] = ["records": [["namespace": "reading.saved", "access": "read"]],
+                                    "services": SessionWorker.servicesValue([photos, mail])]
+        let line = try await requestLine(fixture, account: try #require(session.libraryID), label: "Helper", kind: .agent, terms: terms)
+        let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
+        var asking = try #require(await flow.read(code: line, from: .camera))
+        #expect(Set(asking.services) == [photos, mail] && asking.allowedServices.isEmpty && !asking.asksForMore)
+        #expect(words.letIn(asking).lines.contains("It asks to sign for https://mail.test — all purposes. It won’t get that."))
+        #expect(!words.letIn(asking).lines.contains { $0.hasPrefix("It can sign") })
+
+        // Naming what the request doesn't hold is refused, and the request can still be answered.
+        for wrong in [[ServiceTerms(audience: "https://other.test", purposes: ["photos.read"])],
+                      [ServiceTerms(audience: photos.audience, purposes: ["photos.delete"])],
+                      [ServiceTerms(audience: photos.audience, purposes: ["*"])],
+                      [ServiceTerms(audience: photos.audience, purposes: [])],
+                      [ServiceTerms(audience: photos.audience, purposes: ["photos.read"]), photos]] {
+            asking.allowedServices = wrong
+            await flow.allow(asking)
+            #expect(flow.notice?.kind == .couldNotFinish)
+            #expect(!flow.access.contains { $0.id == asking.id })
+        }
+
+        let shown = ServiceTerms(audience: photos.audience, purposes: ["photos.read"])
+        asking.allowedServices = [shown]
+        let lines = words.letIn(asking).lines
+        #expect(lines.contains("It can sign for https://photos.test — photos.read."))
+        #expect(lines.contains("It asks to sign for https://photos.test — photos.write. It won’t get that."))
+        #expect(lines.contains("It asks to sign for https://mail.test — all purposes. It won’t get that."))
+        await flow.allow(asking)
+        #expect(flow.notice?.kind == .letInWithLess(name: "Helper", sent: true))
+        await session.refresh()
+        let entry = try #require(flow.access.first { $0.id == asking.id })
+        #expect(entry.services == [shown] && entry.reads == ["reading.saved"])
+        #expect(words.accessLines(entry).contains("Signs for https://photos.test — photos.read"))
+        let held = try #require(await flow.renewalReview(for: entry))
+        #expect(held.services == [.init(audience: shown.audience, purposes: shown.purposes)])
+        await session.lock()
+    }
+
+    /// A device that asks for a service only: the row and the review name it, Allow without it lets nothing in and leaves
+    /// the request to be answered, and with it the device gets that service and no records.
+    @Test func aDeviceThatAsksForAServiceOnlyGetsItOnlyWhenItWasShown() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("First"), named: "First")
+        await flow.start()
+        let session = try #require(flow.session)
+        let account = try #require(session.libraryID)
+        let line = try await requestLine(fixture, account: account, label: "Frame", kind: .device,
+                                         terms: ["services": [["audience": "https://service.test", "purposes": ["*"]]], "depth": 1])
+        let bytes = try #require(DeviceLibraryFlow.requestEnvelope(line))
+        let id = try accountRequestInfo(raw: bytes).member
+        let now = Date()
+        let waiting = try #require(DeviceLibraryFlow.joinRequest(.init(id: id, request: bytes, asked: now, ends: now + 600), library: account, now: now))
+        let words = LibraryFlowWords(appName: "First", collection: "shelf", items: "links", device: "iPhone")
+        #expect(words.joinRequest(waiting, now: now).lines.prefix(2) == [
+            "Asks to sign for https://service.test — all purposes.", "Asks for more than can be given here.",
+        ])
+        var asking = try #require(await flow.read(code: waiting.code, from: .relayed))
+        asking.allowedServices = asking.services
+        asking = try #require(await flow.confirmCheck(of: asking))
+        #expect(asking.allowedServices == asking.services && !asking.services.isEmpty, "what the screen allows stays through the comparison")
+        asking.allowedServices = []
+        await flow.allow(asking)
+        #expect(flow.notice?.kind == .noServiceAllowed(name: "Frame"))
+        await session.refresh()
+        #expect(!session.members.contains { $0.id == id })
+
+        asking.allowedServices = asking.services
+        let lines = words.letIn(asking, now: now).lines
+        #expect(lines.contains("It can sign for https://service.test — all purposes."))
+        #expect(lines.contains("It asks for more than can be given here, such as letting sessions it starts sign for it. It won’t get that."))
+        await flow.allow(asking)
+        #expect(flow.notice?.kind == .letInWithLess(name: "Frame", sent: true))
+        try await session.ensureCatalog()
+        await session.refresh()
+        #expect(session.members.first { $0.id == id }?.grant?.namespaces == [])
+        let device = try #require(flow.devices.first { $0.id == id })
+        #expect(device.services == asking.services)
+        #expect(words.deviceLine(device).localizedCaseInsensitiveContains("signs for https://service.test — all purposes"))
+        await session.lock()
+    }
+
+    @Test func letInTermsKeepWhatWasShownAndNothingElse() throws {
+        let asked = #"{"conditions":[{"prefix":["args.slot","ci-"]}],"depth":1,"expires":"2027-06-01T00:00:00Z","import":true,"records":[{"access":"read","kinds":["note.put"],"namespace":"notes"}],"serves":["home"],"services":[{"audience":"urn:a","purposes":["x"]}],"writes":5}"#
+        let shown = [ServiceTerms(audience: "urn:a", purposes: ["x"])]
+        let earlier = RecordGrantOptions(namespaces: nil, access: nil, expires: "2027-01-01T00:00:00Z", writeBudget: nil)
+        let given = try SessionWorker.letInTerms(requestTerms: asked, services: shown, grant: earlier)
+        #expect(given == #"{"conditions":[{"prefix":["args.slot","ci-"]}],"expires":"2027-01-01T00:00:00Z","records":[{"access":"read","kinds":["note.put"],"namespace":"notes"}],"services":[{"audience":"urn:a","purposes":["x"]}],"writes":5}"#)
+        let later = RecordGrantOptions(namespaces: nil, access: nil, expires: "2027-12-01T00:00:00Z", writeBudget: nil)
+        #expect(throws: SessionError.invalidCommand) { try SessionWorker.letInTerms(requestTerms: asked, services: shown, grant: later) }
+        #expect(throws: SessionError.invalidCommand) { try SessionWorker.letInTerms(requestTerms: #"{"serves":["home"]}"#, services: [], grant: nil) }
+        func more(_ terms: String) -> Bool { AccessRequest(id: "a", label: "a", kind: .agent, termsJSON: terms, record: Data()).asksForMore }
+        #expect(more(asked))
+        #expect(more(#"{"records":[{"access":"read","namespace":"notes"}],"import":true}"#))
+        // Sessions sign only for services: without one, depth asks for nothing.
+        #expect(!more(#"{"records":[{"access":"read","namespace":"notes"}],"depth":1}"#))
+        #expect(!more(#"{"services":[{"audience":"urn:a","purposes":["x"]}],"depth":0,"writes":5}"#))
+    }
+
     @Test func aLibraryAddressParsesOnlyAsAnIDAndAnHTTPSHome() {
         let id = String(repeating: "ab", count: 32)
         let parsed = DeviceLibraryFlow.parseAddress("  \(id.uppercased())  https://home.example/v1/libraries/slot0001\n")
@@ -1968,7 +2265,7 @@ import ColophonHosts
         await joiner.start()
         await joiner.useLibrary(address: address)
         guard case .waiting(let waiting) = joiner.state else { Issue.record("expected to wait, got \(joiner.state)"); return }
-        let asking = try #require(await owner.read(code: waiting.code))
+        let asking = try #require(await owner.read(code: waiting.code, from: .camera))
         await owner.allow(asking)
         await joiner.checkAgain()
         defer { joiner.session?.stopSync(); owner.session?.stopSync() }
@@ -2022,7 +2319,7 @@ import ColophonHosts
             return
         }
 
-        let asking = try #require(await owner.read(code: waiting.code))
+        let asking = try #require(await owner.read(code: waiting.code, from: .camera))
         #expect(asking.kind == .device)
         await owner.allow(asking)
         #expect(owner.notice == nil)
@@ -2069,7 +2366,7 @@ import ColophonHosts
 
         await joiner.useLibrary(address: address)
         guard case .waiting(let waiting) = joiner.state else { Issue.record("expected to wait, got \(joiner.state)"); return }
-        let asking = try #require(await owner.read(code: waiting.code))
+        let asking = try #require(await owner.read(code: waiting.code, from: .camera))
         await owner.allow(asking)
         await joiner.checkAgain()
         guard case .otherLibrary = joiner.state else { Issue.record("expected Found, got \(joiner.state)"); return }
@@ -2154,7 +2451,7 @@ import ColophonHosts
             let signed = try AccountRequest.prepare(spec: spec)
             let sig = try await requester.sign(body: try signed.step().body)
             let bytes = try signed.finish(signature: Signature(signature: sig, authenticatorData: nil, clientData: nil)).raw
-            let result = await flow.read(code: SessionWorker.base64url(bytes))
+            let result = await flow.read(code: SessionWorker.base64url(bytes), from: .camera)
             return try #require(result)
         }
         let narrow = try await ask(["addBook"])
@@ -2201,9 +2498,10 @@ import ColophonHosts
 
         let agent = fixture.app("Agent", items: MemoryKeychainItems())
         let base = agent.configuration(home: nil)
+        let service = ServiceTerms(audience: "https://service.test", purposes: ["photos.read"])
         let configuration = SessionConfiguration(memberLabel: "Claude Code", memberKind: .agent, namespaces: base.namespaces,
                                                  requestNamespaces: base.requestNamespaces, access: [.read, .write],
-                                                 proposeNamespaces: ["notes"], libraryNamespaces: app.libraryNamespaces,
+                                                 proposeNamespaces: ["notes"], services: [service], libraryNamespaces: app.libraryNamespaces,
                                                  location: base.location,
                                                  privateContainer: base.privateContainer, keys: base.keys,
                                                  ownerController: base.ownerController, createWithoutHome: true)
@@ -2212,7 +2510,12 @@ import ColophonHosts
         let line = SessionWorker.base64url(raw)
         #expect(DeviceLibraryFlow.requestEnvelope("  \(line)\n") == raw)
         #expect(DeviceLibraryFlow.requestEnvelope("not a request") == nil)
-        var asking = try #require(await flow.read(code: line))
+        let pasted = try #require(await flow.read(code: line, from: .relayed))
+        #expect(pasted.check == (try accountRequestCheck(request: raw)) && pasted.comparesCheck)
+        #expect(words.letIn(pasted).lines.contains { $0.contains("update the colophon command") })
+        await flow.allow(pasted)
+        #expect(flow.notice?.kind == .checkNotCompared(name: "Claude Code"))
+        var asking = try #require(await flow.confirmCheck(of: pasted))
         #expect(asking.kind == .agent)
         #expect(asking.changes == ["reading.saved"])
         #expect(asking.suggests == ["notes"])
@@ -2221,6 +2524,7 @@ import ColophonHosts
         #expect(unlimited.contains("No operation limit for suggestions in notes. Each suggestion still needs approval."))
         let end = Date().addingTimeInterval(86_400)
         asking.ends = end
+        asking.allowedServices = asking.services
         await flow.allow(asking)
         #expect(flow.notice == nil)
         await session.refresh()
@@ -2228,6 +2532,7 @@ import ColophonHosts
         #expect(Set(entry.reads) == ["notes", "reading.saved"])
         #expect(entry.changes == ["reading.saved"])
         #expect(entry.suggests == ["notes"])
+        #expect(entry.services == [service])
         let ends = try #require(entry.ends)
         #expect(abs(ends.timeIntervalSince(end)) < 2)
         #expect(!flow.devices.contains { $0.id == asking.id })
@@ -2255,6 +2560,7 @@ import ColophonHosts
             await renewal.start()
             let expired = try #require(renewal.access.first { $0.id == asking.id })
             try #require(expired.hasEnded && expired.reads.isEmpty && expired.suggests.isEmpty && expired.changes.isEmpty)
+            #expect(expired.services == [])
             let preview = try #require(await renewal.renewalReview(for: expired))
             #expect(preview.records.first { $0.namespace == "notes" }?.access == .propose)
             #expect(preview.records.first { $0.namespace == "reading.saved" }?.access == .write)
@@ -2308,7 +2614,7 @@ import ColophonHosts
             keys: SoftwareKeys(), ownerController: NoOwnerHere(), deviceSecrets: MemoryDeviceSecrets()))
         await player.restore()
         let code = SessionWorker.base64url(try await player.exportRequest())
-        let request = try #require(await flow.read(code: code))
+        let request = try #require(await flow.read(code: code, from: .camera))
         #expect(request.kind == .app)
         #expect(Set(request.reads) == [podcasts, "library"])
         #expect(request.changes == [podcasts])
@@ -2378,7 +2684,7 @@ import ColophonHosts
             keys: SoftwareKeys(), ownerController: NoOwnerHere(), deviceSecrets: MemoryDeviceSecrets()))
         await helper.restore()
         let helperCode = SessionWorker.base64url(try await helper.exportRequest())
-        let helperRequest = try #require(await flow.read(code: helperCode))
+        let helperRequest = try #require(await flow.read(code: helperCode, from: .camera))
         #expect(helperRequest.suggests == [books])
         #expect(helperRequest.changes.isEmpty)
         await flow.allow(helperRequest)
@@ -2448,6 +2754,40 @@ import ColophonHosts
         let afterAddBook = await flow.suggestions()
         try #require(afterAddBook.complete)
         #expect(afterAddBook.rows.allSatisfy { $0.kind != "addBook" })
+
+        // A book and its note in one suggestion: the app that shows both answers it, not one line in Settings.
+        let both: [String: DomainJSON] = ["children": .array([
+            .object(["kind": .string("addBook"), "payload": .object(["id": .string("two"), "title": .string("Emma"), "creator": .string("Jane Austen")])]),
+            .object(["kind": .string("addNote"), "payload": .object(["id": .string("why"), "book": .string("two"), "text": .string("For June")])]),
+        ])]
+        await helper.refresh()
+        try await helper.propose(DomainCommand(namespace: books, kind: "colophon.suggest", payload: both), observed: helper.observedRevision)
+        await session.refresh()
+        let offered = try #require(try await session.suggestions(in: books).first { $0.kind == "colophon.suggest" })
+        #expect(await flow.suggestions().rows.first { $0.id == offered.id }?.canAccept == false)
+        let effect = try JSONDecoder().decode([[String: DomainJSON]].self, from: try await session.review(offered))
+        #expect(effect.map { $0["kind"] } == [.string("addBook"), .string("addNote")] && effect.allSatisfy { $0["refused"] == nil })
+        try await session.resolve([offered], accept: true, observed: session.observedRevision)
+        let brought = try await session.query(namespace: books, name: "book", arguments: JSONEncoder().encode(["id":"two"]))
+        #expect(throws: Never.self) { try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: brought).get() }
+
+        // One change a chat app asked for says who asked, and is still shown and answered here as that change.
+        let one: [String: DomainJSON] = [
+            "from": .object(["pairing": .string(String(repeating: "ab", count: 16)), "name": .string("Chat")]),
+            "children": .array([.object(["kind": .string("addNote"),
+                "payload": .object(["id": .string("asked"), "book": .string("two"), "text": .string("Ask June")])])]),
+        ]
+        await helper.refresh()
+        try await helper.propose(DomainCommand(namespace: books, kind: "colophon.suggest", payload: one), observed: helper.observedRevision)
+        await session.refresh()
+        let asked = try #require(await flow.suggestions().rows.first { $0.from.contains("calls itself “Chat”") })
+        #expect(asked.kind == "addNote" && asked.canAccept && asked.line?.contains("Ask June") == true)
+        await flow.accept(asked)
+        #expect(flow.notice == nil)
+        #expect(await flow.suggestions().rows.allSatisfy { $0.id != asked.id })
+        await helper.refresh()
+        for id in ["one", "other"] { try await suggest("addNote", ["id": id, "book": "b", "text": "Note \(id)"]) }
+        await session.refresh()
         await helper.lock()
 
         // Another writer declines a pending edit before this device's choice reaches the home.
@@ -2488,6 +2828,15 @@ import ColophonHosts
         let value = try JSONDecoder().decode(DomainQueryResult<[String: DomainJSON]>.self, from: detail).get()
         guard case .object(let book) = value["book"] else { Issue.record("missing book"); return }
         #expect(book["title"] == .string("Old title"))
+        // Several answers at once say for each row what became of it.
+        let notes = await flow.suggestions().rows.filter { $0.kind == "addNote" }
+        try #require(notes.count == 2)
+        let taken = try #require(try await other.session.suggestions(in: books).first { $0.id == notes[0].id })
+        try await other.session.resolve([taken], accept: false, observed: other.session.observedRevision)
+        try #require(await other.session.syncNow())
+        let answers = await flow.answer(notes + [staleEdit], accept: true)
+        #expect(answers == [notes[0].id: .differs(accepted: false), notes[1].id: .settled, staleEdit.id: .notAnswered(nil)])
+        #expect(flow.notice == nil)
         await other.session.lock()
 
         let remaining = try #require(await flow.suggestions().rows.first { $0.kind == "editBook" })
@@ -2594,6 +2943,68 @@ import ColophonHosts
         await whole.start()
         #expect(whole.state == .open(.returning))
         await whole.session?.lock()
+    }
+
+    /// A library whose records are in a pack: the launch waits for a pack iCloud holds, and one that is damaged keeps the
+    /// library from opening as if its records were gone. It opens again once the pack is whole. Leaving keeps all of it aside.
+    @Test func aLaunchNeverOpensALibraryWithoutAPackOfIt() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("First", folder: true)
+        var settings = LibraryFlowSettings(appName: "First", defaultHomeBase: fixture.homeBase,
+                                           defaultHomeLabel: "Home", relyingParty: "example.org")
+        settings.downloadPatience = .seconds(60)
+        let first = DeviceLibraryFlow(app: app, settings: settings)
+        await first.start()
+        let session = try #require(first.session)
+        let id = try #require(session.libraryID)
+        _ = try await session.perform(try .saveLink(url: #require(URL(string: "https://example.org")), title: "Kept"),
+                                      observed: session.observedRevision)
+        await session.lock()
+        guard case .folder(let folder) = app.records else { Issue.record("Expected a folder"); return }
+        #expect(try FolderMedium(folder: folder).pack(minimumLoose: 1) > 0)
+        let packs = folder.appendingPathComponent("packs")
+        let name = try #require(FileManager.default.contentsOfDirectory(atPath: packs.path).first)
+        let pack = packs.appendingPathComponent(name), held = packs.appendingPathComponent("." + name + ".icloud")
+        let whole = try Data(contentsOf: pack)
+        func opens(_ flow: DeviceLibraryFlow) async throws {
+            #expect(flow.state == .open(.returning))
+            let opened = try #require(flow.session)
+            #expect(opened.libraryID == id)
+            #expect(try await opened.view(namespace: "reading.saved").range(of: Data("Kept".utf8)) != nil)
+            await opened.lock()
+        }
+
+        try FileManager.default.moveItem(at: pack, to: held)
+        let waiting = DeviceLibraryFlow(app: app, settings: settings)
+        let opening = Task { await waiting.start() }
+        for _ in 0..<200 where waiting.downloading == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(waiting.downloading == 1 && waiting.state == .starting)
+        try FileManager.default.moveItem(at: held, to: pack)
+        await opening.value
+        try await opens(waiting)
+
+        try whole.dropLast().write(to: pack)
+        let damaged = DeviceLibraryFlow(app: app, settings: settings)
+        await damaged.start()
+        #expect(damaged.state == .cannotOpen(.other) && damaged.session == nil)
+        try whole.write(to: pack)
+        await app.scheduler.setMode(.backgroundIdle)
+        await app.scheduler.setMode(.foreground)
+        for _ in 0..<200 where damaged.session == nil { try await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<200 where damaged.isWorking { try await Task.sleep(for: .milliseconds(20)) }
+        try await opens(damaged)
+
+        try whole.dropLast().write(to: pack)
+        let left = DeviceLibraryFlow(app: app, settings: settings)
+        await left.start()
+        #expect(left.state == .cannotOpen(.other))
+        await left.leave()
+        #expect(left.state == .open(.created))
+        #expect(left.session?.libraryID != id)
+        let aside = try FileManager.default.contentsOfDirectory(at: folder.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains(" set aside ") }
+        #expect(try aside.map { try Data(contentsOf: $0.appendingPathComponent("packs/" + name)) } == [whole.dropLast()])
+        await left.session?.lock()
     }
 
     /// iOS suspends the app when the person leaves it: that time is not iCloud's.
@@ -3481,14 +3892,32 @@ import ColophonHosts
         private var blockedAuthority: String?
         func blockAuthority(at address: URL?) { blockedAuthority = address?.appendingPathComponent("authority").absoluteString }
 
+        /// The home takes a library's freeze and the answer to it is lost, once.
+        private var lostClose: String?
+        func loseCloseAnswer(at address: URL) { lostClose = address.appendingPathComponent("authority").absoluteString }
+
+        /// Runs once, before the home answers the next change of the library.
+        private var beforeChange: (@Sendable () async -> Void)?
+        func beforeNextChange(_ run: @escaping @Sendable () async -> Void) { beforeChange = run }
+
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
+            if request.method == .post, request.url.hasSuffix("/authority"), let run = beforeChange {
+                beforeChange = nil
+                await run()
+            }
             if request.method == .put, let blockedUploads, request.url.hasPrefix(blockedUploads + "/records/ops/") {
                 throw HomeTransportError.offline("")
             }
             if request.method == .post, request.url == blockedAuthority { throw HomeTransportError.offline("") }
             guard let home = homes.first(where: { request.url == $0.key || request.url.hasPrefix($0.key + "/") })?.value
             else { throw HomeTransportError.offline("") }
-            return try await home.send(request)
+            let answer = try await home.send(request)
+            // Only the freeze is sent outside a pass, with no ticket.
+            if request.method == .post, request.ticket == 0, request.url == lostClose {
+                lostClose = nil
+                throw HomeTransportError.offline("")
+            }
+            return answer
         }
     }
 
@@ -3758,7 +4187,7 @@ import ColophonHosts
         tablet.deviceLabel = "iPad"
         guard case .waiting(let other) = try await ColophonDevice.join(tablet, account: account, home: place, homeLabel: "Home")
         else { Issue.record("Expected the tablet to ask to join"); return }
-        let asking = await flow.read(code: SessionWorker.base64url(other.request))
+        let asking = await flow.read(code: SessionWorker.base64url(other.request), from: .camera)
         let read = try #require(asking, "problem \(String(describing: flow.letInProblem))")
         await flow.allow(read)
         guard case .waitsForKeyChange(let due)? = flow.notice?.kind else {

@@ -48,7 +48,7 @@ cenum! {
 }
 record! {
     /// Something the host shows or logs: the relay's selection code (`code`); a chat app asking
-    /// to pair (`name`, `client` and the `code` the person matches); a pairing that called the
+    /// to pair (`name`, `client`, the site or app it returns to in `returns_to`, and the `code` the person matches); a pairing that called the
     /// library (`pairing`); the relay could not give a code yet (`CodeUnavailable`); the relay's
     /// word on paid access (`Access`: `access`, what pays in `by` — "app" or "home" —, until when
     /// in `until_ms`, the kinds of data paid for in `kinds`, and the origin to sign a membership
@@ -58,6 +58,7 @@ record! {
         pub code: Option<String>,
         pub name: Option<String>,
         pub client: Option<String>,
+        pub returns_to: Option<String>,
         pub pairing: Option<String>,
         pub access: Option<GatewayAccessState>,
         pub by: Option<String>,
@@ -68,11 +69,15 @@ record! {
 }
 record! {
     /// A tool call for the host to answer with `answer(call, …)`: the JSON-RPC message (`body`),
-    /// the pairing that made it, and whether that pairing may suggest changes.
+    /// the pairing that made it with the name its chat app gave, whether that pairing may suggest
+    /// changes, and the namespaces it may save in: there, what the person asked for in that chat is
+    /// done at once (`agent_rule`, with their words and what was there before), and nothing else.
     pub struct GatewayToolCall {
         pub call: u64,
         pub pairing: String,
+        pub name: String,
         pub propose: bool,
+        pub save: Vec<String>,
         pub body: Vec<u8>,
     }
 }
@@ -168,6 +173,7 @@ fn notice(e: gw::GatewayEvent) -> GatewayNotice {
         code: None,
         name: None,
         client: None,
+        returns_to: None,
         pairing: None,
         access: None,
         by: None,
@@ -180,10 +186,11 @@ fn notice(e: gw::GatewayEvent) -> GatewayNotice {
             code: Some(c),
             ..blank(GatewayNoticeKind::SelectionCode)
         },
-        gw::GatewayEvent::PairingRequested { name, client, code } => GatewayNotice {
+        gw::GatewayEvent::PairingRequested { name, client, returns_to, code } => GatewayNotice {
             code: Some(code),
             name: Some(name),
             client: Some(client),
+            returns_to: Some(returns_to),
             ..blank(GatewayNoticeKind::PairingRequested)
         },
         gw::GatewayEvent::Used { id } => GatewayNotice {
@@ -338,8 +345,10 @@ impl LibraryGateway {
                     .into_iter()
                     .map(|c| GatewayToolCall {
                         call: c.call,
-                        pairing: c.pairing,
-                        propose: c.propose,
+                        pairing: c.from.id,
+                        name: c.from.name,
+                        propose: c.from.allowed.propose,
+                        save: c.from.allowed.save,
                         body: c.body,
                     })
                     .collect(),
@@ -373,24 +382,31 @@ impl LibraryGateway {
                 .map_err(gateway_error)
         })
     }
-    /// Pending and approved pairings, as JSON: `[{id, name, client, state, code | propose, ends,
-    /// lastUsed}]`.
+    /// Pending and approved pairings, as JSON: `[{id, name, client, clientId, state, …}]`: `client`
+    /// is what the relay says to the person, `clientId` the sign-in's client ID. A pending one
+    /// has `code` (made here from the sign-in's details, never one that was sent), `returnsTo` (the site or
+    /// app the sign-in returns to), `redirect`, `asks` and `wants` (the access and end asked for): show the
+    /// name, `returnsTo` and what the person gives beside the code. An approved one has `propose`, `save`,
+    /// `ends` and `lastUsed`.
     pub fn pairings_json(&self, now_ms: i64) -> Result<String, AccountError> {
         self.with(|s| Ok(Value::Array(gw::Pairings::new(&s.store).list(now_ms)).to_string()))
     }
-    /// The person approves (with `propose` and an end, never past the device's own) or denies the
-    /// pending pairing showing `code`. Save `entries` after.
+    /// The person approves (with `propose`, the namespaces it may `save` in, and an end, never past the
+    /// device's own) or denies the pending pairing showing `code`. Pass only namespaces the person
+    /// was shown and this device writes. Save `entries` after.
+    #[allow(clippy::too_many_arguments)]
     pub fn decide(
         &self,
         code: String,
         approve: bool,
         propose: bool,
+        save: Vec<String>,
         ends_ms: i64,
         now_ms: i64,
     ) -> Result<String, AccountError> {
         self.with(|s| {
             gw::Pairings::new(&s.store)
-                .decide(&code, approve, propose, ends_ms, now_ms)
+                .decide(&code, approve, &gw::Allowed { propose, save }, ends_ms, now_ms)
                 .map(|v| v.to_string())
                 .map_err(gateway_error)
         })

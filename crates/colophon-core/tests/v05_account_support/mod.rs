@@ -201,6 +201,11 @@ pub(super) fn before_v1() {
     OLD.with(|old| old.set(true));
 }
 
+/// From here on, as in 1.0 again: for what is brought out of a library from before it.
+pub(super) fn since_v1() {
+    OLD.with(|old| old.set(false));
+}
+
 pub(super) fn old() -> bool {
     OLD.with(std::cell::Cell::get)
 }
@@ -224,15 +229,59 @@ impl Signed for LawEvidence {
 pub(super) fn run(a: &mut Account, host: &Host, action: impl Signed) -> Finished {
     let action = action.action(a, host);
     let sigs = host.sign(action.steps());
-    a.finish(action, sigs).unwrap()
+    let done = a.finish(action, sigs).unwrap();
+    if done.unrecorded {
+        recorded(a, host, &done.entries);
+    }
+    done
 }
 
-/// Do one named act of the law, signed by the device key.
-pub(super) fn act(f: &mut Fixture, name: &str, args: Value) -> Finished {
+/// The library's home records these entries at once, and the account takes them in with its receipts.
+fn recorded(a: &mut Account, host: &Host, entries: &[(u64, Vec<u8>)]) {
+    let (home, now) = (a.homes()[0].id.clone(), a.now_ms());
+    let receipt = |entry: &[u8]| {
+        let entry: Value = serde_json::from_slice(entry).unwrap();
+        let object = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+        let body = canonical(&json!({
+            "protocol": "colophon/receipt/5", "account": a.id().as_str(), "by": home,
+            "object": format!("{:x}", Sha256::digest(&object)),
+            "received": colophon_core::v05::write::format_date(now),
+        })).unwrap();
+        canonical(&json!({"body": b64(&body), "signature": b64(&host.ids[&home].sign(&body))})).unwrap()
+    };
+    let objects = colophon_core::v05::history::Objects {
+        pending: entries.iter().map(|(_, entry)| receipt(entry)).collect(),
+        entries: entries.iter().map(|(_, entry)| entry.clone()).collect(),
+        ..Default::default()
+    };
+    let before = a.head().0;
+    a.merge(Incoming { objects, records: vec![] }, now).unwrap();
+    assert_eq!(a.head().0, before + entries.len() as u64, "{:?}", a.status());
+}
+
+/// The acts that let homes in, and what was checked of each: the home at `address` answered with
+/// `request`.
+pub(super) fn home_acts(
+    account: &Account,
+    homes: &[(&str, &[u8])],
+) -> (Vec<(String, Value)>, Vec<Admission>) {
+    homes
+        .iter()
+        .map(|(address, request)| {
+            let args = json!({"request": b64(request), "terms": {"serves": ["home"]}});
+            let home = HomeRequestFetched::from_home(account.id(), address, request).unwrap();
+            (("home.add".to_owned(), args), Admission::Home(home))
+        })
+        .unzip()
+}
+
+/// Let homes in by one change of law, signed by the device key.
+pub(super) fn let_homes_in(f: &mut Fixture, homes: &[(&str, &[u8])]) -> Finished {
+    let (acts, admissions) = home_acts(&f.account, homes);
     let seed = f.host.fresh();
     let evidence = f
         .account
-        .begin_act(name, &args, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some(seed))
         .unwrap();
     run(&mut f.account, &f.host, evidence)
 }
@@ -280,8 +329,6 @@ pub(super) fn params(
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -368,6 +415,12 @@ pub(super) fn request_for(
     finish_request(&prepared, &sig).unwrap()
 }
 
+/// This device scanned `request` from the screen of the device that made it (§7.3, §9.1).
+pub(super) fn scanned(f: &Fixture, request: &[u8]) -> colophon_core::v05::pairing::ConfirmedPairing {
+    let permit = FailureLimiter::new().permit(f.account.now_ms()).unwrap();
+    colophon_core::v05::pairing::scanned_request(f.account.id(), request, permit).unwrap()
+}
+
 /// Admit `member` with `granted` terms, signed by the device key.
 pub(super) fn admit(
     f: &mut Fixture,
@@ -380,13 +433,7 @@ pub(super) fn admit(
     let host = &f.host;
     let req = request_for(f, host, member, label, kind, asked, f.account.now_ms());
     let seed = f.host.fresh();
-    // The approving device scanned the request from the joining device (§7.3, §9.1).
-    let pairing = colophon_core::v05::pairing::scanned_request(
-        f.account.id(),
-        &req.raw,
-        FailureLimiter::new().permit(f.account.now_ms()).unwrap(),
-    )
-    .unwrap();
+    let pairing = scanned(f, &req.raw);
     if old() {
         let action = f
             .account

@@ -36,6 +36,21 @@ import ColophonSession
         #expect(observer.snapshot().lastRefusal?.detail == "refused:revoked")
     }
 
+    /// "Reach over" is kept for the home it was set for and dropped for any other, or a phone could join only a home on
+    /// its own loopback.
+    @Test func joiningAnotherHomeReachesItAsNamed() {
+        var here = Settings()
+        here.homePrefix = "https://home.test/v1/libraries/"; here.reachPrefix = "http://127.0.0.1:8790/v1/libraries/"
+        here.provisioner = "http://127.0.0.1:8790/v1/provision"; here.provisionerToken = "token"
+        var other = here
+        here.join(homePrefix: "https://home.test/v1/libraries", slot: "t1")
+        #expect(here.reachPrefix == "http://127.0.0.1:8790/v1/libraries/")
+        other.join(homePrefix: "https://other.test/v1/libraries/", slot: "t2")
+        #expect(here.provisionerToken == "token" && !here.provisioner.isEmpty)
+        #expect(other.reachPrefix.isEmpty && other.provisioner.isEmpty && other.provisionerToken.isEmpty)
+        #expect(other.homeBase == "https://other.test/v1/libraries/t2")
+    }
+
     /// The status screen's words: a home's refusal with the name it gave (an unknown or reserved one too), the home being
     /// unavailable, waiting for approval, and a stopped account, none of them worded as a fault of the account.
     @Test func theStatusWordsForRefusalsWaitingAndAStop() {

@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -72,11 +73,27 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     val observedRevision: ObservedRevision get() = _state.value.let { ObservedRevision(it.context, it.revision) }
 
     private var restoreJob: Deferred<Unit>? = null
-    private var syncJob: Job? = null
-    private var dueJob: Job? = null
+    // Background work: jobs of the app's scheduler. Nothing here loops or wakes on a fixed timer.
+    private val scheduler = configuration.scheduler ?: LibraryScheduler(scope)
+    private val syncJob = JobId("sync")
+    private val dueJob = JobId("due")
+    private val checkpointJob = JobId("checkpoint")
+    private val compactJob = JobId("storage.compact")
+    /** Steps for the scheduler, taken in the order they were asked. */
+    private val steps = Channel<suspend (LibraryScheduler) -> Unit>(Channel.UNLIMITED)
+    @Volatile private var syncOn = false
+    @Volatile private var dueOn = false
+    private var plannedDue: Long? = null
+    private var syncFailures = 0
+    /** Every home of this library is on a live stream, so none is polled: it says when something changed. */
+    @Volatile internal var homesLive = false
+        set(value) {
+            val lost = field && !value
+            field = value
+            if (lost) requestSync(JobTrigger.HOME_EVENT)
+        }
     private var watchJob: Job? = null
     private var batchJob: Job? = null
-    private var checkpointJob: Job? = null
     private var usable = false
     private var commandFailureRevision = 0L
     /** Counts the refreshes that moved `Ready` to `Refreshing`; only the latest such refresh puts `Ready` back. */
@@ -89,10 +106,20 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     private var retryCreate = false
     private var retryExpiry: LibraryExpirySpec? = null
     private val submissions = LinkedHashMap<String, Submission>()
-    private val syncSignal = Channel<Unit>(Channel.CONFLATED)
     private val syncMutex = Mutex()
     /** In-progress blob downloads by digest. */
     internal val blobDownloads = HashMap<String, BlobAvailabilityState>()
+
+    private val stepper: Job
+    init {
+        steps.trySend { s ->
+            s.register(syncJob, setOf(JobTrigger.FOREGROUND, JobTrigger.HOME_EVENT, JobTrigger.NETWORK_CHANGE), paused = true) { syncPass() }
+            s.register(dueJob, setOf(JobTrigger.FOREGROUND), paused = true) { duePass() }
+            s.register(checkpointJob, setOf()) { checkpointPass() }
+            s.register(compactJob, setOf(JobTrigger.FOREGROUND)) { compactPass() }
+        }
+        stepper = scope.launch { for (step in steps) step(scheduler) }
+    }
 
     internal val context: String get() = _state.value.context
     private inline fun set(change: SessionState.() -> SessionState) = _state.update(change)
@@ -101,20 +128,32 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     /** Stops the background loops and locks the engine, waiting for the lock. The session is unusable afterwards. */
     suspend fun shutdown() {
-        scope.cancel()
+        stopJobs()
         try { worker.lock() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
     /** [shutdown] without waiting (never blocks the calling thread): the engine is locked on a background thread. */
     override fun close() {
         scope.cancel()
-        CoroutineScope(Dispatchers.IO).launch { try { worker.lock() } catch (_: Exception) {} }
+        CoroutineScope(Dispatchers.IO).launch { stopJobs(); try { worker.lock() } catch (_: Exception) {} }
+    }
+    private suspend fun stopJobs() = withContext(NonCancellable) {
+        syncOn = false; dueOn = false
+        scope.cancel()
+        // No step registers a job after these are removed.
+        stepper.join()
+        for (job in listOf(syncJob, dueJob, checkpointJob, compactJob)) scheduler.remove(job)
     }
 
-    private fun scheduleCheckpoint() {
-        checkpointJob?.cancel()
-        checkpointJob = scope.launch {
-            try { delay(1000); worker.saveCheckpoint() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
-        }
+    /** Saves one second after the last change: a run of changes is sealed once. */
+    private fun scheduleCheckpoint() { steps.trySend { it.wake(checkpointJob, 1_000, inBackground = true) } }
+    private suspend fun checkpointPass(): JobNext = facade {
+        try { worker.saveCheckpoint() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
+        JobNext.Idle
+    }
+
+    private suspend fun compactPass(): JobNext = facade {
+        try { worker.compactSaved() } catch (e: CancellationException) { throw e } catch (_: Exception) { /* the saved state stays as it is */ }
+        JobNext.Idle
     }
 
     /** A shared completion barrier: dependent startup work awaits this before using the session. */
@@ -173,7 +212,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     @JvmSynthetic
     internal suspend fun create(expires: LibraryExpirySpec?): Unit = facade {
         restore()
-        if (phase != SessionPhase.NoLibrary) return@facade
+        if (phase != SessionPhase.NoLibrary && !setupPending()) return@facade
         retryCreate = true
         retryExpiry = expires
         set { copy(phase = SessionPhase.Creating) }
@@ -198,8 +237,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** Retries the lifecycle action that failed, an interrupted create included. */
     suspend fun retry() = facade {
         refresh()
-        if (retryCreate && phase == SessionPhase.NoLibrary) create(retryExpiry)
+        if ((retryCreate && phase == SessionPhase.NoLibrary) || setupPending()) create(retryExpiry)
     }
+    /** Whether a library made here still needs its set-up finished: [create] and [retry] go on with it. */
+    internal suspend fun setupPending(): Boolean = worker.setupPending()
 
     /**
      * One write, bound to the revision observed when the person began the action. [claimedMs], when given (ms since
@@ -207,11 +248,37 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * item's original date, which rows such as a note's `created` show. Order stays logical; only that date changes.
      * A claimed date later than now is [SessionError.InvalidCommand].
      */
-    suspend fun perform(command: DomainCommand, observed: ObservedRevision, claimedMs: Long? = null): WriteReceipt = facade {
+    suspend fun perform(command: DomainCommand, observed: ObservedRevision, claimedMs: Long? = null): WriteReceipt =
+        performing(command, observed, claimedMs, null)
+    /** [perform] for the outbox: [recording] keeps the signed operation's path before the library stores it. */
+    @JvmSynthetic
+    internal suspend fun performRecorded(command: DomainCommand, observed: ObservedRevision, recording: suspend (String) -> Unit): WriteReceipt =
+        performing(command, observed, null, recording)
+    private suspend fun performing(command: DomainCommand, observed: ObservedRevision, claimedMs: Long?,
+                                   recording: (suspend (String) -> Unit)?): WriteReceipt =
+        writing(observed) { worker.write(command, observed.revision, claimedMs, recording) }
+    /**
+     * Suggests one command (spec §11.6): signed, and nothing changes until a person who may write there accepts it. For an app
+     * that may not make a record itself, such as its own `library.app` where the library's owner is on another device.
+     */
+    suspend fun propose(command: DomainCommand, observed: ObservedRevision): WriteReceipt =
+        writing(observed) { worker.propose(command, observed.revision) }
+    /** What is suggested in [namespace] and waits for a person. */
+    suspend fun suggestions(namespace: String): List<Suggestion> = facade { restore(); worker.suggestions(namespace) }
+    /**
+     * Accepts or declines [suggestions], all in one namespace, with this device's write access. An accepted one then counts as
+     * its writer's own change.
+     */
+    suspend fun resolve(suggestions: List<Suggestion>, accept: Boolean, observed: ObservedRevision) {
+        val namespace = suggestions.firstOrNull()?.namespace
+        if (namespace == null || suggestions.any { it.namespace != namespace }) throw SessionError.InvalidCommand()
+        writing(observed) { worker.resolve(namespace, suggestions.map { it.id }, accept, observed.revision) }
+    }
+    private suspend fun writing(observed: ObservedRevision, write: suspend () -> Pair<WriteReceipt, SessionSnapshot>): WriteReceipt = facade {
         restore()
         if (observed.context != context) throw SessionError.DestinationChanged()
         try {
-            val (receipt, snapshot) = worker.write(command, observed.revision, claimedMs)
+            val (receipt, snapshot) = write()
             if (observed.context != context) throw SessionError.DestinationChanged()
             apply(snapshot)
             if (homesConfigured) requestSync()
@@ -227,15 +294,73 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
 
     /**
+     * Writes [commands] in order as one batch: for an import, or any run of many writes. Each is signed and admitted on its
+     * own, as [perform] admits it, and stored before the next is signed; the batch reconciles once and asks for one sync.
+     * Returns a receipt per command. The whole batch is refused, with nothing written, by what refuses a single write
+     * before it signs, and by [SessionError.InvalidCommand] for more than [MAXIMUM_BATCH_COUNT]. After that it stops at the
+     * first command that fails, with a [BatchInterruption].
+     */
+    suspend fun perform(commands: List<DomainCommand>, observed: ObservedRevision): List<WriteReceipt> = facade {
+        restore()
+        if (observed.context != context) throw SessionError.DestinationChanged()
+        if (commands.size > MAXIMUM_BATCH_COUNT) throw SessionError.InvalidCommand()
+        if (commands.isEmpty()) return@facade listOf()
+        fun publish(snapshot: SessionSnapshot) {
+            if (observed.context != context) return
+            apply(snapshot)
+            if (homesConfigured) requestSync()
+        }
+        try {
+            val (receipts, snapshot) = worker.write(commands, observed.revision)
+            publish(snapshot)
+            receipts
+        } catch (r: SessionRefusal) {
+            if (observed.context == context) { apply(r.snapshot); set { copy(lastError = r.error.message) } }
+            throw r.error
+        } catch (stop: SessionWorker.BatchStop) {
+            stop.snapshot?.let(::publish)
+            if (observed.context == context) handleCommandError(stop.error)
+            throw BatchInterruption(stop.receipts, stop.index, stop.error)
+        } catch (e: CancellationException) { throw e
+        } catch (e: Exception) {
+            if (observed.context == context) handleCommandError(e)
+            throw e
+        }
+    }
+
+    // The shared catalog
+
+    /**
+     * Declares Colophon's shared catalog ([LibraryCatalog]) in a library that lacks part of it, and gives this device write
+     * access to it, when this device holds the library's own key as a device key. A passkey owner is never asked: nothing
+     * happens then, and another device or the CLI declares it. Safe to call on every open; it writes only what is missing.
+     */
+    suspend fun ensureCatalog(catalog: List<CatalogNamespace> = LibraryCatalog.defaultNamespaces): Unit = facade {
+        restore()
+        val lease = context
+        // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
+        val snapshot = worker.ensureCatalog(catalog) ?: return@facade
+        if (lease == context) apply(snapshot)
+    }
+    private var catalogJob: Job? = null
+    /** [ensureCatalog] in the background, as a library opens. A failure is tried again at the next open. */
+    internal suspend fun ensureCatalogSoon() = facade {
+        if (catalogJob?.isActive == true) return@facade
+        catalogJob = scope.launch { try { ensureCatalog() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+    }
+    /** An owner's change waits for the catalog step of the open: both sign the next position of one history. */
+    private suspend fun catalogSettled() { withTimeoutOrNull(10_000) { catalogJob?.join() } }
+
+    /**
      * Approves a member's request with the owner controller, spending `pairing`: confirmed on this device for exactly this
-     * request's key (spec §9.1), by the six-digit code (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the
-     * person saw the same digits on both devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent
-     * whatever the answer. The default omits services. `termsJson` supplies explicit grant terms.
+     * request's key (spec §9.1), by the six-digit code (`beginApproval`, `approvalCode`, then `confirmPairing(pairing)` once the
+     * person saw the same digits on both devices), by `scanRequest`, or by the check of a `relayedRequest`. Any other pairing is refused, and signing the approval
+     * spends it. The default omits services. `termsJson` supplies explicit grant terms.
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String? = null) = owner { worker.approve(request, pairing, termsJson) }
     /**
-     * Approves a request that asks for services (spec §10.1), narrowed by `grant`: the services granted, an expiry,
-     * conditions. A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
+     * Approves a request that asks for services (spec §10.1), narrowed by `grant`: the services and records it names,
+     * an expiry, conditions. A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, grant: ServiceGrant) {
         val terms = SessionWorker.narrowed(request.termsJson, grant)
@@ -305,7 +430,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /**
      * The joining device, code path: a pairing for this device's member key. Send `pairing.commitment()` to the approving
      * device; when its nonce arrives, `pairing.receiveNonce(na)` gives the reveal to send back and `pairing.digits()` the
-     * six digits to show. On a match `pairing.confirm()`, otherwise `rejectPairing(pairing)`.
+     * six digits to show. On a match `confirmPairing(pairing)`, otherwise `rejectPairing(pairing)`.
      */
     suspend fun beginJoinPairing(): AccountPairing = facade { restore(); worker.beginJoinPairing() }
     /** The approving device's person starts a ceremony for one incoming commitment: send `nonce` back. Call it only when the person asked (an incoming commitment is never started by itself). One ceremony at a time; every start counts toward five an hour until it confirms (§7.3). */
@@ -318,10 +443,37 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun abandonApproval(pairing: AccountPairing) = facade { worker.abandonApproval(pairing) }
     /** The approving device scanned a request from the joining device's screen (its canonical envelope, §9.1). Nothing is stored. */
     suspend fun scanRequest(data: ByteArray): ScannedRequest = facade { restore(); worker.scanRequest(data) }
+    /**
+     * The approving device got a request any other way than from the joining device's screen: a home, a message, a link, a
+     * pasted line. Whoever carried it could have put another in its place, so show its `check` and ask the person whether
+     * the joining device shows the same: `confirmPairing(pairing)` if it does, then `approve`; otherwise `rejectPairing(pairing)`.
+     */
+    suspend fun relayedRequest(data: ByteArray): RelayedRequest = facade { restore(); worker.relayedRequest(data) }
+    /** The person says both screens show the same check or code: [approve] takes [pairing], and the next request needn't wait for it. */
+    suspend fun confirmPairing(pairing: AccountPairing) = facade { worker.confirmPairing(pairing) }
     /** What one named act of the library's law would change, before anyone signs. `argsJson` is the act's one JSON object. */
     suspend fun previewAct(act: String, argsJson: String): String = facade { restore(); worker.previewAct(act, argsJson) }
     /** Does one named act of the library's law, signed by the owner key on this device. */
     suspend fun performAct(act: String, argsJson: String) = syncMutex.withLock { owner { worker.performAct(act, argsJson) } }
+    /** The modules this library installs: read a document, preview, install, upgrade, remove, list. */
+    val modules = Modules(this)
+    internal suspend fun moduleRead(args: String): String = facade { restore(); worker.moduleRead(args) }
+    internal suspend fun moduleList(): String = facade { restore(); worker.moduleList() }
+    internal suspend fun modulePreview(act: String, argsJson: String): String = facade { restore(); worker.modulePreview(act, argsJson) }
+    internal suspend fun performModuleAct(act: String, argsJson: String, approved: List<Any?>) =
+        syncMutex.withLock { owner { worker.performAct(act, argsJson, approved = approved) } }
+    internal suspend fun readyToTranslate() {
+        val part = LibraryCatalog.translations
+        if (!worker.asksFor(part.namespace)) throw SessionError.InvalidCommand("This app doesn't open ${part.namespace}, where a module's translations are kept.")
+        if (!worker.writes(part.namespace)) ensureCatalog(listOf(part))
+        if (!worker.writes(part.namespace)) throw SessionError.InvalidCommand("This device may not write ${part.namespace}, where a module's translations are kept.")
+        syncMutex.withLock { owner { worker.beOwners(part.namespace) } }
+    }
+    internal suspend fun translate(act: String, args: String) {
+        val commands = worker.moduleTranslations(act, args)
+        if (commands.isNotEmpty()) perform(commands, observedRevision)
+    }
+    internal suspend fun addModuleKinds(args: String) = syncMutex.withLock { owner { worker.addModuleKinds(args) } }
     /**
      * Removes member [memberId] (`device.remove`): what it could read gets a new key, what it wrote stays. Its published
      * work is collected before the owner key signs; the next sync sends the removal.
@@ -361,10 +513,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         restore()
         if (!hasUsableContent) throw SessionError.NotReady()
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.query(namespace, name, argumentsJson)
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
@@ -404,11 +556,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (!hasUsableContent) throw SessionError.NotReady()
         // Fenced as `query` is: a fold that returns after the session locked, lost access or changed account is stale.
         val lease = context
-        val observed = _state.value.namespaceRevisions[namespace] ?: 0u
+        val observed = _state.value.namespaceRevisions[namespace]
         try {
             val result = worker.view(namespace)
             afterViewForTests?.invoke()
-            if (context != lease || !hasUsableContent || (_state.value.namespaceRevisions[namespace] ?: 0u) != observed) throw SessionError.StaleRevision()
+            if (context != lease || !hasUsableContent || _state.value.namespaceRevisions[namespace] != observed) throw SessionError.StaleRevision()
             result
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { if (context == lease) handleCommandError(e); throw e }
@@ -475,8 +627,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         val d = key.keyDescriptor()
         worker.addController(ControllerSpec(d, label, roles, d.form == SignForm.WEBAUTHN, null, listOf()), key)
     } }
-    /** Puts a waiting change of law in force once it is due (`notices.waiting`). */
-    suspend fun enactChange(id: String) = syncMutex.withLock { owner { worker.enactChange(id) } }
+    /**
+     * Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by
+     * itself, unless the change removes a key and [keeping], the library's other passkeys, must confirm their new lock.
+     * It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or access given to someone since.
+     * Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
+     */
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false) =
+        syncMutex.withLock { owner { worker.enactChange(id, keeping, asSigned) } }
     /** Calls off every waiting change of law. */
     suspend fun cancelChanges() = syncMutex.withLock { owner { worker.cancelChanges() } }
     /**
@@ -493,6 +651,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      */
     suspend fun appointHomes(homes: List<HomeConfiguration>, adding: AdditionalController? = null): HomesAppointment = facade {
         restore()
+        catalogSettled()
         val added = adding?.let { a ->
             val d = a.provider.keyDescriptor()
             ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, null, listOf()) to a.provider
@@ -530,11 +689,35 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun acknowledgeActivation(seq: ULong) = facade {
         try { apply(worker.acknowledgeActivation(seq)) } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
     }
+    /**
+     * Records that the person was told of these changes that came second (`notices.cameSecond.changes`, `notices.madeAfterAll`, by ID). Who they
+     * would have ended may stay, so what was held back for that goes out.
+     */
+    suspend fun answerCameSecond(changes: List<String>) = facade {
+        try { apply(worker.answerCameSecond(changes)); requestSync() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
+    }
+    /** Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who doesn't want to wait. */
+    suspend fun retryHeldOff() = facade {
+        try {
+            apply(worker.retryHeldOff() ?: return@facade)
+            requestSync()
+            steps.trySend { it.fire(dueJob, JobTrigger.FOREGROUND) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
+    }
+    /**
+     * Writes again, with its date, what this device wrote after a change that came second and the library can't take
+     * (`cameSecond.again`). Only when the person asks. Files stay.
+     */
+    suspend fun writeAgain() = facade {
+        try { val (made, snapshot) = worker.writeAgain(); apply(snapshot); if (made) requestSync() }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
+    }
     /** How many homes hold a verified receipt for a transition, out of how many the account names. */
     suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj).let { it.first to it.second }
 
     private suspend fun owner(body: suspend () -> SessionSnapshot) = facade {
         restore()
+        catalogSettled()
         val lease = context
         try { val s = body(); if (lease == context) apply(s) }
         catch (e: CancellationException) { throw e } catch (e: Exception) { if (lease == context) handleCommandError(e); throw e }
@@ -598,6 +781,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
         if (phase.isStopped) { set { copy(syncState = HomeSyncState.Disabled) }; return true }
         val previous = _state.value.syncState
+        val started = System.currentTimeMillis()
         set { copy(syncState = HomeSyncState.Syncing) }
         return try {
             val result = worker.exchange()
@@ -610,14 +794,17 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             // A surviving home may have supplied new records while another still needs a retry.
             val status = when {
                 result.unauthorized -> HomeSyncState.Unauthorized
-                result.failed -> HomeSyncState.Error("A home exchange could not finish.")
+                result.failed -> HomeSyncState.Error(
+                    if (result.faults.any { it.cannotReadHistory }) HomeWords.CANNOT_READ else "A home exchange could not finish.")
                 result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
                 else -> HomeSyncState.Idle
             }
             set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
-                lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs) }
+                lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs,
+                sentUpToMs = if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) started else sentUpToMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) keepUp()
             status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false
@@ -628,36 +815,78 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         } catch (e: Exception) { set { copy(syncState = HomeSyncState.Error(e.message ?: e.javaClass.simpleName)) }; false }
     }
 
-    /** Wakes the background exchange loop (a local change, the network came back). */
-    fun requestSync() { syncSignal.trySend(Unit) }
-    /** Stops the background exchange. Local storage and the session keep working. */
-    fun stopSync() { syncJob?.cancel(); syncJob = null; dueJob?.cancel(); dueJob = null }
+    /** The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a failure doesn't fail it. */
+    private suspend fun keepUp() {
+        try { if (phase == SessionPhase.Ready && worker.keepUp()) { refresh(true); requestSync() } } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { set { copy(lastError = e.message) } }
+    }
 
+    /**
+     * Asks for an exchange: after a change on this device by default, or for another reason a host learned (the network
+     * came back, a home said something changed). The scheduler runs it; nothing runs while the exchange is stopped.
+     */
+    fun requestSync(reason: JobTrigger = JobTrigger.WRITE) { if (syncOn) steps.trySend { it.fire(syncJob, reason) } }
+    /** Stops the background exchange. Local storage and the session keep working. */
+    fun stopSync() {
+        syncOn = false; dueOn = false
+        steps.trySend { it.pause(syncJob); it.pause(dueJob) }
+    }
+
+    /** Undoes [stopSync]: a library read beside the working one becomes the one the app works on. */
+    internal suspend fun resumeSync() = facade { startSyncLoop(); startDueLoop() }
+
+    /** Hands the exchange to the scheduler and runs a first pass. A pass ends by naming when it wants the next one. */
     private fun startSyncLoop() {
-        if (!homesConfigured || syncJob != null) return
-        syncJob = scope.launch {
-            var failures = 0
-            while (isActive) {
-                val ok = syncNow()
-                // Stopped: no timer and no backoff. Only an event wakes the loop, and each pass returns at once without
-                // contacting a home.
-                if (phase.isStopped) { syncSignal.receive(); continue }
-                failures = if (ok) 0 else failures + 1
-                // Success: poll after duties.pollIntervalMs or when a local change arrives. Failure: capped, jittered backoff.
-                val wait = if (ok) duties.pollIntervalMs else (minOf(60.0, Math.pow(2.0, maxOf(0, failures - 1).toDouble())) * Random.nextDouble(0.5, 1.0) * 1000).toLong()
-                withTimeoutOrNull(wait) { syncSignal.receive() }
+        if (!homesConfigured || syncOn) return
+        syncOn = true; syncFailures = 0
+        steps.trySend { it.resume(syncJob); it.fire(syncJob, JobTrigger.FOREGROUND) }
+    }
+
+    /**
+     * One exchange, then when the next one is wanted without a trigger: never while every home is on a live stream, the
+     * fallback poll otherwise, and a capped, jittered backoff after a failure. All only in the foreground: away from it
+     * the network's return, a home's event or the next write tries again.
+     */
+    private suspend fun syncPass(): JobNext {
+        if (!syncOn) return JobNext.Idle
+        val ok = syncNow()
+        return facade {
+            if (!syncOn || phase.isStopped) { syncFailures = 0; return@facade JobNext.Idle }
+            syncFailures = if (ok) 0 else syncFailures + 1
+            when {
+                ok && homesLive -> JobNext.Idle
+                ok -> JobNext.After(duties.pollIntervalMs)
+                else -> JobNext.After((minOf(60.0, Math.pow(2.0, (syncFailures - 1).toDouble())) * Random.nextDouble(0.5, 1.0) * 1000).toLong())
             }
         }
     }
-    /** `record_due` on a schedule: transitions that came due are recorded without waiting for a pass. */
+
+    /** `record_due` when a change comes due: woken at the soonest time the notices name, and never while nothing waits. */
     private fun startDueLoop() {
-        if (dueJob != null) return
-        dueJob = scope.launch {
-            while (isActive) {
-                delay(60_000)
-                if (phase == SessionPhase.Ready) try { apply(worker.recordDue()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            }
-        }
+        if (dueOn) return
+        dueOn = true; plannedDue = null
+        steps.trySend { it.resume(dueJob); it.fire(dueJob, JobTrigger.TIME) }
+    }
+    private suspend fun duePass(): JobNext = facade {
+        if (!dueOn) return@facade JobNext.Idle
+        if (phase == SessionPhase.Ready && soonestDue() != null) try { syncMutex.withLock { apply(worker.recordDue()) } } catch (e: CancellationException) { throw e }
+            // It is tried again; the person can see why it has not happened yet.
+            catch (e: Exception) { set { copy(lastError = e.message) } }
+        nextDue()
+    }
+    private fun soonestDue(): Long? = (notices.pending.mapNotNull { it.dueMs } + notices.waiting.map { it.dueMs }).minOrNull()
+    private fun nextDue(): JobNext {
+        val due = soonestDue()
+        plannedDue = due
+        if (!dueOn || due == null) return JobNext.Idle
+        val wait = due - worker.configuration.now()
+        // Already due but not recordable yet (a home has not receipted it): look again gently, while the person is here.
+        return if (wait > 0) JobNext.After(wait + 50, inBackground = true) else JobNext.After(60_000)
+    }
+    /** What waits changed: the scheduler is told the new time. */
+    private fun planDue() {
+        if (!dueOn || soonestDue() == plannedDue) return
+        (nextDue() as? JobNext.After)?.let { next -> steps.trySend { it.wake(dueJob, next.delayMs, next.inBackground) } }
     }
 
     private fun startWatching() {
@@ -680,10 +909,13 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     val hasUsableContent: Boolean get() = usable && phase.usable
 
+    /** The history's position in the last snapshot: a change of keys or access is sent to the homes too. */
+    private var head = 0uL
     private fun apply(s: SessionSnapshot) {
         val current = _state.value
         if (s.revision < current.revision) return
-        if (homesConfigured && (s.revision != current.revision || s.phase != current.phase)) syncSignal.trySend(Unit)
+        if (homesConfigured && (s.revision != current.revision || s.phase != current.phase || s.head != head)) requestSync()
+        head = s.head
         val lost = !s.usable
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
@@ -691,17 +923,22 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
         }
         usable = !lost
+        planDue()
         if (!lost) scheduleCheckpoint()
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, sentUpToMs = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
     }
-    private fun handleCommandError(e: Exception) {
+    internal fun handleCommandError(e: Exception) {
+        // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
+        if (e is AccountException.Refused && (e.reason == "rule" || e.reason == "outdated")) { set { copy(lastError = e.message) }; return }
         when (e) {
             // A refused command does not decide the phase: the engine's access check does, on the next refresh.
             is AccountException.Denied -> { set { copy(lastError = e.message) }; refusalRefresh = scope.launch { refresh(false) } }
             is AccountException, is StorageException, is SessionKeyFailure, is KeyCustodyException -> { commandFailureRevision++; fail(e) }
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            is SessionError.ChangeRefused -> { set { copy(lastError = e.message) }; requestSync() }
             else -> set { copy(lastError = e.message) }
         }
     }
@@ -727,6 +964,15 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         usable = false
     }
 
+    /** Saves so that the next open shows its first rows at once: when the app leaves the foreground, before the process may end. */
+    suspend fun saveForNextOpen() {
+        try { worker.saveForNextOpen() } catch (e: CancellationException) { throw e } catch (e: Exception) { set { copy(lastError = e.message) } }
+    }
     /** Persist the sealed saved state now (it is otherwise saved one second after the last change). */
-    suspend fun flushCheckpoint() = facade { checkpointJob?.cancel(); checkpointJob = null; worker.saveCheckpoint() }
+    suspend fun flushCheckpoint() = facade { worker.saveCheckpoint() }
+
+    companion object {
+        /** The most commands one batch [perform] takes. A longer import is split into batches of at most this many. */
+        const val MAXIMUM_BATCH_COUNT = 256
+    }
 }

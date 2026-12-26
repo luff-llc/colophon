@@ -278,10 +278,19 @@ internal class DeviceMachine {
                 "newerFormat" -> Fault.NewerFormat
                 else -> Fault.Unexpected("JoinError.Rejected.${error.code}")
             }
-            is java.io.IOException -> Fault.Offline
-            is SessionError.DestinationChanged, is SessionError.StaleRevision -> Fault.LibraryChanged
-            is StorageException -> Fault.StorageUnavailable
+            is SessionKeyFailure, is KeyCustodyException, is java.security.GeneralSecurityException -> Fault.KeysUnavailable
+            is com.luff.colophon.AccountException.NewerFormat -> Fault.NewerFormat
+            // Storage errors are I/O errors too: named before the network's.
+            is StorageException, is java.nio.file.FileSystemException, is java.io.FileNotFoundException, is java.io.EOFException ->
+                if (isFull(error)) Fault.DeviceFull else Fault.StorageUnavailable
+            is java.io.IOException -> if (isFull(error)) Fault.DeviceFull else Fault.Offline
+            is SessionError.DestinationChanged, is SessionError.StaleRevision, is SessionError.ChangeRefused -> Fault.LibraryChanged
             else -> Fault.Unexpected(error::class.qualifiedName ?: error::class.java.name)
         }
+
+        /** The system's own words for a full disk (`ENOSPC`, `EDQUOT`): the JVM gives no type or number for them. */
+        private fun isFull(error: Throwable): Boolean = generateSequence(error) { it.cause }.take(8).any {
+            val text = it.message ?: ""
+            "No space left" in text || "ENOSPC" in text || "quota exceeded" in text }
     }
 }
