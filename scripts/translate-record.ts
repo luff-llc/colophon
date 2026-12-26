@@ -7,6 +7,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Refused, write } from "../conformance/translation/reader.mjs";
 
 const [verb, ...given] = Bun.argv.slice(2);
 if (given.length !== (verb === "write" ? 5 : 4) || !["read", "write"].includes(verb))
@@ -43,10 +44,22 @@ try {
   rmSync(dir, { recursive: true });
 }
 
+/** Which of the reader's checks said no: the answer both readers share is only one word. */
+function why() {
+  if (verb !== "write") return undefined;
+  const c = cases[1];
+  try {
+    write(c.translations, c.kinds, c.record, c.change);
+  } catch (error) {
+    if (error instanceof Refused) return error.message.slice(`${error.code}: `.length);
+    throw error;
+  }
+}
+
 const [installed, { expect }] = cases;
 if (typeof installed.expect === "string") throw Error(`not a translation of these kinds: ${installed.expect}`);
 if (typeof expect === "string") {
-  console.log(JSON.stringify({ ok: false, reason: expect }));
+  console.log(JSON.stringify({ ok: false, reason: expect, why: why() }));
   process.exitCode = 3;
 } else {
   // `payload` is what `colophon write` takes: the fields to write, with the record's id.

@@ -85,6 +85,9 @@
       with: {actor: helper, namespace: notes.tidy, kind: tidied, payload: '{"id":"t4","note":{"namespace":"notes","kind":"notebook","id":"b"}}'}
       expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
     - do: records.read
+      with: {actor: helper, namespace: notes.tidy, query: list, payload: '{"kind":"tidied"}'}
+      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
       with: {actor: owner, namespace: notes.tidy, query: list, payload: '{"kind":"tidied"}'}
       expect:
         json:

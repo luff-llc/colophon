@@ -3020,7 +3020,7 @@ fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     let s = acting(env, wanted)?;
     let value = match o.positionals.as_slice() {
         [ns] => {
-            serde_json::to_value(s.engine.view(ns)?).map_err(|e| CliError::local(e.to_string()))?
+            readable(s.engine.view(ns)?)?
         }
         [ns, query] | [ns, query, _] => {
             let args: Value = match o.positionals.get(2) {
@@ -3028,13 +3028,21 @@ fn read_namespace(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
                     .map_err(|e| usage(format!("the query's input is a JSON object: {e}")))?,
                 None => json!({}),
             };
-            serde_json::to_value(s.engine.query(ns, query, args)?)
-                .map_err(|e| CliError::local(e.to_string()))?
+            readable(s.engine.query(ns, query, args)?)?
         }
         _ => return Err(usage("read <namespace> [<query> [<json>]]")),
     };
     let text = serde_json::to_string_pretty(&value).unwrap_or_default();
     Ok(ok(value, text))
+}
+
+/// What a read answers. When there is no answer, the command fails with the reason the core gave
+/// (`notGranted`, `notReadable`, `revoked`, `expired`) and never prints it with exit code 0.
+fn readable<T: serde::Serialize>(answer: Outcome<T>) -> CliResult<Value> {
+    if let Outcome::Failure { reason, detail, .. } = &answer {
+        return Err(CliError::refused(reason, detail));
+    }
+    serde_json::to_value(answer).map_err(|e| CliError::local(e.to_string()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5246,6 +5254,22 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[test]
+    fn a_read_without_an_answer_fails_with_the_reason_it_was_given() {
+        use super::Outcome;
+        for (reason, exit) in [("notGranted", 2), ("notReadable", 2), ("revoked", 3), ("expired", 3)] {
+            let failed: Outcome<()> = Outcome::Failure {
+                ok: false,
+                reason: reason.into(),
+                detail: "Why.".into(),
+            };
+            let error = super::readable(failed).unwrap_err();
+            assert_eq!((error.reason(), error.detail(), error.exit_code()), (reason, "Why.", exit));
+        }
+        let read = super::readable(Outcome::success(1)).unwrap();
+        assert_eq!(read, serde_json::json!({"ok": true, "value": 1}));
+    }
+
     #[test]
     fn device_notes_drop_only_when_undeclared_and_nothing_else_does() {
         use serde_json::json;

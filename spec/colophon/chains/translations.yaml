@@ -28,6 +28,16 @@
     - do: records.write
       with: {actor: helper, namespace: tracker, kind: issue, payload: '{"id":"i1","state":"closed"}'}
       expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: helper, namespace: tracker, query: get, payload: '{"kind":"issue","id":"i1"}'}
+      expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    # A part that is not there is refused in the same way, and a wrong question is not a refusal of access.
+    - do: records.read
+      with: {actor: helper, namespace: nothing.here, query: get, payload: '{"kind":"issue","id":"i1"}'}
+      expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: owner, namespace: tracker, query: nothing, payload: '{}'}
+      expect: {exit: 2, refused: true, json: {$.reason: malformed}}
     - do: module.read
       with: {file: bridge.json}
       expect: {json: {$.name: bridge, $.kinds: {}}}
@@ -52,10 +62,10 @@
     # 90 minutes are no whole number of hours, and no state of the tracker reads as "someday".
     - do: translations.write
       with: {document: " {document}", from: " {issue}", to: " {card}", record: " {record}", change: '{"minutes":90}'}
-      expect: {exit: 3, refused: true, result: {ok: false, reason: refused}}
+      expect: {exit: 3, refused: true, result: {ok: false, reason: refused, why: minutes is not a multiple of 60}}
     - do: translations.write
       with: {document: " {document}", from: " {issue}", to: " {card}", record: " {record}", change: '{"column":"someday"}'}
-      expect: {exit: 3, refused: true, result: {ok: false, reason: refused}}
+      expect: {exit: 3, refused: true, result: {ok: false, reason: refused, why: column has no such value}}
     - do: records.read
       with: {actor: owner, namespace: tracker, query: get, payload: '{"kind":"issue","id":"i1"}'}
       expect: {json: {$.value: "{record}"}}
@@ -85,6 +95,9 @@
       expect: {json: {$.value.value.removed: true}}
     - do: records.write
       with: {actor: helper, namespace: tracker, kind: issue, payload: '{"id":"i1","state":"open"}'}
+      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: helper, namespace: tracker, query: get, payload: '{"kind":"issue","id":"i1"}'}
       expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
     - do: records.read
       with: {actor: owner, namespace: tracker, query: list, payload: '{"kind":"issue"}'}

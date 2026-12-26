@@ -15,18 +15,25 @@ Drive only moves bytes it cannot read. There is no vendor account.
 
 ## Project status
 
-The [changelog](CHANGELOG.md) lists SDK releases. This development branch targets the next
-release. The [0.5 specification](spec/colophon-0.5.md) describes the account and record
-format. Its version is separate from the software version. Check the [known issues](docs/known-issues.md)
-and [specification limits](spec/colophon-0.5.md#211-what-050-does-not-do) before building on it.
+Main builds as 0.8.0-dev. The [changelog](CHANGELOG.md) lists what each release changed.
+
+The format of a library is 1.0, a candidate and not frozen yet. `colophon create` and the SDKs make
+1.0 libraries. A library made before 1.0 still opens, unless it uses a name or a home's address that
+1.0 refuses, and `colophon upgrade` moves it into a new one. Release 0.7.0 and earlier can't read a
+1.0 library.
+
+There is no prose specification of 1.0. It is defined by files that programs are held to:
 
 | Read | For |
 | --- | --- |
-| [Specification](spec/colophon-0.5.md) | The normative text: records, the account and its keyring, members and grants, homes, conformance (§21) |
-| [Guide](spec/colophon-0.5-guide.md) | What 0.5 is for and how the pieces fit, without the normative detail |
-| [Conformance vectors](conformance/0.5/README.md) | 437 cases with exact bytes and one named outcome each, and what covers each required item |
-| [Changelog](CHANGELOG.md) | What changed in each release |
-| [Known issues](docs/known-issues.md) | Open implementation gaps beside §21.1 |
+| [Format list](conformance/1.0/format.json) | Every version marker, kind of entry, bound and rule of 1.0, what is open, and what only one reader judges so far |
+| [Signed cases for 1.0](conformance/1.0) | 330 law cases, 65 imports, 160 first entries, and the cases for records, with [a second reader](conformance/1.0/verifier/run.mjs) that shares no code with the core |
+| [Law](crates/colophon-law/README.md) and [rules](crates/colophon-rules/README.md) | Who may do what in a 1.0 library, and the part of Cedar a rule may use |
+| [Translations](conformance/translation/README.md) | Reading and changing one app's records as another app's kind |
+| [Agents and chat apps](docs/agent-access.md) | How an agent asks, suggests and is held to its access |
+| [0.5 specification](spec/colophon-0.5.md) and [guide](spec/colophon-0.5-guide.md) | The text 1.0 grew from: records, sealing, homes and pairing. Where it and the 1.0 files differ, the 1.0 files decide |
+| [0.5 vectors](conformance/0.5/README.md) | 437 cases, still replayed: 1.0 keeps what they cover for older libraries |
+| [Known issues](docs/known-issues.md) | Open gaps in the implementations |
 
 ## Use it
 
@@ -57,6 +64,7 @@ build their own screens on `LibraryFlow`, `LibraryFlowScreen.decide` and `Librar
 The four domains are specified in [docs/domains](docs/domains/README.md):
 [`reading.saved`](docs/domains/reading.saved.md), [`reading.books`](docs/domains/reading.books.md),
 [`listening.podcasts`](docs/domains/listening.podcasts.md) and [`notes`](docs/domains/notes.md).
+
 ## Build and test from source
 
 Rust 1.99.1, Bun, Node 24 with npm, wasm-bindgen CLI 0.2.130; Xcode for the Apple parts; JDK 17,
@@ -81,7 +89,10 @@ covers the crates and dependency pins, and
 
 | Path | What it is |
 | --- | --- |
-| `crates/colophon-core` | The sans-IO Rust core: records, the 0.5 verifier and engine |
+| `crates/colophon-core` | The sans-IO Rust core: records, the verifier for 1.0 and older libraries, and the engine |
+| `crates/colophon-law`, `crates/colophon-rules` | What a library's law allows, installable modules, and the rules a law may ask |
+| `crates/colophon-translate` | Reading and changing records of one kind as another's |
+| `crates/colophon-agent` | The rules of a standing agent, run by `colophon agent` |
 | `crates/colophon-cli`, `spec/colophon` | Command line, MCP server and executable interaction catalog |
 | `crates/colophon-{books,listening,notes,saved}` | Domain operations and folds |
 | `crates/colophon-ffi`, `crates/colophon-wasm` | UniFFI (Swift, Kotlin) and WASM exports of the core |
@@ -89,7 +100,9 @@ covers the crates and dependency pins, and
 | `swift/`, `Package.swift` | The Apple SDK (ColophonSDK) |
 | `sdk/kotlin`, `sdk/android` | The Kotlin session and the Android library |
 | `js/` | `@colophon/core`, the JavaScript session |
-| `conformance/` | Vectors for 0.3, 0.4 and 0.5; the keys in it are test keys, never for a real library |
+| `crates/colophon-conformance`, `crates/colophon-conformance-wasm` | The 0.6 session surface for a host's conformance tests; nothing shipped depends on it |
+| `kinds/` | The shared kinds of record a library can declare |
+| `conformance/` | Cases for 0.5, 0.6 sessions, 1.0, translations and devices; the keys in it are test keys, never for a real library |
 | `apps/`, `examples/`, `playground/` | Test apps, a sample app and the historical 0.4 browser playground |
 
 ## Why

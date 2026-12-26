@@ -10,12 +10,12 @@
     - do: law.show
       keep: {revision: "$.law.revision"}
     - do: law.try
-      with: {act: agent.add, payload: '{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}'}
+      with: {act: agent.add, payload: '{"name":"reader","holder":{"key":"00112233445566778899aabbccddeeff"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}'}
       expect: {json: {"$.changes[0].allowed": [notes.read], $.endsReading: []}}
     - do: law.show
       expect: {json: {$.law.revision: "{revision}"}, stdout: {not_contains: "agent:reader"}}
     - do: law.do
-      with: {act: agent.add, payload: '{"name":"reader","holder":{"key":"k-agent"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}'}
+      with: {act: agent.add, payload: '{"name":"reader","holder":{"key":"00112233445566778899aabbccddeeff"},"scope":{"notes":"read"},"expires":4102444800,"sessions":false}'}
       keep: {granted: "$.revision"}
       expect: {json: {$.was: "{revision}", $.held: false, $.rekeyed: false}}
     - do: law.show
