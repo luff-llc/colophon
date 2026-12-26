@@ -429,9 +429,9 @@ pub struct State {
     /// `vetoed` or a resolved fork can still displace it.
     #[serde(default)]
     pub(crate) raises: Vec<u64>,
-    /// The laws before an entry that keeps only what they allowed, by its seq.
+    /// What stood before each entry that keeps only what the law then allowed, by its seq.
     #[serde(default)]
-    pub(super) laws_before: BTreeMap<u64, super::law::LawsBefore>,
+    pub(super) before: BTreeMap<u64, super::law::Before>,
 }
 
 mod keyring_history {
@@ -1627,7 +1627,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         excused: BTreeSet::new(),
         points,
         resolved: Vec::new(),
-        laws_before: BTreeMap::new(),
+        before: BTreeMap::new(),
         raises: Vec::new(),
     })
 }

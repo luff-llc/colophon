@@ -150,7 +150,10 @@ function boundary(s, { h, digest, member }, held, seen) {
     if (c.stays) {
       if (c.seq <= h.authority || closed || member.seq > h.authority || created > c.at) continue;
       const { kept, missing } = keptBy(c, held);
-      if (kept.has(digest)) return "kept";
+      if (kept.has(digest)) {
+        seen.asked = undefined;
+        return "kept";
+      }
       seen.maybe ||= missing;
       continue;
     }
@@ -162,7 +165,7 @@ function boundary(s, { h, digest, member }, held, seen) {
       if (c.opens && inTime) continue;
       if (closed || member.seq > h.authority || created > (c.until ?? c.at) || c.opens) return "lost";
       const { kept, missing } = keptBy(c, held);
-      seen.asked = c.asked;
+      seen.asked = c.asked && (seen.asked ?? c.asked);
       return kept.has(digest) ? "kept" : missing && !h.live ? "unavailable" : "lost";
     }
     closed = !c.opens;
@@ -268,7 +271,8 @@ function readSection(s, world, name, read, held, reader, say) {
     }
     const settled = since !== undefined && since !== "maybe kept";
     // Only a change of law keeps what the law and its rules refused.
-    const then = asked ?? (since === "kept" ? undefined : member.asked);
+    // Of several entries that ask, the first: what it was written under.
+    const then = since === "kept" || member.out === undefined ? asked : member.asked && (asked ?? member.asked);
     const says = since === "lost" ? "no" : then ? mayAt(then, member.id, name, h.level, created)
       : settled || member.out !== undefined ? "yes" : mayAt({ s, world }, member.id, name, h.level, created);
     if (says !== "yes" && (since === "maybe kept" || says === "unknown")) {

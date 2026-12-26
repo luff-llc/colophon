@@ -580,14 +580,20 @@ pub(super) struct Constitution {
     rules: Rules,
 }
 
-/// The laws that stood before an entry, with the grants that had ended.
+/// What stood before an entry that keeps only what the law then allowed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Before {
+    /// The laws, where they might refuse something.
+    laws: Option<LawsBefore>,
+    /// Whether the entry is no change of law, so they are asked about the members it ends too.
+    of_ended: bool,
+}
+/// The laws in force, with the grants that had ended.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct LawsBefore {
+struct LawsBefore {
     law: LawFile,
     owned: BTreeMap<String, LawFile>,
     left: Vec<EndedGrant>,
-    /// They are asked too about what the entry keeps of the members it ends.
-    of_ended: bool,
 }
 
 /// Whether an act is one an `act` entry may take: the others have an operation of their own.
@@ -2491,8 +2497,8 @@ impl State {
         for (index, change) in
             self.check_writing(&next, given, proposal.issued, entry.seq, proposal.seq, retained)?
         {
-            if change.asks {
-                next.keep_laws_of(self, entry.seq, false);
+            if self.may_be_refused(index, &change) {
+                next.keep_laws_of(self, entry.seq);
             }
             next.members[index].writing.push(change);
         }

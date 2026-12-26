@@ -387,9 +387,15 @@ impl State {
         self.could_write(id, ns, need, at_ms) && self.records_answer(id, ns, need, by_keys) != Answer::Yes
     }
 
-    /// Whether a rule has a say in this permission.
-    fn rules_say(&self, (id, ns, level): &Scope, at_ms: i64) -> bool {
-        self.writes_by_a_rule(id, ns, if *level == Writing::Write { Access::Write } else { Access::Propose }, at_ms)
+    /// Whether the laws before the entry that makes this change might refuse something it keeps.
+    pub(super) fn may_be_refused(&self, index: usize, change: &WriteChange) -> bool {
+        let Some(member) = self.members.get(index).filter(|_| change.asks) else { return false };
+        let id = member.request.member_id();
+        let need = if change.level == Writing::Write { Access::Write } else { Access::Propose };
+        match change.until_ms {
+            Some(until) => self.writes_by_a_rule(&id, &change.namespace, need, until),
+            None => self.may_refuse(&id),
+        }
     }
 
     /// Whether the law may refuse some of what a member writes by its terms: at some date, or
@@ -405,23 +411,24 @@ impl State {
             })
     }
 
-    /// Keep the laws of `before` with the entry that ends what they gave.
-    pub(super) fn keep_laws_of(&mut self, before: &Self, seq: u64, of_ended: bool) {
-        self.laws_before.entry(seq).or_insert_with(|| {
+    /// Keep the laws of `before` with the entry that keeps only what they allowed.
+    pub(super) fn keep_laws_of(&mut self, before: &Self, seq: u64) {
+        self.before.entry(seq).or_default().laws.get_or_insert_with(|| {
             let was = &before.constitution;
-            LawsBefore { law: was.law.clone(), owned: was.owned.clone(), left: was.left.clone(), of_ended }
+            LawsBefore { law: was.law.clone(), owned: was.owned.clone(), left: was.left.clone() }
         });
     }
 
-    /// The seqs of the entries that keep only what the laws before them allowed.
+    /// The seqs of the entries before which the law might have refused something they keep.
     pub(crate) fn asks_before(&self) -> impl Iterator<Item = u64> + '_ {
-        self.laws_before.keys().copied()
+        self.before.iter().filter(|(_, was)| was.laws.is_some()).map(|(seq, _)| *seq)
     }
 
     /// This state under the laws before entry `seq`, with the members it ended.
     pub(crate) fn as_before(&self, seq: u64) -> Option<Self> {
-        let was = self.laws_before.get(&seq)?;
+        let was = self.before.get(&seq)?.laws.as_ref()?;
         let mut out = self.clone();
+        out.before.clear();
         out.constitution.law = was.law.clone();
         out.constitution.owned = was.owned.clone();
         out.constitution.left = was.left.clone();
@@ -433,17 +440,17 @@ impl State {
     }
 
     /// The entry before which the law is asked about a record, for one that is kept only if it
-    /// allowed it then: `said` is what [`Self::retained_write`] answered.
-    pub(crate) fn asked_before(&self, id: &str, said: Option<Retained>) -> Option<u64> {
-        match said {
-            Some(Retained::Kept(asks)) => asks,
-            Some(Retained::InTime(Some(seq))) => Some(seq),
-            Some(Retained::Lost | Retained::Unavailable) => None,
-            None | Some(Retained::MaybeKept | Retained::InTime(None)) => self
-                .latest_member(id)?
-                .revoked_seq
-                .filter(|seq| self.laws_before.get(seq).is_some_and(|laws| laws.of_ended)),
-        }
+    /// allowed it then: of several, the first. `said` is what [`Self::retained_write`] answered,
+    /// and `revoked` the entry that ended its writer.
+    pub(crate) fn asked_before(&self, revoked: Option<u64>, said: Option<Retained>) -> Option<u64> {
+        let in_time = match said {
+            Some(Retained::Kept(asks)) => return asks,
+            Some(Retained::Lost | Retained::Unavailable) => return None,
+            Some(Retained::InTime(asks)) => asks,
+            None | Some(Retained::MaybeKept) => None,
+        };
+        let Some(out) = revoked else { return in_time };
+        self.before.get(&out).filter(|was| was.of_ended).map(|_| in_time.unwrap_or(out))
     }
 
     /// The permissions that stay under `next` and that it gives by a rule, where what is asked is
@@ -571,8 +578,8 @@ impl State {
                 (Some(digests_in(values)?), digests_in(heads)?)
             };
             let asks = match turn {
-                Turn::RanOut { until, again: true } => self.rules_say(&scope, until),
-                Turn::Closes { .. } => !brought.law && self.may_refuse(&scope.0),
+                Turn::RanOut { again, .. } => again,
+                Turn::Closes { .. } => !brought.law,
                 _ => false,
             };
             let (_, namespace, level) = scope;
@@ -672,7 +679,7 @@ impl State {
                     && member
                         .record_entry_at(ns, seq)
                         .is_some_and(|entry| entry.access >= need);
-                let kept = Retained::Kept(change.asks.then_some(change.seq));
+                let kept = Retained::Kept(change.asks.then(|| in_time.flatten().unwrap_or(change.seq)));
                 return Some(match (allowed, reached(index)) {
                     (false, _) => Retained::Lost,
                     _ if change.names(digest) => kept,

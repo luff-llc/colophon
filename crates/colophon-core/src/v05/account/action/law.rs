@@ -600,7 +600,7 @@ impl Account {
         let stays = |id: &str, ns: &str, level: Writing| asked_anew.iter().any(|(m, n, l)| m == id && n == ns && *l == level);
         // Nothing the rules refuse, or can't be asked about here, is let in by a row of those.
         let accepted = |id: &str, ns: &str, need: Access, at: i64, said: Option<Retained>| {
-            matches!(said, Some(Retained::InTime(_))) || st.member_answers_records_at(id, ns, need, at) == Answer::Yes
+            self.d.auth.answers_before(st.asked_before(None, said), id, ns, need, at) == Answer::Yes
         };
         // What the new rules would refuse of those that stay. Nothing else needs a word.
         let mut refused: BTreeSet<&str> = BTreeSet::new();

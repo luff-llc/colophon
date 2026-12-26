@@ -787,13 +787,13 @@ impl RecordAuthority {
     }
 
     /// What the law says of a member's record at its date: the law before entry `seq`, or
-    /// today's.
+    /// today's. Yes where the law before it could refuse nothing the entry keeps.
     pub(crate) fn answers_before(&self, seq: Option<u64>, id: &str, ns: &str, need: Access, at_ms: i64) -> Answer {
         let state = match seq {
             None => Some(&self.state),
             Some(seq) => self.before.get(&seq).and_then(|was| was.get_or_init(|| self.state.as_before(seq).map(Box::new)).as_deref()),
         };
-        state.map_or(Answer::No, |state| state.member_answers_records_at(id, ns, need, at_ms))
+        state.map_or(Answer::Yes, |state| state.member_answers_records_at(id, ns, need, at_ms))
     }
 
     pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
@@ -2053,7 +2053,7 @@ fn judge_candidate(
     // of law said is kept stays, also where that change left its grant and made it hold
     // nothing: with another holder, out of its reach, or at the level only owners have.
     let state = auth.state();
-    let asks = state.asked_before(&hd.author, interval);
+    let asks = state.asked_before(member.revoked_seq, interval);
     let allowed = if interval == Some(Retained::Lost) {
         Answer::No
     } else if asks.is_some() {

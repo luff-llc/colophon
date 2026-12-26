@@ -412,6 +412,39 @@ impl Desk {
         self.r.c.installed(env, next);
         self.at = Some(self.r.c.chain.envs.len());
     }
+    fn since(&self, id: &str) -> u64 {
+        let grants = self.r.c.law["grants"].as_array().unwrap();
+        grants.iter().find(|g| g["id"] == id).unwrap()["since"].as_u64().unwrap()
+    }
+    fn end(&mut self, along: &[&str]) {
+        for id in along {
+            let end = (self.r.c.id(), (*id).to_owned(), self.since(id));
+            self.r.c.ended.push(end);
+        }
+    }
+    /// The helper gives up this grant, which takes those along.
+    fn leaves(&mut self, id: &str, fields: Value, along: &[&str], at: i64) {
+        let (me, since) = (self.r.c.id(), self.since(id));
+        let mut seen = [(me.as_str(), self.r.c.revision()), (self.app.as_str(), 0)];
+        seen.sort_unstable();
+        let mut e = self.r.c.leave(&me, id, since, &seen, sg![HELPER], at);
+        e.fields = fields;
+        let env = self.r.c.sign(&e);
+        self.r.c.left(env, &me, id, since);
+        self.end(along);
+    }
+    /// The law with the end of the right to write, and with these hours, or none that count.
+    fn until(&self, hours: Option<(&str, &str)>, at: i64) -> Value {
+        let (from, to) = hours.unwrap_or(("0h", "24h"));
+        let mut law = self.law(from, to);
+        let app = json!({"account": self.app, "level": "use"});
+        let write = law["grants"].as_array_mut().unwrap().iter_mut().find(|g| g["id"] == "desk:write").unwrap();
+        write["expires"] = json!(T0_SECONDS + at);
+        if hours.is_none() {
+            write["holder"] = app;
+        }
+        law
+    }
 }
 
 /// Nine o'clock and ten, in the seconds of a case.
@@ -621,33 +654,15 @@ fn by_its_own_word(out: &mut Out) {
         d.says("9h", "17h", &[100, NINE + 10]);
         (d, night, work, digest)
     };
-    let since = |c: &Case, id: &str| c.law["grants"].as_array().unwrap().iter().find(|g| g["id"] == id).unwrap()["since"].as_u64().unwrap();
-    let leaves = |d: &Desk, id: &str, fields: Value| {
-        let (me, revision) = (d.r.c.id(), d.r.c.revision());
-        let mut seen = [(me.as_str(), revision), (d.app.as_str(), 0)];
-        seen.sort_unstable();
-        let mut e = d.r.c.leave(&me, id, since(&d.r.c, id), &seen, sg![HELPER], NINE + 100);
-        e.fields = fields;
-        d.r.c.sign(&e)
-    };
-
     let (mut d, night, work, digest) = office("Who gives up the right to write keeps what the rules allowed");
     let rows = json!([retained(&HELPER, "write", &[&night], &[&digest]), retained(&HELPER, "propose", &[], &[])]);
-    let env = leaves(&d, "desk:write", json!({"retained": rows}));
-    let (me, at) = (d.r.c.id(), since(&d.r.c, "desk:write"));
-    d.r.c.left(env, &me, "desk:write", at);
+    d.leaves("desk:write", json!({"retained": rows}), &[], NINE + 100);
     d.r.done(out, "record-own-word", json!({"card": [shown("at work", &work)]}), 0);
 
     let (mut d, night, work, digest) = office("Who leaves keeps what the rules allowed");
     let removed = json!([{"member": HELPER.id, "kept": [night], "heads": [{"namespace": NS, "digest": digest}]}]);
-    let env = leaves(&d, &HELPER.id, json!({"removed": removed}));
-    let (me, at) = (d.r.c.id(), since(&d.r.c, &HELPER.id));
-    d.r.c.left(env, &me, &HELPER.id, at);
     // What it alone holds goes along.
-    for id in ["desk:read", "desk:write"] {
-        let at = since(&d.r.c, id);
-        d.r.c.ended.push((me.clone(), id.into(), at));
-    }
+    d.leaves(&HELPER.id, json!({"removed": removed}), &["desk:read", "desk:write"], NINE + 100);
     d.r.done(out, "record-own-word-out", json!({"card": [shown("at work", &work)]}), 0);
 
     let (mut d, night, work, digest) = office("Who is put out keeps what the rules allowed");
@@ -657,22 +672,13 @@ fn by_its_own_word(out: &mut Out) {
     let good = d.r.c.sign(&e);
     e.fields["retained"] = json!([retained(&HELPER, "write", &[&digest], &[])]);
     d.r.c.refuse(d.r.c.sign(&e), "malformed");
-    let (me, at) = (d.r.c.id(), since(&d.r.c, &HELPER.id));
+    let (me, at) = (d.r.c.id(), d.since(&HELPER.id));
     d.r.c.left(good, &me, &HELPER.id, at);
-    // What it alone holds goes along.
-    for id in ["desk:read", "desk:write"] {
-        let at = since(&d.r.c, id);
-        d.r.c.ended.push((me.clone(), id.into(), at));
-    }
+    d.end(&["desk:read", "desk:write"]);
     d.r.done(out, "record-own-word-put-out", json!({"card": [shown("at work", &work)]}), 0);
 
     let mut d = Desk::by("A permission that ran out is given again under other rules", OWN_WORD);
-    let ends = |mut law: Value, at: i64| {
-        let grants = law["grants"].as_array_mut().unwrap();
-        grants.iter_mut().find(|g| g["id"] == "desk:write").unwrap()["expires"] = json!(T0_SECONDS + at);
-        law
-    };
-    let next = ends(d.law("9h", "17h"), NINE + 50);
+    let next = d.until(Some(("9h", "17h")), NINE + 50);
     d.change(&next, Value::Null, 96);
     let x = d.draft(100, 1, "at night", None);
     put(&mut d.r, x, "refused:notGranted");
@@ -686,4 +692,72 @@ fn by_its_own_word(out: &mut Out) {
         d.says(from, "17h", &[100, NINE + 10, NINE + 110]);
     }
     d.r.done(out, "record-own-word-again", json!({"card": [shown("at work", &work)]}), 0);
+
+    // Written in time, then given again, then named by the owner or by who leaves.
+    let times = [100, 101, NINE + 10, NINE + 110];
+    let again = |title, first: Option<(&str, &str)>, then: (&str, &str), [at_night, at_work]: [&'static str; 2]| {
+        let mut d = Desk::by(title, OWN_WORD);
+        let next = d.until(first, NINE + 50);
+        d.change(&next, Value::Null, 96);
+        let x = d.draft(100, 1, "at night", None);
+        let night = put(&mut d.r, x, at_night);
+        let x = d.draft(NINE + 10, 2, "at work", None);
+        let work = put(&mut d.r, x, at_work);
+        let next = d.law(then.0, then.1);
+        d.change(&next, Value::Null, NINE + 100);
+        for (from, to) in first.into_iter().chain([then]) {
+            d.says(from, to, &times);
+        }
+        (d, night, work)
+    };
+    let (mut d, (night, digest), _) =
+        again("The owner names what the rules refused before the right ran out", Some(("9h", "17h")), ("10h", "17h"), ["admitted", "refused:notGranted"]);
+    let next = d.law("11h", "17h");
+    d.change(&next, json!([retained(&HELPER, "write", &[&digest], &[])]), NINE + 120);
+    d.says("11h", "17h", &times);
+    // What the owner named stays when the helper gives the right up and doesn't name it.
+    let rows = json!([retained(&HELPER, "write", &[], &[]), retained(&HELPER, "propose", &[], &[])]);
+    d.leaves("desk:write", json!({"retained": rows}), &[], NINE + 130);
+    d.r.done(out, "record-own-word-named-before", json!({"card": [shown("at night", &night)]}), 0);
+
+    let (mut d, (night, night_digest), (work, work_digest)) =
+        again("Who leaves wrote under no rule, before the right ran out", None, ("10h", "17h"), ["admitted", "admitted"]);
+    let mut kept = [night_digest, work_digest];
+    kept.sort();
+    let removed = json!([{"member": HELPER.id, "kept": kept, "heads": []}]);
+    d.leaves(&HELPER.id, json!({"removed": removed}), &["desk:read", "desk:write"], NINE + 130);
+    d.r.done(out, "record-own-word-no-rule-before", json!({"card": [shown("at night", &night), shown("at work", &work)]}), 0);
+
+    let (mut d, (_, digest), (work, work_digest)) =
+        again("Who gives up a right given again keeps what the first rules allowed", Some(("9h", "17h")), ("10h", "17h"), ["refused:notGranted", "admitted"]);
+    let rows = json!([retained(&HELPER, "write", &[&digest, &work_digest], &[]), retained(&HELPER, "propose", &[], &[])]);
+    d.leaves("desk:write", json!({"retained": rows}), &[], NINE + 130);
+    d.r.done(out, "record-own-word-first-rules", json!({"card": [shown("at work", &work)]}), 0);
+
+    let (mut d, night, work, digest) = office("Who gives up the right to write, and a header of a kept chain isn't held");
+    let x = d.draft(NINE + 11, 3, "maybe reached", None);
+    put(&mut d.r, x, "held:unavailable");
+    let x = d.draft(NINE + 12, 4, "a kept head", Some(&"9".repeat(64)));
+    let (head, head_digest) = put(&mut d.r, x, "admitted");
+    let rows = json!([retained(&HELPER, "write", &[&night, &digest], &[&head_digest]), retained(&HELPER, "propose", &[], &[])]);
+    d.leaves("desk:write", json!({"retained": rows}), &[], NINE + 100);
+    d.says("9h", "17h", &[NINE + 11, NINE + 12]);
+    d.r.done(out, "record-own-word-incomplete", json!({"card": [shown("a kept head", &head), shown("at work", &work)]}), 0);
+
+    let mut d = Desk::by("Who leaves wrote under a rule this version can't run", OWN_WORD);
+    let mut next = d.law("0h", "24h");
+    let app = json!({"account": d.app, "level": "use"});
+    let grants = next["grants"].as_array_mut().unwrap();
+    grants.iter_mut().find(|g| g["id"] == "desk:write").unwrap()["holder"] = both(app, unknown());
+    let mut e = d.r.c.change("amend", &next, sg![A], 96);
+    e.fields["rules"] = documents(&[foreign()]);
+    let env = d.r.c.sign(&e);
+    d.r.c.installed(env, &next);
+    d.at = Some(d.r.c.chain.envs.len());
+    let x = d.draft(100, 1, "named", None);
+    let (_, digest) = put(&mut d.r, x, "newerFormat");
+    let removed = json!([{"member": HELPER.id, "kept": [digest], "heads": []}]);
+    d.leaves(&HELPER.id, json!({"removed": removed}), &["desk:read", "desk:write"], NINE + 100);
+    d.says("0h", "24h", &[100]);
+    d.r.done(out, "record-own-word-unknown", json!({}), 0);
 }

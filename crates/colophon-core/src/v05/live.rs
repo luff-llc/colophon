@@ -169,7 +169,7 @@ fn judge_one(
     let closed = closed.filter(|c| *c != Retained::MaybeKept);
     // At its own date, as a durable record is judged: a grant that ends later takes nothing back
     // from what was written while it stood, whatever the history says next.
-    let asks = state.asked_before(&hd.author, closed);
+    let asks = state.asked_before(member.revoked_seq, closed);
     if closed.is_none() || asks.is_some() {
         match auth.answers_before(asks, &hd.author, &hd.namespace, Access::Write, hd.created.1) {
             Answer::Yes => {}
