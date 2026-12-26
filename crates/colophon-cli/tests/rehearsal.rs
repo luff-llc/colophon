@@ -2059,6 +2059,84 @@ fn a_rehearsal_leaves_a_key_that_was_let_in_as_it_is() {
     assert!(folder() != before);
 }
 
+/// Lines for a server that is running. Something may happen elsewhere before each of them.
+struct Between<'a>(std::collections::VecDeque<(Box<dyn FnOnce() + 'a>, Value)>);
+impl std::io::Read for Between<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some((happens, line)) = self.0.pop_front() else { return Ok(0) };
+        happens();
+        let line = format!("{line}\n");
+        buf[..line.len()].copy_from_slice(line.as_bytes());
+        Ok(line.len())
+    }
+}
+
+/// An agent's server keeps running when the owner takes something from it or time runs out. From then
+/// on it answers from no copy it kept, neither through a part's tools nor the library's.
+#[test]
+fn a_running_server_answers_nothing_that_was_taken_from_it() {
+    const DAY: i64 = 86_400 * SEC;
+    type Happens<'a> = Box<dyn FnOnce() + 'a>;
+    for how in ["revoked", "narrowed", "ended", "unreachable"] {
+        let rig = Rig::new();
+        let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes,reading.books"]);
+        let (library, device) = (made["account"].as_str().unwrap(), format!("{}/device", made["account"].as_str().unwrap()));
+        rig.owner_ok(&["--as", &device, "write", "reading.books", "addBook", r#"{"id":"b","title":"Emma","creator":"Jane Austen"}"#]);
+        rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", r#"{"id":"n","title":"Garden"}"#]);
+        rig.owner_ok(&["--as", &device, "write", "reading.books", "addBook", r#"{"id":"p","title":"Persuasion","creator":"Jane Austen"}"#, "--propose"]);
+        rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", r#"{"id":"k","title":"Kitchen"}"#, "--propose"]);
+        let asked = rig.agent_ok(&["--as", "reader", "request", "--account", library, "--home", made["home"].as_str().unwrap(),
+            "--role", "agent", "--label", "Reader", "--read", "reading.books,notes"]);
+        let let_in = rig.owner_ok(&["approve", asked["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
+        let member = let_in["approved"].as_str().unwrap();
+        rig.agent_ok(&["--as", "reader", "sync"]);
+
+        // Each tool, what it shows, and what of that a key that still reads the books goes on seeing.
+        let calls: [(&str, &[&str], &[&str]); 4] = [
+            ("reading.books__books", &["Emma"], &["Emma"]),
+            ("notes__notebooks", &["Garden"], &[]),
+            ("library_proposals", &["Persuasion", "Kitchen"], &["Persuasion"]),
+            ("library_homes", &[ORIGIN], &[ORIGIN]),
+        ];
+        let line = |id: usize| {
+            let name = calls[id % calls.len()].0;
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": name, "arguments": {}}})
+        };
+        let nothing = || -> Happens { Box::new(|| {}) };
+        let mut lines: std::collections::VecDeque<_> = [(nothing(), json!({"jsonrpc": "2.0", "id": "i", "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "journey", "version": "1"}}}))].into();
+        for id in 0..calls.len() {
+            lines.push_back((nothing(), line(id)));
+        }
+        let rig = &rig;
+        let taken: Happens = Box::new(move || match how {
+            "revoked" => drop(rig.owner_ok(&["revoke", member])),
+            "narrowed" => drop(rig.owner_ok(&["access", member, "--none", "notes", "--yes"])),
+            "ended" => rig.clock.set(rig.clock.get() + 2 * DAY),
+            _ => {
+                rig.clock.set(rig.clock.get() + 2 * DAY);
+                rig.world.borrow_mut().cut = true;
+            }
+        });
+        lines.push_back((taken, line(calls.len())));
+        for id in calls.len() + 1..2 * calls.len() {
+            lines.push_back((nothing(), line(id)));
+        }
+        let mut out = Vec::new();
+        colophon_cli::mcp::serve(&mut rig.env(&rig.agent_root), Some("reader"),
+            std::io::BufReader::new(Between(lines)), &mut out).unwrap();
+        let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out).into_iter().map(Result::unwrap).skip(1).collect();
+        assert_eq!(replies.len(), 2 * calls.len(), "{replies:#?}");
+        for (id, reply) in replies.iter().enumerate() {
+            let text = reply.to_string();
+            let (_, shows, kept) = calls[id % calls.len()];
+            let expected: &[&str] = if id < calls.len() { shows } else if how == "narrowed" { kept } else { &[] };
+            let seen: Vec<_> = shows.iter().copied().filter(|word| text.contains(word)).collect();
+            assert_eq!(seen, expected, "{how}, {}: {text}", line(id));
+        }
+    }
+}
+
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
 /// of it goes on with that library, and does not make another.
 #[test]
