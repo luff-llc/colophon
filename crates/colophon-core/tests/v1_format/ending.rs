@@ -282,6 +282,26 @@ fn one_after_the_other(out: &mut Out) {
         c.write(out, name);
     }
 
+    // An app's own rules are not the library's: naming a key there keeps none of its grants here.
+    for (name, title, first) in [
+        ("end-an-apps-watcher-first", "A watcher of an app keeps no grant of the library's when it ends first", true),
+        ("end-an-apps-watcher-last", "A watcher of an app keeps no grant of the library's when it ends last", false),
+    ] {
+        let (mut c, _) = who.library(title, json!({}), vec![]);
+        let founding = with(&law(key(&*K1)), json!({"amend": account(&c.id(), "amend"), "veto": key(&who.first)}));
+        let app = account_of(&founding, "notes");
+        let mut l = c.next(json!({}));
+        l["grants"].as_array_mut().unwrap().push(grant("app", account(&app, "use"), &["publish"]));
+        super::going::founds(&mut c, &l, &app, &founding, vec![descriptor(&*K1, "App")], 100);
+        let order = if first { [&who.first, &who.second] } else { [&who.second, &who.first] };
+        goes(&mut c, order[0], 120);
+        goes(&mut c, order[1], 140);
+        c.ended.push((c.id(), "hands".into(), 2));
+        c.answer(sg![who.first], "publish", 150, false);
+        c.answer(sg![who.second], "publish", 150, false);
+        c.write(out, name);
+    }
+
     let title = "A member that became an owner still holds what it holds with a member that ends";
     let (mut c, _) = who.library(title, json!({}), vec![]);
     let mut l = c.next(json!({"sensitive": at_least(1, &[key(&*A), key(&who.first)])}));
