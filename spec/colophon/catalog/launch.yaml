@@ -28,7 +28,7 @@
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#launch, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#finishUnfinishedLibrary]
       tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#quietPasskeyFailureStillCreatesTheLibrary]
     kotlin: {status: missing, source: [], tests: []}
-    js: {status: missing, source: [], tests: []}
+    js: {status: not-applicable, source: [], tests: []}
   acceptance:
     - given: No library on the device and a passkey for a library in the keychain
       when: The person cancels the second passkey sheet
@@ -36,6 +36,8 @@
     - given: The flow is on "Can't reach your library yet"
       when: The person taps Try Again
       then: No passkey sheet comes up
+  notes:
+    - "JavaScript: not applicable. A browser never makes a library by itself: it may delete what a site keeps at any time, so it only joins a library that a home and other devices have. A passkey prompt there also needs a press, so no sheet comes up on the first open. An app that makes one on purpose (`session.create()`) finishes an interrupted first setup with `retry()` while `state.setupPending`."
 
 - id: library.cannot-open
   title: A library that can't open says why, with a way on
