@@ -262,6 +262,7 @@ class LibraryFlowWords(
             else "“${kind.name}” is being added. It becomes a key of your library ${at(kind.untilMs)}; come back then and choose Finish."
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
+        is LibraryFlowNotice.KeyRemovalEnded -> "“${kind.name}” is still a key of your library. Another change took effect before its removal, or someone stopped it. To remove it, choose ${Page.removeKey} again."
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
             ?: "This change takes effect after your library’s waiting time."
@@ -312,6 +313,7 @@ class LibraryFlowWords(
         const val securityKeyNameHint = "A name you’ll recognise, such as “Blue key”"
         const val finishKey = "Finish"
         const val removeKey = "Remove Key"
+        const val keepKey = "Keep Key"                         // keepKey(id)
         const val removeDevice = "Remove Device"
         const val editAccess = "Edit Access"
         const val removeAccess = "End Access"
@@ -363,6 +365,7 @@ class LibraryFlowWords(
             key.isBeingRemoved && (key.removingAtMs ?: Long.MAX_VALUE) <= nowMs ->
                 add(if (key.isRemovedWithMore) "being removed with other changes: finish them in ${Page.waitingChanges}" else "being removed: remove it again to finish")
             key.isBeingRemoved -> add("removed ${at(key.removingAtMs)}")
+            key.removalEnded -> add("still a key: its removal ended without effect")
             key.madeMs != null -> add("added ${day(key.madeMs, nowMs)}")
         }
         if (key.changesKeys && !key.isWaiting) add("changes keys")

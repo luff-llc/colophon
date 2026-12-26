@@ -213,6 +213,8 @@ class DeviceLibraryFlow(
     private val descriptorFile get() = File(app.privateDirectory, "library-passkey.json")
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
     private val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
+    /** The keys whose removal the person asked for here and that waited ([askedRemovals]). */
+    private val askedRemovalsFile get() = File(app.privateDirectory, "library-key-removals.json")
     /** This app's own owner key's ID in the library, once known. */
     private var deviceOwnerId: String? = null
     /** The key the open session signs changes of the library with: this app's own, or the passkey. */
@@ -1107,6 +1109,7 @@ class DeviceLibraryFlow(
 
     private fun keys(st: SessionState): List<LibraryKey> {
         val waitingChanges = st.notices.waiting
+        val askedRemovals = askedRemovals(st.libraryId)
         val dates = _entryDates.value
         val waiting = waitingKey()
         val rows = st.libraryKeys.filter { !it.provisional }.map { c ->
@@ -1121,7 +1124,8 @@ class DeviceLibraryFlow(
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished, canFinish = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
-                isBeingRemoved = removal != null, 
+                isBeingRemoved = removal != null,
+                removalEnded = removal == null && c.id in askedRemovals,
                 // Until a home recorded it, it can't be finished, whatever the clock says.
                 removingAtMs = removal?.takeIf { it.recorded || it.dueMs > settings.now() }?.dueMs,
                 isRemovedWithMore = removal != null && !removal.removesKeyOnly)
@@ -1246,6 +1250,22 @@ class DeviceLibraryFlow(
     }
     private fun storeWaitingKey(key: WaitingKey) =
         store(waitingKeyFile, Json.write(mapOf("id" to key.id, "name" to key.name, "kind" to key.kind.name)).toByteArray())
+
+    /**
+     * The keys whose removal was asked for here and had to wait. A change of the library that takes effect ends every other
+     * one that waits, so one of them can still be a key with nothing waiting: [LibraryKey.removalEnded] says so until the
+     * person removes it again or keeps it.
+     */
+    private fun askedRemovals(library: String?): Set<String> {
+        val o = runCatching { Json.obj(askedRemovalsFile.readText()) }.getOrNull()?.takeIf { library != null && it.string("account") == library }
+        return (o?.get("keys") as? List<*>).orEmpty().filterIsInstance<String>().toSet()
+    }
+    private fun storeAskedRemovals(library: String, keys: Set<String>) {
+        if (keys.isEmpty()) askedRemovalsFile.delete()
+        else store(askedRemovalsFile, Json.write(mapOf("account" to library, "keys" to keys.sorted())).toByteArray())
+    }
+    private fun removalsEnded(): List<LibraryKey> =
+        (state.value as? LibraryFlowState.Open)?.session?.state?.value?.let(::keys).orEmpty().filter { it.removalEnded }
 
     /** The library's passkeys and security keys other than [excluded], for a change that must keep their slots. */
     private fun ownerKeys(session: ColophonSession, excluded: Set<String>): List<AsyncKeyProvider> =
@@ -1598,6 +1618,11 @@ class DeviceLibraryFlow(
         try {
             if (!orProposed(session) { session.removeLibraryKey(key.id, ownerKeys(session, setOf(key.id))) }) return
         } finally { if (other != null) chooseSigner(session) }
+        // Noted before anything else can end it.
+        session.libraryId?.let { library ->
+            if (session.notices.waiting.any { key.id in it.dropsKeys })
+                storeAskedRemovals(library, askedRemovals(library).filter { id -> session.libraryKeys.any { it.id == id } }.toSet() + key.id)
+        }
         if (session.homes.isNotEmpty()) session.syncNow()
         if (session.libraryKeys.any { it.id == key.id }) {
             val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
@@ -1608,6 +1633,12 @@ class DeviceLibraryFlow(
             waitingKeyFile.delete()
             session.libraryId?.let { account -> for (kind in PENDING_KINDS) File(app.privateDirectory, "library-$kind-$account.pending").delete() }
         }
+    }
+
+    /** Key [id] stays after its removal ended without effect ([LibraryKey.removalEnded]): the row says nothing of it any more. */
+    suspend fun keepKey(id: String) = act {
+        val library = openSession().libraryId ?: throw SessionError.NotReady()
+        storeAskedRemovals(library, askedRemovals(library) - id)
     }
 
     // Changes that wait
@@ -1643,6 +1674,7 @@ class DeviceLibraryFlow(
     suspend fun stopChanges() = act {
         val session = openSession()
         session.cancelChanges()
+        askedRemovalsFile.delete()
         waitingKey()?.let { key ->
             if (session.libraryKeys.none { it.id == key.id } && session.notices.waiting.addingAt(key.id) == null) waitingKeyFile.delete()
         }
@@ -1787,7 +1819,12 @@ class DeviceLibraryFlow(
     private suspend fun act(body: suspend () -> Unit) = lock.withLock {
         _notice.value = null
         val before = state.value
-        try { body() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+        val ended = removalsEnded().map { it.id }
+        try {
+            body()
+            // This step, or what it read from the homes, ended a removal that waited: that is never left unsaid.
+            if (_notice.value == null) removalsEnded().firstOrNull { it.id !in ended }?.let { _notice.value = LibraryFlowNotice.KeyRemovalEnded(it.name) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             val chain = generateSequence<Throwable>(e) { it.cause }.toList()
             val silent = chain.firstNotNullOfOrNull { it as? AppsNotAnsweringException }
             val busy = chain.any { it is JoinError.Refused && (it.status == 429 || it.status == 503) ||

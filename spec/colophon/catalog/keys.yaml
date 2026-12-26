@@ -245,7 +245,8 @@
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeKey"
         ],
         "tests": [
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#aRemovalAndMoreAccessSayWhen"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#aRemovalAndMoreAccessSayWhen",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#removingTheLastKeyWhileAnotherRemovalWaitsIsToldWhenItEnds"
         ]
       },
       "js": {

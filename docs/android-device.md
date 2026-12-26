@@ -113,6 +113,10 @@ is listed in `facts(…).keys` with `isWaiting` and `waitingUntilMs`. Once `canF
 with one more prompt, after a relaunch too. `stopChanges()` calls off everything that waits. One key is added at a time
 (`KeyPending`). While this app's own key is a key of the library it signs owner steps, so they ask for no passkey.
 
+A change that takes effect ends every other one that waits. A key whose removal was asked for here and ended that way, or was
+stopped on another device, is still a key: the step that finds it says `KeyRemovalEnded`, and its row has `removalEnded` until it is
+removed again or kept with `keepKey(id)`.
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, from -> reply }` is the device side

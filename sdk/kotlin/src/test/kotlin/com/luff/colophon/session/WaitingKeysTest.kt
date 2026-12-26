@@ -124,4 +124,44 @@ class WaitingKeysTest {
             assertEquals(last.id, phone.facts().keys.single().id)
         } finally { test.close() }
     }
+
+    /** What takes effect ends every other change that waits: a removal that goes with it is said, on the page too. */
+    @Test(timeout = 300_000)
+    fun removingTheLastKeyWhileAnotherRemovalWaitsIsToldWhenItEnds() = runBlocking<Unit> {
+        val test = PhonesAtAHome("two-removals")
+        val words = LibraryFlowWords("Taupe", "notes")
+        try {
+            val phone = test.Phone("Phone")
+            test.library(phone)
+            test.changesWait(phone, 3600)
+            val passkey = phone.key(LibraryKey.Kind.PASSKEY)!!; val own = phone.key(LibraryKey.Kind.THIS_DEVICE)!!
+            for (key in listOf(passkey, own)) {
+                assertFalse(phone.facts().keys.single { it.id == key.id }.isLastOwner)
+                phone.flow.removeKey(key.id)
+                assertIs<LibraryFlowNotice.KeyRemovalWaiting>(phone.flow.notice.value, "${phone.flow.notice.value} ${phone.session.lastError}")
+            }
+            test.sync(phone)
+            assertTrue(phone.facts().keys.all { it.isBeingRemoved && !it.removalEnded } && phone.facts().waitingChanges.size == 2, "${phone.facts().keys}")
+
+            // The first one takes effect. This phone's key is the last one now, and its own removal is gone.
+            test.pass(3_700_000); test.sync(phone)
+            phone.flow.removeKey(passkey.id)
+            assertNull(phone.key(LibraryKey.Kind.PASSKEY), "${phone.flow.notice.value} ${phone.session.lastError}")
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.KeyRemovalEnded(own.name), phone.flow.notice.value)
+            assertTrue("is still a key of your library" in words.notice(phone.flow.notice.value!!))
+            assertTrue(phone.facts().waitingChanges.isEmpty())
+
+            // It stays on the page, over a relaunch too, until the person decides.
+            phone.session.shutdown()
+            phone.launch().start()
+            test.sync(phone)
+            val last = phone.facts().keys.single()
+            assertTrue(last.id == own.id && last.isLastOwner && last.removalEnded && !last.isBeingRemoved, "$last")
+            assertTrue("still a key: its removal ended without effect" in words.key(last))
+            phone.flow.removeKey(own.id)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.LastKey, phone.flow.notice.value)
+            phone.flow.keepKey(own.id)
+            assertFalse(phone.facts().keys.single().removalEnded)
+        } finally { test.close() }
+    }
 }
