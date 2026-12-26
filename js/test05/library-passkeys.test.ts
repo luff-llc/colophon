@@ -1,9 +1,9 @@
 // A passkey added from a browser, over the real relay on a clock the test moves: at once, or kept in this browser while the
 // library's rules hold it and finished after a reload, asked for once.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { glue, type HomeTransport, init, KeyCustodyError, keyIdOf, LibraryFlow, MemoryMedium, MemoryPrivateStore, type PasskeyRegistration } from '../src/session/index.js';
+import { glue, type HomeTransport, init, KeyCustodyError, keyIdOf, LibraryFlow, MemoryMedium, MemoryPrivateStore, type PasskeyRegistration, WebCryptoKeyProvider } from '../src/session/index.js';
 import { BunRelayHost } from './relay-bun.ts';
-import { Device, RelayHome, SoftPasskey } from './support.ts';
+import { approveByScan, Device, RelayHome, SoftPasskey } from './support.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
@@ -25,7 +25,7 @@ async function library() {
   let refuse = false;
   const flowOf = async (device: Device) => {
     const flow = new LibraryFlow(device.session, { appName: 'Notes', relyingParty: 'id.example.com', passkey: () => ({
-      form: passkey.form, publicKeys: () => passkey.publicKeys(), keyDescriptor: () => passkey.keyDescriptor(), sign: () => passkey.sign(), sharedSecret: () => passkey.sharedSecret(),
+      form: passkey.form, publicKeys: () => passkey.publicKeys(), keyDescriptor: () => passkey.keyDescriptor(), sign: () => passkey.sign(), sharedSecret: () => passkey.sharedSecret(), prf: salt => passkey.prf(salt),
       assert: (challenge, salt) => refuse ? Promise.reject(new KeyCustodyError('cancelled', 'closed')) : passkey.assert(challenge, salt),
     }), registerPasskey: async registration => { made.push(registration); return passkey; } });
     await flow.ownKey(); await flow.passkeys.load();
@@ -164,3 +164,64 @@ test('a browser that holds no key of the library adds no passkey, and says who d
   expect(guest.session.libraryKeys.every(k => k.form === glue.SignForm.Raw)).toBe(true);
   device.close(); guest.close();
 }, 60_000);
+
+test('a browser that was only let in changes the library with one of its passkeys, at once and after a reload', async () => {
+  const { device, passkey, id, homes, clock, flowOf, refusing, settle } = await library();
+  await (await flowOf(device)).passkeys.add();
+  await settle(device);
+  // The browser: let in, with a key of its own that may only read and write.
+  const medium = device.medium, privateStore = new MemoryPrivateStore();
+  const browser = await Device.make({ now: clock, homes, medium, privateStore });
+  await browser.session.restore(); browser.session.stopSync();
+  await approveByScan(browser.session, device.session);
+  await browser.session.refresh();
+  const flow = await flowOf(browser);
+  expect(flow.canChangeKeys).toBe(false);
+  expect(flow.passkeys.usable).toEqual([id]);
+  expect(flow.keys.rows.map(k => k.canUseHere)).toEqual([undefined, true]);
+
+  // A page at an address that the passkey may not sign from isn't offered it.
+  const { location } = globalThis;
+  Object.defineProperty(globalThis, 'location', { value: { origin: 'https://elsewhere.example.com' }, configurable: true });
+  try { expect(flow.passkeys.usable).toEqual([]); } finally { Object.defineProperty(globalThis, 'location', { value: location, configurable: true }); }
+
+  refusing(true);
+  expect(await flow.passkeys.use()).toBeUndefined();
+  expect(flow.state.notice).toEqual({ kind: 'passkeyCancelled' });
+  expect(flow.canChangeKeys).toBe(false);
+  refusing(false);
+  const asked = passkey.asked;
+  expect(await flow.passkeys.use()).toBe(true);
+  expect(passkey.asked).toBe(asked + 1);
+  expect(flow.state.notice).toEqual({ kind: 'passkeyInUse' });
+  expect(flow.canChangeKeys).toBe(true);
+  expect(flow.passkeys.usable).toEqual([]);
+  // The browser that made the library is gone: this one removes its key, signing with the passkey.
+  await flow.keys.remove(await keyIdOf(device.owner));
+  expect(flow.state.notice).toBeUndefined();
+  expect(browser.session.libraryKeys.map(k => k.id)).toEqual([id]);
+
+  // A reload asks for nothing, and what is kept is only which passkey it is.
+  const before = passkey.asked;
+  expect(JSON.parse(new TextDecoder().decode(await privateStore.read('library-passkey.json')))).toEqual({ account: browser.session.libraryId, id });
+  browser.close();
+  const again = await Device.make({ now: clock, homes, medium, privateStore, member: browser.member });
+  await again.session.restore(); again.session.stopSync();
+  const there = await flowOf(again);
+  expect(there.canChangeKeys).toBe(true);
+  expect(passkey.asked).toBe(before);
+
+  // Another key of the library puts the passkey out: this browser changes nothing any more, and forgets the choice.
+  const phone = await WebCryptoKeyProvider.generate();
+  await again.session.addController(phone, 'Phone', [glue.ControllerRole.Approve, glue.ControllerRole.Control]);
+  const other = await Device.make({ now: clock, homes, medium, owner: phone });
+  await other.session.restore(); other.session.stopSync();
+  await other.session.removeLibraryKey(id, []);
+  await again.session.refresh(); await there.passkeys.settle();
+  expect(there.canChangeKeys).toBe(false);
+  expect(there.passkeys.usable).toEqual([]);
+  expect(there.ownKeyNow).not.toBe(id);
+  expect(await privateStore.list('library-passkey')).toEqual([]);
+  other.close();
+  device.close(); again.close();
+}, 90_000);

@@ -138,6 +138,7 @@ export class SessionWorker {
   readonly access: ('read' | 'write')[];
   private readonly gate = new Gate();
   private memberKeys: AsyncKeyProvider;
+  private chosenOwner: AsyncKeyProvider | undefined;
   private engine: ColophonEngine | undefined;
   private memberCustody: KeyCustody | undefined;
   accountId: string | undefined;
@@ -502,7 +503,7 @@ export class SessionWorker {
   }
 
   private async ownerId(): Promise<string | undefined> {
-    const controller = this.configuration.ownerController;
+    const controller = this.ownerController;
     try { return controller && await keyIdOf(controller); } catch { return undefined; }
   }
   private async localKeyIds(): Promise<string[]> {
@@ -962,8 +963,13 @@ export class SessionWorker {
 
   // Owner operations
 
+  /** The key that signs the library's changes here: the one the session was made with, or one of the library that the person chose since. */
+  get ownerController(): AsyncKeyProvider | undefined { return this.chosenOwner ?? this.configuration.ownerController; }
+  /** From now on this key signs, without opening the library again (Swift's `useLibraryOwner`). Undefined: the session's own again. */
+  useLibraryOwner(key: AsyncKeyProvider | undefined): void { this.chosenOwner = key; }
+
   requireOwnerController(): AsyncKeyProvider {
-    const controller = this.configuration.ownerController;
+    const controller = this.ownerController;
     if (!controller) throw new SessionError('noOwnerController');
     return controller;
   }
@@ -1138,7 +1144,7 @@ export class SessionWorker {
   }
   /** This device's owner key, if it opens the library alone and asks nobody. */
   private async silentOwner(engine: ColophonEngine): Promise<string | undefined> {
-    const controller = this.configuration.ownerController;
+    const controller = this.ownerController;
     const ownerId = controller && await keyIdOf(controller).catch(() => undefined);
     if (ownerId === undefined || !plain<Controller[]>(engine.run(e => e.controllers())).some(c => c.id === ownerId && c.form === glue.SignForm.Raw)) return;
     return plain<SlotInfo[]>(engine.run(e => e.slots())).some(s => s.controllers.length === 1 && s.controllers[0]!.id === ownerId) ? ownerId : undefined;
@@ -1610,7 +1616,7 @@ export class SessionWorker {
    * never prompted for this. Undefined when nothing was needed or possible.
    */
   async ensureCatalog(catalog: readonly CatalogNamespace[], write: readonly string[], signal?: AbortSignal): Promise<SessionSnapshot | undefined> {
-    const controller = this.configuration.ownerController;
+    const controller = this.ownerController;
     if (!controller || (controller.form ?? glue.SignForm.Raw) !== glue.SignForm.Raw || catalog.length === 0) return undefined;
     const declare = (): Promise<SessionSnapshot | undefined> => this.gated(async () => {
       await this.reconcile(signal);
@@ -1910,7 +1916,7 @@ export class SessionWorker {
    * access tiers. The core refuses any other device. Returns the engine that has read the change.
    */
   private async markOwnersDevice(namespace: string, engine: ColophonEngine, signal: AbortSignal | undefined): Promise<ColophonEngine> {
-    const member = this.memberId, controller = this.configuration.ownerController;
+    const member = this.memberId, controller = this.ownerController;
     if (member === undefined || !controller) return engine;
     const own = await keyIdOf(controller).catch(() => undefined);
     if (own === undefined || this.writeDenial(namespace) !== undefined || engine.run(e => e.owners_mark(member, own, namespace)) !== 'needed') return engine;

@@ -3,12 +3,15 @@
  * and `finishPendingKey`). A new passkey opens the library by itself once it has a lock of its own, which only it can
  * make, so the step is kept in this browser until that is done: a reload, a closed prompt or the library's own delay
  * never leaves a half-added passkey that nobody finishes.
+ *
+ * A browser that was only let in can change the library too, with a passkey that is a key of it already (`use`). Its own
+ * stored key is never offered for that: any script of the page could use it with nobody there (docs/js-session.md).
  */
 import { HomeTransportError, KeyCustodyError, SessionError, WouldTakeBack } from './errors.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
 import type { LibraryFlow, LibraryFlowNotice } from './library-flow.js';
 import { PasskeyProvider, type PasskeyRegistration } from './passkey.js';
-import type { KeyDescriptor } from './records.js';
+import type { Controller, KeyDescriptor } from './records.js';
 import { glue } from './wasm.js';
 
 /** A passkey made here that does not open the library by itself yet. */
@@ -33,6 +36,8 @@ interface Kept {
   change?: string;
 }
 const FILE = 'pending-passkey.json';
+/** Which of the library's passkeys the person chose here: an ID, looked up in the verified history at every start. */
+const CHOSEN = 'library-passkey.json';
 const bytes = (text: string): Uint8Array => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 /** Public parts only: which passkey it is, never a secret. */
 const encode = ({ key, ...note }: Kept): Uint8Array => new TextEncoder().encode(JSON.stringify({ ...note,
@@ -47,6 +52,8 @@ function decode(data: Uint8Array): Kept | undefined {
 
 export class LibraryPasskeys {
   private kept: Kept | undefined;
+  private chosen: { account: string; id: string } | undefined;
+  private inUse = false;
   /** @internal */
   constructor(private readonly flow: LibraryFlow) {}
   private get session() { return this.flow.session; }
@@ -136,16 +143,72 @@ export class LibraryPasskeys {
     return this.session.libraryKeys.some(k => k.id === id) || this.session.notices.waiting.some(w => w.addsKeys.some(k => k.id === id));
   }
 
+  /**
+   * The library's passkeys that can change it from this page, the newest first, while no key here can: each opens the
+   * library by itself, is this app's, and may sign from this page's address.
+   */
+  get usable(): string[] {
+    return this.flow.canChangeKeys ? [] : this.session.libraryKeys.filter(k => this.signsHere(k)).sort((a, b) => Number(b.addedSeq - a.addedSeq)).map(k => k.id);
+  }
+  /**
+   * This browser changes the library with one of its passkeys from now on, without a reload. The passkey is asked for
+   * once, to know that the person has it here, and again for each change it signs.
+   */
+  use(id = this.usable[0]): Promise<true | undefined> {
+    return this.flow.step(async () => {
+      const { flow, session } = this, account = session.libraryId, { context } = session;
+      const key = session.libraryKeys.find(k => k.id === id);
+      if (account === undefined || !key || !this.usable.includes(key.id)) return this.say({ kind: 'cannotChangeKeys' });
+      const passkey = flow.passkey(key.key);
+      if (!passkey.assert) throw new KeyCustodyError('unsupportedHere', 'A passkey answers by assertion');
+      await passkey.assert(base64url(crypto.getRandomValues(new Uint8Array(32))));
+      if (session.context !== context || !this.usable.includes(key.id)) throw new SessionError('destinationChanged');
+      const chosen = { account, id: key.id };
+      await this.store.write(CHOSEN, new TextEncoder().encode(JSON.stringify(chosen)));
+      this.chosen = chosen;
+      await this.adopt();
+      this.flow.set({ notice: { kind: 'passkeyInUse' } });
+      return true;
+    });
+  }
+  private signsHere(k: Controller): boolean {
+    const { rp, authorityOrigins } = k.key, page = globalThis.location?.origin;
+    return k.form === glue.SignForm.Webauthn && rp !== undefined && rp === this.flow.relyingParty && k.roles.includes(glue.ControllerRole.Control) && !k.provisional && !k.suspended
+      && this.session.state.libraryOwnerSlots.some(slot => slot.length === 1 && slot[0] === k.id)
+      // The library takes a passkey's word only from the addresses in its history, whatever this browser would sign.
+      && (page === undefined || (authorityOrigins.length > 0 ? authorityOrigins : [`https://${rp}`]).includes(page));
+  }
+  /** Signs with the chosen passkey while it is a key of the library, and forgets it once it isn't. */
+  private async adopt(): Promise<void> {
+    const { chosen, flow, session } = this;
+    if (!chosen || session.libraryKeys.length === 0) return;
+    const key = chosen.account === session.libraryId ? session.libraryKeys.find(k => k.id === chosen.id) : undefined;
+    if (key && !this.inUse && this.usable.includes(key.id)) {
+      this.inUse = true;
+      await flow.signWith(flow.passkey(key.key));
+    } else if (!key) {
+      if (this.inUse) { this.inUse = false; await flow.signWith(undefined); }
+      await this.store.remove(CHOSEN);
+      if (this.chosen === chosen) this.chosen = undefined;
+    } else return;
+    flow.set({});
+  }
+
   /** Reads the step this browser keeps. @internal */
   async load(): Promise<void> {
     if (!this.kept) {
       const data = await this.store.read(FILE).catch(() => undefined);
       this.kept ??= data && decode(data);
     }
+    if (!this.chosen) {
+      const data = await this.store.read(CHOSEN).catch(() => undefined);
+      try { this.chosen ??= data && JSON.parse(new TextDecoder().decode(data)) as LibraryPasskeys['chosen']; } catch { /* unreadable: the person chooses again */ }
+    }
     await this.settle();
   }
   /** Forgets the step once the passkey opens the library by itself, or was removed or its change stopped, wherever that was. @internal */
   async settle(): Promise<void> {
+    await this.adopt();
     const { kept, session } = this;
     if (!kept || kept.account !== session.libraryId || session.libraryKeys.length === 0) return;
     const known = this.isKnown(kept.id);

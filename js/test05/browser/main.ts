@@ -251,6 +251,27 @@ async function main(): Promise<void> {
     for (const name of Object.values(names)) await new Promise<void>(resolve => { const r = indexedDB.deleteDatabase(name); r.onsuccess = r.onerror = r.onblocked = () => resolve(); });
   });
 
+  await run('a passkey made on the page is added to the library, and a browser that was only let in changes it with that passkey', async () => {
+    const relay = await RelayHome.make(host, `https://home.test/v1/accounts/chosen-${crypto.randomUUID().slice(0, 8)}`);
+    const homes: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport: relay.transport(), request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];
+    const maker = await Device.make({ homes });
+    await maker.session.create(); maker.session.stopSync();
+    assert(await settle(maker), () => maker.describe());
+    const options = { appName: 'Notes', relyingParty: location.hostname };
+    const adding = new LibraryFlow(maker.session, options);
+    equal(await adding.passkeys.add(), 'added', `the page's own prompt made a passkey: ${JSON.stringify(adding.state.notice)}`);
+    const browser = await Device.make({ homes, medium: maker.medium });
+    await browser.session.restore(); browser.session.stopSync();
+    await approveByScan(browser.session, maker.session);
+    await browser.session.refresh();
+    const flow = new LibraryFlow(browser.session, options);
+    equal(flow.passkeys.usable.length, 1, 'the passkey may sign from this page');
+    equal(await flow.passkeys.use(), true, `the browser has the passkey: ${JSON.stringify(flow.state.notice)}`);
+    await flow.keys.remove(await keyIdOf(maker.owner));
+    equal(browser.session.libraryKeys.length, 1, `the passkey signed the change: ${JSON.stringify(flow.state.notice)}`);
+    await adding.close(); await flow.close(); maker.close(); browser.close();
+  });
+
   await run('the web join screen shows the check of the request it shows', async () => {
     const prefix = `check-${crypto.randomUUID().slice(0, 8)}`;
     const main = document.createElement('main');

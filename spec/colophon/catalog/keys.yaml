@@ -318,9 +318,15 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-passkeys.ts#use",
+          "js/src/session/library-passkeys.ts#usable",
+          "js/src/session/worker.ts#useLibraryOwner"
+        ],
+        "tests": [
+          "js/test05/library-passkeys.test.ts#a browser that was only let in changes the library with one of its passkeys, at once and after a reload"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -336,6 +342,9 @@
         "when": "The computer adds its key and the phone syncs",
         "then": "canChangeKeys becomes true without a relaunch"
       }
+    ],
+    "notes": [
+      "JavaScript: a passkey that is a key of the library, never the browser's own stored key. Any script of the page could use that one with nobody there (docs/js-session.md)."
     ]
   },
   {

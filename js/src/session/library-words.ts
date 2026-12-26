@@ -86,7 +86,9 @@ export const LetInWords = {
 
 /** The fixed words of Keys. */
 export const KeysWords = {
-  title: 'Keys', waitingChanges: 'Waiting Changes', remove: 'Remove', addPasskey: 'Add Passkey', finishAdding: 'Finish Adding',
+  title: 'Keys', waitingChanges: 'Waiting Changes', remove: 'Remove', addPasskey: 'Add Passkey', finishAdding: 'Finish Adding', usePasskey: 'Use a Passkey',
+  /** Beside `usePasskey`, while `flow.passkeys.usable` has one. */
+  usePasskeyLine: 'Change your library from here with a passkey that is already one of its keys.',
   waitingFooter: 'A new key waits your library’s waiting period before it takes effect, so a lost or stolen key can’t add keys unseen.',
 } as const;
 /** The fixed words of what apps and agents suggested. */
@@ -131,6 +133,7 @@ export class LibraryFlowWords {
       case 'cannotChangeKeys': return 'Keys are changed on a device that can change your library’s keys, such as the one that made it.';
       case 'ownerAddsPasskeys': return 'Passkeys are added from a device that can change your library’s keys, such as the one that made it.';
       case 'needsHomeFirst': return 'Your library needs a home before you can add a passkey.';
+      case 'passkeyInUse': return `${sentenceCase(this.thisDevice)} can change your library’s keys now. It asks for your passkey each time.`;
       case 'passkeyNotMade': return `Couldn’t make a passkey in ${this.thisDevice}. Nothing changed. Try again on your phone.`;
       case 'keyWaiting':
         if (notice.dueMs === undefined) return `“${notice.name}” becomes a key once your home has checked the change. ${KeysWords.title} shows it as waiting until then.`;

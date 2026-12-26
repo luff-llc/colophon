@@ -397,6 +397,19 @@ browser signed and kept. If another one adds the key, `pending.canFinish` stays 
 read that change whole and finish it (`flow.keys.finish`); Finish Adding goes on after that. `session.appointKey(key, label)`
 is the same without a flow: keep the `change` it answers with, and pass it again as `made`.
 
+A browser that was only let in can change the library with a passkey that is already one of its keys: `flow.passkeys.usable`
+lists those that may sign from this page's address and open the library by themselves, and `flow.passkeys.use(id)` asks for
+one once, to know that the person has it here. From then on `canChangeKeys` is true, without a reload, and the passkey is
+asked for with every change. Only its ID is kept in this browser: after a reload it is looked up in the library's verified
+history, and forgotten once it isn't a key any more.
+
+**The browser's own stored key is never offered as a key of a library** (Swift's Make This Device a Key). A key in
+IndexedDB can't be exported, but any script that runs on the page's address can use it: one injected script, or one harmful
+dependency, could change the library's keys and put the person's other devices out, with nobody there and nothing asked. A
+passkey asks the person each time. The browser may also clear IndexedDB by itself, and the key would be gone. So a browser's
+own key reads and writes what it was let in for, and no more. An app that makes a library with a `WebCryptoKeyProvider` as
+`ownerController` takes that risk itself: add a passkey, then remove the browser's key.
+
 ### Suggestions, on your own screens
 
 `await flow.suggestions.read()` gives what apps and agents suggested in the session's own namespaces and waits for the

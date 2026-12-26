@@ -32,6 +32,8 @@ export interface LibraryKey {
   readonly isRemovedWithMore: boolean;
   /** Added from this browser and not finished: it can't open the library by itself yet (`flow.passkeys.finishAdding`). */
   readonly isUnfinished?: true;
+  /** A passkey this browser can change the library with, once the person chose it (`flow.passkeys.use`). */
+  readonly canUseHere?: true;
 }
 
 /** A key, device, app or agent in a waiting change. No `name` when the library has none for it. */
@@ -72,7 +74,7 @@ export class LibraryKeys {
 
   /** Every key of the library, the oldest first, and those that wait to become one. */
   get rows(): LibraryKey[] {
-    const { flow } = this, { libraryKeys, libraryOwnerSlots, notices: { waiting } } = this.session.state, unfinished = flow.passkeys.pending?.id;
+    const { flow } = this, { libraryKeys, libraryOwnerSlots, notices: { waiting } } = this.session.state, unfinished = flow.passkeys.pending?.id, usable = flow.passkeys.usable;
     const until = (change: WaitingChange): { waitingUntilMs?: number } =>
       // Until a home recorded it, it can't be finished, whatever the clock says.
       change.recorded || Number(change.dueMs) > flow.now ? { waitingUntilMs: Number(change.dueMs) } : {};
@@ -82,7 +84,7 @@ export class LibraryKeys {
       return { id: key.id, kind, ...(name === undefined ? {} : { name }), ...(madeMs === undefined ? {} : { madeMs }),
         changesKeys: key.roles.includes(glue.ControllerRole.Control) && !key.suspended, isLastOwner: libraryOwnerSlots.every(slot => slot.includes(key.id)),
         ...(removal ? until(removal) : {}), isBeingRemoved: removal !== undefined, isRemovedWithMore: removal !== undefined && !removal.removesKeyOnly,
-        ...(key.id === unfinished ? { isUnfinished: true } : {}) };
+        ...(key.id === unfinished ? { isUnfinished: true } : {}), ...(usable.includes(key.id) ? { canUseHere: true } : {}) };
     });
     for (const change of waiting) for (const { id, label } of change.addsKeys) {
       if (rows.some(r => r.id === id)) continue;

@@ -61,6 +61,8 @@ export type LibraryFlowNotice =
   | { kind: 'ownerAddsPasskeys' }
   /** Nothing keeps the library outside this device, so a passkey could open it nowhere else. */
   | { kind: 'needsHomeFirst' }
+  /** The passkey the person chose changes the library from here now. */
+  | { kind: 'passkeyInUse' }
   /** The browser couldn't make a passkey that opens a library. */
   | { kind: 'passkeyNotMade' }
   /** A new passkey waits the library's delay. `dueMs`: absent while no home has recorded the change. */
@@ -118,7 +120,7 @@ export class LibraryFlow {
   readonly requests: JoinRequestList;
   /** The library's keys, and the changes that wait. */
   readonly keys: LibraryKeys;
-  /** Adding a passkey from this browser, and finishing one that had to wait. */
+  /** Adding a passkey from this browser, finishing one that had to wait, and changing the library with one it has. */
   readonly passkeys: LibraryPasskeys;
   /** What apps and agents suggested, for the person to answer. */
   readonly suggestions: SuggestionList;
@@ -139,7 +141,9 @@ export class LibraryFlow {
     this.suggestions = new SuggestionList(this);
     // One subscription is enough for a screen: this object also says when the library changed.
     this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); void this.passkeys.settle().catch(() => { /* tried again at the next change */ }); });
-    void this.ownKey().then(() => this.passkeys.load()).then(() => { this.set({}); return this.keys.refreshDates(); });
+    // The first step waits for this: until the own key is read, this device seems to hold none.
+    this.tail = this.ownKey().then(() => this.passkeys.load()).catch(() => { /* tried again at the next change */ });
+    void this.tail.then(() => { this.set({}); return this.keys.refreshDates(); });
   }
 
   get state(): LibraryFlowState { return this.current; }
@@ -174,9 +178,16 @@ export class LibraryFlow {
   registerPasskey(registration: PasskeyRegistration): Promise<AsyncKeyProvider> { return (this.options.registerPasskey ?? registerWebPasskey)(registration); }
   /** The ID of the key this session signs the library's changes with. @internal */
   async ownKey(): Promise<string | undefined> {
-    const controller = this.session.worker.configuration.ownerController;
+    const controller = this.session.worker.ownerController;
     if (this.ownKeyId === undefined && controller) this.ownKeyId = await keyIdOf(controller).catch(() => undefined);
     return this.ownKeyId;
+  }
+  /** Another key signs from now on, or the session's own again. @internal */
+  async signWith(key: AsyncKeyProvider | undefined): Promise<void> {
+    const { worker } = this.session, signer = key ?? worker.configuration.ownerController;
+    const id = signer && await keyIdOf(signer).catch(() => undefined);
+    worker.useLibraryOwner(key);
+    this.ownKeyId = id;
   }
   /** @internal */
   set(change: Partial<LibraryFlowState>): void {
