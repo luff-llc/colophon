@@ -140,7 +140,7 @@ public struct DeviceKeychain: Sendable {
             if revision != nil { asking.joiningInsteadOf = nil }
             asking.letInWith = nil
             asking.leftWith = nil
-            if let knownHead { asking.knownHead = knownHead }
+            asking.knownHead = KnownHead.further(asking.knownHead, knownHead)
             if note.current == id { note.select(asking) } else { note.asked = asking }
             if let index = note.accounts.firstIndex(where: { $0.account == id }) { note.accounts[index].letInWith = nil }
         }
@@ -459,6 +459,7 @@ public struct DeviceKeychain: Sendable {
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.earlierKeys, account: nil, accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.laterKeys, account: nil, accessGroup: accessGroup))
+        try items.remove(KeychainItem(service: Self.historyMarks, account: nil, accessGroup: accessGroup))
         try secrets.removeAll()
         try clearAccount()
         try items.remove(KeychainItem(service: Self.service + ".authority", account: nil, accessGroup: accessGroup))
@@ -481,6 +482,40 @@ extension DeviceKeychain {
         let status = items.add(historyItem(digest, index), secret: SecretBytes(copying: bytes), tag: nil)
         if status == errSecDuplicateItem, try readHistoryChunk(digest, index) == bytes { return }
         guard status == errSecSuccess else { throw StorageError.unavailable("Shared authority write failed") }
+    }
+}
+
+// How far the history of each library went at its homes, as they told the apps of this device: one item for each library in
+// the device's shared group, as the apps share the records. It only ever goes on, and stays when the library is left or its
+// records are set aside, so a home that later serves less is found out by whichever app asks it.
+extension DeviceKeychain {
+    private static let historyMarks = service + ".history"
+    private func historyMarkItem(_ library: String) -> KeychainItem {
+        KeychainItem(service: Self.historyMarks, account: library, accessGroup: accessGroup)
+    }
+    private static func tag(_ head: KnownHead) -> Data { Data("\(head.seq) \(head.digest)".utf8) }
+
+    func historyMark(of library: String) throws -> KnownHead? {
+        try items.read(historyMarkItem(library)).map { try JSONDecoder().decode(KnownHead.self, from: $0.withUnsafeBytes { Data($0) }) }
+    }
+
+    func raiseHistoryMark(of library: String, to head: KnownHead) throws {
+        for _ in 0..<8 {
+            let old = try historyMark(of: library)
+            guard KnownHead.further(old, head) != old else { return }
+            let bytes = try JSONEncoder().encode(head)
+            let status = if let old {
+                items.update(historyMarkItem(library), data: bytes, matchingTag: Self.tag(old), newTag: Self.tag(head))
+            } else {
+                items.add(historyMarkItem(library), secret: SecretBytes(copying: bytes), tag: Self.tag(head))
+            }
+            if status == errSecSuccess { return }
+            // Another app was here first: what it noted is read again.
+            guard status == errSecItemNotFound || status == errSecDuplicateItem else {
+                throw StorageError.unavailable("Keychain history mark write failed")
+            }
+        }
+        throw SessionError.staleRevision
     }
 }
 

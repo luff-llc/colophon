@@ -33,18 +33,20 @@ struct LibraryRecords: Sendable {
         return (records, entries)
     }
 
-    /// How far the history here went at its home, by what the home itself said: the furthest entry it acknowledged to this
-    /// app (`KnownHistory`) or gave a receipt for, whoever signed it. Who signed an entry says nothing: one kept while the
-    /// home was away may never have reached it. A home that serves less of the history, or another one, isn't believed.
-    /// Nil when no home said anything; it throws when that can't be told.
-    @concurrent static func knownHead(_ location: StorageLocation, account: String, privateContainer: URL, now: Date) async throws -> KnownHead? {
-        let kept = try KnownHistory.head(of: account, in: privateContainer)
+    /// How far the history here went at its home, by what the home itself said: the furthest entry it acknowledged to an
+    /// app here (`DeviceKeychain.historyMark`) or gave a receipt for, whoever signed it. Who signed an entry says nothing:
+    /// one kept while the home was away may never have reached it. A home that serves less of the history, or another one,
+    /// isn't believed. Where no app here noted what the home had, it is all of the history here: the home has to have the
+    /// rest of it before it is believed. It throws when that can't be told.
+    @concurrent static func knownHead(_ location: StorageLocation, account: String, keychain: DeviceKeychain, now: Date) async throws -> KnownHead? {
+        let kept = try keychain.historyMark(of: account)
         let medium = try location.resolve()
         let files = try DeviceAuthorityCopy.files(in: medium, entries: medium.listing())
         guard let report = try DeviceAuthorityCopy.verify(files, now: now), report.kind == .ok, report.account == account else {
             if let kept { return kept }
             throw SessionError.notReady
         }
+        guard let kept else { return report.branch.last.map { KnownHead(seq: UInt64(report.branch.count), digest: $0) } }
         let receipted = Set(files.filter { $0.key.hasPrefix("receipts/") }.values.compactMap { body($0)?["object"] as? String })
         guard let index = report.branch.lastIndex(where: receipted.contains) else { return kept }
         let served = KnownHead(seq: UInt64(index) + 1, digest: report.branch[index])
@@ -230,28 +232,6 @@ struct LibraryRecords: Sendable {
         // The journal in its place belongs to the join that was given up.
         if files.fileExists(atPath: journal.path) { try files.removeItem(at: journal) }
         try files.moveItem(at: savedJournal, to: journal)
-    }
-}
-
-/// How far the history of each library went at its homes, as they told this app: a file of its own, which stays when the
-/// records are set aside. It only ever goes on, so a home that later serves less is found out.
-enum KnownHistory {
-    private static func url(_ container: URL) -> URL { container.appendingPathComponent("known-history.json") }
-
-    private static func read(_ container: URL) throws -> [String: KnownHead] {
-        guard FileManager.default.fileExists(atPath: url(container).path) else { return [:] }
-        return try JSONDecoder().decode([String: KnownHead].self, from: AtomicFile.read(url(container), maximumBytes: 1 << 20))
-    }
-
-    static func head(of account: String, in container: URL) throws -> KnownHead? { try read(container)[account] }
-
-    static func goOn(to head: KnownHead, of account: String, in container: URL) throws {
-        // A file that is no such note starts anew, from what the home says now.
-        var all: [String: KnownHead] = [:]
-        do { all = try read(container) } catch is DecodingError {}
-        if let known = all[account], known == head || known.seq > head.seq { return }
-        all[account] = head
-        try AtomicFile.write(JSONEncoder().encode(all), to: url(container))
     }
 }
 

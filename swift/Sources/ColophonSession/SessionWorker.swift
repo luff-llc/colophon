@@ -4262,9 +4262,10 @@ actor SessionWorker {
     private var nextStepOverride: (@Sendable (String) -> ExchangeStep?)?
     func setNextStepOverride(_ override: (@Sendable (String) -> ExchangeStep?)?) { nextStepOverride = override }
 
-    /// Notes how far the library's history goes at its homes, as they told the engine (`KnownHistory`). Every sync does
+    /// Notes how far the library's history goes at its homes, as they told the engine (`DeviceKeychain.historyMark`). Every sync does
     /// this, so a device that is removed one day knows what its home had, also when it signed all of it itself.
     func keepKnownHistory() async {
+        guard let deviceKeychain else { return }
         do {
             try await gated {
                 guard let engine, let account = accountID else { return }
@@ -4277,7 +4278,7 @@ actor SessionWorker {
                     head = KnownHead(seq: known, digest: SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined())
                 }
                 guard head != keptHistory else { return }
-                try KnownHistory.goOn(to: head, of: account, in: configuration.privateContainer)
+                try deviceKeychain.raiseHistoryMark(of: account, to: head)
                 keptHistory = head
             }
         } catch { DeviceLibraryFlow.trace(error) }

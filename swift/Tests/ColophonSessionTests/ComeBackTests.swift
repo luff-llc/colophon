@@ -540,7 +540,7 @@ import Testing
 
     /// What an app here knows of how far the library went at its home.
     private func known(_ library: String, by app: DeviceApp) async throws -> KnownHead? {
-        try await LibraryRecords.knownHead(app.records, account: library, privateContainer: app.privateContainer, now: Date())
+        try await LibraryRecords.knownHead(app.records, account: library, keychain: app.keychain, now: Date())
     }
 
     /// The device that made the library signed all of it, and still knows how far its home had it. What it signs while the
@@ -552,9 +552,10 @@ import Testing
         let last = UInt64(world.home.entryCount)
         let head = try #require(try await known(world.library, by: world.ownerApp))
         #expect(head.seq == last && last > 1)
-        // Without the note, from the receipts its home gave.
-        let elsewhere = world.fixture.root.appendingPathComponent("No note")
-        let receipted = try #require(try await LibraryRecords.knownHead(world.ownerApp.records, account: world.library, privateContainer: elsewhere, now: Date()))
+        // With an early note, from the receipts its home gave.
+        let early = world.fixture.app("Early", items: MemoryKeychainItems(), transport: world.place).keychain
+        try early.raiseHistoryMark(of: world.library, to: KnownHead(seq: 1, digest: world.library))
+        let receipted = try #require(try await LibraryRecords.knownHead(world.ownerApp.records, account: world.library, keychain: early, now: Date()))
         #expect(receipted.seq > 1 && receipted.seq <= last)
 
         world.place.offline = true
@@ -562,14 +563,43 @@ import Testing
         _ = await owner.syncNow()
         #expect(try world.ownerApp.records.resolve().listing(prefix: "authority/").count > Int(last))
         #expect(try await known(world.library, by: world.ownerApp) == head)
+        // An app that knows nothing of what the home had takes no less than all that is here.
+        let new = world.fixture.app("New", items: MemoryKeychainItems(), transport: world.place).keychain
+        let all = try #require(try await LibraryRecords.knownHead(world.ownerApp.records, account: world.library, keychain: new, now: Date()))
+        #expect(all.seq > last)
         world.place.offline = false
         #expect(await owner.syncNow())
         #expect(try #require(try await known(world.library, by: world.ownerApp)).seq > last)
-        // It never goes back, and what can't be read is no "nothing known".
-        try KnownHistory.goOn(to: KnownHead(seq: 1, digest: world.library), of: world.library, in: world.ownerApp.privateContainer)
-        #expect(try #require(try await known(world.library, by: world.ownerApp)).seq > last)
-        try Data("no".utf8).write(to: world.ownerApp.privateContainer.appendingPathComponent("known-history.json"))
-        await #expect(throws: (any Error).self) { _ = try await known(world.library, by: world.ownerApp) }
+        await world.lock()
+    }
+
+    /// The mark the apps here share only goes on, and one that can't be read is no "nothing known".
+    @Test func theHistoryMarkOnlyGoesOn() throws {
+        let items = MemoryKeychainItems()
+        let keychain = DeviceKeychain(accessGroup: "group", backend: .software, items: items)
+        let other = DeviceKeychain(accessGroup: "group", backend: .software, items: items)
+        let first = KnownHead(seq: 5, digest: "aa"), later = KnownHead(seq: 9, digest: "bb")
+        #expect(try keychain.historyMark(of: "one") == nil)
+        try keychain.raiseHistoryMark(of: "one", to: first)
+        #expect(try other.historyMark(of: "one") == first)
+        try other.raiseHistoryMark(of: "one", to: later)
+        try keychain.raiseHistoryMark(of: "one", to: first)
+        try keychain.raiseHistoryMark(of: "one", to: KnownHead(seq: 9, digest: "cc"))
+        #expect(try keychain.historyMark(of: "one") == later)
+        #expect(try keychain.historyMark(of: "two") == nil)
+        let damaged = KeychainItem(service: "works.luff.colophon.device.history", account: "three", accessGroup: "group")
+        #expect(items.add(damaged, secret: SecretBytes(copying: Data("no".utf8)), tag: nil) == errSecSuccess)
+        #expect(throws: (any Error).self) { _ = try keychain.historyMark(of: "three") }
+    }
+
+    /// Another app here synced last, long after the one that asks: what the home had is known to both.
+    @Test func theAppsShareWhatTheHomeHad() async throws {
+        let (world, app, flow, _) = try await removedDevice()
+        let head = try #require(try app.keychain.historyMark(of: world.library))
+        let further = KnownHead(seq: head.seq + 3, digest: String(repeating: "ab", count: 32))
+        try app.keychain.raiseHistoryMark(of: world.library, to: further)
+        await flow.askToBeLetInAgain(withPasskey: false)
+        #expect(try app.keychain.account()?.knownHead == further)
         await world.lock()
     }
 
@@ -579,10 +609,10 @@ import Testing
         let medium = try world.ownerApp.records.resolve()
         var files = Dictionary(uniqueKeysWithValues: try medium.listing().map { ($0.path, try medium.read($0.path)) })
         files["authority/00000002.json"] = files["authority/00000001.json"]
-        let nowhere = world.fixture.root.appendingPathComponent("No note")
+        let nothing = world.fixture.app("New", items: MemoryKeychainItems(), transport: world.place).keychain
         let broken = StorageLocation.memory(MemoryMedium(files: files))
         await #expect(throws: (any Error).self) {
-            _ = try await LibraryRecords.knownHead(broken, account: world.library, privateContainer: nowhere, now: Date())
+            _ = try await LibraryRecords.knownHead(broken, account: world.library, keychain: nothing, now: Date())
         }
         await world.lock()
     }
