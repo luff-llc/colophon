@@ -24,7 +24,7 @@ export { QueryRefusal } from './records-read.js';
 export { bookDetail, changedBooks, compactBooks, setBookPlace, setHoldingCommand, type BookChange, type BookCover, type BookDetail, type BookFormat, type BookHeads, type BookHolding, type BookOwnership, type BookPlace, type BookStatus, type BookValue, type ChangedBooks, type CompactBookRow, type SeenBooks } from './books.js';
 export * from './books-lookup.js';
 export * from './books-import.js';
-export { attachPageLifecycle, dayWords, gateContent, GateActionWords, momentWords, performGateAction, StoppedWords, TestLibraryWords, WaitingWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
+export { attachPageLifecycle, CannotFollowWords, dayWords, gateContent, GateActionWords, momentWords, performGateAction, StoppedWords, TestLibraryWords, WaitingWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
 export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';

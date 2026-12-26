@@ -21,7 +21,7 @@ export class Device {
   static async make(options: {
     medium?: RecordMedium; member?: AsyncKeyProvider; owner?: AsyncKeyProvider; homes?: HomeConfiguration[]; createWithoutHome?: boolean;
     additional?: AdditionalController[]; namespaces?: string[]; services?: ServiceTerms[]; libraryNamespaces?: string[]; now?: () => number; history?: HistoryAccess; headQuorum?: number; secrets?: DeviceSecretStore;
-    privateStore?: PrivateStore; exchangeTimeMs?: number;
+    privateStore?: PrivateStore; exchangeTimeMs?: number; memberKind?: glue.AccountMemberKind;
   } = {}): Promise<Device> {
     const medium = options.medium ?? new MemoryMedium();
     const member = options.member ?? await WebCryptoKeyProvider.generate();
@@ -30,7 +30,7 @@ export class Device {
       memberLabel: 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
       keys: member, ownerController: owner, homes: options.homes ?? [], createWithoutHome: options.createWithoutHome ?? (options.homes === undefined),
       additionalControllers: options.additional ?? [], deviceSecrets: options.secrets ?? new MemoryDeviceSecrets(), history: options.history,
-      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs,
+      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs, memberKind: options.memberKind,
     });
     return new Device(medium, member, owner, session);
   }

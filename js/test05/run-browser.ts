@@ -71,7 +71,9 @@ const server = Bun.serve({
       const headers = new Headers(request.headers);
       for (const name of ['host', 'origin', 'referer', 'connection', 'accept-encoding']) headers.delete(name);
       const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.arrayBuffer();
-      const answer = await fetch(`${relays.local(port)}${proxied[2] ?? ''}${url.search}`, { method: request.method, headers, body, redirect: 'manual' });
+      const answer = await fetch(`${relays.local(port)}${proxied[2] ?? ''}${url.search}`, { method: request.method, headers, body, redirect: 'manual' })
+        // A home answers at an address before a library is there; the test's relay starts only with the library.
+        .catch(() => new Response(null, { status: 404, headers: { 'colophon-reads': '99' } }));
       const out = new Headers(answer.headers);
       out.delete('content-encoding'); out.delete('content-length');
       return new Response(await answer.arrayBuffer(), { status: answer.status, headers: out });

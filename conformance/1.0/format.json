@@ -1,5 +1,6 @@
 {
   "format": "1.0",
+  "reads": 5,
   "state": "candidate",
   "open": [],
   "markers": {

@@ -274,6 +274,11 @@ fn change(env: &mut Env, wanted: Option<&str>, g: &Given, act: &str, name: &str,
     let seen = account.head();
     let mut plan = account.module_preview(act, &args)?;
     if g.dry {
+        let me = [s.id().to_owned()];
+        if let Ok(Some(action)) = account.begin_module_kinds(&args, &me, fresh()?) {
+            crate::behind::show(&s.engine.left_behind(&action));
+        }
+        s.foresee(act, &args);
         let mut value = plan.value;
         value["ok"] = json!(true);
         value["dryRun"] = json!(true);

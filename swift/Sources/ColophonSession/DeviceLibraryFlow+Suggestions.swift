@@ -34,9 +34,11 @@ extension DeviceLibraryFlow {
 
     public func answer(_ suggestions: [LibrarySuggestion], accept: Bool) async -> [LibrarySuggestion.ID: SuggestionAnswer] {
         var answers: [LibrarySuggestion.ID: SuggestionAnswer] = [:]
-        await manage { session in
+        // Nothing is thrown: each row has its own answer.
+        try? await alone { session in
             let context = session.context
             var signed: [LibrarySuggestion] = []
+            var asking: [LibrarySuggestion] = [], left: [LibraryLeftBehind] = []
             // An app's registration is answered with the row that offers the app as a default.
             let twins = Set(suggestions.compactMap(\.registrationID))
             for suggestion in suggestions where !twins.contains(suggestion.id) && answers[suggestion.id] == nil
@@ -51,8 +53,13 @@ extension DeviceLibraryFlow {
                     }
                 } catch {
                     answers[suggestion.id] = .notAnswered(failed(error))
+                    guard case SessionError.leavesBehind(let who) = error else { continue }
+                    asking.append(suggestion)
+                    left += who.filter { one in !left.contains { $0.id == one.id } }
                 }
             }
+            // One question for all that wait for the person's word (`leavingBehind`); a yes answers those again.
+            _ = asks(SessionError.leavesBehind(left), toRun: { [weak self] in _ = await self?.answer(asking, accept: accept) })
             guard !signed.isEmpty else { return }
             for suggestion in signed { answers[suggestion.id] = .unconfirmed }
             for (id, answer) in await confirmed(signed, accept: accept, in: session, context: context) ?? [:] {
@@ -67,7 +74,7 @@ extension DeviceLibraryFlow {
     }
 
     private func resolve(_ suggestion: LibrarySuggestion, accept: Bool) async {
-        await manage { session in
+        await manage { [self] session in
             let context = session.context
             guard try await sign(suggestion, accept: accept, in: session) else { throw SessionError.destinationChanged }
             switch await confirmed([suggestion], accept: accept, in: session, context: context)?[suggestion.id] {

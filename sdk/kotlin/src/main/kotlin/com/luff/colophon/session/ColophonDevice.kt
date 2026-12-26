@@ -103,12 +103,14 @@ class DeviceApp(
      * app-private storage, one place per library ID.
      */
     val otherLibraryMedium: (String) -> RecordMedium = { library -> FolderMedium(File(File(privateDirectory, "Libraries/$library"), "records")) },
+    /** The app's version ("1.4"), told to the library's homes with [appName]. */
+    val appVersion: String = "",
 ) {
     val memberLabel: String get() = "$appName on $deviceLabel"
 
     /** This app over another library's records on this device: the same key, its own files and note. */
     internal fun over(medium: RecordMedium, directory: File, notes: DeviceNoteStore) = DeviceApp(appName, deviceLabel, namespaces,
-        libraryNamespaces, medium, directory, memberKeys, deviceSecrets, notes, siblings, homeTransport, now, scheduler, otherLibraryMedium)
+        libraryNamespaces, medium, directory, memberKeys, deviceSecrets, notes, siblings, homeTransport, now, scheduler, otherLibraryMedium, appVersion)
 
     /** This app's member key's ID: what the library knows this app by. */
     internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
@@ -121,7 +123,7 @@ class DeviceApp(
             namespaces = (namespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(),
             libraryNamespaces = (libraryNamespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(), medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
-            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler)
+            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler, appName = appName, appVersion = appVersion)
 }
 
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
@@ -293,6 +295,7 @@ object ColophonDevice {
         val session = ColophonSession(app.configuration(null, owner, home, recoveryKeys, additionalControllers))
         try {
             session.create(expires)
+            session.refusedHome?.let { throw it }
             val account = session.libraryId
             // Made once its set-up is done: whether the first sync reached the home yet does not matter.
             if (account == null || session.phase == SessionPhase.NoLibrary || session.setupPending()) throw SessionError.NotReady()

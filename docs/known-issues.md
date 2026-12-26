@@ -54,6 +54,23 @@ in 0.5.x or in a host.
   - the JS session did not load a member's engine when there was nothing to unlock, so a revoked
     member reopening cold came out `failed` instead of `denied`.
 
+## Older builds in a library
+
+A change that some devices couldn't read now waits for a person ([session.md](session.md#devices-that-cant-follow)). What stays:
+
+- **Homes come first.** Only a home that keeps readers can say who follows. Until a library's home runs this version, every
+  other device is named as one that may not follow, and the packed storage format is not written.
+- **Builds that say nothing count as level 0**, the level of 0.7.0. Those that already read further are named too, until
+  their app is updated or they have read a change that proves it (development builds after 0.7.0 read level 1). A build
+  older than 0.7.0 may stop at a change that asks nothing of 0.7.0, and no one is told beforehand.
+- **For a week after an app is updated** its earlier version, which gave no name, still shows beside it: apps on a device
+  can share one key, so the two can't be told apart sooner.
+- **Packing waits 30 days** after a home starts to keep readers, and for every device that called in the last 30 days.
+- **A device silent for 30 days** holds up neither packing nor what an app writes by itself. It may have to be updated when
+  it returns.
+- **Stuck is seen only from signed calls.** An older build that stops before it signs one shows as away, or as needing an
+  update when the change it stopped at asks for one.
+
 ## Storage folder
 
 - **A library with a damaged pack does not open** (Swift `FolderMedium`, which keeps many settled records in one file under

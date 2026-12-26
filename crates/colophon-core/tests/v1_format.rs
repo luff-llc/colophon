@@ -334,6 +334,8 @@ fn the_bounds_listed_are_the_bounds_read() {
     assert_eq!(format()["law"]["unnamed"], json!({"sensitive": STRUCTURAL, "laterKind": LATER_KIND}));
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
     assert_eq!(format()["fork"]["act"], colophon_core::v05::history::law::LAW_SETTLE);
+    // What a library of this format asks of its readers, for as long as the format isn't frozen.
+    assert_eq!(format()["reads"], colophon_core::v05::readers::READS);
     use colophon_core::v05::suggest;
     let suggestion = &format()["suggestion"];
     assert_eq!(suggestion["kind"], suggest::KIND);

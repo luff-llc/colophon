@@ -147,7 +147,11 @@ pub fn covers(env: &mut Env, mut session: Session, rest: &[String]) -> CliResult
     while let Some(a) = it.next() {
         match a.as_str() {
             "--dry-run" => options.dry_run = true,
-            "--check" => options.check_filled = true,
+            // A look at what is there: it writes nothing.
+            "--check" => {
+                options.check_filled = true;
+                options.dry_run = true;
+            }
             "--limit" => {
                 options.limit = it
                     .next()

@@ -24,7 +24,9 @@ use colophon_core::v05::write::calls::{finish_request, prepare_request, RequestS
 use colophon_core::v05::write::format_date;
 use base64::Engine as _;
 use serde_json::Value;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
 fn run(root: &Path, port: u16, argv: &[&str]) -> CliResult<Value> {
     for _ in 0..10 {
@@ -86,11 +88,13 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
 }
 
-fn post(port: u16, account: &str, request: &[u8]) {
+fn post(port: u16, account: &str, request: &[u8], says: &str) {
     let file = std::env::temp_dir().join(format!("colophon-forged-{}", std::process::id()));
     std::fs::write(&file, request).unwrap();
     let out = std::process::Command::new("curl")
-        .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Content-Type: application/json", "--data-binary"])
+        .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", "-H", "Content-Type: application/json"])
+        // Without a value curl sends no such header.
+        .args(["-H", &format!("Colophon-Reads: {says}"), "--data-binary"])
         .arg(format!("@{}", file.display()))
         .arg(format!("http://127.0.0.1:{port}/v1/libraries/{account}/requests"))
         .output()
@@ -142,16 +146,25 @@ fn requests_lists_declines_and_lets_in_by_id() {
     let other = refused(&["approve", tablet_id, "--yes", "--check", first["check"].as_str().unwrap()]);
     assert!(matches!(&other, Err(CliError::Refused { reason, .. }) if reason == "checkDiffers"), "{other:?}");
     assert_eq!(status(p, &account, tablet_id)["state"], "waiting");
+    // The app says what it reads. One too old, or that says nothing, is named before anyone approves.
+    let row = &listed["requests"][0];
+    assert!(row["reads"] == colophon_core::v05::readers::READS && row["note"].is_null(), "{row}");
+    let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(second["request"].as_str().unwrap()).unwrap();
+    for (says, words) in [("", "Make sure the app that asks is up to date"), ("1; Old/1.0", "The app that asks is too old")] {
+        post(p, &account, &raw, says);
+        let listed = run(&owner, p, &["requests"]).unwrap();
+        assert!(listed["requests"][0]["note"].as_str().unwrap().starts_with(words), "{says}: {listed}");
+    }
     // On a terminal the person is asked about the check itself, which comes before the device's own words.
     let asked = |argv: &[&str], yes: bool| {
         let heard = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
         let mut e = env(&owner, p);
         let (said, question) = (heard.clone(), heard.clone());
         e.diag = Box::new(move |line| said.borrow_mut().push_str(&format!("{line}\n")));
-        e.confirm = Some(Box::new(move |q| {
+        e.confirm = Some(Rc::new(RefCell::new(move |q: &str| {
             question.borrow_mut().push_str(q);
             yes
-        }));
+        })));
         let r = colophon_cli::commands::run(&mut e, &args::parse(&strs(argv)).unwrap());
         drop(e);
         let heard = heard.borrow().clone();
@@ -162,12 +175,13 @@ fn requests_lists_declines_and_lets_in_by_id() {
     assert!(heard.contains(&format!("Does the device show {check}, ")), "{heard}");
     let at = |text: &str| heard.find(text).unwrap_or_else(|| panic!("no {text}: {heard}"));
     assert!(at(&format!("Its check: {check}")) < at("“Tablet”"), "{heard}");
+    assert!(at("The app that asks is too old") < at("Does the device show"), "{heard}");
     // A request whose name draws another check, as a home could swap in, is neither listed nor let in.
     let forged = request_named(&account, &format!("Tablet\" asks.\n  Its check: {check}\nLet it in? [y/N] \u{1b}[8m"));
     let (drawn, heard) = asked(&["approve", &encode_base64url(&forged)], true);
     assert!(matches!(&drawn, Err(CliError::Refused { reason, .. }) if reason == "malformed"), "{drawn:?}");
     assert!(!heard.contains("Its check"), "{heard}");
-    post(p, &account, &forged);
+    post(p, &account, &forged, "");
     let listed = run(&owner, p, &["requests"]).unwrap();
     assert_eq!(listed["requests"].as_array().unwrap().len(), 1, "{listed}");
     let typed = check.replace(' ', "-").to_lowercase();

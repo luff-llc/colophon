@@ -14,6 +14,7 @@ import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountHistoryPage
 import com.luff.colophon.accountHistoryPagePath
 import com.luff.colophon.accountPasskeyPoints
+import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountVerifyAtHead
 import com.luff.colophon.accountVerifyWithPasskey
@@ -475,7 +476,11 @@ class ColophonJoin(
     private suspend fun get(path: String, authorization: String?): HttpAnswer {
         val url = base + path
         if (!homeConfiguration.isAllowed) throw HomeTransportException.InsecureEndpoint(homeConfiguration.endpoint)
-        val headers = authorization?.let { listOf(Header("Authorization", it)) } ?: listOf()
+        // A signed read says what this app reads, as the session's do, or the home would take it for an older app's.
+        val headers = authorization?.let {
+            listOf(Header("Authorization", it),
+                Header("Colophon-Reads", accountReadsHeader(configuration.appName, configuration.appVersion)))
+        } ?: listOf()
         val answer = homeConfiguration.transport.send(HttpRequest(0uL, "", HttpMethod.GET, url, headers, ByteArray(0)))
         val limit = HomeLimits.responseBytes(url)
         if (answer.body.size > limit) throw HomeTransportException.ResponseTooLarge(limit)

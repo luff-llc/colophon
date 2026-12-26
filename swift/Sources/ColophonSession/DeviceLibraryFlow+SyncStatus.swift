@@ -12,7 +12,7 @@ extension DeviceLibraryFlow {
 
     public var syncStatus: LibrarySyncStatus {
         guard let session else { return .deviceOnly }
-        return Self.syncStatus(of: session)
+        return Self.syncStatus(of: session, now: settings.now())
     }
 
     private static func isOffline(_ session: ColophonSession) -> Bool {
@@ -21,16 +21,30 @@ extension DeviceLibraryFlow {
             || session.homeFaults.contains { isUnavailable(status: $0.fault) }
     }
 
-    static func syncStatus(of session: ColophonSession) -> LibrarySyncStatus {
+    static func syncStatus(of session: ColophonSession, now: Date = Date()) -> LibrarySyncStatus {
         guard session.hasConfiguredHomes else { return .deviceOnly }
         let last = session.lastSynced
         if isOffline(session) { return .offline(lastSynced: last) }
         if let refusal = refusal(in: session) { return .refused(refusal, lastSynced: last) }
-        if session.homeFaults.contains(where: \.cannotReadHistory) { return .updateNeeded(lastSynced: last) }
+        // Known at once where the home serves a change signed by the library's own keys that this version refuses;
+        // otherwise once this app has got no further for an hour.
+        if session.homeFaults.contains(where: \.cannotReadHistory) || cannotFollowSince(session, now: now) != nil {
+            return .updateNeeded(lastSynced: last)
+        }
         switch session.settledSyncState {
         case .unauthorized, .error: return .notAccepted(lastSynced: last)
         default: return .synced(at: last)
         }
+    }
+
+    /// Since when the library has had changes this version of the app can't read. A home between two steps looks the same
+    /// for a moment, so nothing is said for an hour (the core's `STUCK_MS`).
+    public var cannotFollowSince: Date? {
+        session.flatMap { Self.cannotFollowSince($0, now: settings.now()) }
+    }
+    private static func cannotFollowSince(_ session: ColophonSession, now: Date) -> Date? {
+        guard let since = session.cannotFollowSince, now.timeIntervalSince(since) >= 3_600 else { return nil }
+        return since
     }
 
     /// A refusal the home gave in the latest exchange that waiting won't fix (one with `Retry-After` is offline), or a
