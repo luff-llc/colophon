@@ -135,6 +135,9 @@ passkey signs with the passkey again at the next open, until `checkKeys()`, as o
 its holder, so removing the app in Devices removes its key too. While its change waits, letting a device in says until when
 (`WaitsForKeyChange`).
 
+`removeDevice(id)` removes the key that device holds too (`LibraryDevice.keyId`), and `words.confirmRemoveDevice` says so. When
+only the key could not be removed, as after a closed prompt, `RemovedDeviceKeyStays` names it.
+
 `replaceKey(id)` makes a new passkey or security key, adds it, then removes the old one. Stopped by a closed prompt or a
 crash, the same call goes on with the key already made. The other apps on the device take the new passkey from the history.
 

@@ -271,6 +271,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.ReplacementUnfinished -> "Your new key was added, but the old one still opens your library. Choose ${Page.replaceKey} on the old one again to finish."
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
+        is LibraryFlowNotice.RemovedDeviceKeyStays -> "“${kind.name}” was removed, but its key can still change your library. Open Library > Keys and remove “${kind.key}”."
         is LibraryFlowNotice.KeyRemovalEnded -> "“${kind.name}” is still a key of your library. Another change took effect before its removal, or someone stopped it. To remove it, choose ${Page.removeKey} again."
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }

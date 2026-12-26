@@ -427,9 +427,14 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeDevice",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#confirmRemoveDevice"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aRemovedDeviceTakesItsKeyWithIt"
+        ]
       },
       "js": {
         "status": "implemented",

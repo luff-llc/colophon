@@ -1532,7 +1532,11 @@ class DeviceLibraryFlow(
         val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
         val key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k && !it.isLastOwner } }
         if (!revokeOrSayWhen(session, id)) return@act
-        if (key != null) removeKeyNow(session, key)
+        if (key != null) try { removeKeyNow(session, key) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            // A closed prompt, say: the device is out, and what it holds may still open the library.
+            try { session.refresh() } catch (c: CancellationException) { throw c } catch (_: Exception) {}
+            if (session.libraryKeys.any { it.id == key.id }) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name) else throw e
+        }
         refreshDates(session)
     }
 

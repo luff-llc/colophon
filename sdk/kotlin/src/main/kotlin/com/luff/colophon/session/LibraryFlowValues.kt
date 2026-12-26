@@ -36,6 +36,8 @@ sealed class LibraryFlowNotice {
     data object KeyPending : LibraryFlowNotice()
     /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
     data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. */
+    data class RemovedDeviceKeyStays(val name: String, val key: String) : LibraryFlowNotice()
     /** Key [name] stays: another change took effect before its removal, or someone stopped it ([LibraryKey.removalEnded]). */
     data class KeyRemovalEnded(val name: String) : LibraryFlowNotice()
     /** The library's own rules make this change wait: a computer with its key proposes it, for [untilMs]. */
