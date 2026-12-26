@@ -4055,12 +4055,19 @@ pub fn parse_key_request(line: &str) -> CliResult<(String, Value)> {
     parse_owner_request(line).map(|(account, controller, _)| (account, controller))
 }
 
+fn not_a_key_request() -> CliError {
+    usage("that is not a key request: copy it from the device's Library page")
+}
+
+/// The bytes the asking device made: its check is made of them.
+fn key_request_bytes(line: &str) -> CliResult<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(line.trim().trim_end_matches('=')).map_err(|_| not_a_key_request())
+}
+
 /// [`parse_key_request`], and whether it asks as another owner.
 fn parse_owner_request(line: &str) -> CliResult<(String, Value, bool)> {
-    let bad = || usage("that is not a key request: copy it from the device's Library page");
-    let bytes = URL_SAFE_NO_PAD
-        .decode(line.trim().trim_end_matches('='))
-        .map_err(|_| bad())?;
+    let bad = not_a_key_request;
+    let bytes = key_request_bytes(line)?;
     if bytes.len() > 16 * 1024 {
         return Err(bad());
     }
@@ -4091,10 +4098,8 @@ pub(crate) fn asks_to_share(controller: &Value) -> bool {
 /// `new_key_statement`): what the change of law carries. `None`: the request has no proof. One
 /// that is there and is not that key's own is refused.
 pub fn key_request_proven(line: &str) -> CliResult<Option<Value>> {
-    let bad = || usage("that is not a key request: copy it from the device's Library page");
-    let bytes = URL_SAFE_NO_PAD
-        .decode(line.trim().trim_end_matches('='))
-        .map_err(|_| bad())?;
+    let bad = not_a_key_request;
+    let bytes = key_request_bytes(line)?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| bad())?;
     let Some(proof) = v.get("proof") else { return Ok(None) };
     let mut key = v["controller"].clone();
@@ -4212,8 +4217,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if asked_account != account {
         return Err(usage("that key request is for another library"));
     }
-    let check = request_check(s.engine.account().id(), parsed.key().signing())
-        .map_err(|e| CliError::refused("malformed", &format!("that key request: {e:?}")))?;
+    let check = request_check(&key_request_bytes(line)?);
     if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
         return Err(check_differs());
     }
