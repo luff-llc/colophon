@@ -148,6 +148,7 @@ impl Rig {
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
             confirm: None,
             answer: None,
+            touch: Box::new(colophon_cli::touch::ThisComputer::default()),
         }
     }
     fn cli(&self, argv: &[&str]) -> CliResult<Reply> {
@@ -922,6 +923,7 @@ fn child_signs_then_dies() {
         diag: Box::new(|_| {}),
         confirm: None,
         answer: None,
+        touch: Box::new(colophon_cli::touch::ThisComputer::default()),
     };
     let d = colophon_cli::dir::select_member(std::path::Path::new(&root), Some("killed")).unwrap();
     let mut s = colophon_cli::host::Session::open(&env, d).unwrap();

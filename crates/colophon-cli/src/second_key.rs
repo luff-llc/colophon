@@ -212,7 +212,7 @@ pub fn security_key_steps(address: &str, label: &str) -> CliResult<Reply> {
     Ok(ok(
         json!({"ok": true, "account": account, "label": label, "registered": false, "steps": steps}),
         format!(
-            "Nothing is registered yet: this program can't reach a security key, an app can.\n{text}\n\
+            "Nothing is registered yet: a security key that opens the library or changes its keys is made in an app.\n{text}\n\
              An app or page that prints a key request for the security key instead: `colophon keys add <request>`."
         ),
     ))

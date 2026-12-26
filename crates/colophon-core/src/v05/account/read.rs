@@ -2012,6 +2012,11 @@ impl Account {
         out
     }
 
+    /// The descriptor of any key the law names, one that only holds a grant included.
+    pub fn law_key(&self, id: &str) -> Option<&crate::v05::descriptor::KeyDescriptor> {
+        self.d.auth.state().signer_directory().get(id).map(crate::v05::descriptor::Controller::key)
+    }
+
     /// [`Self::key_labels`] with the id beside a label more than one key has: what a person signs names one key.
     pub fn key_names(&self) -> BTreeMap<String, String> {
         distinct(self.key_labels())

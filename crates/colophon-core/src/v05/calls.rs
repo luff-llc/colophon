@@ -983,6 +983,12 @@ impl Call {
             unknown,
         })
     }
+    /// Whether a passkey or security key made this call, and if so whether it also checked who
+    /// touched it (a fingerprint, a face or a PIN) and not only that someone did. A call that
+    /// verified had the touch.
+    pub fn user_verified(&self) -> Option<bool> {
+        self.assertion.as_ref().map(|(data, _)| data.get(32).is_some_and(|flags| flags & 0x04 != 0))
+    }
     fn assertion_bytes(&self) -> Option<AssertionBytes<'_>> {
         self.assertion.as_ref().map(|(d, c)| AssertionBytes {
             authenticator_data: d,

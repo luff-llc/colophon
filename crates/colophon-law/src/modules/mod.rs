@@ -11,6 +11,7 @@
 //! | [`validators`] | who may speak for the account | `device.add/remove`, `passkey.add`, `securityKey.add`, `key.remove` |
 //! | [`grants`] | what a holder may do: record acts per namespace | the founding law, `access.set`, `access.end` |
 //! | [`approvers`] | who may let others in, and only how far | `approver.add/remove` |
+//! | [`signers`] | who may sign calls for named purposes, by a touch | none: a change of law |
 //! | [`guards`] | what runs around an act | `delay.set`, `level.set`; which acts cannot be undone |
 //! | [`recovery`] | how validators are replaced when lost | `recovery.set` |
 //! | [`actors`] | apps, agents, machines and exits acting inside a grant | `app.add/access/remove`, `agent.add/remove`, `machine.add/remove`, `exit.allow/end` |
@@ -32,6 +33,7 @@ pub mod installed;
 pub mod named;
 pub mod places;
 pub mod recovery;
+pub mod signers;
 pub mod validators;
 
 use crate::model::{AccountId, Grant, Law, Validator};

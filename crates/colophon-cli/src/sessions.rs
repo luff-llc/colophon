@@ -158,8 +158,8 @@ pub fn sign(env: &Env, path: &str, audience: &str, purpose: &str, args: Value) -
 
 /// `check <call>`: whether the library lets this call do `purpose` at `audience`, now. It
 /// catches up with the home first, so access ended a moment ago is refused, and it accepts a
-/// call once.
-pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose: &str) -> CliResult<Reply> {
+/// call once. With `touched` it also refuses, and does not use up, a call no person touched a key for.
+pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose: &str, touched: bool) -> CliResult<Reply> {
     s.sync_required(env)?;
     let envelope = URL_SAFE_NO_PAD
         .decode(call.trim().trim_end_matches('='))
@@ -193,7 +193,14 @@ pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose:
     for (key, digest, at) in &seen {
         store.reserve(key, digest, *at);
     }
-    let accepted = s.engine.account().check_call(&envelope, audience, purpose, &mut store)?;
+    let accepted = s.engine.account().check_call(&envelope, audience, purpose, &crate::touch::call_origins(), &mut store)?;
+    let verified = accepted.call.user_verified();
+    if touched && verified.is_none() {
+        return Err(CliError::refused(
+            "notTouched",
+            "nobody touched a key for that call: sign it with `colophon sign --touch`",
+        ));
+    }
     seen.push((accepted.replay_key.clone(), accepted.call.digest.clone(), now));
     let rows: Vec<Value> = seen
         .iter()
@@ -210,10 +217,12 @@ pub fn check(env: &mut Env, mut s: Session, call: &str, audience: &str, purpose:
     let session = accepted.call.has_links();
     Ok(ok(
         json!({"ok": true, "allowed": true, "by": kind, "id": id, "label": label, "session": session,
-               "audience": audience, "purpose": purpose, "args": accepted.call.args}),
+               "audience": audience, "purpose": purpose, "args": accepted.call.args,
+               "touch": verified.is_some(), "verified": verified == Some(true)}),
         format!(
-            "Allowed: \"{label}\"{} may {purpose} at {audience}.",
-            if session { ", in a session it started," } else { "" }
+            "Allowed: \"{label}\"{} may {purpose} at {audience}.{}",
+            if session { ", in a session it started," } else { "" },
+            if verified.is_some() { " Someone touched the key for it." } else { "" }
         ),
     ))
 }

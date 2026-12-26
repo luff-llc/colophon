@@ -3,6 +3,7 @@
 //! - A key that may only let others in to staging for a week does that and no more: an agent it
 //!   let in deploys to staging, production refuses the agent, and the key can hand out neither
 //!   production nor longer access. A helper gets a session from the agent and loses it.
+//! - A key that only signs, by a touch, signs what it was given and nothing else, until it ends.
 //! - A person's library has two computers, each with its own key: each changes it alone.
 //! - Two owners decide together: neither lets anyone in alone, both read, write and end access.
 //!
@@ -20,9 +21,12 @@ use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::touch::{Kind, Touch};
 use colophon_cli::transport::{HttpRequest, Transport};
 use colophon_core::v05::engine::exchange::{Method, Response};
+use colophon_core::keys::testing::SyntheticAuthenticator;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
@@ -228,6 +232,152 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let gone = check(&last, STAGING).unwrap_err();
     assert_eq!(gone.reason(), "revoked", "{gone:?}");
     assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");
+}
+
+/// Security keys and Touch ID keys at hand, by their credential, each a published scalar.
+#[derive(Clone, Default)]
+struct Hands(std::rc::Rc<std::cell::RefCell<HandsState>>);
+#[derive(Default)]
+struct HandsState {
+    keys: Vec<(Kind, u8)>,
+    made: u8,
+    /// Whether a key signs without being touched, as one with a changed program could.
+    untouched: bool,
+    reasons: Vec<String>,
+}
+impl Touch for Hands {
+    fn find(&mut self, kind: Kind, credentials: &[Vec<u8>]) -> CliResult<Option<usize>> {
+        let hands = self.0.borrow();
+        Ok(credentials.iter().position(|c| hands.keys.iter().any(|(k, id)| *k == kind && c == &[*id])))
+    }
+    fn create(&mut self, kind: Kind) -> CliResult<(Vec<u8>, Vec<u8>)> {
+        let mut hands = self.0.borrow_mut();
+        hands.made += 1;
+        let id = 40 + hands.made;
+        hands.keys.push((kind, id));
+        let key = p256::ecdsa::SigningKey::from_slice(&[id; 32]).unwrap();
+        Ok((vec![id], key.verifying_key().to_encoded_point(false).as_bytes().to_vec()))
+    }
+    fn assert(&mut self, kind: Kind, credential: &[u8], client_data: &[u8], reason: &str) -> CliResult<(Vec<u8>, Vec<u8>)> {
+        let mut hands = self.0.borrow_mut();
+        hands.reasons.push(reason.to_owned());
+        let flags = match (hands.untouched, kind) { (true, _) => 0, (_, Kind::TouchId) => 5, (_, Kind::SecurityKey) => 1 };
+        let mut data = Sha256::digest(kind.rp()).to_vec();
+        data.extend([flags, 0, 0, 0, 0]);
+        let signed = SyntheticAuthenticator::from_scalar(&[credential[0]; 32]).unwrap()
+            .sign_bytes(data, client_data.to_vec(), false).unwrap();
+        Ok((signed.assertion.authenticator_data, signed.signature))
+    }
+}
+
+/// Production takes only what a person touched a key for: Touch ID or a security key, given that
+/// one purpose, until a date. The key does nothing else for the library.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_key_that_is_touched_signs_for_production_and_nothing_else() {
+    let (relay, tmp, account) = library("touch");
+    let p = relay.port;
+    let (owner, agent, gate) = (tmp.join("owner"), tmp.join("agent"), tmp.join("gate"));
+    let address = format!("{account} {ORIGIN}");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let hands = Hands::default();
+    let try_touch = |root: &Path, argv: &[&str]| {
+        let mut env = env(root, p);
+        env.touch = Box::new(hands.clone());
+        colophon_cli::commands::run(&mut env, &args::parse(&strs(argv))?).map(|r| r.value)
+    };
+    let touch = |root: &Path, argv: &[&str]| try_touch(root, argv).unwrap_or_else(|e| panic!("{argv:?}: {e:?}"));
+    let no = |root: &Path, argv: &[&str]| match try_touch(root, argv) {
+        Ok(v) => panic!("{argv:?} was let through: {v}"),
+        Err(e) => format!("{}: {}", e.reason(), e.detail()),
+    };
+    // The agent runs on the computer with the key; the gate is a server the owner let in.
+    for (root, label, role) in [(&agent, "Agent", "agent"), (&gate, "Gate", "server")] {
+        let asked = run(root, p, &["request", "--account", &account, "--home", &home, "--label", label, "--role", role, "--read", "notes"]);
+        run(&owner, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    let sign = |purpose: &'static str| ["sign", "--touch", "--audience", PRODUCTION, "--purpose", purpose, "--args", r#"{"commit":"abc123"}"#];
+    let check = |call: &Value, purpose: &str, more: &[&str]| {
+        try_touch(&gate, &[&["check", call["call"].as_str().unwrap(), "--audience", PRODUCTION, "--purpose", purpose][..], more].concat())
+    };
+    assert!(no(&agent, &sign("production.deploy")).contains("keys request"));
+
+    // Making a key gives it nothing, and it is not added without saying what for and how long.
+    let ask = |kind: &str, label: &str| touch(&tmp.join("nowhere"), &["keys", "request", &address, "--label", label, "--touch", kind]);
+    let finger = ask("touch-id", "Mac");
+    let line = finger["request"].as_str().unwrap();
+    assert!(!tmp.join("nowhere").exists(), "nothing is kept");
+    assert!(no(&owner, &["keys", "add", line, "--yes"]).contains("--signs"));
+    assert!(no(&owner, &["keys", "add", line, "--signs", "production.deploy", "--yes"]).contains("--expires"));
+    for (more, why) in [(&["--unlimited"][..], "no other limits"), (&["--longest", "1d"], "no other limits")] {
+        assert!(no(&owner, &[&["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--yes"][..], more].concat()).contains(why));
+    }
+    // Nor for anything the library itself is changed by.
+    for act in ["member.add", "law.amend", "write:notes", "*", "access.set"] {
+        let said = no(&owner, &["keys", "add", line, "--signs", act, "--expires", "7d", "--yes"]);
+        assert!(said.contains("only signs"), "{act}: {said}");
+    }
+    let plain = run(&tmp.join("plain"), p, &["keys", "request", &address, "--label", "Plain", "--approver"]);
+    assert!(no(&owner, &["keys", "add", plain["request"].as_str().unwrap(), "--signs", "production.deploy", "--expires", "7d", "--yes"]).contains("--touch"));
+
+    let give = |line: &str, purposes: &str, expires: &str| {
+        touch(&owner, &["keys", "add", line, "--signs", purposes, "--expires", expires, "--yes"])
+    };
+    touch(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--dry-run"]);
+    assert_eq!(touch(&owner, &["keys"])["keys"].as_array().unwrap().len(), 1, "a preview adds nothing");
+    assert_eq!(give(line, "production.deploy", "7d")["signer"], true);
+    let listed = touch(&owner, &["keys"]);
+    let row = listed["keys"].as_array().unwrap().iter().find(|k| k["label"] == "Mac").unwrap().clone();
+    assert_eq!((&row["signer"], &row["changesKeys"], &row["signs"][0]), (&true.into(), &false.into(), &"production.deploy".into()));
+
+    // The agent asks; the person sees what for, and touches. The gate takes it once.
+    let call = touch(&agent, &sign("production.deploy"));
+    let reason = hands.0.borrow().reasons.last().unwrap().clone();
+    assert!(reason.contains("production.deploy") && reason.contains(PRODUCTION) && reason.contains("abc123"), "{reason}");
+    let yes = check(&call, "production.deploy", &["--touch"]).unwrap();
+    assert_eq!((&yes["touch"], &yes["verified"], &yes["label"], &yes["args"]["commit"]),
+        (&true.into(), &true.into(), &"Mac".into(), &"abc123".into()));
+    assert_eq!(check(&call, "production.deploy", &["--touch"]).unwrap_err().reason(), "replay");
+    // It signs for nothing else, here or at the gate.
+    assert!(no(&agent, &sign("staging.deploy")).starts_with("notGranted"));
+    let call = touch(&agent, &sign("production.deploy"));
+    assert!(check(&call, "staging.deploy", &[]).is_err());
+
+    // A key that signs without a touch signs nothing.
+    hands.0.borrow_mut().untouched = true;
+    assert!(try_touch(&agent, &sign("production.deploy")).is_err());
+    hands.0.borrow_mut().untouched = false;
+    // An agent given the purpose signs with nobody there: a gate that wants a touch refuses that, and does not use it up.
+    let robot = tmp.join("robot");
+    let asked = run(&robot, p, &["request", "--account", &account, "--home", &home, "--label", "Robot",
+        "--service", PRODUCTION, "--purposes", "production.deploy"]);
+    run(&owner, p, &["approve", asked["request"].as_str().unwrap(), "--service", PRODUCTION, "--purposes", "production.deploy", "--yes"]);
+    let raw = touch(&robot, &["sign", "--audience", PRODUCTION, "--purpose", "production.deploy"]);
+    assert_eq!(check(&raw, "production.deploy", &["--touch"]).unwrap_err().reason(), "notTouched");
+    assert_eq!(check(&raw, "production.deploy", &[]).unwrap()["touch"], false);
+
+    // A security key beside it: a touch, and it says that nobody checked whose.
+    let usb = ask("security-key", "Blue");
+    give(usb["request"].as_str().unwrap(), "production.deploy,staging.deploy", "30d");
+    hands.0.borrow_mut().keys.retain(|(kind, _)| *kind == Kind::SecurityKey);
+    let call = touch(&agent, &sign("production.deploy"));
+    let yes = check(&call, "production.deploy", &["--touch"]).unwrap();
+    assert_eq!((&yes["touch"], &yes["verified"], &yes["label"]), (&true.into(), &false.into(), &"Blue".into()));
+    // Its purposes are replaced, not added to.
+    give(usb["request"].as_str().unwrap(), "staging.deploy", "30d");
+    assert!(no(&agent, &sign("production.deploy")).starts_with("noKeyHere"), "only the Mac may, and it isn't here");
+    touch(&agent, &sign("staging.deploy"));
+
+    // Taken away, a call it signed a moment ago is refused. Added again, it signs again, until it ends.
+    let last = touch(&agent, &sign("staging.deploy"));
+    assert_eq!(touch(&owner, &["keys", "remove", "Blue", "--yes"])["removed"], true);
+    assert!(check(&last, "staging.deploy", &["--touch"]).is_err());
+    assert!(no(&agent, &sign("staging.deploy")).starts_with("notGranted"));
+    give(usb["request"].as_str().unwrap(), "staging.deploy", "30d");
+    touch(&agent, &sign("staging.deploy"));
+    give(usb["request"].as_str().unwrap(), "staging.deploy", "10s");
+    std::thread::sleep(std::time::Duration::from_secs(11));
+    assert!(no(&agent, &sign("staging.deploy")).starts_with("notGranted"), "it ended");
 }
 
 #[test]
