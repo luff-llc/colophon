@@ -388,7 +388,11 @@ fn two_owners_decide_together() {
     alone["veto"] = serde_json::json!({"key": first});
     std::fs::write(&draft, alone.to_string()).unwrap();
     let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
-    let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
+    // A dry run doesn't sync, and says so where it needs to.
+    let look = ["cosign", &line(&half, "cosign"), "--dry-run"];
+    assert!(refused(&two, p, &look).contains("colophon sync"));
+    run(&two, p, &["sync"]);
+    let shown = run(&two, p, &look)["shows"]["rules"].to_string();
     for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
         assert!(shown.contains(rule), "{shown}");
     }

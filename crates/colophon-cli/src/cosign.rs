@@ -177,6 +177,9 @@ fn answer_kinds(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool)
     if first == me {
         return Err(usage("this key signed that change already: another owner signs it"));
     }
+    if dry {
+        look_newer(s, head["seq"].as_u64().and_then(|seq| seq.checked_sub(1)))?;
+    }
     let account = s.engine.account();
     account.begin_kinds_from(&body, &signature(&v["signature"])?, &[first.clone(), me.clone()])?;
     let by = labels(account, &[first]).remove(0);
@@ -411,6 +414,17 @@ fn signature(v: &Value) -> CliResult<Vec<u8>> {
         .ok_or_else(|| usage("that line has no whole signature: copy it again"))
 }
 
+/// A dry run doesn't sync, so the change may go on from the entry `on` that this computer has not seen yet.
+fn look_newer(s: &Session, on: Option<u64>) -> CliResult<()> {
+    if on.is_some_and(|on| on > s.engine.account().head().0) {
+        return Err(CliError::refused(
+            "preview",
+            "that change goes on from a newer copy of the library than this computer has: run `colophon sync`, then look again",
+        ));
+    }
+    Ok(())
+}
+
 /// How old a change may be when it is signed: a home refuses an entry dated five minutes back, and it has to get there.
 const IN_TIME_MS: i64 = 5 * 60_000 - 10_000;
 
@@ -428,6 +442,9 @@ fn in_time(env: &Env, change: &Value) -> CliResult<()> {
 
 /// The other owner's half: read the change here, show it, and sign it.
 fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> CliResult<Reply> {
+    if dry {
+        look_newer(s, v["change"]["seq"].as_u64())?;
+    }
     let account = s.engine.account();
     let evidence = account.law_change_from(&v["change"], s.id())?;
     if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
