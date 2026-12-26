@@ -382,11 +382,11 @@ stored on that device, with no `published`: it goes to the homes with the next s
 
 An app can say which of its controls an agent may use. That is its **agent area**: a document with named actions, each
 with the control the app lights up. The agent calls an action by name and never clicks. What saves, sends, approves, pays,
-shares or removes is the person's to press. What an agent shows is a **card**, as data: the app draws it.
+shares, removes, declines, undoes or opens the app's own page is the person's to press. What an agent shows is a **card**, as data: the app draws it.
 
 The rules, the limits and the refusals are in the crate `colophon-agent`, and `conformance/area.json` there holds them as cases, with
 two areas and two showcases beside it. `cards.json` is the table of cards. Colophon owns all of these. An app brings its area and its showcase, and calls
-the rules through `agentRule` (Swift, Kotlin, JavaScript); it keeps no second copy. `colophon agent area`, `play` and `replay` check and
+the rules through `agentRule` (Swift and Kotlin take and give JSON text, JavaScript values with types); it keeps no second copy. `colophon agent area`, `play` and `replay` check and
 show the documents, and `examples/agent-area` is a small app that uses them. This section says only what no check can.
 
 - **Wire every control through `press`**, the agent's calls and the person's own presses alike. On `ok` do what the control does, with
@@ -398,7 +398,8 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   nothing here can check it. What holds whatever a program says is the library's side: through a chat app it can only suggest. The person answers it in the app. A chat app that may save (`mcp-approve --save`) can
   report a yes to one change (§5.1), but never to one that can't be undone. That answer names the chat app (`heard`, from the pairing), and a replay says `reported` and
   `by: agent`, never that the person took it. Show it so: "Chat says you said yes". `replay` says `person` only of an answer that a member who is no agent wrote: pass the `answer`
-  records with their `author` (`updated.author`), and `agents`, the IDs of all `agent` records and the request's `by`. Without these every yes is `reported`. An agent and
+  records with their `author` (`updated.author`), and `agents`: the IDs of all `agent` records, the request's `by`, and every member the library lists that was let in as an
+  agent or a program, also without an `agent` record. One that is missing there counts as the person. Without `author` or `agents` every yes is `reported`. An agent and
   a person who share one key look the same, so give the agent its own.
 - **The page of an area** goes only to the actions that open a card (`card: true`), or to those that look where no action says so: a chat app
   may open a page anew at each call of a tool that names one. The open card calls a look action itself to see what the agent changed.
@@ -406,12 +407,18 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   all; more goes in several. What is wrong in an item is named by its place (`links.3.url`, the first item is 0). A web address has the type `address`, up to 8,192 characters.
   The rule checks how it is written; whether to open it is the app's to judge.
 - **The section of the library** (`library: reading.saved`) says where the area's records are, since the names of its tools can't have a dot. Each tool carries
-  it as `_meta["colophon/section"]`, for a relay to charge by and to show when it asks for the person's yes. It gives no access: what a chat app may
-  read or suggest is its pairing's. A relay takes it from the device's list of tools, never from a chat app, and charges a page as the tool that names it.
+  it as `_meta["colophon/section"]`, and a relay may charge by it in place of the section in the name; a page costs what the tool that names it costs. It is the program's own
+  word, so Colophon holds it to that behind `--through`: while the program answers such a tool, its `colophon/call` reaches that section only, and the first
+  section a tool names stands while the server runs. It gives no access: what a chat app may read or suggest is its pairing's. A tool that never asks the library can name
+  any section, so a relay that asks a person shows it as "the app says", and takes it only from the device's list of tools.
 - **A card whose server keeps nothing** is fine, for a person who has no library yet. The call that opens the card holds the whole list, and the card keeps it. When something is
   ticked, the card tells the chat app all that is ticked now (`ui/update-model-context`: the last one replaces those before). Such an area has the
   action that opens the card and no `draft` that changes an open one: to change the list the agent opens a new card. What the card says there comes
   from a page, so nobody may take it for the person's press.
+- **What the person typed** is never refused by `press` for its length or its characters, only for being no text or over 256 KiB with the rest (`large`): the app's own
+  rules judge it, and say what is wrong. An agent's text has the limits of its tool.
+- **On a web page** only `event.isTrusted` of the `click` or the key press tells a person from a script: a form's `submit` and a box's `change` are trusted too when a
+  script called `click()` or `requestSubmit()`. A program that drives the browser from outside looks like the person, and nothing here can tell.
 - **Opening the app's own page** (`does: open`) is the person's. In a chat app the card does it without a tool (`ui/open-link`). Put what it hands over after a `#` in the
   address, which browsers don't send to a server, and let the page ask before it saves: anyone can make such an address.
 - **In a chat app's card** use a button, not a form, which the chat app's frame may not let a page send. In `ui/message`, `content` is a list of blocks.
@@ -428,8 +435,12 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
 - **What can't be undone** (`lasting`, of an item and of each part) is read from the app's kinds, not from what a change says of itself, so pass all of `kinds`, to `take`, `putBack` and `undo` too. An item best holds one
   such change: if the library refuses a second, the first stays. The card says
   "can't be undone" at the item before the yes, and no Undo is shown after it: show Undo only where `replay` says `undo`.
-- **After `accept`** nothing is written yet. For each place ask `covers` for every part, then `take`, and write an `answer`. The same yes
-  again finds nothing left to write. What wasn't ticked waits: it isn't declined.
+- **Give `touch`** (the agent's brief has it, and it may stand alone) to `changesCard` and `accept`: what the agent isn't meant to write is then left out, as `notCovered`. What is of a
+  kind the app doesn't have always is.
+- **After `accept`** nothing is written yet. For each place, in the order of its answer, `take` with the records as they are by then, and write an `answer`. The same yes
+  again finds nothing left to write. What wasn't ticked waits: it isn't declined. Two that can't both be made, such as two numbers for the same thing, are refused as `clash`,
+  with the lower one's place: say so, and let the person choose. On `moved` or `changed` draw the card again.
+- **After an Undo** the offer waits again: give the `answer` as it is (`undone`), and it is on the card, not ticked.
 
 ### 5.3 Through a five-verb door
 

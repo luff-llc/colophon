@@ -13,8 +13,9 @@ const rule = (name, input) =>
 
 const links = JSON.parse(read(`${cases}area-links.json`));
 // In a chat the area has two more: one call opens the card with a whole list (`card`), and one looks at it.
-const { show_links, look } = JSON.parse(read(`${cases}area-reading.json`)).controls;
-Object.assign(links.controls, { show_links, look });
+const { library, controls: { show_links, look } } = JSON.parse(read(`${cases}area-reading.json`));
+Object.assign(links, { library, controls: { ...links.controls, show_links, look } });
+links.controls.add_link.inputs = show_links.inputs[0].of;
 
 function page(live) {
   const flow = (short, name) => {

@@ -214,8 +214,8 @@ pub fn replay(
         } else if held && matches!(state, "stands" | "taken" | "reported") && put_back(changes, &place, record, kinds, remove).is_some() {
             frame["undo"] = json!(true);
         }
-        let head = shown().next().and_then(|c| Some((c["kind"].as_str()?, c["set"].as_object()?)));
-        if let Some((action, c)) = area.zip(head).and_then(|(area, (kind, set))| area.writer(kind, set)) {
+        let made: Vec<_> = shown().filter_map(|c| Some((c["kind"].as_str()?, c["set"].as_object()?))).collect();
+        if let Some((action, c)) = area.and_then(|area| area.writer(&made)) {
             frame["action"] = json!(action);
             frame["control"] = json!(c.control);
             frame["does"] = json!(c.does);

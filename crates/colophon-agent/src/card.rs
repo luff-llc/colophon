@@ -6,9 +6,9 @@
 
 use crate::area::{names_section, Area};
 use crate::text::{cards, id, limit, looks, size, tame, unknown, within, words};
-use crate::{condition_of, item, lasts, take};
+use crate::{condition_of, item, lasts, take, Touch};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The format of a card.
 pub const CARD_FORMAT: &str = "colophon/card/1";
@@ -297,6 +297,10 @@ impl<'a> Said<'a> {
     pub(crate) fn to(&self, place: &str) -> Option<&'a Value> {
         self.0.get(place).filter(|a| !a.is_null()).map(|a| a.get("answer").unwrap_or(a))
     }
+    /// Whether an offer at this place waits for a yes: nothing was said to it, or a yes was undone since.
+    fn waits(&self, place: &str) -> bool {
+        self.to(place).is_none_or(|said| said == "undone")
+    }
     /// Who reported the answer, as it says itself.
     pub(crate) fn heard(&self, place: &str) -> Option<&'a str> {
         self.0.get(place)?.get("heard")?.as_str().filter(|name| !name.is_empty())
@@ -322,18 +326,36 @@ pub(crate) fn left_out(place: &str, (why, at): Fault) -> Value {
     out
 }
 
+/// Whether the agent may bring all of an item: every part is of a kind the app has, and in the fields that `touch` (a brief's, by
+/// kind) lets it write, when that is given.
+fn brings(item: &Value, kinds: &[Value], touch: Option<&Touch>) -> bool {
+    let has = |part: &Value| kinds.iter().any(|k| k["name"] == part["kind"]) && touch.is_none_or(|t| crate::covered(t, part));
+    item["parts"].as_array().is_some_and(|parts| parts.iter().all(has))
+}
+
 /// The card for a request's `changes`: `{"ok": true, "card", "leftOut"}`, or `{"ok": false, "why", "at"}`. What was refused,
-/// answered or is `quiet` isn't on it. `leftOut` names what can't be shown as it is, and why: an app says so, and
+/// answered or is `quiet` isn't on it. An offer that was taken and undone is, not ticked; so is one that would write another
+/// value over what one above it writes. `touch` are the fields the agent may write, by kind, as in its brief: what goes beyond
+/// them, or is of a kind the app doesn't have, is left out as `notCovered`. `leftOut` names what can't be shown as it is, and why: an app says so, and
 /// never takes one of those by a press on this card.
-pub fn changes_card(card_id: &Value, changes: &Value, kinds: &[Value], remove: &str, said: &Value, note: &Value, area: &Value) -> Result<Value, String> {
+#[allow(clippy::too_many_arguments)]
+pub fn changes_card(card_id: &Value, changes: &Value, kinds: &[Value], touch: Option<&Touch>, remove: &str, said: &Value, note: &Value, area: &Value) -> Result<Value, String> {
     let said = Said::read(said)?;
-    let (mut shown, mut left) = (vec![], vec![]);
+    let (mut shown, mut left, mut ticked) = (vec![], vec![], BTreeMap::new());
     for Seen { place, item } in items(changes, kinds, remove)? {
         match item {
-            _ if said.to(&place).is_some() => {}
+            Ok(item) if item["form"] == "offer" && !said.waits(&place) => {}
+            Ok(item) if item["form"] != "offer" && said.to(&place).is_some() => {}
+            Err(_) if said.to(&place).is_some() => {}
             Ok(item) if item["form"] == "refused" => {}
+            Ok(item) if !brings(&item, kinds, touch) => left.push(left_out(&place, ("notCovered", String::new()))),
             Ok(item) if size(&item) > limit("bytes") => left.push(left_out(&place, ("bytes", String::new()))),
-            Ok(item) => shown.push(item),
+            Ok(mut item) => {
+                if item["ticked"] == true && (said.to(&place).is_some() || !agrees(&item, &mut ticked)) {
+                    item["ticked"] = json!(false);
+                }
+                shown.push(item);
+            }
             Err(fault) => left.push(left_out(&place, fault)),
         }
     }
@@ -350,22 +372,38 @@ pub fn changes_card(card_id: &Value, changes: &Value, kinds: &[Value], remove: &
     })
 }
 
+/// Whether an item writes no other value than those `written` before it, by kind, ID and field. If so, its own are added.
+fn agrees(item: &Value, written: &mut BTreeMap<(String, String, String), Value>) -> bool {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    let parts = item["parts"].as_array().into_iter().flatten();
+    let own: Vec<_> = parts
+        .flat_map(|p| p["set"].as_object().into_iter().flatten().map(|(f, v)| ((text(&p["kind"]), text(&p["id"]), f.clone()), v.clone())))
+        .collect();
+    let agrees = own.iter().all(|(at, value)| written.get(at).is_none_or(|there| there == value));
+    if agrees {
+        written.extend(own);
+    }
+    agrees
+}
+
 /// The answer for a card that is refused.
 pub(crate) fn refused((why, at): Fault) -> Value {
     json!({"ok": false, "why": why, "at": at})
 }
 
 /// One yes for several changes of a `changes` card: `{"ok": true, "places", "lasting"}`, or `{"ok": false, "why", "place"?}`
-/// with `nothing` (nothing is ticked), `unknown` (no such offer on the card), `answered`, `changed` (what would be made
-/// now is not what the card showed, so the yes was to something else), or `moved` (the records were changed since, so it
-/// can't be made). All or none. What isn't ticked is not declined. `lasting` are the places that can't be undone.
+/// with `nothing` (nothing is ticked), `unknown` (no such offer on the card), `answered`, `notCovered` (see [`changes_card`]),
+/// `changed` (what would be made now is not what the card showed, so the yes was to something else), `moved` (the records were
+/// changed since, so it can't be made) or `clash` (it can't be made after those ticked above it, such as another number for the
+/// same thing: the person has to choose). All or none. What isn't ticked is not declined. `lasting` are the places that can't be undone.
 ///
-/// It writes nothing: [`take`] gives the writes for each place, and [`Brief::covers`](crate::Brief::covers) says
-/// whether the agent may bring it.
+/// It writes nothing. For each place, in this order, [`take`] gives the writes, from the records as they are by then.
+#[allow(clippy::too_many_arguments)]
 pub fn accept(
     shown: &Value,
     changes: &Value,
     kinds: &[Value],
+    touch: Option<&Touch>,
     record: &dyn Fn(&str, &str) -> Option<Value>,
     remove: &str,
     said: &Value,
@@ -397,8 +435,11 @@ pub fn accept(
             return no("unknown");
         };
         let place = tick.as_str().unwrap_or_default();
-        if said.to(place).is_some() {
+        if !said.waits(place) {
             return no("answered");
+        }
+        if !brings(item, kinds, touch) {
+            return no("notCovered");
         }
         if !now.iter().any(|s| s.place == place && s.item.as_ref().is_ok_and(|now| bare(now) == bare(item))) {
             return no("changed");
@@ -411,7 +452,22 @@ pub fn accept(
     if places.is_empty() {
         return Ok(json!({"ok": false, "why": "nothing"}));
     }
-    // In the order of the card.
+    // In the order of the card, each on what those before it leave.
+    let mut left: BTreeMap<(String, String), Value> = BTreeMap::new();
+    for place in on_card.iter().filter_map(|i| i["place"].as_str()).filter(|p| places.contains(p)) {
+        let then = |kind: &str, id: &str| left.get(&(kind.to_string(), id.to_string())).cloned().or_else(|| record(kind, id));
+        let Some(writes) = take(changes, place, &then, kinds, remove) else {
+            return Ok(json!({"ok": false, "why": "clash", "place": place}));
+        };
+        for (kind, fields) in writes {
+            let id = fields["id"].as_str().unwrap_or_default().to_string();
+            let mut after = left.remove(&(kind.clone(), id.clone())).or_else(|| record(&kind, &id)).unwrap_or_else(|| json!({}));
+            if let (Some(after), Some(fields)) = (after.as_object_mut(), fields.as_object()) {
+                after.extend(fields.clone());
+            }
+            left.insert((kind, id), after);
+        }
+    }
     let taken = on_card.iter().filter(|i| i["place"].as_str().is_some_and(|p| places.contains(p)));
     let lasting: Vec<_> = taken.clone().filter(|i| i["lasting"] == true).map(|i| &i["place"]).collect();
     Ok(json!({"ok": true, "places": taken.map(|i| &i["place"]).collect::<Vec<_>>(), "lasting": lasting}))

@@ -4,7 +4,7 @@
 //! control up. What saves, sends, approves, pays, shares or removes is the person's to press, and a document that
 //! says otherwise is refused.
 
-use crate::text::{check, closed, limit, size, tame, unknown, within, words};
+use crate::text::{blank, check, closed, limit, size, tame, unknown, within, words};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,11 +30,13 @@ const SECTION_META: &str = "colophon/section";
 const MAX_WHOLE: u64 = (1 << 53) - 1;
 
 /// What a control may do, whether an agent may be the one to do it, and the words an agent reads.
-const DOES: [(&str, bool, &str); 10] = [
+const DOES: [(&str, bool, &str); 12] = [
     ("look", true, "Only looks. Nothing changes."),
     ("draft", true, "Changes only what is on the screen. Nothing is saved."),
     ("suggest", true, "Leaves a suggestion, which the person answers."),
     ("open", false, "Opens the app's own page. Only the person presses this."),
+    ("decline", false, "Says no. Only the person presses this."),
+    ("undo", false, "Takes something back. Only the person presses this."),
     ("save", false, "Saves. Only the person presses this."),
     ("send", false, "Sends. Only the person presses this."),
     ("approve", false, "Approves. Only the person presses this."),
@@ -193,7 +195,7 @@ impl Area {
     }
 
     /// What an action does, or why it does nothing: `{"ok": true, "step"}`, or `{"ok": false, "why", "field"?}` with
-    /// `unknown` (no such action), `personOnly` or `input`. In a list, `field` is like `links.3.url`, the first item being 0.
+    /// `unknown` (no such action), `personOnly`, `large` (the input is over 256 KiB: send less at once) or `input`. In a list, `field` is like `links.3.url`, the first item being 0.
     /// `by` is `person` only for a press the app saw itself. A call that
     /// came through a chat app is the agent's, also one from a card there; so is whatever else `by` says.
     pub fn press(&self, by: &Value, action: &Value, input: &Value) -> Value {
@@ -207,7 +209,10 @@ impl Area {
         }
         let empty = json!({});
         let input = if input.is_null() { &empty } else { input };
-        match input.as_object().filter(|_| size(input) <= MAX_GIVEN).ok_or(None).and_then(|given| fits(&c.inputs, given)) {
+        if size(input) > MAX_GIVEN {
+            return no("large");
+        }
+        match input.as_object().ok_or(None).and_then(|given| fits(&c.inputs, given, by == "person")) {
             Err(field) => {
                 let mut no = no("input");
                 if let Some(field) = field {
@@ -221,16 +226,19 @@ impl Area {
         }
     }
 
-    /// The first control, by name, that changes these fields of a kind.
-    pub(crate) fn writer(&self, kind: &str, set: &Map<String, Value>) -> Option<(&str, &Control)> {
-        self.controls.iter().find(|(_, c)| c.changes(kind, set)).map(|(action, c)| (action.as_str(), c))
+    /// The first control, by name, that makes all of these changes, each a kind and its fields; when none does, the first that
+    /// makes the first of them.
+    pub(crate) fn writer(&self, changes: &[(&str, &Map<String, Value>)]) -> Option<(&str, &Control)> {
+        let first = |of: &[(&str, &Map<String, Value>)]| self.controls.iter().find(|(_, c)| of.iter().all(|(kind, set)| c.changes(kind, set)));
+        let head = changes.get(..1)?;
+        first(changes).or_else(|| first(head)).map(|(action, c)| (action.as_str(), c))
     }
 
     /// Whether pressing `action` may show this change. A kind that some control writes is what the app keeps: only a
     /// control that says so changes it, or a draft would be shown as saved.
     pub(crate) fn may_show(&self, action: &str, kind: &str, set: &Map<String, Value>) -> bool {
         let kept = self.controls.values().any(|c| c.writes.contains_key(kind));
-        self.controls.get(action).is_some_and(|c| c.does != "look" && (!kept || c.changes(kind, set)))
+        self.controls.get(action).is_some_and(|c| !matches!(c.does, "look" | "open") && (!kept || c.changes(kind, set)))
     }
 }
 
@@ -341,17 +349,19 @@ impl Input {
     }
 
     /// Whether it takes a value; else what is wrong, as the end of a path: empty for the value itself.
-    fn takes(&self, value: &Value) -> Result<(), String> {
+    /// What the person typed or pasted themselves is theirs: any text will do, and the app's own rules judge it.
+    fn takes(&self, value: &Value, typed: bool) -> Result<(), String> {
         let fine = match (self.kind, &self.choices, &self.items) {
             (_, _, Some((of, most))) => {
                 let list = value.as_array().filter(|l| (1..=*most).contains(&l.len())).ok_or(String::new())?;
                 for (n, item) in list.iter().enumerate() {
                     let item = item.as_object().ok_or(format!(".{n}"))?;
-                    fits(of, item).map_err(|field| format!(".{n}{}", field.map(|f| format!(".{f}")).unwrap_or_default()))?;
+                    fits(of, item, typed).map_err(|field| format!(".{n}{}", field.map(|f| format!(".{f}")).unwrap_or_default()))?;
                 }
                 true
             }
             ("string", Some(choices), _) => choices.contains(value),
+            ("string" | "address", None, _) if typed => value.is_string(),
             ("string", ..) => check(value, MAX_INPUT, Some(limit("longLines"))).is_ok(),
             ("address", ..) => is_address(value),
             ("integer", ..) => value.as_i64().is_some_and(|n| n.unsigned_abs() <= MAX_WHOLE),
@@ -361,26 +371,26 @@ impl Input {
     }
 }
 
-/// Whether a value is written as an address on the web: `http://` or `https://`, a host, no space, and nothing hidden.
-/// Whether it is a good one is for the app to say.
+/// Whether a value looks like an address on the web: `http://` or `https://`, then something that is no path, with no space, nothing
+/// that shows as one, and nothing hidden. Whether it is a good one, with a host there is, is for the app to say.
 fn is_address(value: &Value) -> bool {
     let rest = value.as_str().and_then(|s| {
         let (scheme, rest) = s.split_once("://")?;
         (scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")).then_some(rest)
     });
     check(value, MAX_ADDRESS, None).is_ok()
-        && rest.is_some_and(|r| !r.contains(|c: char| c.is_whitespace() || c == '\\') && !r.starts_with(['/', '?', '#']) && !r.is_empty())
+        && rest.is_some_and(|r| !r.contains(|c: char| blank(c) || c == '\\') && !r.starts_with(['/', '?', '#']) && !r.is_empty())
 }
 
 /// Whether an input is one the control takes; else the field that is wrong, when it can be named.
-fn fits(inputs: &[Input], given: &Map<String, Value>) -> Result<(), Option<String>> {
+fn fits(inputs: &[Input], given: &Map<String, Value>, typed: bool) -> Result<(), Option<String>> {
     let names: Vec<&str> = inputs.iter().map(|i| i.name.as_str()).collect();
     if let Some(other) = unknown(given, &names) {
         return Err(tame(other).map(str::to_string));
     }
     for i in inputs {
         match given.get(&i.name) {
-            Some(value) => i.takes(value).map_err(|end| Some(format!("{}{end}", i.name)))?,
+            Some(value) => i.takes(value, typed).map_err(|end| Some(format!("{}{end}", i.name)))?,
             None if i.required => return Err(Some(i.name.clone())),
             None => {}
         }
@@ -401,7 +411,7 @@ fn schema(inputs: &[Input]) -> Value {
             (None, "string") => field["maxLength"] = json!(MAX_INPUT),
             (None, "address") => {
                 field["maxLength"] = json!(MAX_ADDRESS);
-                field["pattern"] = json!("^[Hh][Tt][Tt][Pp][Ss]?://");
+                field["pattern"] = json!(r"^[Hh][Tt][Tt][Pp][Ss]?://[^\s/?#\\][^\s\\]*$");
             }
             _ => {}
         }

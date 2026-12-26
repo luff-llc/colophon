@@ -184,6 +184,34 @@ pub fn kinds() -> Vec<Value> {
     }
 }
 
+/// The kinds an agent may change or make, and the fields it may write of each.
+pub type Touch = BTreeMap<String, BTreeSet<String>>;
+
+/// Reads the `touch` of a brief, also where it stands alone.
+fn touches(map: &Map<String, Value>) -> Result<Touch, String> {
+    let mut touch = BTreeMap::new();
+    for (kind, fields) in map {
+        let fields: BTreeSet<String> = names(Some(fields), &format!("the fields of {kind}"))?.into_iter().collect();
+        if fields.contains("id") {
+            return Err("\"id\" names a record; it is not a field to touch".into());
+        }
+        if OWN_KINDS.contains(&kind.as_str()) {
+            return Err(format!("{kind} belongs to the agent's own rules, not to the app"));
+        }
+        touch.insert(kind.clone(), fields);
+    }
+    Ok(touch)
+}
+
+/// Whether every field a change writes, or would put back, is one of these.
+fn covered(touch: &Touch, change: &Value) -> bool {
+    let Some(fields) = change["kind"].as_str().and_then(|k| touch.get(k)) else {
+        return false;
+    };
+    let within = |v: &Value| v.as_object().is_none_or(|m| m.keys().all(|f| fields.contains(f)));
+    change["set"].as_object().is_some_and(|m| !m.is_empty()) && within(&change["set"]) && within(&change["was"])
+}
+
 /// What an app brings: how its agent is told what to do, and the most it may do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Brief {
@@ -198,7 +226,7 @@ pub struct Brief {
     /// The kinds it is shown.
     pub see: Vec<String>,
     /// The kinds it may change or make, and the fields it may write of each.
-    pub touch: BTreeMap<String, BTreeSet<String>>,
+    pub touch: Touch,
     /// The fields that put a record away when true.
     pub remove: Vec<String>,
     /// When given, the agent takes only requests about a record of these kinds. So a receipt, whose
@@ -225,17 +253,11 @@ impl Brief {
                 .ok_or(format!("a brief needs \"{k}\", a text"))
         };
         let see = names(map.get("see"), "\"see\"")?;
-        let mut touch = BTreeMap::new();
-        for (kind, fields) in map.get("touch").and_then(Value::as_object).ok_or("a brief needs \"touch\", an object")? {
-            if !see.contains(kind) {
-                return Err(format!("the agent may touch {kind} but is not shown it"));
-            }
-            let fields: BTreeSet<String> = names(Some(fields), &format!("the fields of {kind}"))?.into_iter().collect();
-            if fields.contains("id") {
-                return Err("\"id\" names a record; it is not a field to touch".into());
-            }
-            touch.insert(kind.clone(), fields);
+        let touch = map.get("touch").and_then(Value::as_object).ok_or("a brief needs \"touch\", an object")?;
+        if let Some(kind) = touch.keys().find(|k| !see.contains(k)) {
+            return Err(format!("the agent may touch {kind} but is not shown it"));
         }
+        let touch = touches(touch)?;
         if let Some(own) = see.iter().find(|k| OWN_KINDS.contains(&k.as_str())) {
             return Err(format!("{own} belongs to the agent's own rules, not to the app"));
         }
@@ -264,11 +286,7 @@ impl Brief {
     /// `label` that says something else. So this is asked again before an offer is taken or a change undone,
     /// and an app shows what `set` holds beside the `label`.
     pub fn covers(&self, change: &Value) -> bool {
-        let Some(fields) = change["kind"].as_str().and_then(|k| self.touch.get(k)) else {
-            return false;
-        };
-        let within = |v: &Value| v.as_object().is_none_or(|m| m.keys().all(|f| fields.contains(f)));
-        change["set"].as_object().is_some_and(|m| !m.is_empty()) && within(&change["set"]) && within(&change["was"])
+        covered(&self.touch, change)
     }
 
     /// The field that puts a record away, and so takes back one that was made: the first of `remove`.
@@ -992,7 +1010,7 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `job` | `brief`, `id`, `request`, `records`, `kinds`, `earlier`, `allows`, `now` | the job |
 /// | `judge` | `brief`, `kinds` (the app's documents), `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped`, and `language` when given |
 /// | `serves` | `agent`, `request` | whether an `agent` record says it takes such a request |
-/// | `covers` | `brief`, `change` | whether a kept change is one the agent may bring: ask before taking or undoing it |
+/// | `covers` | `brief`, or its `touch` alone, `change` | whether a kept change is one the agent may bring: ask before taking or undoing it |
 /// | `apply`, `stands` | `change`, `now`, `remove` | the fields to write or null; `stands`: whether it does |
 /// | `undo` | `change`, `now`, `kinds`, `remove` | the fields to write or null |
 /// | `take`, `putBack` | `changes`, `place`, `records`, `kinds`, `remove` | the writes that make or take back what the person ticks as one, each `{kind, fields}`, or null |
@@ -1005,17 +1023,20 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `replay` | `changes`, `answers`, `agents`, `records`, `kinds`, `area`, `remove`; or `area`, `steps` | `sample`, `from`, `frames`, and `leftOut` when something can't be shown ([`replay`], [`replay_steps`]) |
 /// | `cards` | nothing | the table of cards, `cards.json` |
 /// | `card` | `card`, `from` | `{ok, card}`, or `{ok, why, at}` ([`card`]) |
-/// | `changesCard` | `id`, `changes`, `kinds`, `remove`, `answers`, `note`, `area` | `{ok, card, leftOut}`, or `{ok, why, at}` ([`changes_card`]) |
-/// | `accept` | `card`, `changes`, `kinds`, `records`, `remove`, `answers`, `ticked` | `{ok, places, lasting}`, or `{ok, why, place}` ([`accept`]) |
+/// | `changesCard` | `id`, `changes`, `kinds`, `touch`, `remove`, `answers`, `note`, `area` | `{ok, card, leftOut}`, or `{ok, why, at}` ([`changes_card`]) |
+/// | `accept` | `card`, `changes`, `kinds`, `touch`, `records`, `remove`, `answers`, `ticked` | `{ok, places, lasting}`, or `{ok, why, place}` ([`accept`]) |
 ///
 /// `kinds` are the app's kind documents, all of them: they say what can't be undone, and without them nothing is answered.
 /// `answers` are by an item's place: `{"0": "declined"}`, or the `answer` record in place of the word. `replay` calls an
-/// answer the person's only when it can see that: give it the record with its `author` (`updated.author`), and `agents`, the member IDs of all
-/// `agent` records and of who answered the request (`by`).
+/// answer the person's only when it can see that: give it the record with its `author` (`updated.author`), and `agents`, the member IDs of
+/// everything that isn't the person: all `agent` records, who answered the request (`by`), and every member of the library that was let in as
+/// an agent or a program, whether it has an `agent` record or not. One that is missing counts as the person.
+/// `touch` is that of the agent's brief: give it, or what the agent brings beyond it is on the card.
 ///
 /// `Err` says what is wrong with the input, or why an answer is none.
 pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
     let brief = || Brief::read(&input["brief"]);
+    let touch = || input.get("touch").filter(|t| !t.is_null()).map(|t| touches(t.as_object().ok_or("\"touch\" is an object, by kind")?)).transpose();
     let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
     let now = input.get("now").filter(|n| !n.is_null());
     let remove = input["remove"].as_str().unwrap_or("removed");
@@ -1024,7 +1045,10 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
     Ok(match name {
         "kinds" => Value::Array(kinds()),
         "takes" => json!(brief()?.is_for(&input["request"])),
-        "covers" => json!(brief()?.covers(&input["change"])),
+        "covers" => json!(match touch()? {
+            Some(touch) => covered(&touch, &input["change"]),
+            None => brief()?.covers(&input["change"]),
+        }),
         "serves" => json!(serves(&input["agent"], &input["request"])),
         "job" => job(
             &brief()?,
@@ -1110,12 +1134,12 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
             Ok(()) => json!({"ok": true, "card": input["card"]}),
             Err(fault) => card::refused(fault),
         },
-        "changesCard" => changes_card(&input["id"], &input["changes"], kinds_given()?, remove, &input["answers"], &input["note"], &input["area"])?,
+        "changesCard" => changes_card(&input["id"], &input["changes"], kinds_given()?, touch()?.as_ref(), remove, &input["answers"], &input["note"], &input["area"])?,
         "accept" => {
             if !input["records"].is_object() {
                 return Err("a yes needs \"records\", by kind, as they are now".into());
             }
-            accept(&input["card"], &input["changes"], kinds_given()?, &record, remove, &input["answers"], &input["ticked"])?
+            accept(&input["card"], &input["changes"], kinds_given()?, touch()?.as_ref(), &record, remove, &input["answers"], &input["ticked"])?
         }
         other => return Err(format!("there is no rule \"{other}\"")),
     })
