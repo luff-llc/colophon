@@ -1085,8 +1085,6 @@ public extension LibraryFlow {
     func contentsIfSetAside() async -> LibraryContents? { nil }
     var signInNeedsLeaveFirst: Bool { false }
     func askAgain() async {}
-    func joiningCheckMatches(_ shown: WaitingForDevice) async {}
-    func joiningCheckDiffers(_ shown: WaitingForDevice) async {}
     func useLibrary(address: String) async {}
     func findHostedLibrary(setupCode: String?) async {}
     func keyRequest(named name: String) async -> String? { nil }

@@ -114,20 +114,35 @@ public final class SoftwareKeys: AsyncKeyProvider, Sendable {
 /// Hardware-backed keys. Software fallback must be explicitly requested at construction.
 public final class SecureEnclaveKeys: AsyncKeyProvider, Sendable {
     public enum Fallback: Sendable { case never, software }
+    /// When the enclave lets new keys be used. It is part of a key and can't be changed later.
+    public enum Use: Sendable {
+        /// CryptoKit's own choice: from the first unlock after a restart, the screen locked or not.
+        case afterFirstUnlock
+        /// Only while the device is unlocked.
+        case whileUnlocked
+    }
     private enum Storage: Sendable {
         case enclave(SecureEnclave.P256.Signing.PrivateKey, SecureEnclave.P256.KeyAgreement.PrivateKey)
         case software(SoftwareKeys)
     }
     private let storage: Storage
 
-    public init(fallback: Fallback = .never) throws {
+    public init(fallback: Fallback = .never, use: Use = .afterFirstUnlock) throws {
         guard SecureEnclave.isAvailable else {
             guard fallback == .software else { throw KeyError.secureEnclaveUnavailable }
             storage = .software(SoftwareKeys())
             return
         }
         // A hardware creation error is propagated; fallback is only for unavailable hardware.
-        storage = .enclave(try SecureEnclave.P256.Signing.PrivateKey(), try SecureEnclave.P256.KeyAgreement.PrivateKey())
+        switch use {
+        case .afterFirstUnlock:
+            storage = .enclave(try SecureEnclave.P256.Signing.PrivateKey(), try SecureEnclave.P256.KeyAgreement.PrivateKey())
+        case .whileUnlocked:
+            guard let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, nil)
+            else { throw KeyError.secureEnclaveUnavailable }
+            storage = .enclave(try SecureEnclave.P256.Signing.PrivateKey(accessControl: access),
+                               try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access))
+        }
     }
 
     /// Restore opaque, device-bound CryptoKit key references from host-protected storage.
