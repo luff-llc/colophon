@@ -252,7 +252,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
         }
     }
     /// The member an admitted call names, as a home lists it.
-    private static func caller(_ authorization: String?) -> String? {
+    static func caller(_ authorization: String?) -> String? {
         guard let text = authorization?.dropFirst("Colophon ".count), let raw = base64url(String(text)),
               let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any],
               let body = (envelope["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
