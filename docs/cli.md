@@ -221,7 +221,8 @@ the library changed in between, make it again. It is refused too when someone wh
 wrote meanwhile: make it again to keep that, or add `--drop-late-writes` to complete it without.
 For a change that ends someone's access or writing, `cosign <answer>` first syncs this computer's
 own device, so its latest edits count too.
-Complete it within five minutes: it carries the date of the first signature, and a home takes no change that is older.
+`cosign --dry-run` doesn't sync: run `colophon sync` first if this computer hasn't since
+the last change. Complete it within five minutes: it carries the date of the first signature, and a home takes no change that is older.
 
 A change that lists many records can make a line longer than a command's argument may be (128 KiB
 on Linux). Save the line in a file and give `-` to read it from standard input:

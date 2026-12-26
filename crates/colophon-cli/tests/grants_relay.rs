@@ -388,6 +388,7 @@ fn two_owners_decide_together() {
     alone["veto"] = serde_json::json!({"key": first});
     std::fs::write(&draft, alone.to_string()).unwrap();
     let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
+    run(&two, p, &["sync"]);
     let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
     for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
         assert!(shown.contains(rule), "{shown}");

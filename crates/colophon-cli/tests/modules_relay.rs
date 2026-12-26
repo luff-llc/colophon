@@ -381,6 +381,9 @@ fn two_owners_install_a_module_together() {
     assert_eq!(run(&one, p, &["cosign"])["waiting"], json!([]));
     let half = run(&one, p, &install(&["--yes"]));
     let grants = line(&half, "cosign");
+    // A dry run doesn't sync, so it says so when this computer's copy is behind.
+    assert!(refused(&two, p, &["cosign", &grants, "--dry-run"]).contains("colophon sync"));
+    run(&two, p, &["sync"]);
     let shown = run(&two, p, &["cosign", &grants, "--dry-run"]);
     assert!(shown["shows"].to_string().contains("scribe"), "{shown}");
     assert_eq!(run(&one, p, &["module", "list"])["modules"], json!([]), "one owner alone installs nothing");

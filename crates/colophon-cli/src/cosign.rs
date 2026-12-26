@@ -378,13 +378,24 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if call_off {
         forget(&s, &v)
     } else if v["cosign"] == json!(1) && v["kinds"].is_string() {
-        answer_kinds(env, &mut s, &v, yes, dry)
+        answer_kinds(env, &mut s, &v, yes, dry).map_err(|e| maybe_behind(e, dry))
     } else if v["cosign"] == json!(1) {
-        answer(env, &mut s, &v, yes, dry)
+        answer(env, &mut s, &v, yes, dry).map_err(|e| maybe_behind(e, dry))
     } else if v["cosigned"] == json!(1) && !dry {
         complete(env, &mut s, device, &v, drop_late)
     } else {
         Err(not_a_line())
+    }
+}
+
+/// A dry run reads the change against this computer's copy, and never syncs: the copy may be what is behind.
+fn maybe_behind(e: CliError, dry: bool) -> CliError {
+    match e {
+        CliError::Refused { reason, detail } if dry => CliError::refused(
+            &reason,
+            &format!("{detail}. A dry run doesn't sync: run `colophon sync` first if this computer's copy is behind"),
+        ),
+        e => e,
     }
 }
 
