@@ -725,13 +725,15 @@ async function main(): Promise<void> {
     try {
       await navigator.serviceWorker.ready;
       equal(Notification.permission, 'granted', 'the run allows notifications');
-      const shown = async (): Promise<Notification[]> => { for (let n = 0; n < 200; n++) { const all = await registration.getNotifications(); if (all.length > 0) return all; await sleep(25); } return []; };
+      // Seldom, and not at once: Chrome drops a notification that it is asked about before it is on the screen.
+      const shown = async (): Promise<(Notification & { renotify?: boolean })[]> => { for (let n = 0; n < 5; n++) { await sleep(1000); const all = await registration.getNotifications(); if (all.length > 0) return all; } return []; };
       await control('push');
       const [notice] = await shown();
       equal([notice?.title, notice?.body].join(' / '), 'A change to your library is waiting / Open the app to see it.', 'its words');
       await control('push');
-      await sleep(300);
-      equal((await registration.getNotifications()).length, 1, 'a second push replaces it');
+      const after = await shown();
+      equal(after.length, 1, 'a second push replaces it');
+      equal(after[0]!.renotify, true, 'and alerts again, as it can be another change');
       notice?.close();
     } finally { await registration.unregister(); }
   });

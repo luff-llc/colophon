@@ -236,7 +236,7 @@ test('the service worker shows the home’s own words for every push, and a clic
     addEventListener: (type: string, listener: (event: never) => void) => { listeners[type] = listener as (event: unknown) => void; } } as PushNoticeScope);
   const waitUntil = (of: Promise<unknown>): void => { work = of; };
   listeners.push!({ waitUntil }); await work;
-  expect(shown).toEqual([[PushNotice.title, { body: PushNotice.body, tag: PushNotice.tag }]]);
+  expect(shown).toEqual([[PushNotice.title, { body: PushNotice.body, tag: PushNotice.tag, renotify: true }]]);
   const click = async (tag: string): Promise<void> => { listeners.notificationclick!({ waitUntil, notification: { tag, close: () => { done.push('close'); } } }); await work; };
   await click('something of the app');
   expect(done).toEqual([]);

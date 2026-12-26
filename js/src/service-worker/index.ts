@@ -3,8 +3,12 @@
  * library and loads no WebAssembly. A push has no content (docs/colophon-0.6-stream.md §6): the app reads the change itself.
  */
 
-/** What a notification says: the same words a home sends to an Apple device. It can show on a locked screen, so it names nothing. */
-export const PushNotice = { title: 'A change to your library is waiting', body: 'Open the app to see it.', tag: 'colophon-waiting' } as const;
+/**
+ * What a notification says: the same words a home sends to an Apple device. It can show on a locked screen, so it names nothing.
+ * One replaces the one before it and alerts again (`renotify`): a push doesn't say which change it is for, so a second
+ * home's push of one change can alert twice, but a new change is never replaced in silence.
+ */
+export const PushNotice = { title: 'A change to your library is waiting', body: 'Open the app to see it.', tag: 'colophon-waiting', renotify: true } as const;
 
 export interface PushNoticeOptions {
   /** What a click opens when no window of the app is open. Default: the scope of the service worker. */

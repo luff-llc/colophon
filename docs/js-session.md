@@ -377,7 +377,8 @@ then drops the address at its next push. Leaving the library does the same, and 
   home doesn't push to this browser.
 * The service worker's one push subscription becomes the library's. An app with pushes of its own needs another service worker for them.
 * A push has no content. The worker shows the same fixed words each time, under one tag, also while the app is open: a browser
-  takes the subscription from a site that shows nothing. A click focuses a window of the app, or opens one.
+  takes the subscription from a site that shows nothing. Each push alerts again, in browsers that know `renotify`: it doesn't
+  say which change it is for, and a new change must not come in silence. So one change can alert once for each home that pushes it. A click focuses a window of the app, or opens one.
 * A `HomeTransport` of your own must send `DELETE` too, or turning off reaches no home.
 
 ### Display names
