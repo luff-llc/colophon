@@ -4092,8 +4092,10 @@ import os
             }
             let passkeys = withPasskey
                 ? await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now()) : []
-            let head = try await LibraryRecords.homeHead(app.records, now: settings.now())
             let keychain = app.keychain
+            var own: Set = [removed.member]
+            if try keychain.hasOwnerKey() { own.insert(try await KeyCustody.keyID(of: keychain.ownerKeys)) }
+            let head = try await LibraryRecords.knownHead(app.records, own: own, now: settings.now())
             // Stopped between the move and the note, the device finds no records and asks: it must know its key is gone.
             try keychain.updateAccount(removed.account) { $0.leftWith = removed.member; $0.knownHead = head }
             let revision = try keychain.selectionRevision(for: removed.account, member: removed.member)

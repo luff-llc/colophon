@@ -39,7 +39,7 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     }
 }
 
-/// An entry of a library's history that its home signed for: its number and its digest.
+/// An entry of a library's history that its home served: its number and its digest.
 struct KnownHead: Codable, Sendable, Equatable {
     var seq: UInt64
     var digest: String

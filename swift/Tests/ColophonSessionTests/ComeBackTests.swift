@@ -386,7 +386,8 @@ import Testing
         #expect(flow.session?.hasUsableContent == true)
         await flow.useLibrary(address: try #require(world.owner.libraryAddress))
         try await letIn(flow, world)
-        #expect(flow.journey?.pair == LibraryPair(source: own, kept: world.library), "\(flow.state)")
+        // The library made meanwhile is empty, so nothing asks about it.
+        #expect(flow.session?.libraryID == world.library && flow.session?.memberID == new, "\(flow.state)")
         #expect(owner.members.contains { $0.id == new && $0.revokedAt == nil })
         await flow.session?.lock()
         await world.lock()
@@ -394,9 +395,12 @@ import Testing
 
     /// A home that serves less of the history than it had isn't believed.
     @Test func theKnownHistoryIsAFloor() async throws {
-        let (world, app, flow, _) = try await removedDevice()
-        let head = try #require(try await LibraryRecords.homeHead(app.records, now: Date()))
+        let (world, app, flow, removed) = try await removedDevice()
+        let head = try #require(try await LibraryRecords.knownHead(app.records, own: [removed], now: Date()))
         #expect(head.seq > 1)
+        // An entry of this device's own may never have reached a home, so it says nothing of what one served.
+        let owner = try #require(world.owner.session?.libraryKeys.map(\.id)), device = try #require(world.owner.session?.memberID)
+        #expect(try await LibraryRecords.knownHead(app.records, own: Set(owner + [device, removed]), now: Date()) == nil)
         await flow.askToBeLetInAgain(withPasskey: false)
         #expect(try app.keychain.account()?.knownHead == head)
         try await letIn(flow, world)
