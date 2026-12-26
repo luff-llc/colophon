@@ -611,9 +611,27 @@ impl Drop for MemberLock {
     }
 }
 
-/// Take the member's lock without waiting: a second process acting as the same member is
-/// refused rather than queued behind the first.
+/// How long a command waits for a `colophon sync` beside it.
+const SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Take the member's lock. A second process acting as the same member is refused rather than queued behind the first,
+/// but waits a moment for a `sync`: one that watches takes the lock whenever something changed.
 pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
+    let until = std::time::Instant::now() + SYNC_WAIT;
+    loop {
+        match take_lock(dir)? {
+            Ok(held) => return Ok(held),
+            // Who takes it writes its name right after.
+            Err(held) if (held.is_empty() || held.split_whitespace().nth(2) == Some("sync")) && std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(held) => return Err(CliError::local(in_use(&dir.name, &held))),
+        }
+    }
+}
+
+/// The lock, or the note of who holds it.
+fn take_lock(dir: &MemberDir) -> CliResult<Result<MemberLock, String>> {
     let d = dir.open(true)?;
     let file = d.lock("lock")?;
     match file.try_lock() {
@@ -630,13 +648,13 @@ pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
             let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
                 write!(file, "{} {since} {}", std::process::id(), running_command())
             });
-            Ok(held)
+            Ok(Ok(held))
         }
         Err(std::fs::TryLockError::WouldBlock) => {
             use std::io::Read;
             let mut held = String::new();
             let _ = (&file).take(256).read_to_string(&mut held);
-            Err(CliError::local(in_use(&dir.name, &held)))
+            Ok(Err(held))
         }
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
@@ -655,6 +673,13 @@ fn running_command() -> String {
         }
     }
     String::new()
+}
+
+const ONE_AT_A_TIME: &str = "right now, and only one command at a time can.";
+
+/// Whether a member could not be opened because another process holds it.
+pub(crate) fn is_in_use(e: &CliError) -> bool {
+    matches!(e, CliError::Local(text) if text.contains(ONE_AT_A_TIME))
 }
 
 /// Why a member can't be opened while another process holds it, with what to do.
@@ -677,7 +702,7 @@ fn in_use(name: &str, held: &str) -> String {
     if !about.is_empty() {
         who.push_str(&format!(" ({})", about.join(", ")));
     }
-    let mut text = format!("{who} is using `{name}` right now, and only one command at a time can.");
+    let mut text = format!("{who} is using `{name}` {ONE_AT_A_TIME}");
     if command == Some("mcp") {
         text.push_str(
             " Use the tools it serves, or stop it and run this again (when it runs as a \

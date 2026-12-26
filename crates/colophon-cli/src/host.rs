@@ -1347,6 +1347,9 @@ impl Session {
             self.state.last_sync_ms = Some(env.now());
             self.state.backoff_until_ms = None;
         }
+        for ns in &out.changed {
+            *self.state.arrived.entry(ns.clone()).or_default() += 1;
+        }
         // What was verified and stored is committed even when a pass failed.
         self.persist()?;
         for warning in &out.warnings {
@@ -1488,6 +1491,14 @@ impl Session {
         if let Ok(report) = self.engine.exchange_abort(home) {
             let _ = self.replica.store(&report.store);
         }
+    }
+
+    /// The signed call that asks `home` for a ticket to its stream.
+    pub(crate) fn stream_call(&mut self, home: &str) -> CliResult<Vec<u8>> {
+        let action = self.engine.stream_begin_call(home, &self.identity.public().signing, fresh()?)?;
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        written.artifact.ok_or_else(|| CliError::local("the core returned no call"))
     }
 
     /// Build, sign and give the call the engine asked for: everything in it is the engine's.

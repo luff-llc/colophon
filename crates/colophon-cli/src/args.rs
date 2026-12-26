@@ -212,6 +212,11 @@ commands:
   query <tool> [--input ...] [--no-sync]
                       call a read tool
   sync                catch up with the library's home once
+  sync --watch [--every <time>]
+                      stay running and print one JSON line each time parts of the library
+                      changed elsewhere, with when and which (`changed`). It hears from
+                      the home at once; while it can't, it asks every 30 s and `stream` is false.
+                      Other commands run beside it. Exit 3 when this key's access ends
   log [--mine] [--namespace <part>] [--limit <n>]
                       what this key wrote
   leave [--yes]       delete this computer's key and copy of the library (the library's
@@ -592,6 +597,10 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
             no_more(&mut c)?;
             Command::Tools
         }
+        "sync" if c.items.len() > c.at => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
         "sync" => {
             no_more(&mut c)?;
             Command::Sync
