@@ -74,6 +74,8 @@ import Observation
     public internal(set) var blobDownloads: [String: BlobAvailability] = [:]
     @ObservationIgnored let worker: SessionWorker
     @ObservationIgnored private var restoreTask: Task<Void, Never>?
+    /// The open `restoreAhead` started, until `restore()` takes it.
+    @ObservationIgnored private var openingAhead: Task<SessionSnapshot, any Error>?
     @ObservationIgnored private(set) var watchTask: Task<Void, Never>?
     @ObservationIgnored private(set) var batchTask: Task<Void, Never>?
     /// The exchange with the homes and the recording of transitions that came due: two jobs of the process's scheduler
@@ -195,6 +197,22 @@ import Observation
         }
     }
 
+    /// Starts opening the library now, away from the main actor: call it in the app's initializer, then `restore()`, which
+    /// takes what this read. While an app sets itself up and draws its first screen the main actor is busy, and every
+    /// return to it in `restore()` would wait behind that. What is written meanwhile is found as for `readAhead`, by the
+    /// look at the folder after the first rows.
+    public func restoreAhead() {
+        guard restoreTask == nil, openingAhead == nil, openingListing == nil, !suspended else { return }
+        openingAhead = Task.detached(priority: .userInitiated) { [worker] in try await worker.restoreMarked() }
+    }
+    /// The first rows this app last kept for `library` (`LibraryFlowSettings.openingScreen`), read without opening it and
+    /// without changing anything; nil when there are none for exactly its saved state. For an app that knows which library
+    /// it showed last and draws before the flow has decided. A picture: the flow still decides what opens, and the app takes
+    /// the rows away when that is something else.
+    nonisolated public func keptOpeningScreen(of library: String) async -> Data? {
+        await DeviceLibraryFlow.keptScreen(of: library, as: worker.configuration)
+    }
+
     /// A shared completion barrier. Dependent startup work awaits this before using the session.
     public func restore() async {
         if let restoreTask { await restoreTask.value; return }
@@ -207,8 +225,11 @@ import Observation
             do {
                 let listing = openingListing
                 openingListing = nil
-                rechecksFolder = listing != nil
-                let snapshot = try await worker.restore(listing: listing)
+                let ahead = openingAhead
+                openingAhead = nil
+                rechecksFolder = listing != nil || ahead != nil
+                let snapshot: SessionSnapshot
+                if let ahead { snapshot = try await ahead.value } else { snapshot = try await worker.restore(listing: listing) }
                 guard canPublish(lease, generation), !Task.isCancelled else { return }
                 apply(snapshot)
             } catch { if canPublish(lease, generation) { fail(error) } }
@@ -1050,6 +1071,7 @@ import Observation
         lockGeneration &+= 1
         if let lockTask { await lockTask.value; return }
         suspended = true
+        openingAhead = nil
         if syncState == .syncing { syncState = .idle }
         let watch = watchTask, checkpoint = checkpointTask
         stopSyncLoops()

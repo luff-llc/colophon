@@ -104,6 +104,31 @@ import ColophonKitStorage
         #expect(next.openingScreen == nil)
     }
 
+    /// An app that knows which library it showed last opens it ahead of the flow, and can draw its rows before that.
+    @Test func aSessionStartedAheadHasTheRowsAndOpensOnce() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        session.stopSync()
+
+        let next = ColophonSession(configuration: app.configuration(home: nil))
+        #expect(await next.keptOpeningScreen(of: library) == rows)
+        #expect(await next.keptOpeningScreen(of: "another library") == nil)
+        next.restoreAhead()
+        next.restoreAhead()
+        await next.restore()
+        #expect(next.libraryID == library)
+        #expect(next.hasUsableContent)
+        // Nothing written elsewhere is missed: a later change still arrives.
+        try await add("Second", to: next)
+        next.stopSync()
+
+        let locked = ColophonSession(configuration: app.configuration(home: nil))
+        locked.restoreAhead()
+        await locked.lock()
+        #expect(!locked.hasUsableContent)
+        locked.stopSync()
+    }
+
     @Test func anythingElseThanThatExactStateOpensAsToday() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()
         let (app, _, session, library) = try await kept(fixture)

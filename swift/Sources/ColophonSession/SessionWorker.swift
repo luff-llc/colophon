@@ -482,6 +482,16 @@ actor SessionWorker {
             return try await reconcile()
         }
     }
+    /// The first open with a listing of its own, marked as read: the look afterwards rebuilds nothing when the folder is the same.
+    func restoreMarked() async throws -> SessionSnapshot {
+        try await gated {
+            try loadJournal()
+            guard !journal.left, !locked else { return try await reconcile() }
+            let medium = try storage()
+            _ = try importDeviceAuthority(into: medium)
+            return try await reconcileMarked(try medium.listing())
+        }
+    }
     func refresh() async throws -> SessionSnapshot { try await gated { try await reconcile() } }
 
     func lock() async throws -> SessionSnapshot {

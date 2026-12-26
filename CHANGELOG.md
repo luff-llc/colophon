@@ -6,6 +6,7 @@
 - **An earlier build's bring-in choice survives an update (Swift).** `DeviceLibraryFlow` reads the choice older builds kept beside the library, so the question isn't asked again. A bring-in permission that ended can be asked for again instead of failing with "the libraries changed", and its past end date is no longer shown.
 - **An app's first rows show at more openings (Swift).** The rows kept for the next opening are stored together with the saved state, so an app ended during a save keeps the ones before. An app whose earlier library sits beside the kept one shows them too, once a saved answer says which library opens.
 - **An app's first rows show even when the library opens first (Swift).** Rows read after the library opened were dropped, so a fast opening showed nothing until the app's own list was ready. They now show until the app calls `dismissOpeningScreen()`, which it should do once its list shows, whether it saw the rows or not.
+- **An app can open its library while it sets itself up (Swift).** `ColophonSession.restoreAhead()` opens away from the main actor, and `restore()` takes the result; before, each step waited behind the app's own first drawing. `keptOpeningScreen(of:)` reads the first rows without opening the library, for an app that knows which one it showed last.
 
 ## 0.7.0 (10 December 2026)
 
