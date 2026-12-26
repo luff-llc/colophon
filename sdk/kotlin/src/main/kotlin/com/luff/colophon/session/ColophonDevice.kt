@@ -88,7 +88,10 @@ class DeviceApp(
     val medium: RecordMedium,
     /** This app's own session directory. */
     val privateDirectory: File,
-    /** This app's member key: on Android a non-exportable Android Keystore key (`AndroidSession.memberKeys`). */
+    /**
+     * This app's member key: on Android a non-exportable Android Keystore key (`AndroidDevice.memberKeys`). Give a
+     * [ReplaceableKeyProvider], or an app that was removed from its library can't be let in to it again.
+     */
     private val memberKeys: AsyncKeyProvider,
     val deviceSecrets: DeviceSecretStore,
     val notes: DeviceNoteStore,
@@ -112,6 +115,12 @@ class DeviceApp(
 
     /** This app's member key's ID: what the library knows this app by. */
     internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
+
+    /** Opens the records of a library this app left, to ask it again. */
+    internal suspend fun rejoin(session: ColophonSession) = session.rejoin(memberKeys)
+
+    /** This app was removed and has left: it goes on with a new key. */
+    internal suspend fun replaceMemberKey() { (memberKeys as? ReplaceableKeyProvider)?.replace() }
 
     internal fun configuration(note: DeviceNote?, owner: AsyncKeyProvider, home: HomeConfiguration? = note?.home?.let {
         HomeConfiguration(it, note.homeLabel, transport = homeTransport) }, recoveryKeys: AsyncKeyProvider? = null,
@@ -205,6 +214,8 @@ object ColophonDevice {
             }
         }
         val session = restore(app, app.configuration(note, owner), note)
+        // Let in again beside the records it kept: its home serves this app's new key the history.
+        if (session.phase == SessionPhase.WaitingForApproval && note.home != null) { session.syncNow(); session.refresh() }
         if (session.phase == SessionPhase.WaitingForApproval) { session.shutdown(); return OwnOpening.NotLetIn }
         return OwnOpening.Opened(session)
     }
@@ -388,10 +399,22 @@ object ColophonDevice {
      * admitted once it is; [leave] forgets the request.
      */
     suspend fun askToJoin(app: DeviceApp, address: LibraryAddress): ByteArray {
-        if (app.notes.read() != null || hasAuthority(app.medium)) throw SessionError.DestinationChanged()
+        // An app that left this library, or was removed from it, still holds its records: they stay, and it asks beside them.
+        val here = hasAuthority(app.medium)
+        if (app.notes.read() != null || here && DeviceAuthority.localLibrary(app.medium, app.now()) != address.libraryId)
+            throw SessionError.DestinationChanged()
         val home = HomeConfiguration(address.home, "", transport = app.homeTransport)
         if (!home.isAllowed) throw SessionError.InsecureHome()
         val note = DeviceNote(address.libraryId, address.home, "", null)
+        if (here) {
+            val session = ColophonSession(app.configuration(note, NoOwner))
+            try {
+                app.rejoin(session)
+                val request = session.exportRequest()
+                app.notes.write(note)
+                return request
+            } finally { session.shutdown() }
+        }
         val request = ColophonJoin.recovery(app.configuration(note, NoOwner), note.account, address.home).request()
         app.notes.write(note)
         return request
