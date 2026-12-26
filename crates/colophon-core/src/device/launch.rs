@@ -586,8 +586,13 @@ impl Device {
             }
             DeviceEvent::Opened { opened } => self.opened(opened, now_ms, &mut effects),
             DeviceEvent::WaitingForApproval => {
-                let present = self.facts.as_ref().is_some_and(|f| f.records.present);
-                if present {
+                // The library a join left in place is no found records: the device goes back to it if the
+                // join stops.
+                let found = self.facts.as_ref().is_some_and(|f| {
+                    let kept = f.current_note().and_then(|n| n.joining_kept_from.as_ref());
+                    f.records.present && (kept.is_none() || kept != f.records.library.as_ref())
+                });
+                if found {
                     self.state = DeviceState::FoundRecords;
                 } else {
                     self.state = DeviceState::WaitingForDevice {

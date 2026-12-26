@@ -475,3 +475,125 @@
     core: {status: implemented, source: [crates/colophon-books/src/lib.rs#open_conflicts, crates/colophon-books/src/specs.rs#fields]}
   acceptance:
     - {given: A book whose plan was changed on two devices, when: A further change arrives before Keep, then: The old review is refused without writing and a fresh choice settles exactly the versions shown}
+
+- id: parts.add
+  title: Add a part
+  summary: Declare a part with an app’s own kinds of record.
+  surfaces: [library]
+  interactions: [{trigger: Add a part, result: Give this computer’s device the new part}]
+  control:
+    inputs:
+      - {name: part, label: Part, type: string}
+      - {name: file, label: Kinds file, type: string}
+    argv: [--json, --dir, owner, namespace, add, {input: part}, --kinds, {input: file}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: [law]}
+  copy: []
+  accessibility: {label: Add a part, identifier: parts.add, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#namespace_add]}
+  acceptance:
+    - {given: A library with an owner, when: Add a part, then: Give this computer’s device the new part}
+
+- id: parts.open
+  title: Open a part here
+  summary: Give this computer’s device a part that something else added, or one that Colophon defines itself.
+  surfaces: [library]
+  interactions: [{trigger: Open a part here, result: Let the owner read and write it on this computer}]
+  control:
+    inputs:
+      - {name: part, label: Part, type: string}
+    argv: [--json, --dir, owner, namespace, add, {input: part}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: [law]}
+  copy: []
+  accessibility: {label: Open a part here, identifier: parts.open, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#namespace_add]}
+  acceptance:
+    - {given: A part a module brought or Colophon defines, when: Open a part here, then: Let the owner read and write it on this computer}
+
+- id: parts.list
+  title: List the parts
+  summary: Show each part of the library with its kinds of record.
+  surfaces: [library]
+  interactions: [{trigger: List the parts, result: List the declared kinds}]
+  control:
+    argv: [--json, --dir, owner, namespaces]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [law], writes: []}
+  copy: []
+  accessibility: {label: List the parts, identifier: parts.list, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#namespaces]}
+  acceptance:
+    - {given: A library with an owner, when: List the parts, then: List the declared kinds}
+
+- id: account.ask-to-write
+  title: Ask to write one part
+  summary: An app or agent asks to write one part of the library.
+  surfaces: [library]
+  interactions: [{trigger: Ask to write one part, result: Return a pending request}]
+  control:
+    inputs:
+      - {name: account, label: Library ID, type: string}
+      - {name: home, label: Home URL, type: string}
+      - {name: label, label: Label, type: string}
+      - {name: part, label: Part, type: string}
+    argv: [--json, --dir, helper, request, --account, {input: account}, --home, {input: home}, --role, agent, --label, {input: label}, --write, {input: part}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [request]}
+  copy: []
+  accessibility: {label: Ask to write one part, identifier: account.ask-to-write, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#request]}
+  acceptance:
+    - {given: A library with an owner, when: Ask to write one part, then: Return a pending request}
+
+- id: account.let-in
+  title: Let in as asked
+  summary: The owner gives an app or agent what it asked for.
+  surfaces: [library]
+  interactions: [{trigger: Let in as asked, result: Name who was let in and what it got}]
+  control:
+    inputs:
+      - {name: request, label: Request, type: string}
+    argv: [--json, --dir, owner, approve, {input: request}, --yes]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [membership], writes: [membership]}
+  copy: []
+  accessibility: {label: Let in as asked, identifier: account.let-in, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/owner.rs#approve]}
+  acceptance:
+    - {given: A pending request, when: Let in as asked, then: Name who was let in and what it got}

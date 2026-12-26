@@ -136,28 +136,26 @@ pub fn code(
 }
 
 /// Domain label of a request's check.
-pub const CHECK_LABEL: &[u8] = b"colophon/request-check/1";
+pub const CHECK_LABEL: &[u8] = b"colophon/request-check/2";
 /// What a check is written with: no 0, 1, I or O, which people misread.
 pub const CHECK_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
-/// What both screens show when a membership request reached the approving device through someone
-/// else, a home's meeting place or its list of requests: twelve characters in three groups, the
-/// first 60 bits of `SHA-256("colophon/request-check/1" ‖ accountID ‖ member.signing)`. Whoever
-/// carries the request could put its own in its place, and could try keys until a short check
-/// matched; at 60 bits it cannot. The request is signed by that key, so the check stands for all
-/// of it. The person compares it before letting the member in, and on the joining device before
-/// it opens the library, so nobody can answer with another library either.
-pub fn request_check(account: &AccountId, signing: &[u8]) -> Result<String, PairingAbort> {
-    check_point(signing)?;
+/// What both screens show when a request reached the approving device through someone else, a
+/// home's meeting place or its list of requests: twelve characters in three groups, the first 60
+/// bits of `SHA-256("colophon/request-check/2" ‖ request)`, `request` the exact bytes the asking
+/// device sent, its signature with them. So the check stands for this one request and no other: the
+/// same key asking again has another one, and so has the same request with its signature in the
+/// second valid form. The person compares it before letting the member in, and on the joining
+/// device before it opens the library. A request to add a key, with its proof, has the same check.
+pub fn request_check(request: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(CHECK_LABEL);
-    h.update(account.as_str().as_bytes());
-    h.update(signing);
+    h.update(request);
     let d: [u8; 32] = h.finalize().into();
     let bits = d[..8].iter().fold(0u64, |n, b| n << 8 | u64::from(*b)) >> 4;
     let letter = |i: u32| char::from(CHECK_ALPHABET[(bits >> (55 - 5 * i) & 31) as usize]);
     let group = |from: u32| (from..from + 4).map(letter).collect::<String>();
-    Ok([0, 4, 8].map(group).join(" "))
+    [0, 4, 8].map(group).join(" ")
 }
 
 /// What the joining side reveals at step 3: `E` and `nB`.
@@ -648,9 +646,10 @@ pub fn relayed_request(
     request: &[u8],
     permit: Permit,
 ) -> Result<PairingCode, PairingAbort> {
+    let digits = request_check(request);
     let request = read_request(expected, request)?;
     Ok(PairingCode {
-        digits: request_check(&request.account, &request.signing)?,
+        digits,
         account: request.account,
         e: request.signing,
         nonces: None,
@@ -659,11 +658,10 @@ pub fn relayed_request(
     })
 }
 
-/// The [`request_check`] of a whole request, which names its library: what J shows of its own.
+/// The [`request_check`] of a membership request: what J shows of its own.
 pub fn check_of_request(request: &[u8]) -> Result<String, PairingAbort> {
-    let request =
-        super::members::Request::parse(request, true).map_err(|_| PairingAbort::InvalidRequest)?;
-    request_check(&request.account, &request.signing)
+    super::members::Request::parse(request, true).map_err(|_| PairingAbort::InvalidRequest)?;
+    Ok(request_check(request))
 }
 
 fn read_request(expected: &AccountId, request: &[u8]) -> Result<super::members::Request, PairingAbort> {

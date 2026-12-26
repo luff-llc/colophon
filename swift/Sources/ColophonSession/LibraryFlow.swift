@@ -46,6 +46,9 @@ public enum LibraryProblem: Sendable, Equatable {
     case homeGone
     /// A test library whose end date has passed (nil: the date isn't known). It no longer syncs.
     case testLibraryEnded(Date?)
+    /// What the person decided about this device's two libraries is in a library that can't be read here. Nothing is
+    /// decided for them: they can try again, or open the other library as it is.
+    case choiceUnread(UnreadChoice)
     /// Anything else. Nothing on the device was changed.
     case other
 
@@ -53,9 +56,23 @@ public enum LibraryProblem: Sendable, Equatable {
     public var canLeave: Bool {
         switch self {
         case .homeGone, .testLibraryEnded, .other: true
-        case .updateRequired, .keysUnavailable, .deviceFull: false
+        // Leaving would set aside one library's records and forget the other.
+        case .updateRequired, .keysUnavailable, .deviceFull, .choiceUnread: false
         }
     }
+}
+
+/// The library whose copy on this device couldn't be read when a launch looked for the person's decision, and the one
+/// that can be opened without it.
+public struct UnreadChoice: Sendable, Equatable {
+    public var pair: LibraryPair
+    public var unread: LibrarySide
+    public var unreadName: String
+    public var otherName: String
+    /// The copy was written by a newer version: updating the app reads it.
+    public var needsUpdate: Bool
+    /// The decision was read, and it names the library that can't be opened. False: the decision itself is what's missing.
+    public var choiceKnown: Bool
 }
 
 /// How the open library's sync stands, for the Library row, the page header and the status line over the content.
@@ -193,6 +210,12 @@ public struct WaitingForDevice: Sendable, Equatable {
     /// What this device shows of its own request: twelve characters in three groups, such as `K7QF 9M2T XC4D`. Show it as
     /// long as this device waits. The device that lets it in shows the same, unless its camera read the request.
     public var check: String?
+    /// The library's address came by a short code, through a home: ask with `LibraryFlowWords.Check` whether the other
+    /// device shows the same check, and answer `joiningCheckMatches(_:)` or `joiningCheckDiffers(_:)`. The library opens
+    /// here in no app before They Match.
+    public var comparesCheck = false
+    /// This device was let in, and only `comparesCheck` keeps the library closed here: show the check, not the code.
+    public var wasLetIn = false
     public init(code: String, link: URL?, approvers: [String], canUsePasskey: Bool) {
         self.code = code; self.link = link; self.approvers = approvers; self.canUsePasskey = canUsePasskey
     }
@@ -374,6 +397,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case joinFailed(JoinProblem, restored: Bool)
         /// This device stopped asking. `restored`: the library it had before is back.
         case joinStopped(restored: Bool)
+        /// The person said the device that answered this one's code shows another check: this device stopped asking.
+        /// `restored`: the library it had before is back.
+        case joiningCheckDiffered(restored: Bool)
         /// The device was let in, but the change has not reached the home yet: it gets in once this device syncs.
         case letInNotSent(name: String)
         /// It was let in without everything it asked for: a service the screen didn't allow, or something never given here.
@@ -382,6 +408,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// It asks only for services, and none was allowed (`DeviceAsking.allowedServices`): it was not let in, and the
         /// request can still be answered.
         case noServiceAllowed(name: String)
+        /// Opened as it is, without the other library on this device, whose copy couldn't be read (`openWithoutUnread`).
+        case openedWithout(name: String)
         /// Find My Library found no library, or could not look: why (`HomeProvisioning.find(setupCode:)`).
         case hostedLookup(HomeLookupFailure)
         /// Only a device that can change the library's keys, or its passkey, lets another device in.
@@ -683,8 +711,8 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
     public var ends: Date?
     /// The end the request itself asked for, kept so the screen cannot offer a later one.
     public let askedEnd: Date?
-    /// The check of a request that came another way than the camera, as the asking device shows its own: twelve
-    /// characters in three groups, such as `K7QF 9M2T XC4D`.
+    /// The check of the request, as the asking device shows its own: twelve characters in three groups, such as
+    /// `K7QF 9M2T XC4D`. Shown for a device also when the camera read it, as the other device may ask its person.
     public internal(set) var check: String?
     /// The request came another way than the camera: `allow` refuses it until the person says that the asking device
     /// shows the same `check` (`confirmCheck(of:)`). When it doesn't, `checkDoesNotMatch(of:)`.
@@ -902,6 +930,11 @@ public enum SuggestionAnswer: Sendable, Equatable {
     func stopWaiting() async
     /// After the request ended unanswered: makes a new request and waits again.
     func askAgain() async
+    /// They Match, on the device that joins by a short code (`WaitingForDevice.comparesCheck`): the other device shows the
+    /// check of `shown`, the screen the person answered on.
+    func joiningCheckMatches(_ shown: WaitingForDevice) async
+    /// They Don’t Match there: this device stops asking and opens nothing of that library.
+    func joiningCheckDiffers(_ shown: WaitingForDevice) async
 
     /// Whether this device can let another in (it can change the library's keys, itself or with its passkey).
     var canLetDevicesIn: Bool { get }
@@ -981,6 +1014,8 @@ public enum SuggestionAnswer: Sendable, Equatable {
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
+    /// From `cannotOpen(.choiceUnread)`: opens the library that can be read and records nothing.
+    func openWithoutUnread() async
     /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
@@ -1023,6 +1058,7 @@ public extension LibraryFlow {
     var keySetup: LibraryKeySetup? { nil }
     var keyApproval: LibraryKeyApproval? { nil }
     func makeThisDeviceAKey() async {}
+    func openWithoutUnread() async {}
     func checkKeys() async {}
     func retireComputerKeys() async {}
     func bringInTerms(for plan: CombinePlan) -> LibraryApproval? { nil }
@@ -1069,6 +1105,8 @@ public extension LibraryFlow {
     func contentsIfSetAside() async -> LibraryContents? { nil }
     var signInNeedsLeaveFirst: Bool { false }
     func askAgain() async {}
+    func joiningCheckMatches(_ shown: WaitingForDevice) async {}
+    func joiningCheckDiffers(_ shown: WaitingForDevice) async {}
     func useLibrary(address: String) async {}
     func findHostedLibrary(setupCode: String?) async {}
     func keyRequest(named name: String) async -> String? { nil }

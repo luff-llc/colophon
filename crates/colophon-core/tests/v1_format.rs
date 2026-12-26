@@ -297,11 +297,19 @@ fn a_request_that_someone_carried_has_the_check_listed() {
     let listed = &format()["requestCheck"];
     assert_eq!(listed["label"].as_str().unwrap().as_bytes(), pairing::CHECK_LABEL);
     assert_eq!(listed["alphabet"].as_str().unwrap().as_bytes(), pairing::CHECK_ALPHABET);
+    let mut read = 0;
     for v in listed["values"].as_array().unwrap() {
-        let library = colophon_core::v05::ids::AccountId::parse(v["library"].as_str().unwrap()).unwrap();
-        let signing = colophon_core::v05::encoding::decode_base64(v["signing"].as_str().unwrap(), 65).unwrap();
-        assert_eq!(pairing::request_check(&library, &signing).unwrap(), v["check"], "{v}");
+        use base64::Engine as _;
+        let request = base64::engine::general_purpose::STANDARD.decode(v["request"].as_str().unwrap()).unwrap();
+        assert_eq!(pairing::request_check(&request), v["check"], "{v}");
+        // A request to join is really signed, so its check is what the approving device shows too.
+        let Ok(joins) = colophon_core::v05::members::Request::parse(&request, true) else { continue };
+        let now = joins.created_ms;
+        let permit = pairing::FailureLimiter::new().permit(now).unwrap();
+        assert_eq!(pairing::relayed_request(&joins.account, &request, permit).unwrap().digits(), v["check"], "{v}");
+        read += 1;
     }
+    assert_eq!((read, listed["values"].as_array().unwrap().len()), (2, 4));
 }
 
 #[test]
