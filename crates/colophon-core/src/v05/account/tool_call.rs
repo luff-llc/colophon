@@ -50,6 +50,7 @@ use crate::domain::{self, Effect, Spec};
 use crate::model::{Denial, Outcome};
 use crate::v05::encoding::{bounds, canonical_bounded_at, digest, hex, is_lower_hex};
 use crate::v05::records::Level;
+use crate::v05::suggest::{self, ChatApp};
 use crate::v05::terms::Access;
 use crate::v05::write::SignatureResult;
 use crate::v05::{malformed, Failure, Reason, Result};
@@ -251,7 +252,7 @@ pub enum ToolRelease {
 #[derive(Debug)]
 enum Resolved<'a> {
     Query(&'a Spec),
-    Operation(&'a Spec),
+    Operation,
 }
 
 /// Resolve `name` against a namespace's queries and operations. A query wins when both use the
@@ -263,7 +264,7 @@ fn resolve<'a>(queries: &'a [Spec], operations: &'a [Spec], name: &str) -> Optio
     operations
         .iter()
         .find(|s| s.name == name)
-        .map(Resolved::Operation)
+        .map(|_| Resolved::Operation)
 }
 
 /// Every query of `module`, including the import metadata queries every namespace offers.
@@ -279,6 +280,7 @@ pub(super) fn query_specs(module: &dyn domain::DomainModule) -> Vec<Spec> {
 pub(super) fn kind_operation_specs(kinds: &crate::v05::kinds::Kinds) -> Vec<Spec> {
     kinds
         .iter()
+        .filter(|k| k.readable())
         .map(|k| Spec {
             name: k.name.clone(),
             description: format!(
@@ -326,7 +328,7 @@ fn new_object_id(seed: [u8; 32]) -> String {
     )
 }
 
-fn valid_request_id(id: &str) -> bool {
+pub(super) fn valid_request_id(id: &str) -> bool {
     (1..=MAX_REQUEST_ID).contains(&id.len()) && id.bytes().all(|b| (0x21..=0x7e).contains(&b))
 }
 
@@ -335,7 +337,7 @@ fn deny(reason: &str, detail: &str) -> Outcome<ToolCall> {
 }
 
 /// The operation ID at the end of a record path `…/<clock>-<id>.json`.
-fn operation_of(path: &str) -> Option<&str> {
+pub(crate) fn operation_of(path: &str) -> Option<&str> {
     path.rsplit('-').next()?.strip_suffix(".json")
 }
 
@@ -387,9 +389,10 @@ impl Account {
         tool: &str,
         mut input: Value,
         request_id: Option<&str>,
-        pairing: Option<&str>,
+        from: Option<&ChatApp<'_>>,
         seed: [u8; 32],
     ) -> Result<Outcome<ToolCall>> {
+        let pairing = from.map(|from| from.pairing);
         let Some((ns, name)) = tool.split_once("__") else {
             return Ok(deny("unavailable", "Unknown tool"));
         };
@@ -422,12 +425,12 @@ impl Account {
             (None, Some(m)) => (query_specs(m), m.operations()),
             (None, None) => return Ok(deny("unavailable", "Unknown tool")),
         };
-        let spec = match resolve(&queries, &operations, name) {
+        match resolve(&queries, &operations, name) {
             None => return Ok(deny("unavailable", "Unknown tool")),
             Some(Resolved::Query(spec)) => {
                 return self.answer_query(ns, name, spec, input, module);
             }
-            Some(Resolved::Operation(spec)) => spec,
+            Some(Resolved::Operation) => {}
         };
         if pairing.is_some_and(|p| !valid_request_id(p)) {
             return Ok(deny("invalidPayload", "Invalid chat pairing ID"));
@@ -491,46 +494,32 @@ impl Account {
         } else {
             effect
         };
-        let keyed_kind = kinds.as_ref().and_then(|k| k.get(name)).map(|k| k.keyed());
-        let record_id = if module.is_some_and(|m| m.generates_id(name)) || keyed_kind == Some(true)
-        {
-            if input.get("id").is_none() {
-                input["id"] = json!(new_object_id(seed));
-                if canonical_bounded_at(&input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH).is_err()
-                {
-                    return Ok(deny(
-                        "invalidPayload",
-                        "The input with its generated ID is too large",
-                    ));
-                }
-            }
-            input["id"].as_str().map(str::to_owned)
-        } else {
-            None
+        let record_id = match self.payload_of(ns, name, &mut input, seed) {
+            Ok((record_id, _)) => record_id,
+            Err(why) => return Ok(deny("invalidPayload", &why)),
         };
-        if !module.map_or_else(
-            || domain::validate_input(&spec.input_schema, &input),
-            |m| m.validate_input(&spec.input_schema, &input),
-        ) {
-            return Ok(deny(
-                "invalidPayload",
-                "The input does not match the tool's schema",
-            ));
-        }
-        if let Some(kind) = kinds.as_ref().and_then(|k| k.get(name)) {
-            if let Err(why) = kind.check(&input) {
-                return Ok(deny("invalidPayload", why));
-            }
-        }
         let level = match effect {
             Effect::Propose => Level::Propose,
             _ => Level::Write,
         };
-        let action = match self.begin_write(ns, name, input, level, seed) {
+        // What a chat app suggests names it, so every device can say who asked. Before 1.0, or past the format's own
+        // size, only the record itself fits.
+        let said = from.and_then(|from| from.said()).filter(|_| self.d.auth.state().is_v1());
+        let wrapped = said.map(|said| json!({"from": said, "children": [{"kind": name, "payload": input}]}));
+        let wrapped = wrapped.filter(|payload| suggest::read(payload, kinds.is_some()).is_ok());
+        let (kind, input) = wrapped.map_or((name, input), |payload| (suggest::KIND, payload));
+        let action = match self.begin_write(ns, kind, input, level, seed) {
             Ok(Ok(action)) => action,
             Ok(Err(d)) => return Ok(Outcome::failure(d)),
             Err(Failure::Refused(r)) => {
-                return Ok(deny(r.as_str(), "Refused before signing, as a merge would"))
+                let why = match r {
+                    Reason::Outdated => "The record has changed since: read it again before deciding",
+                    _ => "Refused before signing, as a merge would",
+                };
+                return Ok(deny(r.as_str(), why));
+            }
+            Err(Failure::Rule(why)) => {
+                return Ok(deny("rule", &format!("The change breaks a rule of this kind of record ({why})")));
             }
             Err(e) => return Err(e),
         };
@@ -569,6 +558,43 @@ impl Account {
             record_id,
             path,
         })))
+    }
+
+    /// Makes a tool's `input` the payload of the operation `name`: with an ID of its own from `seed` where it may leave
+    /// that out, and checked. Gives the record's ID, if it has one, and whether that was made here.
+    pub(super) fn payload_of(
+        &self,
+        ns: &str,
+        name: &str,
+        input: &mut Value,
+        seed: [u8; 32],
+    ) -> std::result::Result<(Option<String>, bool), String> {
+        let kinds = self.d.auth.kinds(ns);
+        let module = self.modules().module(ns).filter(|_| kinds.is_none());
+        let keyed = kinds.and_then(|k| k.get(name)).is_some_and(|k| k.keyed());
+        let (mut record_id, mut made) = (None, false);
+        if module.is_some_and(|m| m.generates_id(name)) || keyed {
+            if input.get("id").is_none() {
+                input["id"] = json!(new_object_id(seed));
+                made = true;
+                if canonical_bounded_at(input, MAX_TOOL_INPUT_BYTES, MAX_TOOL_INPUT_DEPTH).is_err() {
+                    return Err("The input with its generated ID is too large".into());
+                }
+            }
+            record_id = input["id"].as_str().map(str::to_owned);
+        }
+        let operations = kinds.map_or_else(|| module.map(|m| m.operations()).unwrap_or_default(), |k| kind_operation_specs(k));
+        let spec = operations.iter().find(|s| s.name == name).ok_or("Unknown tool")?;
+        if !module.map_or_else(
+            || domain::validate_input(&spec.input_schema, input),
+            |m| m.validate_input(&spec.input_schema, input),
+        ) {
+            return Err("The input does not match the tool's schema".into());
+        }
+        if let Some(kind) = kinds.and_then(|k| k.get(name)) {
+            kind.payload_of(input).and_then(|()| kind.check(input))?;
+        }
+        Ok((record_id, made))
     }
 
     fn answer_query(
@@ -915,10 +941,7 @@ mod tests {
             ),
             "whichever list is the queries wins"
         );
-        assert!(matches!(
-            resolve(&queries, &operations, "addItem"),
-            Some(Resolved::Operation(s)) if std::ptr::eq(s, &operations[1])
-        ));
+        assert!(matches!(resolve(&queries, &operations, "addItem"), Some(Resolved::Operation)));
         assert!(resolve(&queries, &operations, "nothing").is_none());
     }
 

@@ -5,8 +5,10 @@ An internal test tool for the Colophon 0.5 Swift SDK: create or join an account,
 **Use it only with invites exchanged in person or over a channel you trust.** An invite is not signed yet: it does not
 prove who made it, or that the home and the account are theirs (a signed invite is planned for 0.6). Approving a device
 is safe against a relay: the owner device scans the new device's request from its screen, and the SDK approves only the
-key that scan paired (spec §7.3, §9.1); no request that arrives any other way can be approved.
-see exactly what the session says. Not a product. Bundle ID `works.luff.colophon.testapp` (the Android app uses the same).
+key that scan paired (spec §7.3, §9.1). A request that arrives any other way can be approved only after you compared the
+check both devices show.
+see exactly what the session says. Its keys are in a Keychain group of its own, so Reset and Sign out never touch the
+keys other apps on the device share. Not a product. Bundle ID `works.luff.colophon.testapp` (the Android app uses the same).
 
 ## Build and run
 
@@ -21,7 +23,16 @@ COLOPHON_TEAM_ID=ABCDE12345 scripts/build-test-ios.sh --device   # device build,
 
 The project (`ColophonTest.xcodeproj`) is checked in and small: the `App` and `UITests` folders are synchronised groups,
 so a new Swift file needs no project edit. It depends on the repository's root package (`ColophonSession`,
-`ColophonKeys`). No signing team, profile or entitlement is checked in.
+`ColophonKeys`). No signing team or profile is checked in.
+
+A build from before the app had its own Keychain group keeps its records, home settings and any owner key here, but
+not the device key that opens its library, and that key is not carried over. What to do depends on the device:
+
+* **It joined a library**: sync in the old build if you need its notes, install the new one, Reset from the setup screen
+  and join again.
+* **It created a library**: do not Reset it while you need that library. Reset deletes its owner key, possibly the only
+  one, and without an owner nobody can let a device in again. Make another device an owner first, while
+  the old build still runs. This app has no screen for that, so if you can't do it another way, keep the old build.
 
 ## Point it at a home
 
@@ -56,9 +67,9 @@ is the same door. Requests carry
   with the home's host and the account ID in short form. Nothing is stored and nothing is sent until you tap "Ask to
   join"; even then the history is verified in memory first and must name the account the invite claims. The new device
   then shows its request as a QR code. On the owner device, Devices, "Scan its request": the camera reads it from the
-  new device's screen, the session pairs that request's key (nothing is stored), and you Approve or Reject it. A pasted
-  or linked request is not approved (debug builds take a request link only from the test harness, standing in for the
-  camera). Five failed scans in an hour block further ones for the hour (the session's §7.3 limiter). The new device
+  new device's screen, the session pairs that request's key (nothing is stored), and you Approve or Reject it. For a
+  pasted request (or a link, debug builds only) you first compare what both devices show, such as `K7QF 9M2T XC4D`, and
+  choose They Match or They Don't Match. Five requests read in an hour and not confirmed block further ones for the hour (the session's §7.3 limiter). The new device
   checks its approval and fetches its verified history through the home ("Check for approval").
 * **Notes**: `note.put` records in `notes`, shared by every device, with an optional photo (a required blob). Each row
   shows the member that wrote it. Pull to sync; the app also asks for a sync every 15 s on this screen.
@@ -66,7 +77,7 @@ is the same door. Requests carry
   head's body; the engine verifies it), the last answer and the last refusal with the HTTP status and the home's `result` (only a result the spec's §1 grammar
   allows; no other byte of a response body is shown, logged or written),
   the last sync's outcome (`complete` only with no fault or issue left), session error, home faults and issues in full,
-  pending changes with their deadlines and Veto, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
+  the changes waiting to take effect, when each is due and Cancel waiting changes, the homes, Lock and Unlock, Sign out, Reset. Devices lists the members
   with Revoke for an owner. The log keeps the last 200 events.
 * **Lock** happens when the app goes to the background and unlocks on return. **Sign out** wipes this device's records,
   session state and Keychain items (member, owner and device keys); the home settings stay. **Reset this device** also
@@ -80,11 +91,12 @@ scripted runs.
 
 ## What is not implemented or not proven
 
-* The camera scanner (VisionKit) is not available in the Simulator; the scripted run feeds the scanned request through a
-  debug-only link, so the camera path itself has not run.
+* The camera scanner (VisionKit) is not available in the Simulator; the scripted run opens the request as a
+  debug-only link and compares the check, so the camera path itself has not run. Approving a request from the Android test app this way needs
+  its check too, which that app doesn't show yet: scan its code with a real camera, or let two iOS devices run the script.
 * A joined device is a member only: it cannot approve, revoke or veto (adding it as a second controller with the seed
   transfer is not built).
-* The invite is unauthenticated (a signed invite is 0.6). Approval uses the SDK's scan path (§9.1); the six-digit code
+* The invite is unauthenticated (a signed invite is 0.6). Approval uses the SDK's scan path (§9.1), or the compared check for a pasted request; the six-digit code
   ceremony is in the SDK but these apps have no channel between two phones to carry it, so they do not offer it.
 * The test invite format carries history, so even a new account's invite (about 10 KB) can exceed one QR code.
   The iOS app verifies the invite in memory and fetches history from the home after approval. Use a link or paste

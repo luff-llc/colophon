@@ -1,4 +1,6 @@
 //! The `law` command end to end, on a world in a temporary directory.
+// The command is built only with the engine.
+#![cfg(feature = "cedar")]
 
 use std::process::Command;
 
@@ -359,7 +361,7 @@ fn recovery_and_locked_out() {
     std::fs::write(&draft, j.to_string()).expect("write");
     let p = ok(&["preview", "mike", &path]);
     assert!(
-        p.contains("locked out") && p.contains("nobody can ever change"),
+        p.contains("locked out") && p.contains("nobody can ever amend"),
         "{p}"
     );
     // A later version of the language is "update", not a broken file.
@@ -427,7 +429,7 @@ fn restamps_and_derived_ids() {
     std::fs::write(&draft, j.to_string()).expect("write");
     let p = ok(&["preview", "mike", draft.to_str().expect("path")]);
     assert!(
-        p.contains("nothing changes for any key") && p.contains("becomes a new grant"),
+        p.contains("edited: grant g1: acts") && !p.contains("newly") && p.contains("becomes a new grant"),
         "{p}"
     );
     // A stamp later than the law's revision is refused.

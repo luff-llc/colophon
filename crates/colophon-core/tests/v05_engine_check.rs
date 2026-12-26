@@ -683,6 +683,47 @@ fn check_an_honest_second_live_sample_reports_a_rollback() {
     );
 }
 
+/// A home whose live slot is replaced after it listed it and before it is asked for it.
+struct Replaced<'a> {
+    inner: &'a mut SimHome,
+    slot: String,
+    newer: Option<Vec<u8>>,
+}
+impl Wire for Replaced<'_> {
+    fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        if req.url.contains(&self.slot) {
+            if let Some(newer) = self.newer.take() {
+                self.inner.files.insert(self.slot.clone(), newer);
+            }
+        }
+        self.inner.call(host, req, now_ms)
+    }
+}
+
+#[test]
+fn a_slot_replaced_while_a_home_is_read_is_no_fault_and_a_forged_one_is() {
+    for forged in [false, true] {
+        let mut w = home_world();
+        let home = w.s.home.clone();
+        engine_live(&mut w.phone, &mut w.host, &w.phone_src, position("e1", 10.0));
+        let f = sync_pass(&mut w.phone, &w.phone_src, &home, &mut w.s.sim, &w.host, NOW + 1_000);
+        assert!(f.is_empty(), "{f:?}");
+        // The device as it was before it ever played, which hears of the slot from the home.
+        let old = MemSource::new();
+        w.s.sim.files.iter().filter(|(p, _)| p.starts_with("authority/")).for_each(|(p, b)| old.put(p, b.clone()));
+        let second = engine_live(&mut w.phone, &mut w.host, &w.phone_src, position("e1", 20.0));
+        let (slot, newer) = second.stores.last().unwrap().clone();
+        let bytes = if forged { b"junk".to_vec() } else { newer.clone() };
+        let mut other = member_engine(&w.s.f, &w.host, &old, &w.phone_id, NOW + 2_000);
+        let mut wire = Replaced { inner: &mut w.s.sim, slot, newer: Some(bytes) };
+        let f = sync_pass(&mut other, &old, &home, &mut wire, &w.host, NOW + 2_000);
+        assert!(wire.newer.is_none(), "the slot was asked for");
+        assert_eq!(f.is_empty(), !forged, "{f:?}");
+        let heads: Vec<_> = other.account().live_heads().iter().map(|h| h.bytes.clone()).collect();
+        assert_eq!(heads, if forged { vec![] } else { vec![newer] });
+    }
+}
+
 /// A home that lists `n` made-up `ops/` paths and serves garbage at each.
 struct Garbage<'a> {
     inner: &'a mut SimHome,

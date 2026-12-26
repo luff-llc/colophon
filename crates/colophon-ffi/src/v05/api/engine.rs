@@ -13,7 +13,9 @@ use super::types::*;
 use super::{guard, Cell, HostFault, HostSource, Source, Versions};
 use colophon_core::blobs::{BlobRead, BlobWriter};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Account;
+use colophon_core::v05::account::{
+    admitted_request, Account, Admission, HomeRequestFetched, LawStatement,
+};
 use colophon_core::v05::engine::blobs::BlobAvailability as CoreAvail;
 use colophon_core::v05::engine::exchange::{Fault, Method, Report as CoreReport, Response, Step};
 use colophon_core::v05::engine::live::PendingLive;
@@ -28,6 +30,8 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "native05")]
 mod combine;
+#[cfg(feature = "native05")]
+pub use combine::{CloseAsideSessionHost, CombineSessionHost};
 
 type R<T> = Result<T, AccountError>;
 #[cfg(feature = "native05")]
@@ -95,6 +99,28 @@ fn method(m: Method) -> HttpMethod {
         Method::Put => HttpMethod::Put,
     }
 }
+pub(crate) fn http_request(r: colophon_core::v05::engine::exchange::Request) -> HttpRequest {
+    HttpRequest {
+        ticket: r.ticket,
+        home: r.home,
+        method: method(r.method),
+        url: r.url,
+        headers: headers(&r.headers),
+        body: r.body,
+    }
+}
+pub(crate) fn response(answer: HttpAnswer) -> R<Response> {
+    bytes_ok(&answer.body, 128 << 20, "a response body")?;
+    let status = u16::try_from(answer.status).map_err(|_| AccountError::bound("status"))?;
+    if answer.headers.len() > 256 {
+        return Err(AccountError::bound("too many headers"));
+    }
+    Ok(Response {
+        status,
+        headers: answer.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+        body: answer.body,
+    })
+}
 pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
     let mut o = ExchangeFault {
         kind: ExchangeFaultKind::Status,
@@ -122,11 +148,12 @@ pub(crate) fn fault_of(f: &Fault) -> ExchangeFault {
         Fault::ForeignAccount { home } => {
             (o.kind, o.home) = (ExchangeFaultKind::ForeignAccount, home.clone())
         }
-        Fault::NoProgress { home, feed } => {
-            (o.kind, o.home, o.feed) = (
+        Fault::NoProgress { home, feed, code } => {
+            (o.kind, o.home, o.feed, o.code) = (
                 ExchangeFaultKind::NoProgress,
                 home.clone(),
                 Some(feed.clone()),
+                code.clone(),
             )
         }
         Fault::Mismatch { home, path } => {
@@ -247,7 +274,8 @@ pub(crate) enum Prepared {
     Denied(colophon_core::model::Denial),
 }
 /// A law entry's change: `{"operation": "amend"|"propose"|"proposeRecovery", "law": {…}}`,
-/// `{"operation": "cancel"}` or `{"operation": "act", "act": name}`.
+/// `{"operation": "cancel"}`, `{"operation": "act", "act": name}`, or at a fork
+/// `{"operation": "settle", "kept": {"seq", "digest"}}`, one of `fork_candidates`.
 fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
     use colophon_core::v05::account::LawChange;
     let v = auth_json(change_json, "the law change")?;
@@ -260,6 +288,10 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
         Some("propose") => Ok(LawChange::Propose(law()?)),
         Some("proposeRecovery") => Ok(LawChange::ProposeRecovery(law()?)),
         Some("cancel") => Ok(LawChange::Cancel),
+        Some("settle") => match (v["kept"]["seq"].as_u64(), v["kept"]["digest"].as_str()) {
+            (Some(seq), Some(digest)) => Ok(LawChange::Settle { seq, digest: digest.to_owned() }),
+            _ => Err(AccountError::bad("a settlement names the entry it keeps")),
+        },
         Some("act") => match v["act"].as_str() {
             Some(name) => Ok(LawChange::Act(name.to_owned())),
             None => Err(AccountError::bad("an act names its act")),
@@ -267,20 +299,19 @@ fn law_change(change_json: &str) -> R<colophon_core::v05::account::LawChange> {
         _ => Err(AccountError::bad("the law change names an operation")),
     }
 }
-/// The statement to sign for a law entry. Besides `law_change`'s shapes, `change_json` may be
-/// one named act with its arguments, `{"operation": "do", "act": name, "args": {…}}`, several
-/// that stand or fall together, `{"operation": "do", "acts": [{"act", "args"}, …]}`, or acts the
-/// recovery keys do, `{"operation": "recover", "acts": […]}`: the core builds the change they
-/// make to the law in force.
-fn law_evidence(
-    engine: &Engine<Source>,
-    change_json: &str,
-    keys: Vec<Value>,
-    signers: &[String],
-    seed: Option<[u8; 32]>,
-) -> R<colophon_core::v05::account::LawEvidence> {
-    let v = auth_json(change_json, "the law change")?;
-    let account = engine.account();
+/// What `change_json` asks for. Besides `law_change`'s shapes, it may be one named act with its
+/// arguments, `{"operation": "do", "act": name, "args": {…}}`, several that stand or fall
+/// together, `{"operation": "do", "acts": [{"act", "args"}, …]}`, or acts the recovery keys do,
+/// `{"operation": "recover", "acts": […]}`: the core builds the change they make to the law in
+/// force.
+enum AskedChange {
+    /// Letting someone in, or giving them more: also open to a key that may do only that.
+    Admit(String, Value),
+    Acts(Vec<(String, Value)>),
+    Recover(Vec<(String, Value)>),
+    Law(Box<colophon_core::v05::account::LawChange>),
+}
+fn asked_change(change_json: &str, v: &Value, keys: &[Value]) -> R<AskedChange> {
     let act = |v: &Value| -> R<(String, Value)> {
         let name = v["act"]
             .as_str()
@@ -289,26 +320,27 @@ fn law_evidence(
     };
     let acts = || -> R<Vec<(String, Value)>> {
         match &v["acts"] {
-            Value::Null => Ok(vec![act(&v)?]),
+            Value::Null => Ok(vec![act(v)?]),
             Value::Array(list) if list.len() <= MAX_NAMES => list.iter().map(act).collect(),
             _ => Err(AccountError::bad("the acts are a list")),
         }
     };
-    let evidence = match v["operation"].as_str() {
+    Ok(match v["operation"].as_str() {
         Some("do") => match acts()?.as_slice() {
-            // Letting someone in is also open to a key that may do only that.
             [(name, args)]
                 if keys.is_empty() && matches!(name.as_str(), "member.add" | "member.access") =>
             {
-                account.begin_admit(name, args, signers, seed)?
+                AskedChange::Admit(name.clone(), args.clone())
             }
-            acts => account.begin_acts(acts, keys, signers, seed)?,
+            acts => AskedChange::Acts(acts.to_vec()),
         },
-        Some("recover") => account.begin_recovery_acts(&acts()?, keys, signers, seed)?,
-        _ => account.begin_law_evidence(law_change(change_json)?, keys, signers)?,
-    };
-    // The statement and the entry both pass through here. Never ask a key to
-    // sign a loss that the host did not confirm before the final exchange.
+        Some("recover") => AskedChange::Recover(acts()?),
+        _ => AskedChange::Law(Box::new(law_change(change_json)?)),
+    })
+}
+/// The permissions the host confirmed before the final exchange. The statement and the entry both
+/// pass through here: never ask a key to sign a loss that was not confirmed.
+fn approved_scopes<'a>(engine: &Engine<Source>, v: &'a Value) -> R<&'a [Value]> {
     let approved = match v.get("approvedFinalSync") {
         None => &[][..],
         Some(Value::Array(scopes)) => scopes.as_slice(),
@@ -321,7 +353,86 @@ fn law_evidence(
     if !approved.is_empty() {
         engine.check_final_sync_reads()?;
     }
-    Ok(evidence.approve_final_sync(approved)?)
+    Ok(approved)
+}
+/// What was checked of each home `acts` let in: `addresses` says where each one's request was
+/// fetched, in the order of the acts that carry one.
+fn fetched_homes(
+    account: &Account,
+    acts: &[(String, Value)],
+    addresses: &[String],
+) -> R<Vec<Admission>> {
+    let mut requests = Vec::new();
+    for (act, args) in acts {
+        requests.extend(admitted_request(act, args)?);
+    }
+    if requests.len() != addresses.len() {
+        return Err(AccountError::bad("name the address each home's request was fetched from"));
+    }
+    requests
+        .iter()
+        .zip(addresses)
+        .map(|(request, address)| {
+            let home = HomeRequestFetched::from_home(account.id(), address, request)?;
+            Ok(Admission::Home(home))
+        })
+        .collect()
+}
+/// The statement to sign for a change, with no way to write it: whom it lets in may still be
+/// unchecked.
+fn law_statement(
+    engine: &Engine<Source>,
+    change_json: &str,
+    keys: Vec<Value>,
+    signers: &[String],
+) -> R<LawStatement> {
+    let v = auth_json(change_json, "the law change")?;
+    let account = engine.account();
+    let statement = match asked_change(change_json, &v, &keys)? {
+        AskedChange::Admit(act, args) => account.admit_statement(&act, &args, signers)?,
+        AskedChange::Acts(acts) => account.acts_statement(&acts, keys, signers)?,
+        AskedChange::Recover(acts) => account.recovery_acts_statement(&acts, keys, signers)?,
+        AskedChange::Law(change) => account.begin_law_evidence(*change, keys, signers)?.into(),
+    };
+    Ok(statement.approve_final_sync(approved_scopes(engine, &v)?)?)
+}
+/// The change itself. It lets in the homes at `homes` ([`fetched_homes`]) and nobody else.
+fn law_evidence(
+    engine: &Engine<Source>,
+    change_json: &str,
+    homes: &[String],
+    keys: Vec<Value>,
+    signers: &[String],
+    seed: Option<[u8; 32]>,
+) -> R<colophon_core::v05::account::LawEvidence> {
+    let v = auth_json(change_json, "the law change")?;
+    let account = engine.account();
+    let evidence = match asked_change(change_json, &v, &keys)? {
+        AskedChange::Admit(act, args) if homes.is_empty() => {
+            account.begin_admit(&act, &args, signers, seed)?
+        }
+        AskedChange::Acts(acts) if homes.is_empty() => {
+            account.begin_acts(&acts, keys, signers, seed)?
+        }
+        AskedChange::Acts(acts) => {
+            let admissions = fetched_homes(account, &acts, homes)?;
+            account.begin_acts_admitting(&acts, admissions, keys, signers, seed)?
+        }
+        AskedChange::Recover(acts) if homes.is_empty() => {
+            account.begin_recovery_acts(&acts, keys, signers, seed)?
+        }
+        AskedChange::Recover(acts) => {
+            let admissions = fetched_homes(account, &acts, homes)?;
+            account.begin_recovery_acts_admitting(&acts, admissions, keys, signers, seed)?
+        }
+        AskedChange::Law(change) if homes.is_empty() => {
+            account.begin_law_evidence(*change, keys, signers)?
+        }
+        AskedChange::Admit(..) | AskedChange::Law(_) => {
+            return Err(AccountError::bad("that change lets no home in"))
+        }
+    };
+    Ok(evidence.approve_final_sync(approved_scopes(engine, &v)?)?)
 }
 /// A draft law to check or preview: a law file, or `{"act": name, "args": {…}}` for the law a
 /// named act would leave in force.
@@ -340,6 +451,24 @@ fn law_view(view: colophon_core::v05::Result<colophon_core::v05::account::LawVie
     let mut value = view.value;
     value["text"] = Value::String(view.text);
     Ok(value.to_string())
+}
+/// Refuses a module with a translation no reader would take, before anything is signed.
+fn module_translations_read(args: &Value) -> R<()> {
+    let module = colophon_law::modules::installed::Module::of(args)
+        .map_err(|e| AccountError::bad(format!("the module: {}", e.0)))?;
+    if module.is_open() {
+        return Ok(());
+    }
+    let mut kinds = std::collections::BTreeMap::new();
+    for (namespace, documents) in &module.kinds {
+        let documents = documents.as_array().cloned().unwrap_or_default();
+        kinds.insert(namespace.as_str(), colophon_core::v05::kinds::Kinds::parse(documents)?);
+    }
+    for (name, document) in &module.translations {
+        colophon_translate::check_brought(document, &kinds)
+            .map_err(|e| AccountError::bad(format!("the module's translation {name}: {e}")))?;
+    }
+    Ok(())
 }
 fn law_draft(draft_json: &str) -> R<colophon_law::Law> {
     colophon_law::file::parse_law(&auth_json(draft_json, "the draft law")?)
@@ -862,6 +991,14 @@ impl AccountEngine {
             done(e.account().begin_law(made, evidence))
         })
     }
+    fn write_again_inner(&self, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
+        let r = self.ensure_live().and_then(|()| {
+            let seed = seeds32(&entropy, 1)?[0];
+            self.run(|e| Ok(e.account().begin_write_again(seed)?))
+        });
+        wipe(&mut entropy);
+        Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Write)))
+    }
     fn upkeep_inner(&self, signers: Vec<String>, mut entropy: Vec<u8>) -> R<Option<AccountAction>> {
         let r = self.ensure_live().and_then(|()| {
             let seed = seeds32(&entropy, 1)?[0];
@@ -870,6 +1007,21 @@ impl AccountEngine {
         });
         wipe(&mut entropy);
         Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::Upkeep)))
+    }
+    fn module_kinds_inner(
+        &self,
+        args_json: &str,
+        signers: Vec<String>,
+        mut entropy: Vec<u8>,
+    ) -> R<Option<AccountAction>> {
+        let r = self.ensure_live().and_then(|()| {
+            let seed = seeds32(&entropy, 1)?[0];
+            let signers = names(signers, "signers")?;
+            let args = auth_json(args_json, "the module")?;
+            self.run(|e| Ok(e.account().begin_module_kinds(&args, &signers, seed)?))
+        });
+        wipe(&mut entropy);
+        Ok(r?.map(|p| AccountAction::ready(p, self.owner, ActionKind::AddNamespaces)))
     }
 }
 #[cfg(feature = "native05")]
@@ -904,6 +1056,23 @@ impl AccountEngine {
     ) -> Result<Option<Arc<AccountAction>>, AccountError> {
         Ok(self.upkeep_inner(signers, entropy)?.map(Arc::new))
     }
+    /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+    /// Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
+    pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<Arc<AccountAction>>, AccountError> {
+        Ok(self.write_again_inner(entropy)?.map(Arc::new))
+    }
+    /// The next entry that adds kinds of record a module brings and this library lacks, or none.
+    /// Do them until there is none, then the act `module.install` or `module.upgrade` by
+    /// `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+    pub fn begin_module_kinds(
+        &self,
+        args_json: String,
+        signers: Vec<String>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<Arc<AccountAction>>, AccountError> {
+        Ok(self.module_kinds_inner(&args_json, signers, entropy)?.map(Arc::new))
+    }
 }
 #[cfg(feature = "web05")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -935,6 +1104,23 @@ impl AccountEngine {
         entropy: Vec<u8>,
     ) -> Result<Option<AccountAction>, AccountError> {
         self.upkeep_inner(signers, entropy)
+    }
+    /// Write again the oldest thing this member wrote that the library can't take since a change came second, as it
+    /// was and with its date, or none. Only when the person asks (`CameSecond.again` says whether there is one).
+    /// Call it again while that is not 0 and fewer wait than before. 32 bytes of entropy.
+    pub fn begin_write_again(&self, entropy: Vec<u8>) -> Result<Option<AccountAction>, AccountError> {
+        self.write_again_inner(entropy)
+    }
+    /// The next entry that adds kinds of record a module brings and this library lacks, or none.
+    /// Do them until there is none, then the act `module.install` or `module.upgrade` by
+    /// `begin_law`. It takes that act's arguments. 32 bytes of entropy.
+    pub fn begin_module_kinds(
+        &self,
+        args_json: String,
+        signers: Vec<String>,
+        entropy: Vec<u8>,
+    ) -> Result<Option<AccountAction>, AccountError> {
+        self.module_kinds_inner(&args_json, signers, entropy)
     }
 }
 
@@ -977,14 +1163,33 @@ begin_methods! {
     /// signature over `law_statement`'s bytes, in `signers` order. A raw key signs the bytes; a
     /// passkey or security key gives an assertion over them, with user verification. `keys_json` are descriptors
     /// for keys the new law adds, each with its proof (`account_proven_key_json`) unless it is a signer. The steps then sign the body. No entropy, except 32 bytes for
-    /// acts that let a member or a home in or give one more.
+    /// acts that give a member more. It lets nobody in: `begin_approve` lets in a key whose
+    /// pairing is confirmed, `begin_law_with_homes` a home; an act with a `request` here is
+    /// `refused:outOfScope`.
     fn begin_law(change_json: String, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
-        // 32 bytes of entropy seal the epoch shares of a member the change admits (`member.add`).
+        // 32 bytes of entropy seal the epoch shares of a member given more (`member.access`).
         let seed = if s.is_empty() { None } else { Some(seeds32(s, 1)?[0]) };
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
         let evidence = cv::signatures(evidence)?;
-        let made = law_evidence(e, &change_json, keys, &signers, seed)?;
+        let made = law_evidence(e, &change_json, &[], keys, &signers, seed)?;
+        done(e.account().begin_law(made, evidence))
+    }
+    /// `begin_law` for acts that let homes in (`home.add` with the home's `request` and `terms`),
+    /// beside any others. `home_addresses` says where each of those requests was fetched, in the
+    /// order of the acts: pass only an address the owner gave, whose home itself answered with that
+    /// request over TLS. The request must be a home's, ask only to serve as one and name that
+    /// address or a place under it. It lets in no device, app or agent. 32 bytes of entropy.
+    fn begin_law_with_homes(change_json: String, home_addresses: Vec<String>, keys_json: Vec<String>, signers: Vec<String>, evidence: Vec<Signature>) Law |e, s| {
+        let seed = seeds32(s, 1)?[0];
+        let homes = names(home_addresses, "home addresses")?;
+        if homes.is_empty() {
+            return Err(AccountError::bad("name the address each home's request was fetched from"));
+        }
+        let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
+        let signers = names(signers, "signers")?;
+        let evidence = cv::signatures(evidence)?;
+        let made = law_evidence(e, &change_json, &homes, keys, &signers, Some(seed))?;
         done(e.account().begin_law(made, evidence))
     }
     /// Enact a held law change whose delay has passed (the home records it). No entropy.
@@ -1118,7 +1323,7 @@ impl AccountEngine {
     /// Counts in this source member's readable snapshot.
     pub fn copy_plan_json(&self) -> Result<String, AccountError> {
         self.acct(|from| {
-            serde_json::to_string(&from.copy_plan()?)
+            serde_json::to_string(&from.copy_plan(&[])?)
                 .map_err(|e| AccountError::internal(&e.to_string()))
         })
     }
@@ -1138,7 +1343,7 @@ impl AccountEngine {
     /// Return the detached publications for the destination host to sign with begin_import.
     pub fn copy_run(&self, into: &AccountEngine) -> Result<String, AccountError> {
         self.with_destination(into, |from, copy| {
-            let writes = copy.copy_run(&from.copy_plan()?)?;
+            let writes = copy.copy_run(&from.copy_plan(&[])?)?;
             serde_json::to_string(&writes).map_err(|e| AccountError::internal(&e.to_string()))
         })
     }
@@ -1288,6 +1493,12 @@ impl AccountEngine {
     pub fn owed_shares(&self) -> Result<Vec<Owed>, AccountError> {
         self.acct(|a| Ok(a.owed_shares().iter().map(cv::owed).collect()))
     }
+    /// Whether the library's upkeep falls to the device of `key` now. The owners' devices take
+    /// turns of a few minutes by the clock, so two never record the same thing at once and one that
+    /// is gone holds up nothing. Never to a passkey or a recovery kit.
+    pub fn upkeep_falls_to(&self, key: String) -> Result<bool, AccountError> {
+        self.acct(|a| Ok(a.upkeep_turn_ms(&key).is_some_and(|at| at <= a.now_ms())))
+    }
     /// What a person must be shown (§17.5). The host keeps `shown_seq` and the transitions it
     /// showed.
     pub fn notices(
@@ -1299,12 +1510,45 @@ impl AccountEngine {
         list_len(&shown_transitions, "shown transitions")?;
         let shown: std::collections::BTreeSet<String> = shown_transitions.into_iter().collect();
         let keys = names(local_keys, "local keys")?;
-        self.acct(|a| Ok(cv::notices(&a.notices(shown_seq, &shown, &keys))))
+        self.run_early(|e| Ok(cv::notices(&e.notices(shown_seq, &shown, &keys))))
     }
-    /// Open proposals of a namespace (JSON array).
+    /// The changes that came second (`Notices.came_second`) the person has answered, by ID: they were told, and who a
+    /// change would have ended may stay. The host keeps the IDs and gives all of them before the first exchange.
+    pub fn answer_came_second(&self, changes: Vec<String>) -> Result<(), AccountError> {
+        let changes = names(changes, "changes")?;
+        self.run_early(|e| {
+            e.answer_came_second(changes);
+            Ok(())
+        })
+    }
+    /// Open proposals of a namespace (JSON array). One of several records (`colophon.suggest`) that a chat app asked for
+    /// also has `chatApp` (`id`, and what it `callsItself`: its own claim) and `list` (`id`, `title`) as a person may be
+    /// shown them. The same words in its `payload` are as they were signed: never show those.
     pub fn proposals_json(&self, namespace: String) -> Result<String, AccountError> {
+        use colophon_core::v05::suggest;
         // Proposals are judged from the records.
-        self.run(|e| write_json!(e.account().proposals(&namespace)))
+        self.run(|e| {
+            let mut rows = Vec::new();
+            for p in e.account().proposals(&namespace) {
+                let mut row = serde_json::to_value(&p).map_err(|_| AccountError::internal("could not encode a proposal"))?;
+                if p.kind == suggest::KIND {
+                    if let Some(app) = suggest::shown_chat_app(&p.payload) {
+                        row["chatApp"] = app;
+                    }
+                    if let Some(list) = suggest::shown_list(&p.payload) {
+                        row["list"] = list;
+                    }
+                }
+                rows.push(row);
+            }
+            write_json!(rows)
+        })
+    }
+    /// What a yes to a waiting suggestion of several records (`colophon.suggest`) would do now (JSON array): a row
+    /// for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+    /// `skipped`. Where one can't be, its row is the last and says why in `refused`; a yes is then refused too.
+    pub fn review_suggestion_json(&self, namespace: String, id: String) -> Result<String, AccountError> {
+        self.run(|e| write_json!(e.account().review_suggestion(&namespace, &id)?))
     }
     /// The tools this session can call (JSON array).
     pub fn tools_json(&self) -> Result<String, AccountError> {
@@ -1606,8 +1850,10 @@ impl AccountEngine {
                 serde_json::json!({
                     "account": a.id().as_str(), "member": member, "since": row.member.since,
                     "name": row.member.label, "expires": row.expires_ms,
-                    "limit": a.member_law_end_ms(&member),
+                    // A limit that ran out is what a renewal lifts, not a bound on it.
+                    "limit": a.member_law_end_ms(&member).filter(|end| *end >= a.now_ms()),
                     "records": scope.records().unwrap_or_default(),
+                    "asked": a.asked_records(&member),
                     "agentOptions": a.agent_edit_options(&member),
                     "services": scope.services().unwrap_or_default(),
                     "remaining": scope.writes().map(|n| n.saturating_sub(row.member.writes))
@@ -1625,7 +1871,7 @@ impl AccountEngine {
     pub fn namespaces_json(&self) -> Result<String, AccountError> {
         self.run(|e| write_json!(e.account().declared_namespaces()))
     }
-    /// The bytes each signer of a law entry signs first (see `begin_law`). `change_json` is a
+    /// The bytes each signer of a law entry signs first (see `begin_law` and `begin_law_with_homes`). `change_json` is a
     /// law change, or one named act: `{"operation": "do", "act": "app.add", "args": {…}}`.
     pub fn law_statement(
         &self,
@@ -1635,7 +1881,23 @@ impl AccountEngine {
     ) -> Result<Vec<u8>, AccountError> {
         let keys = json_list(&keys_json, MAX_AUTH_JSON, MAX_NAMES, "a key")?;
         let signers = names(signers, "signers")?;
-        self.run(|e| Ok(law_evidence(e, &change_json, keys, &signers, None)?.statement_bytes()))
+        self.run(|e| Ok(law_statement(e, &change_json, keys, &signers)?.statement_bytes()))
+    }
+    /// The last live position of everyone `change_json` takes writing from, as the record it is
+    /// kept as. Store these and send them to every home before the change is signed: a device
+    /// that is not an owner may not send another's record, so a copy made with the change could
+    /// stay on the device that made it. None once they are held.
+    pub fn law_last_positions(
+        &self,
+        change_json: String,
+        signers: Vec<String>,
+    ) -> Result<Vec<Store>, AccountError> {
+        let signers = names(signers, "signers")?;
+        self.run(|e| {
+            let statement = law_statement(e, &change_json, vec![], &signers)?;
+            let copies = statement.copies().iter();
+            Ok(copies.map(|r| Store { path: r.path.clone(), bytes: r.bytes.clone() }).collect())
+        })
     }
     /// The bytes each signer of `begin_approve` signs first.
     pub fn approve_statement(
@@ -1686,9 +1948,52 @@ impl AccountEngine {
             }
         })
     }
+    /// What a module's document brings and asks for, before it is installed: `{"name", "about",
+    /// "digest", "section", "anySection", "kinds", "rules", "asks", "warnings", "text"}`. It takes
+    /// `{"module": document}`, with `into`, the section, for one that leaves that open.
+    pub fn module_read_json(&self, args_json: String) -> Result<String, AccountError> {
+        law_view(colophon_core::v05::account::Account::module_read(&auth_json(
+            &args_json,
+            "the module",
+        )?))
+    }
+    /// The modules installed: `{"modules": [{"name", "account", "keys", "grants"}], "text"}`.
+    pub fn module_list_json(&self) -> Result<String, AccountError> {
+        self.run(|e| law_view(Ok(e.account().module_list())))
+    }
+    /// What `{"act": "module.install" | "module.upgrade" | "module.remove", "args": {…}}` would
+    /// change: as `law_preview_json`, with `kinds`, what `begin_module_kinds` still has to add,
+    /// `changesLaw`, whether the act itself is still to be done, and `translations`, what
+    /// `module_translations_json` lists: `[{"name", "removed"}]`.
+    pub fn module_preview_json(&self, change_json: String) -> Result<String, AccountError> {
+        self.run(|e| {
+            let v = auth_json(&change_json, "the change")?;
+            let act = v["act"].as_str().unwrap_or_default();
+            if act != "module.remove" {
+                module_translations_read(&v["args"])?;
+            }
+            law_view(e.account().module_preview(act, &v["args"]))
+        })
+    }
+    /// The payloads of the `translation` records in `library.translations` still to be written for
+    /// a change as `module_preview_json` takes it, once the library's law has it: a JSON list, empty
+    /// when all is done. One of the owner's devices writes them (`owners_mark`).
+    pub fn module_translations_json(&self, change_json: String) -> Result<String, AccountError> {
+        self.run(|e| {
+            let v = auth_json(&change_json, "the change")?;
+            let act = v["act"].as_str().unwrap_or_default();
+            Ok(Value::Array(e.account().module_translations(act, &v["args"])?).to_string())
+        })
+    }
     /// The stored proof for one member, pending verification against the person's home.
     pub fn member_link_proof_json(&self, member: String) -> Result<Option<String>, AccountError> {
         self.run(|e| Ok(e.account().member_link_proof(&member).map(Value::to_string)))
+    }
+    /// Whether `member` counts as the owner's own, which some of `namespace` asks of its writer, and
+    /// whether the library key `key` can say so (`begin_member_link_proof`): `notAsked`, `marked`,
+    /// `needed`, `elsewhere` or `notOwner`.
+    pub fn owners_mark(&self, member: String, key: String, namespace: String) -> Result<String, AccountError> {
+        self.run(|e| Ok(e.account().owners_mark(&member, &key, &namespace).to_owned()))
     }
     /// A namespace's folded view: JSON `{"ok":true,"value":{..}}` or `{"ok":false,"reason",..}`.
     pub fn view_json(&self, namespace: String) -> Result<String, AccountError> {
@@ -1856,6 +2161,30 @@ impl AccountEngine {
             },
         )
     }
+    /// Seal chunk `index` (64 KiB each) of a published blob again from its plaintext, for a
+    /// device that has the content and lacks chunks: store the result as `begin_blob`'s chunks
+    /// are stored. It is byte for byte the chunk the manifest names; other content is `Malformed`.
+    pub fn reseal_blob_chunk(
+        &self,
+        namespace: String,
+        digest: String,
+        index: u64,
+        plaintext: Vec<u8>,
+    ) -> Result<BlobChunk, AccountError> {
+        bytes_ok(&plaintext, 64 * 1024, "a blob chunk")?;
+        let i = usize::try_from(index).map_err(|_| AccountError::bound("index"))?;
+        self.run(
+            |e| match e.reseal_blob_chunk(&namespace, &digest, i, &plaintext)? {
+                Outcome::Success {
+                    value: (path, bytes),
+                    ..
+                } => Ok(BlobChunk { path, bytes }),
+                Outcome::Failure { reason, detail, .. } => {
+                    Err(AccountError::denied(&reason, &detail))
+                }
+            },
+        )
+    }
     /// The plaintext of one held chunk.
     pub fn blob_chunk(
         &self,
@@ -1909,6 +2238,18 @@ impl AccountEngine {
     pub fn required_blob_fetches(&self, namespace: String) -> Result<Vec<String>, AccountError> {
         self.run(|e| Ok(e.required_blob_fetches(&namespace)?))
     }
+    /// The chunks the host may delete now. Call it holding the store's exclusive lock, with any
+    /// batch a crash left half written finished first; `held` is every path the store lists
+    /// under that lock. Delete the paths returned before releasing it. The call reads nothing
+    /// from the host. Empty when anything is in doubt.
+    pub fn removable_blob_chunks(
+        &self,
+        held: Vec<String>,
+        now_ms: i64,
+    ) -> Result<Vec<String>, AccountError> {
+        list_len(&held, "the listing")?;
+        self.run(|e| Ok(e.removable_blob_chunks(&held, now_ms)?))
+    }
     /// The homes the account names, as the exchange sees them.
     pub fn exchange_homes(&self) -> Result<Vec<Home>, AccountError> {
         self.run(|e| Ok(e.exchange_homes().iter().map(cv::home).collect()))
@@ -1920,14 +2261,7 @@ impl AccountEngine {
             Ok(match e.exchange_next(&home)? {
                 Step::Request(r) => ExchangeStep {
                     kind: ExchangeStepKind::Request,
-                    request: Some(HttpRequest {
-                        ticket: r.ticket,
-                        home: r.home,
-                        method: method(r.method),
-                        url: r.url,
-                        headers: headers(&r.headers),
-                        body: r.body,
-                    }),
+                    request: Some(http_request(r)),
                     need: None,
                 },
                 Step::Waiting => ExchangeStep {
@@ -1975,28 +2309,8 @@ impl AccountEngine {
         ticket: u64,
         answer: HttpAnswer,
     ) -> Result<Report, AccountError> {
-        bytes_ok(&answer.body, 128 << 20, "a response body")?;
-        let status = u16::try_from(answer.status).map_err(|_| AccountError::bound("status"))?;
-        if answer.headers.len() > 256 {
-            return Err(AccountError::bound("too many headers"));
-        }
-        let hs = answer
-            .headers
-            .into_iter()
-            .map(|h| (h.name, h.value))
-            .collect();
-        self.run(|e| {
-            let r = e.exchange_answer(
-                &home,
-                ticket,
-                Response {
-                    status,
-                    headers: hs,
-                    body: answer.body,
-                },
-            )?;
-            Ok(report(&r))
-        })
+        let answer = response(answer)?;
+        self.run(|e| Ok(report(&e.exchange_answer(&home, ticket, answer)?)))
     }
     /// Queue the pulls of the chunks of a blob this device lacks. Returns how many.
     pub fn exchange_want_blob(
@@ -2006,6 +2320,12 @@ impl AccountEngine {
         digest: String,
     ) -> Result<u64, AccountError> {
         self.run(|e| Ok(e.exchange_want_blob(&home, &namespace, &digest)? as u64))
+    }
+    /// Ask that the next pass with `home` check which unused chunks it holds (at most 256).
+    /// After such a pass with every home, call `removable_blob_chunks`; repeat until it answers
+    /// with nothing.
+    pub fn exchange_check_unused(&self, home: String) -> Result<(), AccountError> {
+        self.run(|e| Ok(e.exchange_check_unused(&home)?))
     }
     /// Homes whose verified receipt of `object` the account holds.
     pub fn receipted_by(&self, object: String) -> Result<Vec<String>, AccountError> {

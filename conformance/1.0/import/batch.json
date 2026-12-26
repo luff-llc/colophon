@@ -1,0 +1,1003 @@
+{
+  "title": "One operation of another library, brought in",
+  "namespace": "notes",
+  "rule": "The payload of colophon.importBatch in a 1.0 library has exactly key, evidence and children, and at most 1 MiB of canonical JSON. It is written, never suggested. children is one {key: \"0\", kind, payload}, of the kind the evidence names; the only engine operations among them are those of files. The evidence names the operation: sourceLibrary, authorID, operationID, signedBodyDigest, namespace, which is the one it is brought into, and kind. The key is then the JSON text of [\"colophon/combine/1\", sourceLibrary, operationID, signedBodyDigest], with sourceOutput after them when the evidence has one. The evidence holds nothing else but, where there is one, sourceOutput, 1 to 64 printable ASCII characters, and written, who first wrote it. A test copy names no source and no writer: its evidence has exactly copy, 64 hex digits, and kind, and the key is copy- and those digits. The payload of a file holds what the record of a file holds, and nothing else. The grant of the key that imports must allow the child's kind, and its conditions hold for the child too.",
+  "cases": [
+    {
+      "why": "an operation of another library",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "with its first writer",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "written": {
+            "author": "22222222222222222222222222222222",
+            "label": "Kitchen iPad",
+            "kind": "device",
+            "created": "2024-02-29T23:59:59Z"
+          }
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "an operation an earlier import made",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\",\"7\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": "7"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "a test copy names no source",
+      "suggested": false,
+      "payload": {
+        "key": "copy-5555555555555555555555555555555555555555555555555555555555555555",
+        "evidence": {
+          "copy": "5555555555555555555555555555555555555555555555555555555555555555",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "a file",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "colophon.blobReference"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "colophon.blobReference",
+            "payload": {
+              "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "reference": "n",
+              "retain": true
+            }
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "sent as a suggestion",
+      "suggested": true,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "alternatives beside it",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ],
+        "alternatives": []
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "reserved identities",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ],
+        "identities": {}
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a list of files",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ],
+        "blobs": []
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a baseline",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            },
+            "baseline": false
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "no evidence",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "nothing in it",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": []
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "two operations",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          },
+          {
+            "key": "1",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a child under another key",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "1",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a child without a payload",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook"
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a payload that is a list",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": []
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a child of another kind than the evidence says",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "editNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "another engine operation",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "colophon.importBatch"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "colophon.importBatch",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a key that is not its source's",
+      "suggested": false,
+      "payload": {
+        "key": "unit-1",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a source output left out of the key",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": "7"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "another part's operation",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "reading.books",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a source library that is no ID",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "mine",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a copy under another key",
+      "suggested": false,
+      "payload": {
+        "key": "copy-4444444444444444444444444444444444444444444444444444444444444444",
+        "evidence": {
+          "copy": "5555555555555555555555555555555555555555555555555555555555555555",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a first writer that is not one",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "written": {
+            "author": "22222222222222222222222222222222",
+            "label": "Kitchen iPad",
+            "created": "2024-02-29T23:59:59Z"
+          }
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a source output of 64 bytes",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\",\"~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ \"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": "~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~ "
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "ok"
+    },
+    {
+      "why": "a source output of 65 bytes",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a source output of nothing",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\",\"\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": ""
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a source output that is a number",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\",7]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": 7
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a source output with a line break",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\",\"a\\nb\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": "a\nb"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a source output that is not ASCII",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\",\"é\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "sourceOutput": "é"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "evidence with a field nobody knows",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "note": "more"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "evidence that says where the importer kept it",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "payload": {}
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "evidence without who wrote it",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a test copy that names a first writer",
+      "suggested": false,
+      "payload": {
+        "key": "copy-5555555555555555555555555555555555555555555555555555555555555555",
+        "evidence": {
+          "copy": "5555555555555555555555555555555555555555555555555555555555555555",
+          "kind": "createNotebook",
+          "written": {
+            "author": "0123456789abcdef0123456789abcdef",
+            "label": "Kitchen iPad",
+            "kind": "device",
+            "created": ""
+          }
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a test copy that names a source library",
+      "suggested": false,
+      "payload": {
+        "key": "copy-5555555555555555555555555555555555555555555555555555555555555555",
+        "evidence": {
+          "copy": "5555555555555555555555555555555555555555555555555555555555555555",
+          "kind": "createNotebook",
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a first writer whose label turns the direction",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "createNotebook",
+          "written": {
+            "author": "0123456789abcdef0123456789abcdef",
+            "label": "a‮b",
+            "kind": "device",
+            "created": ""
+          }
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "createNotebook",
+            "payload": {
+              "id": "n",
+              "title": "One"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a file with a field nobody knows",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "colophon.blobReference"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "colophon.blobReference",
+            "payload": {
+              "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "reference": "n",
+              "retain": true,
+              "note": "more"
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    },
+    {
+      "why": "a file that nothing refers to",
+      "suggested": false,
+      "payload": {
+        "key": "[\"colophon/combine/1\",\"1111111111111111111111111111111111111111111111111111111111111111\",\"33333333333333333333333333333333\",\"4444444444444444444444444444444444444444444444444444444444444444\"]",
+        "evidence": {
+          "sourceLibrary": "1111111111111111111111111111111111111111111111111111111111111111",
+          "authorID": "22222222222222222222222222222222",
+          "operationID": "33333333333333333333333333333333",
+          "signedBodyDigest": "4444444444444444444444444444444444444444444444444444444444444444",
+          "namespace": "notes",
+          "kind": "colophon.blobReference"
+        },
+        "children": [
+          {
+            "key": "0",
+            "kind": "colophon.blobReference",
+            "payload": {
+              "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+              "retain": true
+            }
+          }
+        ]
+      },
+      "expect": "malformed"
+    }
+  ]
+}

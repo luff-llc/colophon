@@ -19,7 +19,13 @@
 //!   session is asynchronous (an app) uses [`Server::begin`], runs the [`PendingCall`] through its
 //!   own session, and passes the outcome to [`Server::finish`].
 //! - **Pairings.** [`pairing_tools`] is what a chat app paired through the gateway may see: reads,
-//!   and, when the pairing may propose, every operation as a proposal; never a write.
+//!   and, when the pairing may propose, every operation as a proposal; never a write. A pairing that
+//!   may save ([`super::Allowed::save`]) saves through an app's standing agent (`colophon agent mcp`),
+//!   whose rules keep the person's words and what was there before with each change.
+//! - **Names.** Chat apps and relays take letters, digits and `_`, and Claude at most [`CHAT_NAME`] characters: one
+//!   other name can cost a person the whole connection. So a pairing is offered `reading.saved__items` as
+//!   `reading_saved__items` ([`chat_names`]), and the device finds the tool in its own list ([`from_chat`]). The
+//!   tool's own name is taken too. Agents on the computer itself see the tools' own names.
 use crate::domain::{Effect, Spec};
 use serde_json::{json, Map, Value};
 
@@ -63,6 +69,10 @@ pub trait Surface {
     fn list(&mut self) -> Vec<Spec>;
     /// Call a tool.
     fn call(&mut self, tool: &str, input: Value, request_id: Option<&str>) -> Called;
+    /// What the list just given leaves out, and why: a sentence for each ([`ChatNames::left_out`]).
+    fn left_out(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// A `tools/call` waiting for its outcome ([`Server::begin`]).
@@ -137,7 +147,7 @@ pub fn call_result(outcome: Result<&Value, &Value>) -> Value {
         Err(e) => (e.clone(), true),
     };
     json!({
-        "content": [{"type": "text", "text": value.to_string()}],
+        "content": [{"type": "text", "text": colophon_law::evidence::canonical(&value)}],
         "structuredContent": value,
         "isError": is_error,
     })
@@ -162,6 +172,141 @@ pub fn pairing_tools(device: &[Spec], propose: bool, namespaces: Option<&[String
             _ => None,
         })
         .collect()
+}
+
+/// The name after its section of the tool that suggests a list.
+const LIST_TOOL: &str = "suggest";
+
+/// For each section where `offered` suggests something, a tool that suggests several changes at once
+/// ([`crate::v05::account::Account::plan_list`]). One for each section, because a relay knows a tool's section by its
+/// name: this one reaches no other. None where the section has a tool of that name. Only for a 1.0 library.
+pub fn list_tools(offered: &[Spec]) -> Vec<Spec> {
+    let mut out: Vec<Spec> = Vec::new();
+    for spec in offered.iter().filter(|s| s.effect == Some(Effect::Propose)) {
+        let section = spec.name.split("__").next().unwrap_or_default();
+        let name = format!("{section}__{LIST_TOOL}");
+        if offered.iter().chain(&out).any(|s| s.name == name) {
+            continue;
+        }
+        out.push(Spec {
+            name,
+            description: "Suggest several changes in this section at once. The person answers each group with one yes or no: put changes \
+                that only make sense together in one group, and every separate change in a group of its own. Nothing is changed \
+                until they say yes. If one call can't be, nothing is suggested and `wrong` names every one that can't."
+                .into(),
+            input_schema: json!({"type": "object", "additionalProperties": false, "required": ["requestId", "groups"], "properties": {
+                "requestId": {"type": "string", "pattern": "^[!-~]{1,128}$",
+                    "description": "An ID you make up for this list. After a lost or late answer, ask again with the same ID and the same groups: \
+                        only what is missing is suggested. Take a new ID for other changes."},
+                "title": {"type": "string", "minLength": 1, "maxLength": 80, "description": "A few words that name the list for the person."},
+                "groups": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+                    "type": "object", "additionalProperties": false, "required": ["calls"], "properties": {
+                        "calls": {"type": "array", "minItems": 1, "maxItems": 64, "items": {
+                            "type": "object", "additionalProperties": false, "required": ["tool", "input"], "properties": {
+                                "tool": {"type": "string", "description": "The name of a tool of this section that suggests a change."},
+                                "input": {"type": "object", "description": "What that tool takes."},
+                                "was": {"type": ["object", "null"], "description": "What fields of the record must still hold when the person \
+                                    says yes, or null for no record yet."},
+                                "ifThere": {"type": "string", "enum": ["skip"], "description": "Leave this one out where the record is there \
+                                    already. Not together with `was`."},
+                            }}},
+                    }}},
+            }}),
+            effect: Some(Effect::Propose),
+        });
+    }
+    out
+}
+
+/// The section of a tool of [`list_tools`] that a chat app calls by `name`.
+pub fn list_section(offered: &[Spec], name: &str) -> Option<String> {
+    let lists = list_tools(offered);
+    let spec = lists.iter().find(|s| s.name == name || chat_name(&s.name) == name)?;
+    // As for every tool, a name that means another one first is that one.
+    if from_chat(offered, name).is_some() {
+        return None;
+    }
+    spec.name.split("__").next().map(str::to_owned)
+}
+
+/// A list asked for with that tool, as [`crate::v05::account::Account::plan_list`] reads it. `own` are the tools of the
+/// section: a call may leave the section out of a tool's name, or name it as a chat app is offered it.
+pub fn section_list(section: &str, own: &[Spec], mut input: Value, request_id: Option<&str>) -> Value {
+    if let (Some(map), Some(id)) = (input.as_object_mut(), request_id) {
+        map.entry("requestId").or_insert_with(|| json!(id));
+    }
+    for group in input.get_mut("groups").and_then(Value::as_array_mut).into_iter().flatten() {
+        for call in group.get_mut("calls").and_then(Value::as_array_mut).into_iter().flatten() {
+            let Some(tool) = call.get("tool").and_then(Value::as_str) else { continue };
+            let name = if tool.contains("__") { tool.to_owned() } else { format!("{section}__{tool}") };
+            if let Some(spec) = from_chat(own, &name) {
+                call["tool"] = json!(spec.name);
+            }
+        }
+    }
+    input
+}
+
+/// The longest name a chat app takes for a tool.
+pub const CHAT_NAME: usize = 64;
+
+/// How many tools that are left out are named.
+const MAX_LEFT_OUT: usize = 20;
+
+/// The `_meta` key of a tool list that says which tools it leaves out, and why.
+pub const LEFT_OUT_META: &str = "colophon/leftOut";
+
+/// The name a chat app is offered for a tool.
+pub fn chat_name(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+/// A tool list as a chat app is offered it.
+#[derive(Clone, Debug, Default)]
+pub struct ChatNames {
+    /// The tools, under names every chat app takes.
+    pub tools: Vec<Spec>,
+    /// The tools that no such name fits, and why: a sentence for each.
+    pub left_out: Vec<String>,
+}
+
+/// `tools` under names every chat app takes. A tool is left out where another one would have the same name, unless
+/// that is its own name already, and where its name is longer than [`CHAT_NAME`] or doesn't begin with a letter.
+pub fn chat_names(tools: &[Spec]) -> ChatNames {
+    let mut out = ChatNames::default();
+    for tool in tools {
+        let name = chat_name(&tool.name);
+        let other = tools.iter().find(|t| t.name != tool.name && chat_name(&t.name) == name);
+        if name.len() > CHAT_NAME {
+            out.left_out.push(format!("{}: chat apps take names of at most {CHAT_NAME} characters", tool.name));
+        } else if !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            out.left_out.push(format!("{}: chat apps take names that begin with a letter", tool.name));
+        } else if let Some(other) = other.filter(|_| tool.name != name) {
+            out.left_out.push(format!("{}: {} would have the same name, {name}", tool.name, other.name));
+        } else {
+            out.tools.push(Spec { name, ..tool.clone() });
+        }
+    }
+    // The list goes to the chat app each time: a few sentences say enough.
+    let more = out.left_out.len().saturating_sub(MAX_LEFT_OUT);
+    if more > 0 {
+        out.left_out.truncate(MAX_LEFT_OUT);
+        out.left_out.push(format!("and {more} more"));
+    }
+    for why in &mut out.left_out {
+        *why = why.chars().take(300).collect();
+    }
+    out
+}
+
+/// The tool of `tools` that a chat app means by `name`: the one it was offered under it ([`chat_names`]), or the one
+/// that has it as its own.
+pub fn from_chat<'t>(tools: &'t [Spec], name: &str) -> Option<&'t Spec> {
+    if let Some(own) = tools.iter().find(|t| t.name == name) {
+        return Some(own);
+    }
+    let mut meant = tools.iter().filter(|t| chat_name(&t.name) == name);
+    meant.next().filter(|_| meant.next().is_none() && name.len() <= CHAT_NAME)
 }
 
 /// The protocol state over a [`Surface`].
@@ -278,7 +423,12 @@ impl<S: Surface> Server<S> {
             }
             "tools/list" => {
                 let tools: Vec<Value> = self.surface.list().iter().map(tool_json).collect();
-                answer(id, json!({ "tools": tools }))
+                let mut result = json!({ "tools": tools });
+                let left_out = self.surface.left_out();
+                if !left_out.is_empty() {
+                    result["_meta"] = json!({ LEFT_OUT_META: left_out });
+                }
+                answer(id, result)
             }
             "tools/call" => return Self::call(id, params),
             _ => error(id, METHOD_NOT_FOUND, &format!("no method `{method}`")),
@@ -435,6 +585,41 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_app_gets_names_it_can_take_and_the_device_finds_its_own() {
+        let list = |names: &[&str]| -> Vec<Spec> {
+            names.iter().map(|n| Spec { name: (*n).into(), description: String::new(), input_schema: json!({}), effect: None }).collect()
+        };
+        let offered = |tools: &[Spec]| chat_names(tools).tools.into_iter().map(|t| t.name).collect::<Vec<_>>();
+        let tools = list(&["reading.saved__items", "notes__note.put", "garden__re-pot", "agent_next"]);
+        assert_eq!(offered(&tools), ["reading_saved__items", "notes__note_put", "garden__re_pot", "agent_next"]);
+        for (asked, meant) in [("reading_saved__items", "reading.saved__items"), ("reading.saved__items", "reading.saved__items"), ("garden__re_pot", "garden__re-pot")] {
+            assert_eq!(from_chat(&tools, asked).unwrap().name, meant);
+        }
+        // Only the list decides: nothing is made out of the name.
+        assert!(from_chat(&tools, "reading_books__items").is_none() && from_chat(&tools, "reading.saved_items").is_none());
+
+        // The one whose own name it is keeps it. Two that would share a name are both left out, in any order.
+        let tools = list(&["reading.saved__items", "reading_saved__items", "a.b.c__x", "a.b_c__x"]);
+        assert_eq!(offered(&tools), ["reading_saved__items"]);
+        assert_eq!(from_chat(&tools, "reading_saved__items").unwrap().name, "reading_saved__items");
+        assert!(from_chat(&tools, "a_b_c__x").is_none());
+        assert_eq!(from_chat(&tools, "a.b.c__x").unwrap().name, "a.b.c__x");
+        let left_out = chat_names(&tools).left_out;
+        assert_eq!(left_out.len(), 3);
+        assert_eq!(left_out[0], "reading.saved__items: reading_saved__items would have the same name, reading_saved__items");
+
+        let (fits, long) = (format!("a.b__{}", "x".repeat(59)), format!("a.b__{}", "x".repeat(60)));
+        let tools = list(&[&fits, &long]);
+        assert_eq!(offered(&tools), [chat_name(&fits)]);
+        assert!(from_chat(&tools, &chat_name(&long)).is_none() && chat_names(&tools).left_out[0].contains("at most 64"));
+        let tools = list(&["9lives__x", "_a__b", ".a__b", "a__b"]);
+        assert_eq!((offered(&tools), chat_names(&tools).left_out.len()), (vec!["a__b".to_string()], 3));
+        let many: Vec<String> = (0..30).map(|n| format!("{n}__{}", "x".repeat(120))).collect();
+        let left_out = chat_names(&list(&many.iter().map(String::as_str).collect::<Vec<_>>())).left_out;
+        assert!(left_out.len() == 21 && left_out[20] == "and 10 more" && left_out.iter().all(|w| w.len() <= 300));
+    }
+
+    #[test]
     fn a_call_answers_with_the_cli_json_and_a_refusal_is_a_tool_error() {
         let mut s = server();
         let r = h(
@@ -445,8 +630,8 @@ mod tests {
         assert_eq!(result["isError"], false);
         let text = result["content"][0]["text"].as_str().unwrap();
         assert_eq!(
-            text,
-            r#"{"ok":true,"result":{"effect":"written"},"tool":"notes__addNote"}"#
+            serde_json::from_str::<Value>(text).unwrap(),
+            json!({"ok": true, "result": {"effect": "written"}, "tool": "notes__addNote"})
         );
         assert_eq!(
             serde_json::from_str::<Value>(text).unwrap(),

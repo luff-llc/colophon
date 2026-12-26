@@ -49,14 +49,14 @@ class ChatGateway @JvmOverloads constructor(
     private val scope: CoroutineScope,
     private val platform: String = "Android",
     private val library: String? = null,
-    private val answer: suspend (body: ByteArray, pairing: String, mayPropose: Boolean) -> ByteArray?,
+    private val answer: suspend (body: ByteArray, from: Caller) -> ByteArray?,
 ) {
     /** What the app shows. */
     sealed interface Notice {
         /** The selection code a chat app uses to find this device. */
         data class SelectionCode(val code: String) : Notice
         /** A chat app asks to pair: the person compares [code] with the one the chat app shows. */
-        data class PairingRequested(val name: String, val client: String, val code: String) : Notice
+        data class PairingRequested(val name: String, val client: String, val returnsTo: String, val code: String) : Notice
         /** A pairing read the library. */
         data class Used(val pairing: String) : Notice
         /** True once the relay answered on a new connection; false when it closed. */
@@ -97,18 +97,37 @@ class ChatGateway @JvmOverloads constructor(
         val serves: Boolean get() = state == State.COVERED || state == State.FREE
     }
 
+    /**
+     * What the person lets a chat app do beside reading: nothing, unless they say so. With [propose] it may suggest
+     * changes, which a person accepts. In the namespaces of [save], what the person asked for in that chat is done at
+     * once, with Undo. The library has only the chat app's word for what was asked. Decide with `agentRule`; everything
+     * the person did not ask for stays a suggestion.
+     */
+    data class Allowed(val propose: Boolean = false, val save: Set<String> = emptySet())
+
+    /** The chat app that sent a message: its pairing, the name it gave, and what the person lets it do. */
+    data class Caller(val pairing: String, val name: String, val allowed: Allowed)
+
     /** A pairing as the device keeps it. */
     data class Pairing(
         val id: String,
         val name: String,
+        /** What the relay says to the person beside the name: show it before they approve. */
         val client: String,
+        /** The OAuth client ID. Null for one approved by an earlier version. */
+        val clientId: String?,
         /** "pending" or "approved". */
         val state: String,
-        /** Shown while pending, for the person to match. */
+        /** Shown while pending, for the person to match. This device makes it from the sign-in's own details. */
         val code: String?,
+        /** While pending, the site (or the app's own scheme) the sign-in returns to. Show it with the name, which is
+         * only what the chat app calls itself. It ends with a colon when it is an app's own scheme: say so, since
+         * `chat.example:` reads like a site. Make it as prominent as the code: a sign-in that someone else started
+         * has a matching code too. Say as well that the relay can read what passes through it. */
+        val returnsTo: String?,
         /** When a pending request lapses, as the core formats it (ISO 8601). */
         val expires: String? = null,
-        val mayPropose: Boolean,
+        val allowed: Allowed,
         /** The end, as the core formats it (ISO 8601), while approved. */
         val ends: String?,
         val lastUsed: String?,
@@ -139,7 +158,7 @@ class ChatGateway @JvmOverloads constructor(
     /** Tests only: the loopback socket factory. */
     internal constructor(
         relay: String, app: String, store: File, scope: CoroutineScope, sockets: ColophonWebSocketFactory,
-        library: String?, answer: suspend (ByteArray, String, Boolean) -> ByteArray?,
+        library: String?, answer: suspend (ByteArray, Caller) -> ByteArray?,
     ) : this(relay, app, store, scope, "Android", library, answer) {
         this.sockets = sockets
     }
@@ -157,8 +176,9 @@ class ChatGateway @JvmOverloads constructor(
         return list.mapNotNull { it as? Map<*, *> }.map {
             Pairing(
                 id = it["id"] as? String ?: "", name = it["name"] as? String ?: "",
-                client = it["client"] as? String ?: "", state = it["state"] as? String ?: "",
-                code = it["code"] as? String, expires = it["expires"] as? String, mayPropose = it["propose"] as? Boolean ?: false,
+                client = it["client"] as? String ?: "", clientId = it["clientId"] as? String, state = it["state"] as? String ?: "",
+                code = it["code"] as? String, returnsTo = it["returnsTo"] as? String, expires = it["expires"] as? String, 
+                allowed = Allowed(it["propose"] as? Boolean ?: false, (it["save"] as? List<*>).orEmpty().filterIsInstance<String>().toSet()),
                 ends = it["ends"] as? String, lastUsed = it["lastUsed"] as? String,
             )
         }
@@ -166,16 +186,17 @@ class ChatGateway @JvmOverloads constructor(
 
     /**
      * Approves the pending pairing showing [code] until [endsMs] (never later than this device's own access: the app
-     * passes the earlier of the two). [mayPropose] lets it suggest changes.
+     * passes the earlier of the two). [allowed] is what the person chose: name only sections this
+     * device writes, one by one, and say that the chat app's word on what they asked is trusted there.
      */
-    fun approve(code: String, mayPropose: Boolean, endsMs: Long) {
-        g { decide(code, true, mayPropose, endsMs, now()) }
+    fun approve(code: String, allowed: Allowed, endsMs: Long) {
+        g { decide(code, true, allowed.propose, allowed.save.sorted(), endsMs, now()) }
         save()
     }
 
     /** Denies the pending pairing showing [code]. */
     fun deny(code: String) {
-        g { decide(code, false, false, 0, now()) }
+        g { decide(code, false, false, emptyList(), 0, now()) }
         save()
     }
 
@@ -363,7 +384,7 @@ class ChatGateway @JvmOverloads constructor(
             when (n.kind) {
                 GatewayNoticeKind.SELECTION_CODE -> n.code?.let { notices.tryEmit(Notice.SelectionCode(it)) }
                 GatewayNoticeKind.PAIRING_REQUESTED ->
-                    notices.tryEmit(Notice.PairingRequested(n.name ?: "", n.client ?: "", n.code ?: ""))
+                    notices.tryEmit(Notice.PairingRequested(n.name ?: "", n.client ?: "", n.returnsTo ?: "", n.code ?: ""))
                 GatewayNoticeKind.USED -> n.pairing?.let { notices.tryEmit(Notice.Used(it)) }
                 GatewayNoticeKind.CODE_UNAVAILABLE -> notices.tryEmit(Notice.CodeUnavailable)
                 GatewayNoticeKind.ACCESS -> access(n)?.let { notices.tryEmit(Notice.Access(it)) }
@@ -373,7 +394,7 @@ class ChatGateway @JvmOverloads constructor(
         // Calls are answered side by side, so a slow answer never holds the relay's pings.
         for (call in step.calls) {
             scope.launch {
-                val reply = try { answer(call.body, call.pairing, call.propose) } catch (_: Exception) { null }
+                val reply = try { answer(call.body, Caller(call.pairing, call.name, Allowed(call.propose, call.save.toSet()))) } catch (_: Exception) { null }
                 val frame = try { g { answer(call.call, reply?.toString(Charsets.UTF_8), Store.random()) } } catch (_: Exception) { null }
                 if (frame != null) send(listOf(frame))
             }

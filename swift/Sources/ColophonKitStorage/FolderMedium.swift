@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 
 /// The file-backed record medium: a folder in the app's private container, an App Group or iCloud.
 ///
@@ -8,22 +9,26 @@ import Foundation
 /// folder (`.colophon.nosync/`, which iCloud does not sync):
 ///
 /// 1. under an exclusive lock (`flock` on `.colophon.nosync/lock`, inside `NSFileCoordinator` when coordinated),
-///    any batch an earlier process left behind is completed or discarded, and every conflict is checked;
-/// 2. every file of the batch is written (0600) and synchronised in a staging directory `.colophon.nosync/<id>/`;
-/// 3. a batch record naming each path, its staged file, digest and size is written, synchronised and renamed to
-///    `<id>.record`, and the journal directory is synchronised: this is the commit point;
-/// 4. each file moves into place (`linkat` for an immutable record, `renameat` of a fresh link for a live slot,
-///    so the staged copy stays until the end), each parent directory synchronised;
-/// 5. the record is removed, then the staging directory.
+///    any batch an earlier process left behind is completed, and every conflict is checked;
+/// 2. the batch record, every path with its bytes, is written twice (0600) and synchronised in a directory
+///    `.colophon.nosync/<id>/`, and so is each file as it will be moved, after the directory it goes to is made: a full
+///    disk fails here, where nothing is published;
+/// 3. the directory is renamed to `<id>.batch`: this is the commit point. The journal directory is then synchronised, so
+///    that the rename also outlasts a power cut; when that fails, the write says so (`StorageError.recorded`);
+/// 4. each file is moved into place (onto a free path for an immutable record, over the earlier file for a live slot),
+///    and each parent directory is synchronised;
+/// 5. the directory loses its `.batch` name, and is removed.
 ///
-/// On every later open (the first listing, read or write of any process), a record whose staged files are all
-/// present and match their digests is completed; a record that does not is discarded with its staged files;
-/// staging directories without a record (a batch that failed or died before its commit point) are removed.
-/// A failure before the commit point removes the staged files and throws; if that removal fails too, the error
-/// says so and the next open removes them. A failure after the commit point throws `unavailable` and leaves the
-/// record: the next open of any process completes the batch. An immutable file that appears with other bytes while
-/// a recorded batch moves into place (only a writer outside this protocol can do that) is a `conflict`: the
-/// entries this batch linked are unlinked again and the batch is discarded.
+/// **A recorded batch only goes forward.** The next open (the first listing, read or write of any process) puts in place
+/// what isn't yet, from either copy of the record (a staged file that isn't whole is written again). Nothing is taken back. An immutable file that appears with other bytes
+/// after the batch was recorded (only a writer outside this protocol can do that) stays, and the rest goes in. Only when
+/// both copies are lost or damaged can a batch not be completed: its directory is renamed to `<id>.aside` with a fault
+/// in the log, and the library opens. A directory without the `.batch` name never reached the commit point, or is
+/// complete, and is removed.
+///
+/// A failure before the commit point removes the directory and throws; if that removal fails too, the error says so and
+/// the next open removes it. After the commit point `StorageError.recorded` names what of the batch is not stored: every
+/// other write of it is in place, or will be at the next open.
 ///
 /// **Readers never see half a batch.** Listings and reads take the same lock, shared: they wait while a batch
 /// moves into place, and a reader that finds a batch record completes it (exclusively) before it reads.
@@ -38,6 +43,11 @@ import Foundation
 /// file under `packs/` (format in `PackFile`), published through the journal like any record, then removes the loose
 /// copies. Listings and reads see a packed record at its own path, so the engine never knows; a path held both loose
 /// and packed (a pack run cut short) is listed once. Opening a library reads a few packs, not one file per change.
+///
+/// **A pack that can't be used is never taken for an empty one.** It is unreadable (no permission, a disk error, still
+/// held by iCloud) or damaged (its index does not check out as a whole). What is found loose or in another pack is read
+/// as usual; a listing that could miss a record of it, a read or a write of a path found nowhere, and packing throw an
+/// error that says which pack it is and what is wrong. `packs(_:)` decides this, for every caller.
 public final class FolderMedium: RecordMedium, @unchecked Sendable {
     public let folder: URL
     private let coordinated: Bool
@@ -56,10 +66,8 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     private var localFolder: FileIdentity?
     /// The journal directory (device and inode) this medium last gave its file protection class.
     private var protectedJournal: FileIdentity?
-    /// The index of each pack read, by file name. A pack never changes (its name is the digest of its bytes), so an
-    /// index is good for as long as a file of that name and size is there.
-    /// Pack indexes by pack name, for the process: a pack is named by the digest of its bytes, so a name's index never
-    /// changes, and every `FolderMedium` over the folder (a launch resolves several) reads each header once.
+    /// Pack indexes, for the process: every `FolderMedium` over a folder (a launch resolves several) reads each header
+    /// once. An index is good for the version of the file it was read from.
     private static let packIndexCache = PackIndexCache()
     private static let packing = FolderClaims()
     /// When each missing item was last asked for from iCloud.
@@ -170,7 +178,10 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 continue // the journal, Finder's files, a 0.4 stage file: never records
             }
             let path = prefix + name
-            if prefix.isEmpty, name == Self.packsName { continue } // listed record by record, below
+            if prefix.isEmpty, name == Self.packsName { // listed record by record, below
+                missing += (Self.problem(packs(directory)) as? DownloadPending)?.urls ?? []
+                continue
+            }
             if entry.isSymlink { throw StorageError.invalidPath(path) }
             guard entry.isDirectory || entry.isRegular else { continue }
             // Bound recursion using the same path limit imposed on stored records.
@@ -194,7 +205,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         try RecordPaths.validate(path)
         let found = try reading { root -> Data? in
             if let bytes = try readFile(root, path, maximumBytes: RecordPaths.maximumBytes) { return bytes }
-            return Self.isPackable(path) ? try readPacked(root, [path])[path] : nil
+            return Self.isPackable(path) ? try readPacked(root, [path])[path]?.get() : nil
         }
         guard let bytes = found ?? nil else { throw StorageError.unavailable("Missing record: " + path) }
         return bytes
@@ -207,8 +218,9 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         guard !valid.isEmpty else { return [:] }
         let found = try reading { root -> [String: Data] in
             var found: [String: Data] = [:]
+            var rest: [String] = [] // not loose; a loose record that can't be read is left out, as a read alone throws
             // Each directory is resolved (and checked) once for the paths in it, not once per file.
-            var parents: [Substring: DirectoryHandle?] = [:]
+            var parents: [Substring: Result<DirectoryHandle?, any Error>] = [:]
             for path in valid {
                 guard let slash = path.lastIndex(of: "/") else {
                     if let bytes = try? readFile(root, path, maximumBytes: RecordPaths.maximumBytes) { found[path] = bytes }
@@ -216,19 +228,18 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 }
                 let directory = path[..<slash]
                 let leaf = String(path[path.index(after: slash)...])
-                if parents[directory] == nil {
-                    parents[directory] = .some((try? resolveParent(root, path, create: false))?.0 ?? nil)
+                let resolved = parents[directory] ?? Result { try resolveParent(root, path, create: false).0 }
+                parents[directory] = resolved
+                let bytes = Result { () throws -> Data? in
+                    guard let parent = try resolved.get() else { return nil }
+                    return try autoreleasepool {
+                        try checkPlaceholder(parent, leaf, path)
+                        return try readRecord(parent, leaf, path, maximumBytes: RecordPaths.maximumBytes)
+                    }
                 }
-                guard let parent = parents[directory] ?? nil else { continue }
-                let bytes = try? autoreleasepool(invoking: { () throws -> Data? in
-                    try checkPlaceholder(parent, leaf, path)
-                    return try readRecord(parent, leaf, path, maximumBytes: RecordPaths.maximumBytes)
-                })
-                if let bytes = bytes ?? nil { found[path] = bytes }
+                if case .success(let bytes) = bytes { if let bytes { found[path] = bytes } else if Self.isPackable(path) { rest.append(path) } }
             }
-            // What is not loose is read from the packs, each pack opened once.
-            let rest = valid.filter { found[$0] == nil && Self.isPackable($0) }
-            if !rest.isEmpty { found.merge(try readPacked(root, rest)) { loose, _ in loose } }
+            if !rest.isEmpty { for (path, bytes) in readPacked(root, rest) { if let bytes = try? bytes.get() { found[path] = bytes } } }
             return found
         }
         return found ?? [:]
@@ -301,88 +312,148 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
 
     // MARK: Packs
 
+    private static let packedFolders = ["ops/", "authority/", "transitions/", "vetoes/", "receipts/", "history/"]
     /// Settled immutable records: what a pack holds. Live slots, head marks, blobs and requests stay files.
-    static func isPackable(_ path: String) -> Bool {
-        ["ops/", "authority/", "transitions/", "vetoes/", "receipts/", "history/"].contains { path.hasPrefix($0) }
+    static func isPackable(_ path: String) -> Bool { packedFolders.contains { path.hasPrefix($0) } }
+
+    private struct Pack {
+        let name: String
+        var version: FileVersion?
+        /// Which records it holds. For a pack that can't be used, what the last look before said, if there was one.
+        var index: PackFile.Index?
+        /// Why the pack can't be used: it is unreadable or damaged.
+        var error: (any Error)?
     }
 
-    /// The packs in the folder with their indexes (read once per pack and kept), in name order.
-    private func packs(_ root: DirectoryHandle) throws -> [(name: String, index: PackFile.Index)] {
-        try checkPlaceholder(root, Self.packsName, Self.packsName)
-        guard let dir = try root.directory(Self.packsName, create: false) else { return [] }
-        var out: [(String, PackFile.Index)] = []
-        for entry in try dir.entries() where entry.isRegular && entry.name.hasSuffix(PackFile.suffix) {
-            let path = Self.packsName + "/" + entry.name
-            try checkPlaceholder(dir, entry.name, path)
-            try checkDataless(entry.info, path)
-            let size = Int(entry.info.st_size)
-            if let known = Self.packIndexCache[entry.name], known.size == size {
-                out.append((entry.name, known))
-                continue
-            }
-            // Only the header is read: the records stay on disk until someone asks for one.
-            guard size <= PackFile.maximumBytes, let first = try dir.readRange(entry.name, offset: 0, length: min(8, size)),
-                  let length = PackFile.headerLength(first), length <= size,
-                  let header = try dir.readRange(entry.name, offset: 0, length: length),
-                  let index = PackFile.index(header, size: size) else { continue } // not a pack: never a record
-            Self.packIndexCache[entry.name] = index
-            out.append((entry.name, index))
+    /// The packs in the folder, in name order, with their indexes (read once per version of a pack and kept). Each is
+    /// opened again at every look, so one that can't be read now is never answered for by an index read before.
+    private func packs(_ root: DirectoryHandle) -> [Pack] {
+        func unreadable(_ error: any Error) -> any Error {
+            error is DownloadPending ? error : StorageError.unavailable("A pack of records can’t be read (\(Self.describe(error)))")
         }
-        return out.sorted { $0.0 < $1.0 }
+        do {
+            guard let dir = try childDirectory(root, Self.packsName, path: Self.packsName, create: false, allowNonDirectory: false) else { return [] }
+            guard let folder = FileIdentity(fd: dir.fd) else { throw FolderFiles.failure(errno, Self.packsName) }
+            let kept = Self.packIndexCache[folder]
+            var keep: PackIndexCache.Indexes = [:]
+            var out: [Pack] = []
+            for file in try dir.names() {
+                let held = file.hasPrefix(".") && file.hasSuffix(PackFile.suffix + ".icloud")
+                let name = held ? String(file.dropFirst().dropLast(7)) : file
+                guard held || (!name.hasPrefix(".") && name.hasSuffix(PackFile.suffix)) else { continue }
+                var pack = Pack(name: name, index: kept[name]?.index)
+                do {
+                    if held { throw DownloadPending(urls: [self.folder.appendingPathComponent(Self.packsName + "/" + name)]) }
+                    guard let info = try dir.info(name) else { continue }
+                    try checkDataless(info, Self.packsName + "/" + name)
+                    let version = FileVersion(info), size = Int(info.st_size)
+                    pack.version = version
+                    pack.error = StorageError.unavailable("A pack of records is damaged (\(name))") // until its index checks out
+                    if info.st_mode & S_IFMT == S_IFREG, size <= PackFile.maximumBytes {
+                        // Only the header is read: the records stay on disk until someone asks for one.
+                        let first = try dir.readRange(name, version, offset: 0, length: min(8, size))
+                        if kept[name]?.version == version { pack.error = nil }
+                        else if let length = PackFile.headerLength(first), length <= size,
+                                let index = PackFile.index(try dir.readRange(name, version, offset: 0, length: length), size: size) {
+                            pack.index = index
+                            pack.error = nil
+                        }
+                    }
+                } catch { pack.error = unreadable(error) }
+                if pack.error == nil, let version = pack.version, let index = pack.index { keep[name] = (version, index) }
+                else { keep[name] = kept[name] }
+                out.append(pack)
+            }
+            Self.packIndexCache[folder] = keep // a pack that is gone goes from here too
+            return out.sorted { $0.name < $1.name }
+        } catch { return [Pack(name: Self.packsName, error: unreadable(error))] }
+    }
+
+    /// Why not every record of `packs` is known; nil when it is. Everything iCloud holds is asked for first, at once.
+    private static func problem(_ packs: [Pack]) -> (any Error)? {
+        let errors = packs.compactMap(\.error), held = errors.compactMap { ($0 as? DownloadPending)?.urls }.joined()
+        return held.isEmpty ? errors.first : DownloadPending(urls: Array(held))
     }
 
     /// Adds the packed records under `prefix` that are not loose too (each path once).
     private func addPacked(_ root: DirectoryHandle, prefix: String, into result: inout [MediumEntry]) throws {
+        guard Self.packedFolders.contains(where: { $0.hasPrefix(prefix) || prefix.hasPrefix($0) }) else { return }
+        let packs = packs(root)
+        if let problem = Self.problem(packs) { throw problem }
         var seen = Set(result.map(\.path))
-        for (name, index) in try packs(root) {
-            for path in index.paths where path.hasPrefix(prefix) && seen.insert(path).inserted {
-                result.append(MediumEntry(path: path, version: "pack:" + name))
+        for pack in packs {
+            for path in pack.index?.paths ?? [] where path.hasPrefix(prefix) && seen.insert(path).inserted {
+                result.append(MediumEntry(path: path, version: "pack:" + pack.name))
             }
         }
     }
 
-    /// The bytes of each of `paths` that a pack holds, each pack read once.
-    private func readPacked(
-        _ root: DirectoryHandle, _ paths: [String], packs known: [(name: String, index: PackFile.Index)]? = nil
-    ) throws -> [String: Data] {
-        let all = try known ?? packs(root)
-        guard !all.isEmpty, let dir = try root.directory(Self.packsName, create: false) else { return [:] }
-        var found: [String: Data] = [:]
+    /// The bytes of each of `paths`, from the first pack that holds it and no other: when that one can't be used, or the
+    /// record can't be read from it, its error. A path in no pack has no answer, or the error of a pack that may hold it.
+    private func readPacked(_ root: DirectoryHandle, _ paths: [String], in known: [Pack]? = nil) -> [String: Result<Data, any Error>] {
+        let packs = known ?? packs(root)
+        let dir = Result { try root.directory(Self.packsName, create: false) }
+        var answers: [String: Result<Data, any Error>] = [:]
         var wanted = Set(paths)
-        for (name, index) in all where !wanted.isEmpty {
+        for pack in packs where !wanted.isEmpty {
+            guard let index = pack.index else { continue }
             let here = wanted.filter { index.entries[$0] != nil }
-            guard !here.isEmpty else { continue }
-            if here.count == 1, let path = here.first, let at = index.entries[path] {
-                if let bytes = try dir.readRange(name, offset: at.offset, length: at.length) { found[path] = bytes }
-            } else if let bytes = try dir.read(name, maximumBytes: PackFile.maximumBytes), bytes.count == index.size {
-                for path in here {
-                    guard let at = index.entries[path] else { continue }
-                    found[path] = bytes.subdata(in: at.offset ..< at.offset + at.length)
-                }
+            wanted.subtract(here)
+            func read(_ offset: Int, _ length: Int) throws -> Data {
+                guard pack.error == nil, let version = pack.version, let dir = try dir.get() else { throw pack.error ?? StorageError.unavailable("Missing pack: \(pack.name)") }
+                return try dir.readRange(pack.name, version, offset: offset, length: length)
             }
-            wanted.subtract(found.keys)
+            // Several records are read as one; if that fails, each alone, as a read of it alone would.
+            let whole = here.count > 1 ? try? read(0, index.size) : nil
+            for path in here {
+                guard let at = index.entries[path] else { continue }
+                answers[path] = whole.map { .success($0.subdata(in: at.offset ..< at.offset + at.length)) } ?? Result { try read(at.offset, at.length) }
+            }
         }
-        return found
+        if let problem = Self.problem(packs) { for path in wanted { answers[path] = .failure(problem) } }
+        return answers
     }
 
-    /// Moves loose settled records into new packs when at least `minimumLoose` are loose, and merges the small packs
-    /// when there are more than `maximumPacks` of them. Each pack is published through the journal (all or none, for
-    /// every process); only then are the loose copies and the packs it replaces removed. A loose record whose packed
-    /// copy holds other bytes stays loose (only a writer outside this protocol makes one). Returns the records moved.
-    /// A background job runs it; it never changes what a listing or a read answers. One run moves at most `maximumMoved`
-    /// records, so the folder's lock is held for a short batch (readers wait at most a second for it): call it again
-    /// while it moves something.
-    @discardableResult
-    /// The loose records a pack would move, in path order: one walk of the folder, for a caller packing in several runs.
+    /// The loose settled records, in path order: one walk of the folder, for a caller packing in several runs. One too
+    /// large for a pack is among them, and stays loose.
     public func packablePaths() throws -> [String] {
-        guard let root = try DirectoryHandle.open(folder.path) else { return [] }
-        var listed: [MediumEntry] = []
-        try listComplete(root, prefix: "", into: &listed)
-        return listed.map(\.path).filter(Self.isPackable).sorted()
+        try downloadAfterUnlock {
+            guard let root = try DirectoryHandle.open(folder.path) else { return [] }
+            var listed: [MediumEntry] = []
+            try listComplete(root, prefix: "", into: &listed)
+            return listed.map(\.path).filter(Self.isPackable).sorted()
+        }
     }
 
+    /// Whether `pack` would merge packs with nothing loose to pack.
+    package func hasPacksToMerge(maximumPacks: Int = 8) -> Bool {
+        ((try? reading { root in
+            let packs = packs(root)
+            return Self.problem(packs) == nil && Self.small(packs).count > maximumPacks
+        }) ?? nil) ?? false
+    }
+
+    /// Any two of these fit into one pack; the smallest come first.
+    private static func small(_ packs: [Pack]) -> [(name: String, version: FileVersion, index: PackFile.Index)] {
+        packs.compactMap { pack in
+            guard let version = pack.version, let index = pack.index, index.size <= PackFile.targetBytes / 2 else { return nil }
+            return (pack.name, version, index)
+        }.sorted { ($0.index.size, $0.name) < ($1.index.size, $1.name) }
+    }
+
+    /// Moves loose settled records into a new pack when at least `minimumLoose` are loose, or, when it moves none, merges
+    /// small packs into one when there are more than `maximumPacks` of them. A pack is published through the journal (all
+    /// or none, for every process); only once it reads back as it was written are the loose copies or the packs it
+    /// replaces removed. A record too large for a pack stays loose, and so does one that a writer outside this protocol
+    /// made or changed: one whose packed copy holds other bytes, or whose file is not the one that was packed. Packs that
+    /// disagree about a record, or whose records are damaged, are not merged. While a pack can't be used it throws
+    /// and changes nothing. Returns the loose records or packs it replaced.
+    /// A background job runs it; it never changes what a listing or a read answers. One run writes one pack, of at most
+    /// `maximumMoved` loose records, so little is held in memory and the folder's lock is held for a short batch (readers
+    /// wait at most a second for it): call it again while it moves something.
     /// `candidates`: the loose paths from one earlier walk (`packablePaths`); a path gone since is skipped. Nil walks
     /// the folder now.
+    @discardableResult
     public func pack(minimumLoose: Int = 256, maximumPacks: Int = 8, maximumMoved: Int = 1_000,
                      candidates: ArraySlice<String>? = nil) throws -> Int {
         // One pack of a folder at a time in this process: several sessions over one folder (an app's library and the
@@ -397,7 +468,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 // The folder is listed before the lock: at 40,000 loose records the walk alone took most of a second, which
                 // every reader would wait out. Under the lock a record listed here and gone since is skipped (`readFile`).
                 let packable: [String]
-                if let candidates { packable = Array(candidates) } else {
+                if let candidates { packable = candidates.filter(Self.isPackable) } else {
                     var listed: [MediumEntry] = []
                     try listComplete(root, prefix: "", into: &listed)
                     packable = listed.map(\.path).filter(Self.isPackable).sorted()
@@ -405,63 +476,106 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
                 let exclusive = try FolderFiles.Lock(journal, exclusive: true)
                 return try withExtendedLifetime(exclusive) { () throws -> Int in
                     try recover(root, journal)
-                    let loose = Array(packable.prefix(maximumMoved))
-                    let existing = try packs(root)
-                    let small = existing.filter { $0.index.size < PackFile.targetBytes / 2 }
-                    let merge = small.count > maximumPacks
-                    guard packable.count >= minimumLoose || merge else { return 0 }
-                    var records: [String: Data] = merge ? try readPacked(root, small.flatMap(\.index.paths), packs: small) : [:]
-                    let held = try readPacked(root, loose, packs: existing)
-                    var stale: [String] = [] // loose copies to remove once their packs are in place
-                    for path in loose {
-                        guard let bytes = try readFile(root, path, maximumBytes: RecordPaths.maximumBytes) else { continue }
-                        if let packed = held[path] {
-                            if packed == bytes { stale.append(path) } // packed already (an earlier run cut short)
-                            continue
-                        }
-                        records[path] = bytes
-                        stale.append(path)
+                    let packs = packs(root)
+                    if let problem = Self.problem(packs) { throw problem }
+                    if packable.count >= minimumLoose {
+                        let moved = try packLoose(packable, maximumMoved, packs, root: root, journal: journal)
+                        if moved > 0 { return moved }
                     }
-                    // New packs of at most the target size, in path order.
-                    var batch: [(key: String, value: Data)] = []
-                    var size = 0
-                    var written: Set<String> = []
-                    func flush() throws {
-                        guard !batch.isEmpty else { return }
-                        let bytes = PackFile.encode(records: batch)
-                        let name = Self.digest(bytes) + PackFile.suffix
-                        try publish([MediumWrite(path: Self.packsName + "/" + name, bytes: bytes)], root: root, journal: journal)
-                        written.insert(name)
-                        batch = []
-                        size = 0
-                    }
-                    for (path, bytes) in records.sorted(by: { $0.key < $1.key }) {
-                        if size + bytes.count + path.utf8.count + 10 > PackFile.targetBytes - 4096 { try flush() }
-                        batch.append((path, bytes))
-                        size += bytes.count + path.utf8.count + 10
-                    }
-                    try flush()
-                    if merge, let dir = try root.directory(Self.packsName, create: false) {
-                        let gone = small.map(\.name).filter { !written.contains($0) }
-                        for name in gone { try dir.remove(name) }
-                        try dir.sync()
-                        for name in gone { Self.packIndexCache[name] = nil }
-                    }
-                    var parents: [String: DirectoryHandle] = [:]
-                    for path in stale {
-                        let (parent, leaf) = try resolveParent(root, path, create: false)
-                        guard let parent else { continue }
-                        try parent.remove(leaf)
-                        parents[String(path.dropLast(leaf.count))] = parent
-                    }
-                    for parent in parents.values { try parent.sync() }
-                    return stale.count
+                    return try mergePacks(maximumPacks, root: root, journal: journal)
                 }
             }
         }
     }
 
+    private func packLoose(_ paths: [String], _ most: Int, _ packs: [Pack], root: DirectoryHandle, journal: DirectoryHandle) throws -> Int {
+        var records: [(key: String, value: Data)] = []
+        var size = PackFile.emptyBytes
+        var copies: [(path: String, version: FileVersion)] = [] // to remove once a pack holds them
+        for path in paths where copies.count < most {
+            let (parent, leaf) = try resolveParent(root, path, create: false)
+            guard let info = try parent?.info(leaf) else { continue }
+            let more = PackFile.bytes(for: path, size: Int(info.st_size))
+            guard PackFile.emptyBytes + more <= PackFile.targetBytes else { continue }
+            guard size + more <= PackFile.targetBytes else { break }
+            guard let bytes = try readFile(root, path, maximumBytes: RecordPaths.maximumBytes), bytes.count == Int(info.st_size) else { continue }
+            if let packed = try readPacked(root, [path], in: packs)[path]?.get() {
+                guard packed == bytes else { continue } // packed already (an earlier run cut short), or another writer's
+            } else {
+                records.append((path, bytes))
+                size += more
+            }
+            copies.append((path, FileVersion(info)))
+        }
+        if !records.isEmpty { try publishPack(records, root: root, journal: journal) }
+        var parents: [String: DirectoryHandle] = [:]
+        var moved = 0
+        for (path, version) in copies {
+            let (parent, leaf) = try resolveParent(root, path, create: false)
+            guard let parent, let info = try parent.info(leaf), FileVersion(info) == version else { continue }
+            try parent.remove(leaf)
+            moved += 1
+            parents[String(path.dropLast(leaf.count))] = parent
+        }
+        for parent in parents.values { try parent.sync() }
+        return moved
+    }
+
+    private func mergePacks(_ most: Int, root: DirectoryHandle, journal: DirectoryHandle) throws -> Int {
+        let all = packs(root), small = Self.small(all)
+        guard small.count > most, let dir = try root.directory(Self.packsName, create: false) else { return 0 }
+        var records: [String: Data] = [:]
+        var size = 0
+        var sources: [(name: String, version: FileVersion)] = []
+        for pack in small where size + pack.index.size <= PackFile.targetBytes {
+            let bytes = try dir.readRange(pack.name, pack.version, offset: 0, length: pack.index.size)
+            guard Self.digest(bytes) + PackFile.suffix == pack.name else { continue }
+            let held = pack.index.entries.mapValues { bytes.subdata(in: $0.offset ..< $0.offset + $0.length) }
+            let agrees = try all.filter { $0.name != pack.name }.allSatisfy { other in
+                try readPacked(root, held.keys.filter { other.index?.entries[$0] != nil }, in: [other]).allSatisfy { try $1.get() == held[$0] }
+            }
+            guard agrees else { continue }
+            records.merge(held) { same, _ in same }
+            size += pack.index.size
+            sources.append((pack.name, pack.version))
+        }
+        guard sources.count > 1 else { return 0 }
+        let new = try publishPack(records.sorted { $0.key < $1.key }, root: root, journal: journal)
+        var merged = 0
+        for (name, version) in sources where name != new {
+            guard let info = try dir.info(name), FileVersion(info) == version else { continue }
+            try dir.remove(name)
+            merged += 1
+        }
+        try dir.sync()
+        return merged
+    }
+
+    /// Writes a pack and reads it back as readers will. One that doesn't hold what was written is removed again (unless
+    /// it was there before), and the error leaves the records where they are.
+    @discardableResult
+    private func publishPack(_ records: [(key: String, value: Data)], root: DirectoryHandle, journal: DirectoryHandle) throws -> String {
+        let bytes = PackFile.encode(records: records)
+        let name = Self.digest(bytes) + PackFile.suffix
+        guard PackFile.index(bytes, size: bytes.count) != nil else { throw StorageError.unavailable("These records don’t fit into one pack") }
+        let isNew = try root.directory(Self.packsName, create: false)?.info(name) == nil
+        try publish([MediumWrite(path: Self.packsName + "/" + name, bytes: bytes)], root: root, journal: journal)
+        guard let dir = try root.directory(Self.packsName, create: false) else { throw StorageError.unavailable("Missing pack: \(name)") }
+        do {
+            guard let version = packs(root).first(where: { $0.name == name && $0.error == nil })?.version,
+                  try dir.readRange(name, version, offset: 0, length: bytes.count) == bytes else {
+                throw StorageError.unavailable("A new pack does not read back as it was written (\(name))")
+            }
+        } catch {
+            if isNew { try dir.remove(name); try dir.sync() }
+            throw error
+        }
+        return name
+    }
+
     // MARK: Writing
+
+    private static let log = Logger(subsystem: "works.luff.colophon", category: "storage")
 
     public func write(_ writes: [MediumWrite]) throws {
         for item in writes {
@@ -485,153 +599,183 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
         }
     }
 
+    /// The clock of a live slot's value: a slot never goes back to a lower one. Nil for bytes that are no live value.
+    static func liveClock(_ bytes: Data) -> UInt64? {
+        struct Envelope: Decodable { let body: Data }
+        struct Body: Decodable { let clock: UInt64 }
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: bytes) else { return nil }
+        return try? JSONDecoder().decode(Body.self, from: envelope.body).clock
+    }
+
     private func publish(_ writes: [MediumWrite], root: DirectoryHandle, journal: DirectoryHandle) throws {
         // Nothing is staged until no write conflicts.
         // A path written twice keeps its last bytes, at the position of its last write. Superseded slots are
         // emptied in place (found through `slot`) and dropped at the end, so this stays linear in the batch.
-        var slots: [(path: String, bytes: Data, replace: Bool)?] = []
+        var slots: [BatchRecord.Entry?] = []
         var slot: [String: Int] = [:]
         var pending: [String: Data] = [:]
-        var packed: [(name: String, index: PackFile.Index)]? // listed once per batch, when first needed
+        var packed: [Pack]? // listed once per batch, when first needed
         for item in writes {
             var previous = pending[item.path]
             if previous == nil { previous = try readFile(root, item.path, maximumBytes: RecordPaths.maximumBytes) }
             if previous == nil, Self.isPackable(item.path), !item.path.hasPrefix(Self.packsName + "/") {
-                if packed == nil { packed = try packs(root) }
-                previous = try readPacked(root, [item.path], packs: packed)[item.path]
+                if packed == nil { packed = packs(root) }
+                previous = try readPacked(root, [item.path], in: packed)[item.path]?.get()
             }
             if previous == item.bytes { continue }
-            if previous != nil, !RecordPaths.isReplaceable(item.path) { throw StorageError.conflict(item.path) }
+            if let previous {
+                guard RecordPaths.isReplaceable(item.path) else { throw StorageError.conflict(item.path) }
+                // Another app sharing the folder may have saved a newer position since this one was read.
+                if item.path.hasPrefix("state/"), let held = Self.liveClock(previous), let new = Self.liveClock(item.bytes), held > new { continue }
+            }
             if let index = slot[item.path] { slots[index] = nil }
             slot[item.path] = slots.count
-            slots.append((item.path, item.bytes, RecordPaths.isReplaceable(item.path))); pending[item.path] = item.bytes
+            slots.append(.init(path: item.path, bytes: item.bytes)); pending[item.path] = item.bytes
         }
         let plan = slots.compactMap { $0 }
         guard !plan.isEmpty else { return }
-        let id = UUID().uuidString.lowercased()
-        var record = BatchRecord(entries: [])
+        let record = BatchRecord(id: UUID().uuidString.lowercased(), entries: plan)
+        let staging: DirectoryHandle
         do {
-            guard let staging = try journal.directory(id, create: true) else { throw StorageError.unavailable("Cannot create the batch staging directory") }
-            var entries: [BatchRecord.Entry] = []
-            for (index, item) in plan.enumerated() {
-                let name = String(index)
-                try staging.create(name, bytes: item.bytes)
-                entries.append(BatchRecord.Entry(path: item.path, staged: name, digest: Self.digest(item.bytes), size: item.bytes.count, replace: item.replace))
+            guard let made = try journal.directory(record.id, create: true) else { throw StorageError.unavailable("Cannot create the batch staging directory") }
+            staging = made
+            let encoded = try record.encoded()
+            for (index, copy) in BatchRecord.copies.enumerated() {
+                try staging.create(copy, bytes: encoded)
                 try step(.staged(index))
             }
+            for (index, entry) in plan.enumerated() {
+                // What is in the way there now is looked at once the batch is recorded (`place`).
+                do { _ = try resolveParent(root, entry.path, create: true) } catch StorageError.invalidPath {}
+                try staging.create(Self.staged(index), bytes: entry.bytes)
+            }
+            try step(.staged(BatchRecord.copies.count))
             try staging.sync()
-            record = BatchRecord(entries: entries)
-            let encoded = try JSONEncoder().encode(record)
-            try journal.remove(id + ".record.tmp")
-            try journal.create(id + ".record.tmp", bytes: encoded)
-            guard renameat(journal.fd, id + ".record.tmp", journal.fd, id + ".record") == 0 else { throw FolderFiles.failure(errno, "batch record") }
-            try journal.sync()
+            guard renameat(journal.fd, record.id, journal.fd, record.id + Self.batchSuffix) == 0 else { throw FolderFiles.failure(errno, "batch") }
         } catch {
             // Before the commit point: nothing is published. Remove what was staged.
             do {
                 try step(.rollback)
-                try journal.remove(id + ".record.tmp")
-                try journal.remove(id + ".record")
-                try journal.removeDirectory(id)
+                try journal.removeDirectory(record.id)
             } catch let cleanup {
                 throw StorageError.unavailable("The batch was not published (\(Self.describe(error))), and its staged files could not be removed (\(Self.describe(cleanup))); the next open removes them")
             }
             throw error
         }
-        try step(.recorded)
-        do { try complete(id, record, root: root, journal: journal) }
-        catch StorageError.conflict(let path) { throw StorageError.conflict(path) }
-        catch let pending as DownloadPending { throw pending }
-        catch { throw StorageError.unavailable("The batch is recorded and will be completed on the next open: \(Self.describe(error))") }
+        var missing: [String] = []
+        do {
+            try journal.sync()
+            try step(.recorded)
+            try complete(record, staging, checked: true, root: root, journal: journal, missing: &missing)
+        } catch {
+            throw StorageError.recorded(missing: missing, error is DownloadPending ? "iCloud download pending" : Self.describe(error))
+        }
+        if !missing.isEmpty { throw StorageError.recorded(missing: missing, "another program's file is there") }
     }
 
-    /// Moves every entry of a recorded batch into place, then removes the record and the staging directory.
-    /// Idempotent: an entry already in place with its bytes is left as it is. A conflicting immutable file undoes the
-    /// links this call made, discards the batch and throws `conflict`.
-    private func complete(_ id: String, _ record: BatchRecord, root: DirectoryHandle, journal: DirectoryHandle) throws {
-        guard let staging = try journal.directory(id, create: false) else { throw StorageError.unavailable("The staging directory of batch \(id) is missing") }
-        var linked: [(DirectoryHandle, String)] = []
-        // Each parent directory is synchronised once, after every entry is in place and before the record is removed
-        // (the batch stays recorded until then, so an interrupted batch is completed on the next open).
-        var parents: [String] = []
-        var parentHandles: [String: DirectoryHandle] = [:]
+    private static let batchSuffix = ".batch"
+    private static let asideSuffix = ".aside"
+    /// The name entry `index` of a batch has until it is moved into place.
+    private static func staged(_ index: Int) -> String { "file-\(index)" }
+
+    /// Puts every entry of a recorded batch in place, then retires the batch. Idempotent: an entry already in place with
+    /// its bytes is left as it is. `missing` takes the paths where another writer's file stays. `checked`: this
+    /// process has just written the staged files; an earlier one's are compared with the record first.
+    private func complete(
+        _ record: BatchRecord, _ staging: DirectoryHandle, checked: Bool = false, root: DirectoryHandle, journal: DirectoryHandle, missing: inout [String]
+    ) throws {
+        // Each parent directory is synchronised once, after every entry is in place and before the batch is retired
+        // (it stays recorded until then, so an interrupted batch is completed on the next open).
+        var parents: [String: DirectoryHandle] = [:]
         for (index, entry) in record.entries.enumerated() {
-            let (parentHandle, leaf) = try resolveParent(root, entry.path, create: true)
-            guard let parent = parentHandle else { throw StorageError.unavailable("Cannot create the directory of \(entry.path)") }
-            if entry.replace {
-                let moving = entry.staged + ".move"
-                try staging.remove(moving)
-                guard linkat(staging.fd, entry.staged, staging.fd, moving, 0) == 0 else { throw FolderFiles.failure(errno, entry.path) }
-                guard renameat(staging.fd, moving, parent.fd, leaf) == 0 else { throw FolderFiles.failure(errno, entry.path) }
-            } else if linkat(staging.fd, entry.staged, parent.fd, leaf, 0) == 0 {
-                linked.append((parent, leaf))
-            } else {
-                guard errno == EEXIST else { throw FolderFiles.failure(errno, entry.path) }
-                // Only a verified mismatch is a conflict. A failed read (or a file that
-                // disappeared since linkat) must leave this batch recorded for retry.
-                guard let bytes = try readRecord(parent, leaf, entry.path, maximumBytes: RecordPaths.maximumBytes) else {
-                    throw StorageError.unavailable("Cannot confirm the existing record at \(entry.path)")
-                }
-                guard bytes.count == entry.size, Self.digest(bytes) == entry.digest else {
-                    for (directory, name) in linked.reversed() { try directory.remove(name); try directory.sync() }
-                    try journal.remove(id + ".record")
-                    try journal.sync()
-                    try? journal.removeDirectory(id)
-                    throw StorageError.conflict(entry.path)
-                }
-            }
-            let parentPath = String(entry.path.dropLast(leaf.count))
-            if parentHandles.updateValue(parent, forKey: parentPath) == nil { parents.append(parentPath) }
+            if let (parent, leaf) = try place(entry, Self.staged(index), staging, checked: checked, root: root) { parents[String(entry.path.dropLast(leaf.count))] = parent }
+            else { missing.append(entry.path) }
             try step(.applied(index))
         }
-        for parentPath in parents { try parentHandles[parentPath]?.sync() }
-        try journal.remove(id + ".record")
+        for parent in parents.values { try parent.sync() }
+        guard renameat(journal.fd, record.id + Self.batchSuffix, journal.fd, record.id) == 0 else { throw FolderFiles.failure(errno, "batch") }
         try journal.sync()
         try step(.recordRemoved)
-        // The batch is complete; leftover staged files are garbage the next open removes.
-        try? journal.removeDirectory(id)
+        // The batch is complete; what is left of it is garbage the next open removes.
+        try? journal.removeDirectory(record.id)
     }
 
-    /// Completes or discards every batch an earlier process left, and removes staging that never reached a record.
+    /// Puts one entry in place and returns where; nil when something else is there that a batch never replaces.
+    private func place(
+        _ entry: BatchRecord.Entry, _ staged: String, _ staging: DirectoryHandle, checked: Bool, root: DirectoryHandle
+    ) throws -> (DirectoryHandle, String)? {
+        let replace = RecordPaths.isReplaceable(entry.path)
+        while true {
+            let parent: DirectoryHandle?, leaf: String, held: Data?
+            do {
+                (parent, leaf) = try resolveParent(root, entry.path, create: true)
+                held = try parent.flatMap { try readRecord($0, leaf, entry.path, maximumBytes: RecordPaths.maximumBytes) }
+            } catch StorageError.invalidPath { return nil } // a link, a directory, or a file where a directory belongs
+            catch StorageError.limitExceeded { return nil }
+            guard let parent else { throw StorageError.unavailable("Cannot create the directory of \(entry.path)") }
+            if held == entry.bytes { return (parent, leaf) }
+            if held != nil, !replace { return nil }
+            if !checked, try staging.read(staged, maximumBytes: .max) != entry.bytes {
+                try staging.remove(staged)
+                try staging.create(staged, bytes: entry.bytes)
+            }
+            if renameatx_np(staging.fd, staged, parent.fd, leaf, replace ? 0 : UInt32(RENAME_EXCL)) == 0 { return (parent, leaf) }
+            // Another writer's file came first: look at it.
+            guard errno == EEXIST else { throw FolderFiles.failure(errno, entry.path) }
+        }
+    }
+
+    /// Completes every batch an earlier process left, and removes what never reached the commit point.
     private func recover(_ root: DirectoryHandle, _ journal: DirectoryHandle) throws {
-        let entries = try journal.entries()
-        for entry in entries where entry.name.hasSuffix(".record") && entry.isRegular {
-            let id = String(entry.name.dropLast(7))
-            let bytes = try journal.read(entry.name, maximumBytes: 16 * 1024 * 1024)
-            if let bytes, let record = try? JSONDecoder().decode(BatchRecord.self, from: bytes), record.version == 1,
-               try stagedFilesAreValid(record, id: id, journal: journal) {
-                do { try complete(id, record, root: root, journal: journal) }
-                catch StorageError.conflict { continue } // discarded by `complete`: another writer's bytes are there
-            } else {
-                try journal.removeDirectory(id)
-                try journal.remove(entry.name)
+        for entry in try journal.entries() where Self.isEarlierRecord(entry) { try adopt(entry.name, journal) }
+        for entry in try journal.entries() where Self.isLeftover(entry) {
+            guard entry.name.hasSuffix(Self.batchSuffix) else { try journal.removeDirectory(entry.name); continue }
+            let id = String(entry.name.dropLast(Self.batchSuffix.count))
+            guard let staging = try journal.directory(entry.name, create: false) else { continue }
+            guard let record = try BatchRecord.read(staging, id: id) else {
+                Self.log.fault("A storage batch is set aside: neither copy of its record is whole")
+                guard renameat(journal.fd, entry.name, journal.fd, id + Self.asideSuffix) == 0 else { throw FolderFiles.failure(errno, "batch") }
+                try journal.sync()
+                continue
+            }
+            try journal.sync() // the process that recorded it may have stopped before it did
+            var missing: [String] = []
+            try complete(record, staging, root: root, journal: journal, missing: &missing)
+            if !missing.isEmpty { Self.log.error("A storage batch was completed except where another writer's files are") }
+        }
+    }
+
+    /// A batch an app recorded before it was updated to this version: `<id>.record` beside the staged files in `<id>/`.
+    /// It is recorded again as this version does, and then completed like any other. Safe to stop at any point: the
+    /// earlier record goes only once the new one is stored. A batch whose staged files aren't whole was never recorded
+    /// completely, or is complete already: only its record goes here.
+    private func adopt(_ name: String, _ journal: DirectoryHandle) throws {
+        if name.hasSuffix(EarlierBatchRecord.suffix) {
+            let id = String(name.dropLast(EarlierBatchRecord.suffix.count))
+            if let staging = try journal.directory(id, create: false), let file = try journal.read(name, maximumBytes: .max),
+               let entries = try EarlierBatchRecord.entries(file, staging) {
+                let encoded = try BatchRecord(id: id, entries: entries).encoded()
+                for copy in BatchRecord.copies {
+                    try staging.remove(copy) // an earlier attempt stopped here
+                    try staging.create(copy, bytes: encoded)
+                }
+                try staging.sync()
+                guard renameat(journal.fd, id, journal.fd, id + Self.batchSuffix) == 0 else { throw FolderFiles.failure(errno, "batch") }
                 try journal.sync()
             }
         }
-        for entry in try journal.entries() {
-            if entry.isDirectory, !(try journalHasRecord(journal, entry.name)) { try journal.removeDirectory(entry.name) }
-            else if entry.name.hasSuffix(".record.tmp") { try journal.remove(entry.name) }
-        }
+        try journal.remove(name)
+        try journal.sync()
+    }
+    private static func isEarlierRecord(_ entry: DirectoryHandle.Entry) -> Bool {
+        entry.isRegular && (entry.name.hasSuffix(EarlierBatchRecord.suffix) || entry.name.hasSuffix(EarlierBatchRecord.suffix + ".tmp"))
     }
 
-    private func journalHasRecord(_ journal: DirectoryHandle, _ id: String) throws -> Bool {
-        try journal.info(id + ".record") != nil
-    }
+    /// A batch to complete or staging to remove: neither the lock nor a batch set aside.
+    private static func isLeftover(_ entry: DirectoryHandle.Entry) -> Bool { entry.isDirectory && !entry.name.hasSuffix(asideSuffix) }
 
-    // Missing or corrupt bytes invalidate the batch. An I/O error leaves its validity unknown.
-    private func stagedFilesAreValid(_ record: BatchRecord, id: String, journal: DirectoryHandle) throws -> Bool {
-        guard let staging = try journal.directory(id, create: false) else { return false }
-        for entry in record.entries {
-            guard (try? RecordPaths.validate(entry.path)) != nil, !entry.staged.contains("/"), !entry.staged.hasPrefix("."),
-                  let bytes = try staging.read(entry.staged, maximumBytes: RecordPaths.maximumBytes),
-                  bytes.count == entry.size, Self.digest(bytes) == entry.digest else { return false }
-        }
-        return true
-    }
-
-    /// Anything in the journal besides its lock: a record, a staging directory, a temporary record.
     private func hasLeftovers(_ journal: DirectoryHandle) throws -> Bool {
-        try journal.entries().contains { $0.name != "lock" }
+        try journal.entries().contains { Self.isLeftover($0) || Self.isEarlierRecord($0) }
     }
 
     private func openJournal(_ root: DirectoryHandle) throws -> DirectoryHandle {
@@ -738,6 +882,42 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
     static func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     private static func describe(_ error: any Error) -> String { (error as? LocalizedError)?.errorDescription ?? String(describing: error) }
 
+    // MARK: Deleting chunks
+
+    public func removeBlobs(_ choose: ([String]) throws -> [String]) throws -> (chunks: Int, bytes: Int) {
+        // Also after a failure: chunks may be gone, and recovering an earlier batch may have changed the folder.
+        defer { signal() }
+        return try downloadAfterUnlock {
+            // While iCloud still holds part of the folder, a listing can miss what is in it.
+            let url = URL(fileURLWithPath: folder.path)
+            guard try checkAvailability(url) != .notDownloaded else { throw DownloadPending(urls: [url]) }
+            return try coordinate { () throws -> (chunks: Int, bytes: Int) in
+                guard let root = try DirectoryHandle.open(folder.path) else { return (0, 0) }
+                let journal = try openJournal(root)
+                let exclusive = try FolderFiles.Lock(journal, exclusive: true)
+                return try withExtendedLifetime(exclusive) { () throws -> (chunks: Int, bytes: Int) in
+                    try recover(root, journal)
+                    var entries: [MediumEntry] = []
+                    try listComplete(root, prefix: "", into: &entries)
+                    try addPacked(root, prefix: "", into: &entries)
+                    let held = entries.map(\.path).sorted()
+                    var removed = (chunks: 0, bytes: 0)
+                    var parents: [String: DirectoryHandle] = [:]
+                    for path in try RecordPaths.chunks(try choose(held), of: held) {
+                        let (parent, leaf) = try resolveParent(root, path, create: false)
+                        guard let parent, let info = try parent.info(leaf) else { continue }
+                        try parent.remove(leaf)
+                        removed.chunks += 1
+                        removed.bytes += Int(info.st_size)
+                        parents[String(path.dropLast(leaf.count))] = parent
+                    }
+                    for parent in parents.values { try parent.sync() }
+                    return removed
+                }
+            }
+        }
+    }
+
     // MARK: Change hints
 
     public func changes() -> AsyncStream<Void> {
@@ -806,7 +986,7 @@ public final class FolderMedium: RecordMedium, @unchecked Sendable {
 }
 
 /// A file's device and inode: the same item while both match.
-private struct FileIdentity: Equatable {
+private struct FileIdentity: Hashable {
     let device: dev_t
     let inode: ino_t
     init(_ info: stat) { device = info.st_dev; inode = info.st_ino }
@@ -837,13 +1017,14 @@ private final class FolderPresenter: NSObject, NSFilePresenter, Sendable {
     }
 }
 
-/// The process's pack indexes by pack name (`FolderMedium.packs`), behind a lock.
+/// The process's pack indexes (`FolderMedium.packs`), behind a lock: by the folder of the packs, then by name.
 private final class PackIndexCache: @unchecked Sendable {
     private let lock = NSLock()
-    private var indexes: [String: PackFile.Index] = [:]
-    subscript(name: String) -> PackFile.Index? {
-        get { lock.withLock { indexes[name] } }
-        set { lock.withLock { indexes[name] = newValue } }
+    typealias Indexes = [String: (version: FileVersion, index: PackFile.Index)]
+    private var folders: [FileIdentity: Indexes] = [:]
+    subscript(folder: FileIdentity) -> Indexes {
+        get { lock.withLock { folders[folder] ?? [:] } }
+        set { lock.withLock { folders[folder] = newValue } }
     }
 }
 

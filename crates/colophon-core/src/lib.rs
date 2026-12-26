@@ -15,6 +15,7 @@ pub mod keys;
 pub mod marks;
 pub mod model;
 pub mod protocol;
+pub mod tier;
 pub mod v05;
 pub mod v06;
 pub mod verification;

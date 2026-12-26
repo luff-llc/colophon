@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/colophon-core",
+    "crates/colophon-agent",
     "crates/colophon-books",
     "crates/colophon-listening",
     "crates/colophon-notes",
@@ -12,6 +13,8 @@ members = [
     "crates/colophon-conformance-wasm",
     "crates/colophon-cli",
     "crates/colophon-law",
+    "crates/colophon-rules",
+    "crates/colophon-translate",
 ]
 resolver = "2"
 

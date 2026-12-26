@@ -1,12 +1,13 @@
 //! The commands, as functions of an [`Env`] that return what to print and the exit code.
 use crate::args::{read_input, Args, Command, USAGE};
 use crate::dir::{list_members, lock, select_member};
-use crate::error::{CliError, CliResult, EXIT_NOT_JOINED, EXIT_OK};
+use crate::error::{CliError, CliResult, EXIT_NOT_JOINED, EXIT_OK, EXIT_REFUSED};
 use crate::host::{Env, Session};
 use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::Account;
+use colophon_core::v05::account::{Account, CallResult};
+use colophon_core::v05::suggest::ChatApp;
 use serde_json::{json, Value};
 
 /// What a command prints, and how it exits.
@@ -157,6 +158,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             request_id,
             read_only,
             no_sync,
+            propose,
         } => {
             let input = read_input(input)?;
             let mut s = crate::join::open(env, select_member(&env.root, wanted)?)?;
@@ -174,7 +176,8 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "`{tool}` is not a read tool: use `colophon call`"
                 )));
             }
-            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, None)
+            let held = ChatApp { pairing: "call-propose", name: None };
+            call_tool(env, &mut s, &tool, input, request_id.as_deref(), !no_sync, propose.then_some(&held))
         }
         // Served by `crate::mcp::serve` over the process's standard streams (`main.rs`); a
         // caller that reaches here has no streams to serve on.
@@ -187,7 +190,17 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             for f in &synced.faults {
                 env.say(f);
             }
-            let text = if synced.changed.is_empty() {
+            let account = s.engine.account();
+            let (frozen, into) = (account.is_combined_frozen(), account.combined_into().cloned());
+            let text = if let Some(name) = s.successor() {
+                format!(
+                    "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
+                    if frozen { "was closed" } else { "is closing" },
+                )
+            } else if synced.deferred || !synced.faults.is_empty() {
+                // What it was is said above.
+                "Synced, but not everything went through. `colophon sync` tries again.".to_string()
+            } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
             } else {
                 format!(
@@ -198,6 +211,7 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
             Ok(Reply::ok(json!({
                 "ok": true, "stored": synced.stored, "changed": synced.changed,
                 "faults": synced.faults, "warnings": synced.warnings, "standing": s.state.standing,
+                "closedInto": into.filter(|_| frozen),
             }))
             .with_text(text))
         }
@@ -264,9 +278,9 @@ pub fn call_tool(
     input: Value,
     request_id: Option<&str>,
     publish: bool,
-    pairing: Option<&str>,
+    from: Option<&ChatApp<'_>>,
 ) -> CliResult<Reply> {
-    let result = s.call(tool, input, request_id, pairing).map_err(|e| {
+    let result = s.call(tool, input, request_id, from).map_err(|e| {
         if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
             CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {
@@ -274,17 +288,85 @@ pub fn call_tool(
         }
     })?;
     let value = json!({"ok": true, "tool": tool, "result": result});
-    let wrote = !matches!(result, colophon_core::v05::account::CallResult::Read { .. });
-    if wrote && publish {
-        return Ok(publish_write(env, s, value));
+    let CallResult::Written { namespace, operation, .. } = &result else {
+        let read = matches!(result, CallResult::Read { .. });
+        return Ok(if publish && !read { publish_write(env, s, value) } else { Reply::ok(value) });
+    };
+    let kind = tool.split_once("__").map_or(tool, |(_, kind)| kind);
+    if !publish {
+        let mut value = value;
+        value["published"] = json!(false);
+        if has_basis(s, namespace, kind) {
+            value["detail"] = json!("Saved on this computer. Someone else's change can still come first: sync, and look at `invalidOperations` before acting on it.");
+        }
+        return Ok(Reply::ok(value));
     }
-    Ok(Reply::ok(value))
+    let reply = publish_write(env, s, value);
+    Ok(accepted(env, s, reply, namespace, kind, operation))
+}
+
+/// The answer to a published write, once it is known whether the write counts.
+pub(crate) fn accepted(
+    env: &mut Env,
+    s: &mut Session,
+    mut reply: Reply,
+    namespace: &str,
+    kind: &str,
+    operation: &str,
+) -> Reply {
+    if reply.value["published"] == true && has_basis(s, namespace, kind) {
+        // Somebody may have decided on the same state a moment ago. What they wrote can still
+        // arrive and sort first, so look once more before saying that this write counts.
+        (env.sleep)(BASIS_SETTLE_MS);
+        if let Err(e) = s.sync_active(env) {
+            reply.value["sync"] = e.to_json();
+            reply.exit = e.exit_code();
+        }
+    }
+    if let Some((code, why)) = not_accepted(s, namespace, operation) {
+        let outdated = code == "outdated";
+        reply.value["ok"] = json!(false);
+        reply.value["reason"] = json!(if outdated || code == "rule" { &code } else { "notAccepted" });
+        reply.value["detail"] = json!(if outdated {
+            "Someone else's change to this record came first, so this one does not count. Read the record again before deciding.".into()
+        } else {
+            format!("The library did not accept this change ({why}). Read the record again.")
+        });
+        reply.exit = EXIT_REFUSED;
+    }
+    reply
+}
+
+/// How long a write that names its basis waits for others made at the same moment.
+const BASIS_SETTLE_MS: u64 = 2_000;
+
+fn ask(s: &Session, namespace: &str, query: &str) -> Value {
+    match s.engine.account().query(namespace, query, json!({})) {
+        Ok(Outcome::Success { value, .. }) => value,
+        _ => Value::Null,
+    }
+}
+
+/// Whether writes of this kind name their `basis`.
+fn has_basis(s: &Session, namespace: &str, kind: &str) -> bool {
+    let kinds = ask(s, namespace, "kinds");
+    let mut documents = kinds["kinds"].as_array().or(kinds.as_array()).into_iter().flatten();
+    documents.any(|k| k["name"] == kind && k["rules"]["basis"].is_string())
+}
+
+/// Why a stored write was refused where it folds, if it was and this key can read it.
+fn not_accepted(s: &Session, namespace: &str, operation: &str) -> Option<(String, String)> {
+    let refused = ask(s, namespace, "invalidOperations");
+    let row = refused.as_array()?.iter().find(|r| r["operation"] == operation)?;
+    let reason = &row["reason"];
+    let code = reason["code"].as_str().unwrap_or("refused");
+    Some((code.to_owned(), reason["detail"].as_str().unwrap_or(code).to_owned()))
 }
 
 /// The local write is durable even when its publication fails. Keep the receipt
 /// and report the sync error separately for write, call and MCP.
 pub(crate) fn publish_write(env: &mut Env, s: &mut Session, value: Value) -> Reply {
-    let result = s.sync_active(env);
+    let result = s.publish(env);
     publication_result(env, value, result)
 }
 
@@ -294,7 +376,7 @@ pub(crate) fn publication_result<T>(env: &mut Env, mut value: Value, result: Cli
     let mut reply = Reply::ok(value);
     if let Err(e) = result {
         env.say(&format!(
-            "Saved on this computer, but not yet at the library's home: {} The next sync sends it.",
+            "Saved on this computer, but the library's home has not confirmed it: {} The next sync sends it if it is missing there and still taken.",
             e.detail()
         ));
         reply.value["sync"] = e.to_json();

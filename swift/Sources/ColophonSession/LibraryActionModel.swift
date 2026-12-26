@@ -20,7 +20,7 @@ import Observation
         case HomeTransportError.offline, SessionError.syncRequired, SessionError.publicationUncertain, SessionError.noHome:
             NoticeWords.offline
         case SessionError.ownerRequired: NoticeWords.needsKey
-        case SessionError.staleRevision, SessionError.destinationChanged: NoticeWords.changed
+        case SessionError.staleRevision, SessionError.destinationChanged, SessionError.changeRefused: NoticeWords.changed
         default: NoticeWords.didNotFinish
         }
     }

@@ -20,6 +20,8 @@ use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
+use colophon_cli::transport::{HttpRequest, Transport};
+use colophon_core::v05::engine::exchange::{Method, Response};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -74,14 +76,20 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let asked = run(&lead, p, &["keys", "request", &address, "--label", "Lead agent", "--approver"]);
     let line = asked["request"].as_str().unwrap();
     assert!(refused(&owner, p, &["keys", "add", line, "--yes"]).contains("Say how far"));
-    let added = run(
-        &owner,
-        p,
-        &["keys", "add", line, "--service", STAGING, "--purposes", "deploy", "--expires", "7d", "--longest", "2d", "--yes"],
-    );
-    assert_eq!(added["approver"], true, "{added}");
+    // Its limits can be set again: the library knows the key by then.
+    for longest in ["3d", "2d"] {
+        let limits = ["--service", STAGING, "--purposes", "deploy", "--expires", "7d", "--longest", longest, "--yes"];
+        let added = run(&owner, p, &[&["keys", "add", line][..], &limits].concat());
+        assert_eq!(added["approver"], true, "{added}");
+    }
     let keys = run(&owner, p, &["keys"]).to_string();
     assert!(keys.contains("Lead agent") && keys.contains(STAGING), "{keys}");
+    // A name that fits a key of each kind says so instead of picking one.
+    let desk = tmp.join("desk");
+    let desk = run(&desk, p, &["keys", "request", &address, "--label", "Lead agent"]);
+    run(&owner, p, &["keys", "add", desk["request"].as_str().unwrap(), "--yes"]);
+    assert!(refused(&owner, p, &["keys", "remove", "Lead agent", "--yes"]).contains("several keys"));
+    run(&owner, p, &["keys", "remove", desk["key"].as_str().unwrap(), "--yes"]);
 
     // An agent asks for both places; the lead can give it staging, for two days at most.
     let ask = |label: &str, root: &Path, service: &str, purposes: &str| {
@@ -120,6 +128,53 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     ]);
     let e = give(reader["request"].as_str().unwrap(), &[]).unwrap_err();
     assert!(e.detail().contains("opens none"), "{e:?}");
+
+    // Whoever asks for a service and the library's records gets only what the owner names.
+    let both = |label: &str, root: &Path| {
+        run(root, p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+            "--service", STAGING, "--purposes", "deploy",
+        ])["request"].as_str().unwrap().to_string()
+    };
+    let greedy = tmp.join("a5");
+    let line = both("Greedy", &greedy);
+    let given = run(&owner, p, &[&["approve", line.as_str(), "--yes"], &staging[..]].concat());
+    assert!(given["granted"]["records"].is_null(), "{given}");
+    assert_eq!(given["asked"]["records"][0]["namespace"], "notes", "{given}");
+    assert_eq!(given["notGiven"].as_array().unwrap().len(), 1, "{given}");
+    assert_eq!(run(&greedy, p, &["read", "notes"])["reason"], "notGranted");
+    // The lead, who opens none of the library, can now give the service such a request asks for.
+    let given = give(&both("Greedy too", &tmp.join("a6")), &staging).unwrap();
+    assert!(given["granted"]["records"].is_null(), "{given}");
+    // The service without its own short sessions, when the owner says so.
+    let line = ask("Alone", &tmp.join("a9"), STAGING, "deploy");
+    let given = run(&owner, p, &[&["approve", line.as_str(), "--yes", "--no-sessions"], &staging[..]].concat());
+    assert!(given["granted"]["depth"].is_null() && given["notGiven"].to_string().contains("sessions"), "{given}");
+    let kept = tmp.join("a9-session");
+    let kept = kept.to_str().unwrap();
+    let session = ["session", "start", "--service", STAGING, "--purposes", "deploy", "--for", "30m", "--out", kept];
+    let kept = refused(&tmp.join("a9"), p, &session);
+    assert!(kept.starts_with("notNarrower"), "{kept}");
+    // Named, both are given.
+    let line = both("Both", &tmp.join("a7"));
+    let given = run(&owner, p, &[&["approve", line.as_str(), "--yes", "--read", "notes"], &staging[..]].concat());
+    assert_eq!(given["notGiven"], serde_json::json!([]), "{given}");
+    run(&tmp.join("a7"), p, &["read", "notes"]);
+
+    // A request made for another library is refused before anyone is asked, whatever is named.
+    let other = run(&tmp.join("other"), p, &["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let other = other["account"].as_str().unwrap().to_string();
+    let elsewhere = run(&tmp.join("a8"), p, &[
+        "request", "--account", &other, "--home", &format!("{ORIGIN}/v1/libraries/{other}"), "--label", "Elsewhere",
+        "--read", "notes", "--service", STAGING, "--purposes", "deploy",
+    ])["request"].as_str().unwrap().to_string();
+    let before = run(&owner, p, &["members"])["members"].as_array().unwrap().len();
+    for more in [&["--dry-run"][..], &["--yes"], &[&staging[..], &["--yes"]].concat()] {
+        let said = refused(&owner, p, &[&["approve", elsewhere.as_str()], more].concat());
+        assert!(said.contains("another library"), "{more:?}: {said}");
+    }
+    assert_eq!(run(&owner, p, &["members"])["members"].as_array().unwrap().len(), before);
+    run(&tmp.join("other"), p, &["approve", &elsewhere, "--read", "notes", "--yes"]);
 
     // The deploy gate is a server the owner let in; it judges calls from the library's history.
     let gate_ask = run(&gate, p, &[
@@ -168,7 +223,8 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     let members = run(&owner, p, &["members"]).to_string();
     assert!(members.contains(STAGING), "members says what each may do: {members}");
     let last = run(&agent, p, &sign)["call"].as_str().unwrap().to_string();
-    run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
+    let removed = run(&owner, p, &["keys", "remove", "Lead agent", "--yes"]);
+    assert_eq!(removed["losesAccess"].as_array().unwrap().len(), 2, "{removed}");
     let gone = check(&last, STAGING).unwrap_err();
     assert_eq!(gone.reason(), "revoked", "{gone:?}");
     assert!(try_run(&agent, p, &sign).is_err(), "the agent the lead let in is out");
@@ -187,7 +243,10 @@ fn a_library_has_two_owners_on_two_computers() {
     assert_eq!(run(&two, p, &["keys", "request", &address, "--label", "Second owner"])["request"], line);
     assert!(refused(&two, p, &["members"]).starts_with("awaitingApproval"));
     assert!(refused(&one, p, &["keys", "add", line, "--expires", "7d", "--yes"]).contains("no limits"));
-    let added = run(&one, p, &["keys", "add", line, "--yes"]);
+    // The computer that asks and the one that adds the key show the same check.
+    let check = asked["check"].as_str().unwrap();
+    assert!(refused(&one, p, &["keys", "add", line, "--check", "2222 2222 2222", "--yes"]).starts_with("checkDiffers"));
+    let added = run(&one, p, &["keys", "add", line, "--check", check, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
 
     // The second computer is an owner with a device of its own.
@@ -221,13 +280,22 @@ fn a_library_has_two_owners_on_two_computers() {
     let book = r#"{"id":"book","title":"Dune","creator":"Frank Herbert"}"#;
     run(&tmp.join("Agent two"), p, &["write", "reading.books", "addBook", book]);
     assert!(run(&one, p, &["read", "reading.books"]).to_string().contains("Dune"));
+    // The library's keys once more, from either owner, change nothing for one that has them.
+    run(&two, p, &["access", "Agent two", "--share-again"]);
+    assert!(run(&tmp.join("Agent two"), p, &["read", "reading.books"]).to_string().contains("Dune"));
     // Either ends what the other gave.
     run(&two, p, &["revoke", "Agent one"]);
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
     // And the second may remove the first: no key is above the other.
     let first = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] != "Second owner").unwrap();
     run(&two, p, &["keys", "remove", first["key"].as_str().unwrap(), "--yes"]);
-    assert!(refused(&one, p, &["keys", "remove", "Second owner", "--yes"]).len() > 1);
+    let no = refused(&one, p, &["keys", "remove", "Second owner", "--yes"]);
+    assert!(no.starts_with("notGranted"), "{no}");
+    // The first computer goes on as a device: each command that only reads does, time after time.
+    for command in ["keys", "members", "changes", "members"] {
+        run(&one, p, &[command]);
+    }
+    assert!(run(&one, p, &["read", "notes"]).to_string().contains("from the second"));
 }
 
 #[test]
@@ -283,6 +351,10 @@ fn two_owners_decide_together() {
         assert_eq!(half["waiting"], true, "{half}");
         assert!(refused(&agent, p, &["read", "notes"]).starts_with("awaitingApproval"));
         let change = line(&half, "cosign");
+        // The line carries no keys. Completing the change gives them: the agent reads below.
+        let sent: Value = serde_json::from_slice(&decode(&change)).unwrap();
+        assert_eq!(sent["change"]["members"][0]["shares"], serde_json::json!([]), "{sent}");
+        assert!(refused(second, p, &["cosign", &change, "--drop-late-writes"]).starts_with("usage"));
         // A change that was altered on the way is not the one the first owner signed.
         let mut v: Value = serde_json::from_slice(&decode(&change)).unwrap();
         v["change"]["law"]["amendDelay"] = Value::from(9);
@@ -290,11 +362,44 @@ fn two_owners_decide_together() {
         both(&change, first, second);
         run(&agent, p, &["read", "notes"]);
     }
-    // Ending an agent's access is a change of law too: both owners sign it.
-    let half = run(&two, p, &["revoke", "Agent one"]);
-    assert_eq!(half["waiting"], true, "{half}");
-    run(&tmp.join("Agent one"), p, &["read", "notes"]);
+    // An answer is used once, and either owner ends an agent's access alone. What its key holds
+    // together with another is named, with the change that takes it out.
+    let members = run(&one, p, &["members"]);
+    let id = |label: &str| {
+        let row = members["members"].as_array().unwrap().iter().find(|m| m["member"]["label"] == label);
+        row.unwrap_or_else(|| panic!("{members}"))["member"]["id"].as_str().unwrap().to_string()
+    };
+    let mut law = run(&one, p, &["law", "show"])["law"].clone();
+    let mut hands = law["grants"].as_array().unwrap().iter().find(|g| g["id"] == id("Agent one").as_str()).unwrap().clone();
+    hands["id"] = "hands".into();
+    hands["acts"] = serde_json::json!(["publish"]);
+    hands["holder"] = serde_json::json!({"atLeast": 1, "of": [{"key": id("Agent one")}, {"key": id("Agent two")}]});
+    law["grants"].as_array_mut().unwrap().push(hands);
+    let draft = tmp.join("law.json");
+    std::fs::write(&draft, law.to_string()).unwrap();
+    let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
+    both(&line(&half, "cosign"), &one, &two);
+    // A change that touches nothing anyone may do today is still shown: who may change the rules, and the waits.
+    let keys = run(&one, p, &["keys"]);
+    let first = keys["keys"].as_array().unwrap().iter().find(|k| k["label"] != "Robin").unwrap()["key"].clone();
+    let mut alone = run(&one, p, &["law", "show"])["law"].clone();
+    alone["amend"] = serde_json::json!({"key": first});
+    alone["amendDelay"] = 9.into();
+    alone["veto"] = serde_json::json!({"key": first});
+    std::fs::write(&draft, alone.to_string()).unwrap();
+    let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
+    run(&two, p, &["sync"]);
+    let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
+    for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
+        assert!(shown.contains(rule), "{shown}");
+    }
+    let gone = run(&two, p, &["revoke", "Agent one"]);
+    assert_eq!(gone["sharedGrants"], serde_json::json!(["hands"]), "{gone}");
+    let out = serde_json::json!({"key": id("Agent one")}).to_string();
+    let half = run(&two, p, &["law", "do", "device.remove", &out, "--yes"]);
     both(&line(&half, "cosign"), &two, &one);
+    let law = run(&one, p, &["law", "show"])["law"].to_string();
+    assert!(law.contains("hands") && !law.contains(&id("Agent one")), "{law}");
     assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
     run(&one, p, &["say", "after Agent one"]);
     assert!(run(&tmp.join("Agent two"), p, &["read", "notes"]).to_string().contains("after Agent one"));
@@ -313,8 +418,7 @@ fn two_owners_decide_together() {
         "request", "--account", &account, "--home", &home, "--label", "Late", "--read", "notes",
     ]);
     let late = line(&run(&one, p, &["approve", &line(&asked, "request"), "--yes"]), "cosign");
-    let half = run(&two, p, &["revoke", "Agent two"]);
-    both(&line(&half, "cosign"), &two, &one);
+    run(&two, p, &["revoke", "Agent two"]);
     assert!(refused(&two, p, &["cosign", &late, "--yes"]).contains("make it again"));
     assert_eq!(run(&one, p, &["cosign"])["waiting"].as_array().unwrap().len(), 0);
 
@@ -337,4 +441,359 @@ fn decode(line: &str) -> Vec<u8> {
 fn encode(v: &Value) -> String {
     use base64::Engine as _;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string())
+}
+
+/// Loses the connection when it would send a change of the library.
+struct CutAtChange(Box<dyn Transport>);
+impl Transport for CutAtChange {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            return Err("no connection".into());
+        }
+        self.0.send(req)
+    }
+}
+
+/// Two computers change the library at once, and one's change gets to the home first. The other takes it
+/// on its next sync and goes on from there.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_computer_whose_change_came_second_goes_on() {
+    let (relay, tmp, account) = library("race");
+    let p = relay.port;
+    let (one, two) = (tmp.join("owner"), tmp.join("second"));
+    let address = format!("{account} {ORIGIN}");
+    let asked = run(&two, p, &["keys", "request", &address, "--label", "Second owner"]);
+    run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    run(&two, p, &["members"]);
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    for label in ["Agent one", "Agent two"] {
+        let asked = run(&tmp.join(label), p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+        ]);
+        run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    run(&two, p, &["sync"]);
+
+    // The first computer removes one agent, and its change doesn't get out.
+    let mut cut = env(&one, p);
+    cut.transport = Box::new(CutAtChange(cut.transport));
+    let argv = args::parse(&strs(&["revoke", "Agent one"])).unwrap();
+    let r = colophon_cli::commands::run(&mut cut, &argv);
+    assert!(r.is_err(), "{:?}", r.map(|r| r.value));
+    // Its device knows of it already, so it doesn't go on as if the agent's access were in order.
+    let say = args::parse(&strs(&["say", "not for Agent one"])).unwrap();
+    assert!(colophon_cli::commands::run(&mut cut, &say).is_err());
+    // The second removes the other, and the home has that.
+    run(&two, p, &["revoke", "Agent two"]);
+
+    // The first is told who is in still, and what it wrote since stays here until that is answered.
+    for command in [vec!["sync"], vec!["say", "not for Agent one"], vec!["sync"], vec!["read", "notes"]] {
+        run(&one, p, &command);
+    }
+    for command in [vec!["changes", "--keep"], vec!["changes"], vec!["changes"]] {
+        let told = &run(&one, p, &command)["cameSecond"];
+        assert_eq!(told["changes"][0]["event"], "revoked", "{told}");
+        assert_eq!(told["stillIn"].as_array().map(Vec::len), Some(1), "{told}");
+    }
+    assert!(try_run(&tmp.join("Agent two"), p, &["read", "notes"]).is_err());
+    for reader in [&tmp.join("Agent one"), &two] {
+        let notes = run(reader, p, &["read", "notes"]).to_string();
+        assert!(!notes.contains("not for Agent one"), "{notes}");
+    }
+    // The removal is done again as any change is, and the rest goes out.
+    run(&one, p, &["revoke", "Agent one"]);
+    run(&one, p, &["read", "notes"]);
+    assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_err());
+    assert!(run(&two, p, &["read", "notes"]).to_string().contains("not for Agent one"));
+    assert_eq!(run(&one, p, &["changes"])["cameSecond"]["stillIn"].as_array().map(Vec::len), Some(0));
+    assert!(run(&one, p, &["changes"])["cameSecond"].is_null());
+    for owner in [&one, &two] {
+        run(owner, p, &["say", "still here"]);
+        run(owner, p, &["sync"]);
+    }
+    assert_eq!(run(&one, p, &["read", "notes"]).to_string().matches("still here").count(), 2);
+}
+
+/// A home that takes no change of the library, or takes another computer's first.
+enum Instead {
+    Refuse,
+    Overtake(PathBuf, u16),
+}
+struct AtChange(Box<dyn Transport>, Option<Instead>);
+impl Transport for AtChange {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            match self.1.take() {
+                Some(Instead::Refuse) => {
+                    let body = br#"{"result":"malformed"}"#.to_vec();
+                    return Ok(Response { status: 422, headers: vec![], body });
+                }
+                Some(Instead::Overtake(other, port)) => {
+                    run(&other, port, &["revoke", "Agent two"]);
+                }
+                None => {}
+            }
+        }
+        self.0.send(req)
+    }
+}
+
+/// A change the home doesn't take is not made here either, so the next one goes on from what the home has. Before, the
+/// computer kept it, and the home refused all that followed.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_change_the_home_refuses_is_not_kept() {
+    let (relay, tmp, account) = library("refused");
+    let p = relay.port;
+    let (one, two) = (tmp.join("owner"), tmp.join("second"));
+    let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Second owner"]);
+    run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    run(&two, p, &["members"]);
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    for label in ["Agent one", "Agent two"] {
+        let asked = run(&tmp.join(label), p, &[
+            "request", "--account", &account, "--home", &home, "--label", label, "--read", "notes",
+        ]);
+        run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    }
+    let revision = |root: &Path| run(root, p, &["law", "show"])["revision"].clone();
+    let before = revision(&one);
+    let revoke = args::parse(&strs(&["revoke", "Agent one"])).unwrap();
+    for (instead, words) in [
+        (Instead::Refuse, "This computer didn't keep it either"),
+        (Instead::Overtake(two.clone(), p), "Another device changed the library"),
+    ] {
+        let mut env = env(&one, p);
+        env.transport = Box::new(AtChange(env.transport, Some(instead)));
+        let refused = colophon_cli::commands::run(&mut env, &revoke).map(|r| r.value).unwrap_err();
+        assert!(refused.detail().contains(words), "{refused:?}");
+        assert!(try_run(&tmp.join("Agent one"), p, &["read", "notes"]).is_ok());
+        if words.starts_with("This") {
+            assert_eq!(revision(&one), before);
+        }
+    }
+    assert!(run(&one, p, &["changes"])["cameSecond"].is_null());
+    run(&one, p, &["revoke", "Agent one"]);
+    for agent in ["Agent one", "Agent two"] {
+        assert!(try_run(&tmp.join(agent), p, &["read", "notes"]).is_err());
+    }
+    run(&two, p, &["say", "still here"]);
+    assert!(run(&one, p, &["read", "notes"]).to_string().contains("still here"));
+}
+
+const SECOND: &str = "https://home-s.example";
+
+/// What becomes of the next upload of a change to a home.
+enum Upload {
+    /// The home takes it, and its answer is lost.
+    Lost,
+    /// The home answers this and takes nothing.
+    Answers(u16, &'static str),
+    /// The home takes it, and then answers this.
+    TakesAndAnswers(u16, &'static str),
+}
+struct TwoHomes([(Box<dyn Transport>, Option<Upload>); 2]);
+impl Transport for TwoHomes {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        let (home, next) = &mut self.0[usize::from(req.url.starts_with(SECOND))];
+        if req.method != Method::Post || !req.url.ends_with("/authority") {
+            return home.send(req);
+        }
+        let answers = |status, result: &str| {
+            Ok(Response { status, headers: vec![], body: format!(r#"{{"result":"{result}"}}"#).into_bytes() })
+        };
+        match next.take() {
+            None => home.send(req),
+            Some(Upload::Lost) => home.send(req).and(Err("the answer was lost".into())),
+            Some(Upload::Answers(status, result)) => answers(status, result),
+            Some(Upload::TakesAndAnswers(status, result)) => home.send(req).and_then(|_| answers(status, result)),
+        }
+    }
+}
+
+/// One home's refusal is not the end of a change that another home may have. What a home refused and had all the same
+/// is told when it comes back.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_change_one_home_refuses_and_another_may_have_is_kept() {
+    let (first, tmp, account) = library("two-homes");
+    let second = relay_support::start_at(&tmp.join("relay-2"), SECOND, None);
+    let owner = tmp.join("owner");
+    let act = |root: &Path, uploads: [Option<Upload>; 2], words: &[&str]| {
+        let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let home = |origin, port: u16| colophon_cli::transport::local_home(origin, port.try_into().unwrap());
+        let mut e = env(root, first.port);
+        let [one, two] = uploads;
+        e.transport = Box::new(TwoHomes([(home(ORIGIN, first.port), one), (home(SECOND, second.port), two)]));
+        let to = said.clone();
+        e.diag = Box::new(move |line| to.borrow_mut().push_str(line));
+        let done = colophon_cli::commands::run(&mut e, &args::parse(&strs(words)).unwrap()).map(|r| r.value);
+        let said = said.borrow().clone();
+        (done, said)
+    };
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let let_in = |label: &str| {
+        let ask = ["request", "--account", &account, "--home", &home, "--label", label, "--read", "notes"];
+        let asked = act(&tmp.join(label), [None, None], &ask).0.unwrap();
+        act(&owner, [None, None], &["approve", asked["request"].as_str().unwrap(), "--yes"]).0.unwrap();
+    };
+    let reads = |label: &str| act(&tmp.join(label), [None, None], &["read", "notes"]).0.is_ok();
+
+    // One home, which may take the change a little later: it is kept, and the sync after it sends it.
+    for label in ["One", "Two", "Three"] {
+        let_in(label);
+    }
+    act(&owner, [Some(Upload::Answers(403, "refused:window")), None], &["revoke", "One"]).0.unwrap();
+    assert!(!reads("One"));
+
+    // A member that ends its sessions changes the library too: refused, it isn't kept, and the next try goes on.
+    let two = tmp.join("Two");
+    let end = ["session", "end"];
+    let refused = act(&two, [Some(Upload::Answers(422, "malformed")), None], &end).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    act(&two, [None, None], &end).0.unwrap();
+
+    // A home that has what it says it refused. Its head shows it for a change of more than one entry.
+    let takes = || [Some(Upload::TakesAndAnswers(422, "malformed")), None];
+    act(&owner, takes(), &["revoke", "Two"]).0.unwrap();
+    assert!(!reads("Two"));
+    // For one entry it is told once, when the change comes back.
+    let add = ["namespace", "add", "reading.saved"];
+    let refused = act(&owner, takes(), &add).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    let told = act(&owner, [None, None], &["sync"]).1;
+    assert!(told.contains("was made after all") && told.contains("reading.saved"), "{told}");
+    assert!(!act(&owner, [None, None], &["sync"]).1.contains("was made after all"));
+
+    // Two homes. Where both answer that they didn't take it, it is not kept.
+    act(&owner, [None, None], &["home", "add", SECOND]).0.unwrap();
+    let refuses = || Some(Upload::Answers(422, "malformed"));
+    let refused = act(&owner, [refuses(), None], &["revoke", "Three"]).0.unwrap_err();
+    assert!(refused.detail().contains("This computer didn't keep it either"), "{refused:?}");
+    assert!(reads("Three"));
+
+    // The first has the change and its answer is lost, and the other refuses it. (These two can't reach one another, so
+    // the second doesn't get what the first took, and the command says that it isn't at every home yet.)
+    let kept = act(&owner, [Some(Upload::Lost), refuses()], &["revoke", "Three"]).0.unwrap_err();
+    assert!(kept.detail().contains("Saved locally"), "{kept:?}");
+    assert!(!reads("Three"));
+}
+
+/// Loses every request.
+struct Offline;
+impl Transport for Offline {
+    fn send(&mut self, _: &HttpRequest) -> Result<Response, String> {
+        Err("no connection".into())
+    }
+}
+
+/// What one folder on a computer has of the library's changes is checked before another folder there takes it: a change
+/// that isn't signed right and one that lost to another are not taken, and a folder that can't be read stops nothing.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn a_key_takes_only_what_stands_from_another_folder_here() {
+    let (relay, tmp, account) = library("folders");
+    let p = relay.port;
+    let one = tmp.join("owner");
+    let home = format!("{ORIGIN}/v1/libraries/{account}");
+    let ask = ["request", "--account", &account, "--home", &home, "--label", "Agent", "--read", "notes"];
+    let asked = run(&tmp.join("agent"), p, &ask);
+    run(&one, p, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    for key in ["owner", "device"] {
+        run(&one, p, &["--as", key, "sync"]);
+    }
+    let copy = |from: &Path, to: &Path| {
+        assert!(std::process::Command::new("cp").arg("-a").args([from, to]).status().unwrap().success());
+    };
+    let changes = |root: &Path, key: &str| root.join(&account).join(key).join("replica/authority");
+    let listed = |dir: &Path| -> std::collections::BTreeMap<String, Vec<u8>> {
+        let files = std::fs::read_dir(dir).unwrap().map(|f| f.unwrap());
+        files.map(|f| (f.file_name().into_string().unwrap(), std::fs::read(f.path()).unwrap())).collect()
+    };
+    let old = tmp.join("old");
+    copy(&one, &old);
+    let known = listed(&changes(&old, "owner"));
+
+    // A change of two entries signed on a copy that never gets out, and then one here of one entry that the home has.
+    let lost = tmp.join("lost");
+    copy(&one, &lost);
+    let mut cut = env(&lost, p);
+    cut.transport = Box::new(CutAtChange(cut.transport));
+    let argv = args::parse(&strs(&["revoke", "Agent"])).unwrap();
+    assert!(colophon_cli::commands::run(&mut cut, &argv).is_err());
+    let losing: Vec<_> = listed(&changes(&lost, "owner")).into_iter().filter(|(f, _)| !known.contains_key(f)).collect();
+    run(&one, p, &["access", "Agent", "--expires", "20d", "--yes"]);
+    run(&one, p, &["--as", "device", "sync"]);
+    let standing: Vec<_> = listed(&changes(&one, "owner")).into_iter().filter(|(f, _)| !known.contains_key(f)).collect();
+    assert!(losing.len() > standing.len() && !standing.is_empty());
+
+    // Open the library's key with no home to ask: what it has then came from the folders here.
+    let opened = |root: &Path| {
+        let said = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let mut e = env(root, p);
+        e.transport = Box::new(Offline);
+        let to = said.clone();
+        e.diag = Box::new(move |line| to.borrow_mut().push_str(line));
+        let argv = args::parse(&strs(&["--as", "owner", "sync"])).unwrap();
+        let error = colophon_cli::commands::run(&mut e, &argv).map(|r| r.value).unwrap_err();
+        assert!(matches!(error, CliError::Transport { .. }), "{error:?}");
+        let said = said.borrow().clone();
+        (listed(&changes(root, "owner")), said)
+    };
+    let plant = |root: &Path, files: &[(String, Vec<u8>)]| {
+        use std::os::unix::fs::PermissionsExt;
+        for (file, bytes) in files {
+            let path = changes(root, "device").join(file);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    };
+    let planted = |name: &str, files: &[(String, Vec<u8>)]| {
+        let root = tmp.join(name);
+        copy(&old, &root);
+        plant(&root, files);
+        root
+    };
+
+    // What stands is taken.
+    let good = planted("good", &standing);
+    let quiet = |root: &Path| {
+        let (has, said) = opened(root);
+        assert!(!said.contains("Skipping"), "{said}");
+        has
+    };
+    assert_eq!(quiet(&good).len(), known.len() + standing.len());
+
+    // With another signature it is not, and the key takes the change from the home after that.
+    let forged: Vec<_> = standing
+        .iter()
+        .map(|(file, bytes)| {
+            let mut entry: Value = serde_json::from_slice(bytes).unwrap();
+            let other: Value = serde_json::from_slice(&losing[0].1).unwrap();
+            assert_ne!(entry["signature"], other["signature"]);
+            entry["signature"] = other["signature"].clone();
+            (file.clone(), entry.to_string().into_bytes())
+        })
+        .collect();
+    let bad = planted("bad", &forged);
+    assert_eq!(quiet(&bad), known);
+    run(&bad, p, &["--as", "owner", "sync"]);
+    assert_eq!(listed(&changes(&bad, "owner")).len(), known.len() + standing.len());
+
+    // Where this key has the change that stands, a longer history that lost to it is not taken.
+    let here = tmp.join("here");
+    copy(&one, &here);
+    let before = listed(&changes(&here, "owner"));
+    plant(&here, &losing);
+    assert_eq!(quiet(&here), before);
+    run(&here, p, &["--as", "owner", "sync"]);
+    assert!(try_run(&tmp.join("agent"), p, &["read", "notes"]).is_ok());
+
+    // A folder that can't be read is said and passed over.
+    let broken = planted("broken", &[]);
+    std::os::unix::fs::symlink("/nowhere", changes(&broken, "device").join("00000099.json")).unwrap();
+    let (has, said) = opened(&broken);
+    assert_eq!(has, known);
+    assert!(said.contains("Skipping what \"device\""), "{said}");
 }

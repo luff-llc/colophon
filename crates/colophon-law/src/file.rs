@@ -12,6 +12,7 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
 use crate::model::{Grant, Law, Level, Link, Validator, World};
+use crate::rules::{RuleUse, RULE_PREFIX};
 
 /// Why a file could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +26,7 @@ impl fmt::Display for FileError {
 
 impl std::error::Error for FileError {}
 
-fn err<T>(msg: impl Into<String>) -> Result<T, FileError> {
+pub(crate) fn err<T>(msg: impl Into<String>) -> Result<T, FileError> {
     Err(FileError(msg.into()))
 }
 
@@ -91,8 +92,58 @@ impl<'de> Visitor<'de> for StrictVisitor {
 
 /// One reading of the text (model `LawFile.lean`, 6 Dec 2026): a key may not be written with a
 /// backslash escape, and a number is plain digits (no sign, fraction or exponent) no larger than
-/// 2^53 - 1, so every JSON reader in every language reads it the same.
-fn scan(text: &str) -> Result<(), FileError> {
+/// 2^53 - 1, so every JSON reader in every language reads it the same. Text too deep is refused
+/// before anything walks into it.
+fn scan(text: &str, deepest: usize) -> Result<(), FileError> {
+    scan_shape(text, deepest)?;
+    match too_large(text).next() {
+        Some(at) => err(format!("{} is larger than 2^53 - 1", &text[at])),
+        None => Ok(()),
+    }
+}
+
+/// The largest whole number a file can hold: 2^53 - 1.
+pub const LARGEST: u64 = 9_007_199_254_740_991;
+/// How many objects and lists of a law may stand inside one another, the law itself counted, both as
+/// it is written and in its normal form, where everything left out is written. So a law that can be
+/// read can be written and read again.
+const DEEPEST: usize = 64;
+/// The same for a file with laws in it, or any other. The parser itself stops at 128.
+const DEEPEST_FILE: usize = 120;
+
+/// The numbers past the largest a file can hold, by where they stand.
+fn too_large(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let b = text.as_bytes();
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        while i < b.len() {
+            match b[i] {
+                b'"' => {
+                    i += 1;
+                    while i < b.len() && b[i] != b'"' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i += 1;
+                }
+                c if c.is_ascii_digit() => {
+                    let start = i;
+                    while i < b.len() && b[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    // one that begins with 0 is no number in JSON, and the parser says so
+                    if b[start] != b'0' && text[start..i].parse::<u64>().map_or(true, |n| n > LARGEST) {
+                        return Some(start..i);
+                    }
+                }
+                _ => i += 1,
+            }
+        }
+        None
+    })
+}
+
+fn scan_shape(text: &str, deepest: usize) -> Result<(), FileError> {
+    let mut nested = 0usize;
     let b = text.as_bytes();
     let mut i = 0;
     while i < b.len() {
@@ -131,12 +182,17 @@ fn scan(text: &str) -> Result<(), FileError> {
                 if !tok.bytes().all(|c| c.is_ascii_digit()) {
                     return err(format!("{tok} is not a plain whole number"));
                 }
-                if tok
-                    .parse::<u64>()
-                    .map_or(true, |n| n > 9_007_199_254_740_991)
-                {
-                    return err(format!("{tok} is larger than 2^53 - 1"));
+            }
+            b'{' | b'[' => {
+                nested += 1;
+                if nested > deepest {
+                    return err(format!("nested more than {deepest} objects and lists deep"));
                 }
+                i += 1;
+            }
+            b'}' | b']' => {
+                nested = nested.saturating_sub(1);
+                i += 1;
             }
             _ => i += 1,
         }
@@ -146,18 +202,26 @@ fn scan(text: &str) -> Result<(), FileError> {
 
 /// Parse JSON text, refusing duplicate keys, escaped keys and numbers that are not plain.
 pub fn parse_json(text: &str) -> Result<Value, FileError> {
-    scan(text)?;
+    scan(text, DEEPEST_FILE)?;
+    parse_strict(text)
+}
+
+fn parse_strict(text: &str) -> Result<Value, FileError> {
     serde_json::from_str::<Strict>(text)
         .map(|s| s.0)
         .map_err(|e| FileError(format!("not readable JSON: {e}")))
 }
 
-fn obj<'a>(j: &'a Value, what: &str) -> Result<&'a Map<String, Value>, FileError> {
+pub(crate) fn obj<'a>(j: &'a Value, what: &str) -> Result<&'a Map<String, Value>, FileError> {
     j.as_object()
         .ok_or_else(|| FileError(format!("{what} must be an object, got {j}")))
 }
 
-fn only_fields(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(), FileError> {
+pub(crate) fn only_fields(
+    m: &Map<String, Value>,
+    allowed: &[&str],
+    what: &str,
+) -> Result<(), FileError> {
     for k in m.keys() {
         if !allowed.contains(&k.as_str()) {
             return err(format!(
@@ -169,15 +233,30 @@ fn only_fields(m: &Map<String, Value>, allowed: &[&str], what: &str) -> Result<(
     Ok(())
 }
 
-fn name(j: &Value, what: &str) -> Result<String, FileError> {
+pub(crate) fn name(j: &Value, what: &str) -> Result<String, FileError> {
     j.as_str()
         .map(str::to_owned)
         .ok_or_else(|| FileError(format!("{what} must be a name (a string), got {j}")))
 }
 
-fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
+pub(crate) fn nat(j: &Value, what: &str) -> Result<u64, FileError> {
     j.as_u64()
-        .ok_or_else(|| FileError(format!("{what} must be a whole number, got {j}")))
+        .filter(|n| *n <= LARGEST)
+        .ok_or_else(|| FileError(format!("{what} must be a whole number up to 2^53 - 1, got {j}")))
+}
+
+/// Is this field name written without an escape? A key with one is refused in a law, so nothing that
+/// stands before a colon may need one: an act, a setting, an account.
+pub(crate) fn written_as_is(name: &str) -> bool {
+    name.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
+}
+
+pub(crate) fn as_is(name: &str) -> Result<String, FileError> {
+    if written_as_is(name) {
+        Ok(name.to_owned())
+    } else {
+        err(format!("the name {name:?} needs an escape"))
+    }
 }
 
 pub fn parse_level(j: &Value) -> Result<Level, FileError> {
@@ -192,13 +271,32 @@ pub fn parse_level(j: &Value) -> Result<Level, FileError> {
 }
 
 pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
+    validator_within(j, DEEPEST - 1)
+}
+
+/// `left` is how many objects and lists it may take: 63 in a law itself, and 61 in a grant, which
+/// stands in a list in the law.
+fn validator_within(j: &Value, left: usize) -> Result<Validator, FileError> {
+    if left == 0 {
+        return err("a validator is nested too deep");
+    }
     match j {
         Value::String(s) if s == "anyone" => Ok(Validator::Anyone),
         Value::String(s) if s == "nobody" => Ok(Validator::Nobody),
         Value::Object(m) => {
             if let Some(k) = m.get("key") {
                 only_fields(m, &["key"], "a key validator")?;
-                Ok(Validator::Key(name(k, "\"key\"")?))
+                let k = name(k, "\"key\"")?;
+                if k.starts_with(RULE_PREFIX) {
+                    return err("a key may not be named like a rule");
+                }
+                Ok(Validator::Key(k))
+            } else if let Some(r) = m.get("rule") {
+                only_fields(m, &["rule", "with"], "a rule")?;
+                let none = Value::Object(Map::new());
+                let with = m.get("with").unwrap_or(&none);
+                let digest = name(r, "\"rule\"")?;
+                Ok(Validator::Rule(RuleUse::within(&digest, with, left - 1)?))
             } else if let Some(a) = m.get("account") {
                 only_fields(m, &["account", "level"], "an account validator")?;
                 let lvl = m
@@ -210,16 +308,18 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                 ))
             } else if let Some(b) = m.get("both") {
                 only_fields(m, &["both"], "\"both\"")?;
-                let (v, w) = pair(b, "both")?;
+                let (v, w) = pair(b, "both", left)?;
                 Ok(Validator::both(v, w))
             } else if let Some(e) = m.get("either") {
                 only_fields(m, &["either"], "\"either\"")?;
-                let (v, w) = pair(e, "either")?;
+                let (v, w) = pair(e, "either", left)?;
                 Ok(Validator::either(v, w))
             } else if let Some(k) = m.get("atLeast") {
                 only_fields(m, &["atLeast", "of"], "\"atLeast\"")?;
-                let k = usize::try_from(nat(k, "\"atLeast\"")?)
-                    .map_err(|_| FileError("\"atLeast\" is too large".into()))?;
+                if left < 2 {
+                    return err("a validator is nested too deep");
+                }
+                let k = nat(k, "\"atLeast\"")?;
                 let of = m
                     .get("of")
                     .and_then(Value::as_array)
@@ -227,7 +327,7 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
                         FileError("\"atLeast\" needs \"of\", a list of validators".into())
                     })?
                     .iter()
-                    .map(parse_validator)
+                    .map(|v| validator_within(v, left.saturating_sub(2)))
                     .collect::<Result<_, _>>()?;
                 Ok(Validator::AtLeast(k, of))
             } else {
@@ -238,14 +338,17 @@ pub fn parse_validator(j: &Value) -> Result<Validator, FileError> {
     }
 }
 
-fn pair(j: &Value, name: &str) -> Result<(Validator, Validator), FileError> {
+fn pair(j: &Value, name: &str, left: usize) -> Result<(Validator, Validator), FileError> {
     match j.as_array().map(Vec::as_slice) {
-        Some([v, w]) => Ok((parse_validator(v)?, parse_validator(w)?)),
+        Some([v, w]) => {
+            let inner = left.saturating_sub(2);
+            Ok((validator_within(v, inner)?, validator_within(w, inner)?))
+        }
         _ => err(format!("\"{name}\" takes exactly two validators")),
     }
 }
 
-fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
+pub(crate) fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
     let arr = j
         .as_array()
         .ok_or_else(|| FileError(format!("{what} must be a list")))?;
@@ -256,6 +359,13 @@ fn str_list(j: &Value, what: &str) -> Result<Vec<String>, FileError> {
                 .ok_or_else(|| FileError(format!("{what} must hold names, got {a}")))
         })
         .collect()
+}
+
+/// The acts a grant or an ask names. Each may stand as a field name in `levels`, so it is written as
+/// it is everywhere: whatever a grant names can be given a level. Lean: `parseAct`.
+pub(crate) fn act_names(j: Option<&Value>) -> Result<Vec<String>, FileError> {
+    let acts = str_list(j.unwrap_or(&Value::Null), "\"acts\"")?;
+    acts.iter().map(|act| as_is(act)).collect()
 }
 
 pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
@@ -284,15 +394,12 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         None => None,
         Some(e) => Some(nat(e, "\"expires\"")?),
     };
-    let holder = parse_validator(
+    let holder = validator_within(
         m.get("holder")
             .ok_or_else(|| FileError("a grant needs a \"holder\"".into()))?,
+        DEEPEST - 3,
     )?;
-    let acts = str_list(
-        m.get("acts")
-            .ok_or_else(|| FileError("a grant needs \"acts\"".into()))?,
-        "\"acts\"",
-    )?;
+    let acts = act_names(m.get("acts"))?;
     let pass_on = match m.get("passOn") {
         None => false,
         Some(Value::Bool(b)) => *b,
@@ -311,6 +418,16 @@ pub fn parse_grant(j: &Value) -> Result<Grant, FileError> {
         cap,
         budget,
     })
+}
+
+fn parse_prove_new_keys(m: &Map<String, Value>) -> Result<Option<bool>, FileError> {
+    match m.get("proveNewKeys") {
+        None => Ok(None),
+        Some(Value::Bool(b)) => Ok(Some(*b)),
+        Some(other) => err(format!(
+            "\"proveNewKeys\" must be true or false, got {other}"
+        )),
+    }
 }
 
 pub fn parse_law(j: &Value) -> Result<Law, FileError> {
@@ -351,11 +468,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
     let revision = opt_nat("revision")?;
     let amend_delay = opt_nat("amendDelay")?;
     let recovery_delay = opt_nat("recoveryDelay")?;
-    let prove_new_keys = match m.get("proveNewKeys") {
-        None => true,
-        Some(Value::Bool(b)) => *b,
-        Some(other) => return err(format!("\"proveNewKeys\" must be true or false, got {other}")),
-    };
+    let prove_new_keys = parse_prove_new_keys(m)?.unwrap_or(true);
     let opt_validator = |k: &str| -> Result<Validator, FileError> {
         m.get(k).map_or(Ok(Validator::Nobody), parse_validator)
     };
@@ -374,7 +487,7 @@ pub fn parse_law(j: &Value) -> Result<Law, FileError> {
         None => {}
         Some(Value::Object(kvs)) => {
             for (name, l) in kvs {
-                levels.insert(name.clone(), parse_level(l)?);
+                levels.insert(as_is(name)?, parse_level(l)?);
             }
         }
         Some(other) => return err(format!("\"levels\" must be an object, got {other}")),
@@ -426,11 +539,26 @@ pub enum Reading {
 
 /// Lean `LawFile.lean`: `open_`: strict scan, JSON, then the version before anything else.
 pub fn open_law(text: &str) -> Reading {
-    let j = match parse_json(text) {
+    // A later version may allow larger numbers, and the parser stops at some of them. So each is
+    // read as one that is just too large, and the version says what that means.
+    let mut held = String::with_capacity(text.len());
+    let mut done = 0;
+    for at in too_large(text) {
+        held += &text[done..at.start];
+        held += "9007199254740992";
+        done = at.end;
+    }
+    held += &text[done..];
+    let j = match scan_shape(text, DEEPEST).and_then(|()| parse_strict(&held)) {
         Ok(j) => j,
         Err(e) => return Reading::Malformed(e.0),
     };
-    read_law_value(&j)
+    match read_law_value(&j) {
+        Reading::Law(_) if done > 0 => {
+            Reading::Malformed("a number is larger than 2^53 - 1".into())
+        }
+        reading => reading,
+    }
 }
 
 /// Read the law represented by a JSON value, with the same rules as opening its serialized text.
@@ -449,11 +577,10 @@ fn plainly_serializable(value: &Value, depth: u32) -> bool {
         return false;
     }
     match value {
-        Value::Number(n) => n.as_u64().is_some_and(|n| n <= 9_007_199_254_740_991),
+        Value::Number(n) => n.as_u64().is_some_and(|n| n <= LARGEST),
         Value::Array(values) => values.iter().all(|v| plainly_serializable(v, depth - 1)),
         Value::Object(fields) => fields.iter().all(|(key, value)| {
-            key.bytes().all(|c| c >= b' ' && c != b'"' && c != b'\\')
-                && plainly_serializable(value, depth - 1)
+            written_as_is(key) && plainly_serializable(value, depth - 1)
         }),
         _ => true,
     }
@@ -482,6 +609,16 @@ pub fn read_law(text: &str) -> Result<Law, FileError> {
             "written in version {n} of the language; this reader knows {LANGUAGE_VERSION}: update"
         )),
         Reading::Malformed(e) => err(e),
+    }
+}
+
+/// Could this law, written down, be read again as itself? A draft that could not is refused before
+/// anyone signs it.
+pub fn check_law(law: &Law) -> Result<(), FileError> {
+    match read_law(&crate::evidence::canonical(&law_json(law))) {
+        Ok(read) if read == *law => Ok(()),
+        Ok(_) => err("no law file holds this law: it would be read as another"),
+        Err(e) => err(format!("no law file holds this law: {e}")),
     }
 }
 
@@ -559,7 +696,7 @@ pub fn parse_accounts(j: &Value) -> Result<World, FileError> {
     let mut world = World::default();
     for (id, law) in accts {
         let law = parse_law(law).map_err(|e| FileError(format!("account {id}: {e}")))?;
-        world.accounts.insert(id.clone(), law);
+        world.accounts.insert(as_is(id)?, law);
     }
     Ok(world)
 }
@@ -571,6 +708,7 @@ pub fn level_json(l: Level) -> Value {
 pub fn validator_json(v: &Validator) -> Value {
     match v {
         Validator::Key(k) => json!({ "key": k }),
+        Validator::Rule(r) => r.to_json(),
         Validator::Account(a, l) => json!({ "account": a, "level": l.name() }),
         Validator::Both(x, y) => json!({ "both": [validator_json(x), validator_json(y)] }),
         Validator::Either(x, y) => json!({ "either": [validator_json(x), validator_json(y)] }),
@@ -652,7 +790,7 @@ pub fn parse_statement(j: &Value) -> Result<crate::model::Statement, FileError> 
         "a statement",
     )?;
     let what = match (m.get("act"), m.get("amend")) {
-        (Some(a), None) => crate::model::What::Act(name(a, "\"act\"")?),
+        (Some(a), None) => crate::model::What::Act(as_is(&name(a, "\"act\"")?)?),
         (None, Some(d)) => crate::model::What::Amend(name(d, "\"amend\"")?),
         _ => return err("a statement names exactly one of \"act\" and \"amend\""),
     };
@@ -713,11 +851,18 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
             "veto",
             "recovery",
             "recoveryDelay",
+            "proveNewKeys",
             "version",
             "drop",
         ],
         "a layer",
     )?;
+    if let Some(v) = m.get("version") {
+        let n = nat(v, "\"version\"")?;
+        if n != LANGUAGE_VERSION {
+            return err(format!("version {n} is not readable here"));
+        }
+    }
     let v = |k: &str| m.get(k).map(parse_validator).transpose();
     let n = |k: &str| m.get(k).map(|x| nat(x, k)).transpose();
     let mut levels = BTreeMap::new();
@@ -725,7 +870,7 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
         None => {}
         Some(Value::Object(kvs)) => {
             for (name, l) in kvs {
-                levels.insert(name.clone(), parse_level(l)?);
+                levels.insert(as_is(name)?, parse_level(l)?);
             }
         }
         Some(other) => return err(format!("\"levels\" must be an object, got {other}")),
@@ -759,20 +904,15 @@ pub fn parse_layer(j: &Value) -> Result<crate::model::Layer, FileError> {
         default_level: m.get("defaultLevel").map(parse_level).transpose()?,
         levels,
         grants,
+        prove_new_keys: parse_prove_new_keys(m)?,
         drop,
     })
 }
 
 /// Lean `LawFile.lean`: `readLayer`: as strictly as a law; a later version is not read.
 pub fn read_layer(text: &str) -> Result<crate::model::Layer, FileError> {
-    let j = parse_json(text)?;
-    if let Some(v) = j.as_object().and_then(|m| m.get("version")) {
-        let n = nat(v, "\"version\"")?;
-        if n == 0 || n > LANGUAGE_VERSION {
-            return err(format!("version {n} is not readable here"));
-        }
-    }
-    parse_layer(&j)
+    scan(text, DEEPEST)?;
+    parse_layer(&parse_strict(text)?)
 }
 
 /// Lean `LawFile.lean`: `resolveTexts`: read layers, nearest first, and fold them into one law;

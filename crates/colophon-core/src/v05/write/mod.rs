@@ -70,6 +70,8 @@ pub struct Header {
     pub seq: u64,
     /// SHA-256 hex of the exact preceding body; `None` only at seq 1.
     pub previous: Option<String>,
+    /// In a 1.0 library the recording by which the preceding entry is allowed, where it needs one.
+    pub recorded: Option<String>,
     /// A §2.2 date.
     pub issued: String,
     /// The primary signer's ID (for a recording entry, the `by` of the embedded object).
@@ -451,6 +453,9 @@ impl Kind {
         m.insert("protocol".into(), json!(header.protocol));
         m.insert("seq".into(), json!(header.seq));
         m.insert("previous".into(), json!(header.previous));
+        if let Some(recorded) = &header.recorded {
+            m.insert("recorded".into(), json!(recorded));
+        }
         m.insert("issued".into(), json!(header.issued));
         m.insert("by".into(), json!(header.by));
         m.insert("kind".into(), json!(self.name()));

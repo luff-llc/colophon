@@ -27,8 +27,16 @@ export const HomeLimits = {
   /** Steps (requests and calls) in one pass with one home, and passes in one exchange. */
   stepsPerPass: 20_000,
   passes: 4,
+  /** Rounds with every home before a change that ends someone's writing: it needs one in which nothing moved. */
+  finalPasses: 16,
   /** The longest one exchange with one home may take, transport included. */
   exchangeTimeMs: 180_000,
+  /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
+  offerTimeMs: 15_000,
+  /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
+  holdOffMs: 86_400_000,
+  /** How long a refusal because another device's change came first is given to settle before the person is told. */
+  forkSettlesMs: 3_600_000,
   /** The longest one request may take, from the first byte sent to the last byte read. */
   requestTimeMs: 60_000,
 
@@ -206,6 +214,8 @@ export type HomeProblem =
 export const HomeWords = {
   /** A home could not be reached or asked the session to retry later. */
   unavailable: 'The home is not available right now. This app will try again.',
+  /** The home has a change to the library that this version can't read, so nothing is sent. */
+  cannotRead: 'This app can’t read the library’s latest changes, so it sends nothing. Update the app.',
 } as const;
 
 /** What a session reads from a home's error answer (`homeRefusal`). */

@@ -16,6 +16,7 @@
 //! for the identity and pairings ([`GatewayStore`]): files in a member directory for the CLI, the
 //! app's own protected storage for an app.
 pub mod mcp;
+pub mod sign_in;
 
 use crate::v05::encoding::hex;
 use aes_gcm::aead::{Aead, KeyInit, Payload};
@@ -23,6 +24,7 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
+use sign_in::SignIn;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -39,6 +41,10 @@ pub const READ: &str = "library.read";
 pub const PROPOSE: &str = "library.propose";
 /// The identity's name in the store.
 pub const IDENTITY: &str = "relay.json";
+/// The scope a pairing gets when the person lets it save, in the sections they named.
+pub const SAVE: &str = "library.save";
+/// The most sections one pairing may save in.
+pub const MAX_SAVE: usize = 16;
 const MAX_ENTRY: usize = 8192;
 const MAX_PENDING: usize = 3;
 const PING_MS: i64 = 10_000;
@@ -89,13 +95,89 @@ pub trait GatewayStore {
     fn names(&self) -> Vec<String>;
 }
 
+/// What the person lets a pairing do beside reading. Nothing by default, and never more than the
+/// device itself may do.
+///
+/// To save is to have a change made at once that the person asked for. A library can't see what was
+/// said in a chat app, only what that app reports, so this is trust in the app: it is given for
+/// sections named one by one, and ends with the pairing. Everything the person did not ask for stays
+/// a suggestion, whatever is given here (the crate `colophon-agent` draws that line).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Allowed {
+    /// It may suggest changes, which a person accepts.
+    pub propose: bool,
+    /// The sections (namespaces) it may save in.
+    pub save: Vec<String>,
+}
+
+impl Allowed {
+    /// May suggest, and save nowhere.
+    pub fn suggesting() -> Self {
+        Self {
+            propose: true,
+            save: Vec::new(),
+        }
+    }
+
+    /// Whether it may save in `namespace`.
+    pub fn saves(&self, namespace: &str) -> bool {
+        self.save.iter().any(|n| n == namespace)
+    }
+
+    /// The stored form: `propose`, and `save` with its sections (none when absent or unreadable).
+    fn of(v: &Value) -> Self {
+        Self {
+            propose: v["propose"] == true,
+            save: v["save"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect(),
+        }
+    }
+
+    /// Refuses sections no person could have meant: too many, one with no proper name, or one the
+    /// library keeps for itself (`library.purchases` and the like).
+    fn checked(mut self) -> GatewayResult<Self> {
+        self.save.sort();
+        self.save.dedup();
+        let named = |n: &str| {
+            crate::v05::terms::valid_namespace(n)
+                && n != "library"
+                && !n.starts_with("library.")
+                && n != "colophon"
+                && !n.starts_with("colophon.")
+        };
+        if self.save.len() > MAX_SAVE || !self.save.iter().all(|n| named(n)) {
+            return Err(GatewayError::new(
+                "invalidSections",
+                format!("a chat app may save in at most {MAX_SAVE} sections, each an app's own"),
+            ));
+        }
+        Ok(self)
+    }
+}
+
 /// The host's tools, as a chat app reaches them through `/mcp`: one JSON-RPC message in, its
-/// answer out. `propose` says whether this pairing may suggest changes; reads are always the
-/// device's own reads, never more.
+/// answer out. Reads are always the device's own reads, never more.
 pub trait GatewayTools {
     /// Answers one JSON-RPC message now, or says the host answers it later
-    /// ([`GatewayDevice::answer`] with the call in [`GatewayOutput::calls`]).
-    fn handle(&mut self, body: &[u8], propose: bool) -> Handled;
+    /// ([`GatewayDevice::answer`] with the call in [`GatewayOutput::calls`]). `from` is the live
+    /// pairing that sent it.
+    fn handle(&mut self, body: &[u8], from: &Paired) -> Handled;
+}
+
+/// A live pairing, as its key proved it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Paired {
+    /// The pairing's ID.
+    pub id: String,
+    /// The name the chat app gave when it asked, which the person saw.
+    pub name: String,
+    /// What the person lets it do.
+    pub allowed: Allowed,
 }
 
 /// How the host's tools took a call.
@@ -110,7 +192,7 @@ pub enum Handled {
 pub struct Deferred;
 
 impl GatewayTools for Deferred {
-    fn handle(&mut self, _: &[u8], _: bool) -> Handled {
+    fn handle(&mut self, _: &[u8], _: &Paired) -> Handled {
         Handled::Later
     }
 }
@@ -120,10 +202,8 @@ impl GatewayTools for Deferred {
 pub struct GatewayCall {
     /// The call's number on this device.
     pub call: u64,
-    /// The pairing that made it.
-    pub pairing: String,
-    /// Whether that pairing may suggest changes.
-    pub propose: bool,
+    /// The pairing that made it, and what it may do.
+    pub from: Paired,
     /// The JSON-RPC message.
     pub body: Vec<u8>,
 }
@@ -400,14 +480,20 @@ impl<'s> Pairings<'s> {
                 let id = p["id"].as_str().unwrap_or_default().to_string();
                 let d = self.read(&format!("decision-{id}")).unwrap_or(Value::Null);
                 let mut v =
-                    json!({"id": id, "name": p["name"], "client": p["client"], "state": state});
+                    json!({"id": id, "name": p["name"], "client": p["client"], "clientId": p["clientId"], "state": state});
                 if state == "pending" {
                     v["code"] = p["code"].clone();
+                    v["redirect"] = p["redirect"].clone();
+                    v["returnsTo"] = json!(sign_in::returns_to(p["redirect"].as_str().unwrap_or_default()));
+                    v["asks"] = p["scopes"].clone();
+                    v["wants"] = p["wants"].clone();
                     v["expires"] = p["expires"]
                         .as_i64()
                         .map_or(Value::Null, |e| json!(format_date(e)));
                 } else {
-                    v["propose"] = json!(d["propose"] == true);
+                    let allowed = Allowed::of(&d);
+                    v["propose"] = json!(allowed.propose);
+                    v["save"] = json!(allowed.save);
                     v["ends"] = d["ends"]
                         .as_i64()
                         .map_or(Value::Null, |e| json!(format_date(e)));
@@ -425,17 +511,10 @@ impl<'s> Pairings<'s> {
             .find(|p| self.state(p, now) == "pending")
     }
 
-    /// A chat app asks to pair: it gets an ID, a secret to collect its key with, and a code the
-    /// person matches on the device. At most three wait at once.
-    pub fn request(
-        &self,
-        name: &str,
-        client: &str,
-        scopes: &[String],
-        now: i64,
-        rng: &mut Drbg,
-    ) -> GatewayResult<Value> {
-        if !scopes.iter().any(|s| s == READ) {
+    /// A chat app asks to pair: it gets an ID, a secret to collect its key with, and the random value
+    /// that makes the code the person matches ([`sign_in`]). At most three wait at once.
+    pub fn request(&self, asked: &SignIn, now: i64, rng: &mut Drbg) -> GatewayResult<Value> {
+        if !asked.scopes.iter().any(|s| s == READ) {
             return Err(GatewayError::new(
                 "invalidScopes",
                 "the pairing must ask for library.read",
@@ -454,33 +533,34 @@ impl<'s> Pairings<'s> {
         }
         let id = rng.uuid();
         let secret = hex(&rng.block());
-        let code = loop {
-            let r = rng.block();
-            let n = u32::from_le_bytes([r[0], r[1], r[2], r[3]]) % 1_000_000;
-            let d = format!("{n:06}");
-            let c = format!("{}-{}", &d[..3], &d[3..]);
-            if !pending.iter().any(|p| p["code"] == c.as_str()) {
-                break c;
+        let (nonce, digest, code) = loop {
+            let nonce = hex(&rng.block());
+            let digest = asked.digest(&nonce)?;
+            let code = sign_in::code(&digest);
+            if !pending.iter().any(|p| p["code"] == code.as_str()) {
+                break (nonce, digest, code);
             }
         };
         let expires = now + REQUEST_LIFETIME_MS;
-        let p = json!({"id": id, "name": name, "client": client, "scopes": scopes, "code": code,
+        let p = json!({"id": id, "name": asked.name, "client": asked.note, "clientId": asked.client, "redirect": asked.redirect,
+                       "scopes": asked.scopes, "wants": asked.ends, "digest": digest, "code": code,
                        "expires": expires, "secretHash": sha256_hex(&secret)});
         self.store
             .replace(&format!("request-{id}"), p.to_string().as_bytes())?;
+        // No code: the relay makes it from the sign-in it keeps, or a mix-up would not show.
         Ok(
-            json!({"id": id, "secret": secret, "code": code, "state": "pending", "scopes": [READ],
+            json!({"id": id, "secret": secret, "nonce": nonce, "state": "pending", "scopes": [READ],
                   "expiresAt": format_date(expires)}),
         )
     }
 
-    /// The person approves or denies the pending pairing showing `code`. An approval may let it
-    /// suggest changes and ends at `ends` (the host keeps it within the device's own access).
+    /// The person approves (letting it do what `allowed` says) or denies the pending pairing showing
+    /// `code`. An approval ends at `ends` (the host keeps it within the device's own access).
     pub fn decide(
         &self,
         code: &str,
         approve: bool,
-        propose: bool,
+        allowed: &Allowed,
         ends: i64,
         now: i64,
     ) -> GatewayResult<Value> {
@@ -491,7 +571,7 @@ impl<'s> Pairings<'s> {
             .ok_or_else(|| {
                 GatewayError::new("pairingNotFound", "no pending pairing shows that code")
             })?;
-        self.answer(&p, approve, propose, ends)
+        self.answer(&p, approve, allowed, ends)
     }
 
     /// Answers one request (as `first_pending` or `decide` found it), once.
@@ -499,12 +579,18 @@ impl<'s> Pairings<'s> {
         &self,
         p: &Value,
         approve: bool,
-        propose: bool,
+        allowed: &Allowed,
         ends: i64,
     ) -> GatewayResult<Value> {
         let id = p["id"].as_str().unwrap_or_default();
         let state = if approve { "approved" } else { "denied" };
-        let decision = json!({"state": state, "propose": approve && propose, "ends": ends});
+        let allowed = if approve {
+            allowed.clone().checked()?
+        } else {
+            Allowed::default()
+        };
+        let decision = json!({"state": state, "propose": allowed.propose, "save": allowed.save, "ends": ends,
+                              "digest": p["digest"]});
         if !self
             .store
             .insert_new(&format!("decision-{id}"), decision.to_string().as_bytes())?
@@ -516,7 +602,8 @@ impl<'s> Pairings<'s> {
         }
         let mut v = json!({"id": id, "name": p["name"], "state": state});
         if approve {
-            v["propose"] = json!(propose);
+            v["propose"] = json!(allowed.propose);
+            v["save"] = json!(allowed.save);
             v["ends"] = json!(format_date(ends));
         }
         Ok(v)
@@ -618,7 +705,7 @@ impl<'s> Pairings<'s> {
         ) {
             return Ok(None);
         }
-        let public = json!({"id": id, "code": p["code"], "name": p["name"]});
+        let public = json!({"id": id, "digest": p["digest"], "name": p["name"]});
         let with = |state: &str| {
             let mut v = public.clone();
             v["state"] = json!(state);
@@ -629,14 +716,20 @@ impl<'s> Pairings<'s> {
             return Ok(Some(with(state)));
         }
         let d = self.read(&format!("decision-{id}")).unwrap_or(Value::Null);
-        let propose = d["propose"] == true;
-        let scopes: Vec<&str> = if propose {
-            vec![READ, PROPOSE]
-        } else {
-            vec![READ]
-        };
+        // The approval is for the sign-in the person was shown, and no other.
+        if !p["digest"].is_string() || d["digest"] != p["digest"] {
+            return Ok(Some(with("denied")));
+        }
+        let allowed = Allowed::of(&d);
+        let mut scopes = vec![READ];
+        if allowed.propose {
+            scopes.push(PROPOSE);
+        }
+        if !allowed.save.is_empty() {
+            scopes.push(SAVE);
+        }
         let token = format!("mrg_{}", hex(&rng.block()));
-        let key = json!({"hash": sha256_hex(&token), "scopes": scopes, "ends": d["ends"]});
+        let key = json!({"hash": sha256_hex(&token), "scopes": scopes, "save": allowed.save, "ends": d["ends"]});
         if !self
             .store
             .insert_new(&format!("key-{id}"), key.to_string().as_bytes())?
@@ -650,12 +743,23 @@ impl<'s> Pairings<'s> {
         let mut v = with("approved");
         v["token"] = json!(token);
         v["scopes"] = json!(scopes);
+        if !allowed.save.is_empty() {
+            v["save"] = json!(allowed.save);
+        }
         v["mcp"] = json!("/mcp");
         Ok(Some(v))
     }
 
-    /// The pairing a bearer token belongs to, and whether it may propose, while it is live.
-    pub fn authorized(&self, token: &str, now: i64) -> Option<(String, bool)> {
+    /// Whether a pairing still stands: approved, not removed, and before its end. For a host that passes a
+    /// call on and has to look again before it gives the answer.
+    pub fn live(&self, id: &str, now: i64) -> bool {
+        valid_id(id)
+            && self.read(&format!("revoked-{id}")).is_none()
+            && self.read(&format!("key-{id}")).is_some_and(|key| key["ends"].as_i64().is_some_and(|e| e > now))
+    }
+
+    /// The pairing a bearer token belongs to, while it is live.
+    pub fn authorized(&self, token: &str, now: i64) -> Option<Paired> {
         let hash = sha256_hex(token);
         for name in self.store.names() {
             let Some(id) = name.strip_prefix("key-") else {
@@ -670,8 +774,7 @@ impl<'s> Pairings<'s> {
             if !same(&hash, key["hash"].as_str().unwrap_or_default()) {
                 continue;
             }
-            let live = self.read(&format!("revoked-{id}")).is_none()
-                && key["ends"].as_i64().is_some_and(|e| e > now);
+            let live = self.live(id, now);
             let scopes: Vec<&str> = key["scopes"]
                 .as_array()
                 .into_iter()
@@ -679,7 +782,22 @@ impl<'s> Pairings<'s> {
                 .filter_map(Value::as_str)
                 .collect();
             if live && scopes.contains(&READ) {
-                return Some((id.to_string(), scopes.contains(&PROPOSE)));
+                let name = self.read(&format!("request-{id}"))?["name"]
+                    .as_str()?
+                    .to_string();
+                let save = if scopes.contains(&SAVE) {
+                    Allowed::of(&key).save
+                } else {
+                    Vec::new()
+                };
+                return Some(Paired {
+                    id: id.to_string(),
+                    name,
+                    allowed: Allowed {
+                        propose: scopes.contains(&PROPOSE),
+                        save,
+                    },
+                });
             }
         }
         None
@@ -812,9 +930,11 @@ pub enum GatewayEvent {
     PairingRequested {
         /// The name the chat app gave.
         name: String,
-        /// The chat app's client ID.
+        /// What the relay says to the person beside the name.
         client: String,
-        /// The code to match.
+        /// The site, or the app's own scheme, the sign-in returns to.
+        returns_to: String,
+        /// The code to match, made here from the sign-in's details.
         code: String,
     },
     /// An approved pairing called the library.
@@ -881,6 +1001,9 @@ pub struct ChatAccess {
     pub kinds: Vec<String>,
     /// The origin a membership proof is signed for, when the relay asks for one.
     pub checker: Option<String>,
+    /// The relay sends what a chat app's sign-in asks for, which the code is made from (`"signIn": 1`). One that
+    /// doesn't say so may be too old for this device, and its sign-ins then stop.
+    pub sign_in: bool,
 }
 
 impl ChatAccess {
@@ -916,6 +1039,7 @@ impl ChatAccess {
                 .collect(),
             checker: text("checker")
                 .filter(|c| relay_origin(c).is_ok_and(|o| o.starts_with("https://"))),
+            sign_in: m["signIn"].as_u64().is_some_and(|v| v >= 1),
         }
     }
 }
@@ -936,11 +1060,7 @@ const MAX_WAITING: usize = 64;
 
 enum Routed {
     Reply(Value),
-    Later {
-        pairing: String,
-        propose: bool,
-        body: Vec<u8>,
-    },
+    Later { from: Paired, body: Vec<u8> },
 }
 
 struct Waiting {
@@ -1149,11 +1269,7 @@ impl GatewayDevice {
                 out.frames
                     .push(Self::frame(id, inner, key.as_deref(), &mut rng))
             }
-            Routed::Later {
-                pairing,
-                propose,
-                body,
-            } => {
+            Routed::Later { from, body } => {
                 if self.waiting.len() >= MAX_WAITING {
                     let busy = error_reply(503, "busy", "Too many calls are waiting.");
                     out.frames
@@ -1162,12 +1278,7 @@ impl GatewayDevice {
                     self.next_call += 1;
                     let call = self.next_call;
                     self.waiting.insert(call, Waiting { frame: id, key });
-                    out.calls.push(GatewayCall {
-                        call,
-                        pairing,
-                        propose,
-                        body,
-                    });
+                    out.calls.push(GatewayCall { call, from, body });
                 }
             }
         }
@@ -1266,33 +1377,19 @@ impl GatewayDevice {
             let Ok(b) = serde_json::from_slice::<Value>(&bytes) else {
                 return Routed::Reply(error_reply(400, "invalidBody", "Invalid pairing body."));
             };
-            let name = b["name"].as_str().map(str::trim).unwrap_or_default();
-            let client = b["client"].as_str().unwrap_or("");
-            let scopes: Vec<String> = b["scopes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect();
-            if name.is_empty()
-                || name.len() > 120
-                || client.len() > 256
-                || scopes.len() > 16
-                || scopes.iter().any(|s| s.len() > 64)
-            {
-                return Routed::Reply(error_reply(
-                    400,
-                    "invalidBody",
-                    "Expected pairing name, client and scopes.",
-                ));
-            }
-            return Routed::Reply(match pairings.request(name, client, &scopes, now, rng) {
+            let asked = match SignIn::read(&b) {
+                Ok(asked) => asked,
+                Err(e) => return Routed::Reply(error_reply(400, &e.reason, &e.detail)),
+            };
+            return Routed::Reply(match pairings.request(&asked, now, rng) {
                 Ok(v) => {
+                    let id = v["id"].as_str().unwrap_or_default();
+                    let code = pairings.read(&format!("request-{id}")).and_then(|p| Some(p["code"].as_str()?.to_string()));
                     events.push(GatewayEvent::PairingRequested {
-                        name: name.to_string(),
-                        client: client.to_string(),
-                        code: v["code"].as_str().unwrap_or_default().to_string(),
+                        returns_to: asked.returns_to().to_string(),
+                        name: asked.name,
+                        client: asked.note,
+                        code: code.unwrap_or_default(),
                     });
                     reply(200, &v)
                 }
@@ -1320,7 +1417,7 @@ impl GatewayDevice {
             let token = header("authorization")
                 .and_then(|a| a.strip_prefix("Bearer "))
                 .filter(|t| t.len() == 68 && t.starts_with("mrg_"));
-            let Some((id, propose)) = token.and_then(|t| pairings.authorized(t, now)) else {
+            let Some(from) = token.and_then(|t| pairings.authorized(t, now)) else {
                 // Say why, so the relay can tell the chat app whether its time ran out or the
                 // person removed it (and when).
                 return Routed::Reply(match token.and_then(|t| pairings.refusal(t, now)) {
@@ -1335,16 +1432,14 @@ impl GatewayDevice {
             if method != "POST" {
                 return Routed::Reply(error_reply(405, "methodNotAllowed", "MCP requires POST."));
             }
-            pairings.mark_used(&id, now);
-            events.push(GatewayEvent::Used { id: id.clone() });
-            return match tools.handle(&bytes, propose) {
+            pairings.mark_used(&from.id, now);
+            events.push(GatewayEvent::Used {
+                id: from.id.clone(),
+            });
+            return match tools.handle(&bytes, &from) {
                 Handled::Now(Some(v)) => Routed::Reply(reply(200, &v)),
                 Handled::Now(None) => Routed::Reply(empty(202)),
-                Handled::Later => Routed::Later {
-                    pairing: id,
-                    propose,
-                    body: bytes,
-                },
+                Handled::Later => Routed::Later { from, body: bytes },
             };
         }
         Routed::Reply(error_reply(404, "notFound", "Unknown device path."))
@@ -1385,15 +1480,74 @@ mod tests {
         }
     }
 
-    struct Echo(Vec<bool>);
+    fn sign_in(name: &str, scopes: &[&str]) -> SignIn {
+        SignIn::read(&json!({"name": name, "clientId": "chat.example", "redirect": "https://chat.example/cb",
+                             "challenge": "A".repeat(43), "scopes": scopes})).unwrap()
+    }
+
+    /// The code the relay's page shows: made from the sign-in it keeps and the device's random value.
+    fn code_of(asked: &SignIn, answer: &Value) -> String {
+        sign_in::code(&asked.digest(answer["nonce"].as_str().unwrap()).unwrap())
+    }
+
+    #[test]
+    fn two_sign_ins_that_were_mixed_up_show_two_codes() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([5; 32]);
+        let pairings = Pairings::new(&store);
+        let mine = sign_in("Chat", &[READ]);
+        let theirs = SignIn { redirect: "https://other.example/cb".into(), ..mine.clone() };
+        let p = pairings.request(&theirs, 0, &mut rng).unwrap();
+        let shown = pairings.list(1)[0].clone();
+        assert_eq!(shown["returnsTo"], "other.example");
+        assert_eq!(shown["code"], code_of(&theirs, &p).as_str());
+        assert_ne!(shown["code"], code_of(&mine, &p).as_str());
+        // The approval is kept against what was shown: a request changed after it gives nothing.
+        pairings.decide(&code_of(&theirs, &p), true, &Allowed::default(), 9_000, 1).unwrap();
+        let id = p["id"].as_str().unwrap();
+        let name = format!("request-{id}");
+        let mut kept = pairings.read(&name).unwrap();
+        kept["digest"] = json!(mine.digest(p["nonce"].as_str().unwrap()).unwrap());
+        store.replace(&name, kept.to_string().as_bytes()).unwrap();
+        let got = pairings.collect(id, p["secret"].as_str().unwrap(), 2, &mut rng).unwrap().unwrap();
+        assert_eq!((got["state"].as_str(), got.get("token")), (Some("denied"), None));
+    }
+
+    #[test]
+    fn a_pairing_from_before_the_digest_keeps_working() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([6; 32]);
+        let pairings = Pairings::new(&store);
+        let asked = sign_in("Chat", &[READ]);
+        let p = pairings.request(&asked, 0, &mut rng).unwrap();
+        let (id, secret) = (p["id"].as_str().unwrap(), p["secret"].as_str().unwrap());
+        pairings.decide(&code_of(&asked, &p), true, &Allowed::default(), 9_000, 1).unwrap();
+        let token = pairings.collect(id, secret, 2, &mut rng).unwrap().unwrap()["token"].as_str().unwrap().to_string();
+        // As an earlier version left it: a random code, and no digest in the request or the decision.
+        for name in [format!("request-{id}"), format!("decision-{id}")] {
+            let mut kept = pairings.read(&name).unwrap();
+            for gone in ["digest", "nonce", "redirect", "challenge"] {
+                kept.as_object_mut().unwrap().remove(gone);
+            }
+            store.replace(&name, kept.to_string().as_bytes()).unwrap();
+        }
+        // The token is handed out once and then speaks for itself; the digest is asked for only then.
+        assert_eq!(pairings.authorized(&token, 3).unwrap().id, id);
+        assert_eq!(pairings.list(3)[0]["state"], "approved");
+        let again = pairings.collect(id, secret, 3, &mut rng).unwrap().unwrap();
+        assert!(again.get("token").is_none());
+        assert!(pairings.authorized(&token, 4).is_some());
+    }
+
+    struct Echo(Vec<Allowed>);
     impl GatewayTools for Echo {
-        fn handle(&mut self, body: &[u8], propose: bool) -> Handled {
-            self.0.push(propose);
+        fn handle(&mut self, body: &[u8], from: &Paired) -> Handled {
+            self.0.push(from.allowed.clone());
             let Ok(v) = serde_json::from_slice::<Value>(body) else {
                 return Handled::Now(None);
             };
             Handled::Now(Some(
-                json!({"jsonrpc": "2.0", "id": v["id"], "result": {"propose": propose}}),
+                json!({"jsonrpc": "2.0", "id": v["id"], "result": {}}),
             ))
         }
     }
@@ -1456,7 +1610,8 @@ mod tests {
         assert_eq!(ready["app"], "taupe");
         let mut tools = Echo(Vec::new());
 
-        let ask = json!({"name": "Chat", "client": "chat.example", "scopes": [READ]}).to_string();
+        let asking = sign_in("Chat", &[READ]);
+        let ask = json!({"name": "Chat", "clientId": "chat.example", "redirect": asking.redirect, "challenge": asking.challenge, "scopes": [READ]}).to_string();
         let bad = frame(
             1,
             "POST",
@@ -1477,13 +1632,14 @@ mod tests {
         let out = device.receive(&good, 2, &store, &mut tools, [2; 32]);
         let (status, asked) = body_of(&out.frames[0]);
         assert_eq!(status, 200);
-        let code = asked["code"].as_str().unwrap().to_string();
+        assert!(asked.get("code").is_none(), "the relay makes the code itself");
+        let code = code_of(&asking, &asked);
         assert!(
             matches!(&out.events[0], GatewayEvent::PairingRequested { code: c, .. } if *c == code)
         );
 
         let pairings = Pairings::new(&store);
-        pairings.decide(&code, true, true, 5_000, 3).unwrap();
+        pairings.decide(&code, true, &Allowed::suggesting(), 5_000, 3).unwrap();
         let id = asked["id"].as_str().unwrap();
         let collect = frame(
             3,
@@ -1511,7 +1667,7 @@ mod tests {
         };
         let out = device.receive(&call(6), 6, &store, &mut tools, [5; 32]);
         assert_eq!(body_of(&out.frames[0]).0, 200);
-        assert_eq!(tools.0, vec![true]);
+        assert_eq!(tools.0, vec![Allowed::suggesting()]);
         let out = device.receive(&call(7), 5_000, &store, &mut tools, [6; 32]);
         assert_eq!(body_of(&out.frames[0]).0, 401, "ended");
         assert_eq!(tools.0.len(), 1);
@@ -1535,8 +1691,12 @@ mod tests {
                 until: Some(99),
                 kinds: vec!["podcasts".into()],
                 checker: Some("https://checker.example".into()),
+                sign_in: false,
             })]
         );
+        let newer = json!({"type": "entitlement", "active": true, "signIn": 1}).to_string();
+        let out = device.receive(&newer, 1, &store, &mut tools, [3; 32]);
+        assert!(matches!(&out.events[0], GatewayEvent::Access(a) if a.sign_in));
         let old = json!({"type": "entitlement", "active": true, "by": "home"}).to_string();
         let out = device.receive(&old, 1, &store, &mut tools, [2; 32]);
         assert!(
@@ -1563,10 +1723,10 @@ mod tests {
         let mut tokens = Vec::new();
         for name in ["a", "b"] {
             let p = pairings
-                .request(name, "c", &[READ.to_string()], 0, &mut rng)
+                .request(&sign_in(name, &[READ]), 0, &mut rng)
                 .unwrap();
             pairings
-                .decide(p["code"].as_str().unwrap(), true, false, 1_000, 0)
+                .decide(&code_of(&sign_in(name, &[READ]), &p), true, &Allowed::default(), 1_000, 0)
                 .unwrap();
             let got = pairings
                 .collect(
@@ -1596,6 +1756,7 @@ mod tests {
             Some(("ended", Some(5_000)))
         );
         assert_eq!(pairings.refusal(&tokens[0].1, 4), None, "still live");
+        assert!(pairings.live(&tokens[0].0, 4) && !pairings.live(&tokens[0].0, i64::MAX) && !pairings.live("../key", 4));
 
         let mut device = GatewayDevice::new(&identity, None);
         let call = frame(
@@ -1622,16 +1783,67 @@ mod tests {
     }
 
     #[test]
+    fn a_pairing_saves_only_in_the_sections_the_person_named() {
+        let store = Memory::default();
+        let mut rng = Drbg::new([13; 32]);
+        let pairings = Pairings::new(&store);
+        let mut paired = |save: &[&str]| {
+            let p = pairings
+                .request(&sign_in("Chat", &[READ, SAVE]), 0, &mut rng)
+                .unwrap();
+            let allowed = Allowed {
+                propose: false,
+                save: save.iter().map(|s| s.to_string()).collect(),
+            };
+            let code = &code_of(&sign_in("Chat", &[READ, SAVE]), &p);
+            pairings.decide(code, true, &allowed, 9_000, 0).map_err(|e| {
+                pairings
+                    .decide(code, false, &Allowed::default(), 0, 0)
+                    .unwrap();
+                e.reason
+            })?;
+            let (id, secret) = (p["id"].as_str().unwrap(), p["secret"].as_str().unwrap());
+            Ok::<_, String>(pairings.collect(id, secret, 1, &mut rng).unwrap().unwrap())
+        };
+        let key = paired(&["kitchen", "garden", "kitchen"]).unwrap();
+        assert_eq!(key["scopes"], json!([READ, SAVE]));
+        assert_eq!(key["save"], json!(["garden", "kitchen"]));
+        let live = pairings
+            .authorized(key["token"].as_str().unwrap(), 2)
+            .unwrap();
+        assert!(live.allowed.saves("kitchen") && !live.allowed.saves("kitchens"));
+        assert!(!live.allowed.propose);
+        assert_eq!(pairings.list(2)[0]["save"], json!(["garden", "kitchen"]));
+        assert!(pairings
+            .authorized(key["token"].as_str().unwrap(), 9_000)
+            .is_none());
+
+        // Asking to save is not being let: the person's answer says what it may do.
+        let plain = paired(&[]).unwrap();
+        assert_eq!(plain["scopes"], json!([READ]));
+        assert!(plain.get("save").is_none());
+
+        // A section that is the library's own, or no section at all, is refused and nothing is given.
+        for bad in ["library.purchases", "library", "colophon.requests", "", "*", "Kitchen"] {
+            assert_eq!(paired(&["kitchen", bad]).unwrap_err(), "invalidSections", "{bad}");
+        }
+        let many: Vec<String> = (0..=MAX_SAVE).map(|n| format!("s{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        assert_eq!(paired(&many).unwrap_err(), "invalidSections");
+        assert_eq!(pairings.list(2).len(), 2);
+    }
+
+    #[test]
     fn clamping_ends_pairings_past_the_devices_access() {
         let store = Memory::default();
         let mut rng = Drbg::new([9; 32]);
         let pairings = Pairings::new(&store);
         for (end, name) in [(1_000, "short"), (9_000, "long")] {
             let p = pairings
-                .request(name, "c", &[READ.to_string()], 0, &mut rng)
+                .request(&sign_in(name, &[READ]), 0, &mut rng)
                 .unwrap();
             pairings
-                .decide(p["code"].as_str().unwrap(), true, false, end, 0)
+                .decide(&code_of(&sign_in(name, &[READ]), &p), true, &Allowed::default(), end, 0)
                 .unwrap();
         }
         assert_eq!(pairings.clamp(Some(5_000), 1).unwrap(), 1);
@@ -1741,10 +1953,10 @@ mod tests {
         let identity = Identity::load_or_create(&store, "https://relay.example", &mut rng).unwrap();
         let pairings = Pairings::new(&store);
         let p = pairings
-            .request("Chat", "c", &[READ.to_string()], 0, &mut rng)
+            .request(&sign_in("Chat", &[READ]), 0, &mut rng)
             .unwrap();
         pairings
-            .decide(p["code"].as_str().unwrap(), true, false, 9_000, 0)
+            .decide(&code_of(&sign_in("Chat", &[READ]), &p), true, &Allowed::default(), 9_000, 0)
             .unwrap();
         let got = pairings
             .collect(
@@ -1767,8 +1979,9 @@ mod tests {
         let out = device.receive(&f, 2, &store, &mut Deferred, [1; 32]);
         assert!(out.frames.is_empty());
         let call = out.calls[0].clone();
-        assert_eq!(call.pairing, p["id"].as_str().unwrap());
-        assert!(!call.propose);
+        assert_eq!(call.from.id, p["id"].as_str().unwrap());
+        assert_eq!(call.from.name, "Chat");
+        assert_eq!(call.from.allowed, Allowed::default());
         let frame_out = device
             .answer(
                 call.call,

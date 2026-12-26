@@ -415,6 +415,7 @@ class MainActivity : Activity() {
             d.row("Home issues", s.homeIssues.joinToString("\n") { "${it.home.take(8)}: ${AppModel.describe(it.problem)}" }.ifEmpty { "none" })
             d.row("Held / refused notes", "${model.heldRefused.first} / ${model.heldRefused.second}")
             if (s.notices.noHome) d.text("This account has no home.", color = Color.RED)
+            s.notices.cameSecond?.let { d.text("Changes made here that came second: ${it.changes.size}. Records waiting: ${it.held + it.waiting}.", color = Color.RED) }
             if (s.duties.soleDevice) d.text("This account has one control key: no other key could cancel a stolen device’s change.", 12f)
         }
         d.header("Home")

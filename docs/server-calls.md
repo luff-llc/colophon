@@ -59,4 +59,29 @@ For member-only history, pass the service's own `{ entries, heads, pending? }` d
 
 The verifier checks the three HTTP binding fields before reserving the call. If the request differs or the binding is missing, it returns `requestMismatch` once the call passes protocol verification. In Node, pass a Fetch `Request` or an object with `method`, the absolute HTTPS `url`, `headers` and raw `Uint8Array` body bytes when there is a body. The Fetch path reads a clone so the handler can still read the request.
 
+The path is signed and checked as the server routes it. `signRequest` throws and the verifier answers `requestMismatch` for a path that a URL parser would rewrite, or that has a `.` or `..` segment in any spelling (`%2e`, or behind `%2f` or `%5c`). Route on the same path that you give the verifier: do not decode it a second time.
+
 Use one open file store in one process, with a dedicated log path and its `.compact` sibling. For durable application effects, commit an effect record with the operation and supply `effectRecord(reservation)` to `FileReplayStore.open`. Recovery marks a pending row completed when that record has the matching call digest and abandoned when there is no record. Both outcomes retain the replay key for the Rust replay window, so a client retries with a newly signed call and a fresh request ID. Pass the verified caller to `complete` or `abandon` to identify the full replay key when multiple callers could use the same request ID.
+
+## Show and enforce access tiers
+
+A page's access tier says from where it can be opened: `local`, `tailnet`, `tunnel` or `public`. The library's owner declares one for each namespace with [`colophon tier`](cli.md#access-tiers). The server says which tier each of its listeners is for, and `tierGuard` holds every HTML answer to both.
+
+```ts
+import { init } from '@colophon/core/session';
+import { checkTierListener, pageTier, tierGuard, tierMark } from '@colophon/core/server';
+
+await init();
+const hostname = '127.0.0.1';
+checkTierListener('tailnet', hostname);
+const guarded = tierGuard('tailnet', async () => {
+  const tier = await pageTier(session, ['notes']);
+  return new Response(`<!doctype html><title>Notes</title><body>${tierMark(tier)}…</body>`,
+    { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+});
+Bun.serve({ hostname, port: 8080, fetch: (request, server) => guarded(request, server.requestIP(request)?.address) });
+```
+
+A page without the mark is answered with 500, and so is one compressed before the guard: compress after it. A page whose tier is nearer than the listener is answered with 404. A request that came through a proxy reaching further than the listener's tier, such as a public tunnel pointed at a Tailscale address, is answered with 403 before the handler runs. The guard knows a proxy by the headers it adds. One that adds none it knows, such as `ssh -R` or a raw TCP forward, looks like the listener's own network, and so does one in front of a Tailscale listener that adds only `X-Forwarded-For`, `X-Forwarded-Host` or `X-Forwarded-Proto`, because `tailscale serve` adds those too. Point such a proxy only at a `tunnel` or `public` listener. The member whose session is used needs read access to `library.tiers`; a tier it cannot read counts as `local`.
+
+A tier is never a reason to let someone in. Verify the caller and check its grants on every tier. Answers that are not HTML pass through the guard, so a handler that serves records or files calls `tierReaches` itself with the `arrived` value it is given.

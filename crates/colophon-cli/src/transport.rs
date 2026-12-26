@@ -4,7 +4,7 @@
 //! for the whole request.
 use colophon_core::v05::engine::exchange::{Method, Response};
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most bytes of an answer read (the engine's own bound).
 pub const MAX_BODY: u64 = colophon_core::v05::engine::exchange::MAX_BODY as u64;
@@ -33,6 +33,9 @@ impl std::fmt::Debug for HttpRequest {
 pub trait Transport {
     /// Send `req` and return the answer, whatever its status.
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String>;
+
+    /// From now on no request goes on past `end`, for whoever waits for it no longer than that; None lifts it.
+    fn until(&mut self, _end: Option<Instant>) {}
 }
 
 /// Whether `url` may be sent to: `https`, or plain `http` to a literal loopback address when
@@ -118,6 +121,8 @@ pub struct HttpTransport {
     /// For homes on this machine only: an agent that trusts a test root
     /// (`COLOPHON_LOOPBACK_ROOT_PEM`) instead of the platform's store. Never used for any other host.
     loopback_tls: Option<ureq::Agent>,
+    /// When the one who asked stops waiting ([`Transport::until`]).
+    end: Option<Instant>,
 }
 
 impl HttpTransport {
@@ -127,6 +132,17 @@ impl HttpTransport {
             agent: ureq::Agent::new_with_config(Self::config_builder().build()),
             loopback_http,
             loopback_tls: None,
+            end: None,
+        }
+    }
+
+    /// The same with another deadline, for an answer that takes thought.
+    pub(crate) fn with_deadline(loopback_http: bool, deadline: Duration) -> Self {
+        Self {
+            agent: ureq::Agent::new_with_config(Self::config_builder().timeout_global(Some(deadline)).build()),
+            loopback_http,
+            loopback_tls: None,
+            end: None,
         }
     }
 
@@ -196,6 +212,9 @@ pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn T
             local.url = format!("http://127.0.0.1:{}{path}", self.port);
             self.inner.send(&local)
         }
+        fn until(&mut self, end: Option<Instant>) {
+            self.inner.until(end);
+        }
     }
 
     let config = HttpTransport::config_builder().proxy(None).build();
@@ -204,6 +223,7 @@ pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn T
             agent: ureq::Agent::new_with_config(config),
             loopback_http: true,
             loopback_tls: None,
+            end: None,
         },
         origin,
         port,
@@ -211,6 +231,10 @@ pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn T
 }
 
 impl Transport for HttpTransport {
+    fn until(&mut self, end: Option<Instant>) {
+        self.end = end;
+    }
+
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
         allowed_url(&req.url, self.loopback_http)?;
         let mut b = ureq::http::Request::builder()
@@ -224,9 +248,16 @@ impl Transport for HttpTransport {
             Some(test) if loopback_host(&req.url) => test,
             _ => &self.agent,
         };
-        let resp = agent
-            .run(r)
-            .map_err(|e| format!("{} {}: {e}", req.method.as_str(), host_of(&req.url)))?;
+        let late = || format!("{} didn't answer in time.", host_of(&req.url));
+        let r = match self.end.map(|end| end.saturating_duration_since(Instant::now()).min(DEADLINE)) {
+            None => r,
+            Some(left) if left.is_zero() => return Err(late()),
+            Some(left) => agent.configure_request(r).timeout_global(Some(left)).build(),
+        };
+        let resp = agent.run(r).map_err(|e| match e {
+            ureq::Error::Timeout(_) => late(),
+            e => format!("{} can't be reached ({e}).", host_of(&req.url)),
+        })?;
         let status = resp.status().as_u16();
         let headers: Vec<(String, String)> = resp
             .headers()
@@ -238,7 +269,7 @@ impl Transport for HttpTransport {
             .into_reader()
             .take(MAX_BODY + 1)
             .read_to_end(&mut body)
-            .map_err(|e| format!("reading the answer: {e}"))?;
+            .map_err(|e| format!("The answer of {} broke off ({e}).", host_of(&req.url)))?;
         if body.len() as u64 > MAX_BODY {
             return Err("the home's answer exceeds its bound".into());
         }

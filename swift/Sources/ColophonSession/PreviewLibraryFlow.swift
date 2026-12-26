@@ -30,6 +30,8 @@ import Observation
     public internal(set) var canAskAnotherDevice = true
     /// Devices waiting at the home, for a preview of Let a Device In and the Library page's notice.
     public var waitingRequests: [LibraryJoinRequest] = []
+    /// The changes that wait, for a preview of Waiting Changes.
+    public var waitingChanges: [LibraryWaitingChange] = []
     /// The short code From Another Device shows, for a preview of that screen.
     public var anotherDevice: AnotherDeviceCode?
     public private(set) var awaitingCodeFrom: String?
@@ -211,11 +213,38 @@ import Observation
         }
     }
 
+    public func finishChange(_ shown: LibraryWaitingChange) async {
+        calls.append("finishChange")
+        await work {
+            guard let change = waitingChanges.first(where: { $0.id == shown.id }) else { show(.changeNoLongerWaits); return }
+            guard change.does == shown.does else { show(.changeReadsDifferently); return }
+            switch change.finish {
+            case .now: waitingChanges.removeAll { $0.id == shown.id }
+            case .later: show(.changeWaiting(until: change.isRecorded ? change.due : nil))
+            case .elsewhere: show(.changeNotFinishedHere)
+            }
+        }
+    }
+    public func stopChanges() async {
+        calls.append("stopChanges")
+        await work { waitingChanges = [] }
+    }
+    /// A sample of a change whose wait is over: it removes one key and lets a tablet in.
+    public static func sampleWaitingChange(now: Date = Date()) -> LibraryWaitingChange {
+        var does = LibraryWaitingChange.Effects()
+        does.removesKeys = [.init(name: "Sam’s Mac")]
+        does.letsIn = [.init(name: "Sam’s iPad")]
+        return LibraryWaitingChange(id: "change", madeBy: .init(name: "Sam’s iPhone"), does: does, isRecorded: true,
+                                    due: now.addingTimeInterval(-3600), finish: .now)
+    }
+
     public func askAnotherDevice() async {
         calls.append("askAnotherDevice")
         let approvers: [String] = if case .newDeviceWaiting(let names) = journey { names } else { ["Sam’s iPad"] }
-        state = .waiting(WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
-                                          approvers: approvers, canUsePasskey: passkeyHere))
+        var waiting = WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
+                                       approvers: approvers, canUsePasskey: passkeyHere)
+        waiting.check = Self.sampleCheck
+        state = .waiting(waiting)
     }
 
     /// The other device scanned the code and allowed this one.
@@ -232,15 +261,51 @@ import Observation
         if case .waiting = state { state = .open(.created) }
     }
 
-    public func read(code: String) async -> DeviceAsking? {
+    public func read(code: String, from source: CodeSource) async -> DeviceAsking? {
         calls.append("read")
         guard code.contains("preview-request") else { return nil }
-        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        return asking(from: source)
     }
+    private func asking(from source: CodeSource) -> DeviceAsking {
+        var asking = DeviceAsking(id: Self.sampleRequestID, name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        if source == .relayed { asking.check = Self.sampleCheck }
+        asking.comparesCheck = source == .relayed
+        reviewed = asking.reviewID
+        unconfirmed = asking.comparesCheck
+        return asking
+    }
+    /// A sample of the check both devices show.
+    public static let sampleCheck = "K7QF 9M2T XC4D"
+    /// The request under review, the last one read; nil once its check differed. An older copy counts for nothing.
+    private var reviewed: UUID?
+    private var unconfirmed = false
 
+    public func confirmCheck(of asking: DeviceAsking) async -> DeviceAsking? {
+        calls.append("confirmCheckOf")
+        guard reviewed == asking.reviewID else { return nil }
+        unconfirmed = false
+        var asking = asking
+        asking.comparesCheck = false
+        return asking
+    }
+    public func checkDoesNotMatch(of asking: DeviceAsking) async {
+        calls.append("checkDoesNotMatchOf")
+        guard reviewed == asking.reviewID else { return }
+        reviewed = nil
+        waitingRequests.removeAll { $0.id == asking.id }
+        notice = LibraryNotice(kind: .checkDiffered(name: asking.name, kind: asking.kind))
+    }
     public func allow(_ asking: DeviceAsking) async {
         calls.append("allow")
-        await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
+        guard reviewed == asking.reviewID, !unconfirmed else {
+            notice = LibraryNotice(kind: .checkNotCompared(name: asking.name))
+            return
+        }
+        await work {
+            var device = LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())
+            device.services = asking.allowedServices
+            devices.append(device)
+        }
     }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
     public func dontAllow(_ request: LibraryJoinRequest) async {
@@ -254,15 +319,16 @@ import Observation
             return nil
         }
         letInProblem = nil
-        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        return asking(from: .relayed)
     }
     public func stopAskingAnotherDevice() async {
         calls.append("stopAskingAnotherDevice")
         anotherDevice = nil
     }
+    private static let sampleRequestID = "0123456789abcdef0123456789abcdef"
     /// A sample of a device waiting at the home, asked an hour ago.
     public static func sampleJoinRequest(now: Date = Date()) -> LibraryJoinRequest {
-        LibraryJoinRequest(id: "0123456789abcdef0123456789abcdef", name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
+        LibraryJoinRequest(id: sampleRequestID, name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
                            changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
                            code: "preview-request")
     }

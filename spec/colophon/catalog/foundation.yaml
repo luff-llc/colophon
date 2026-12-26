@@ -40,12 +40,14 @@
       tests: []
     kotlin:
       status: partial
-      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt]
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt, sdk/android/src/main/kotlin/org/luff/colophon/device/AndroidLibrary.kt]
       tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryOutboxTest.kt#everyCallerSharesOneOpenAndWritesWaitForIt]
     js:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [js/src/session/library.ts, js/src/session/web-library.ts]
+      tests:
+      - "js/test05/foundation.test.ts#a write made before the library opens and offline survives a reload and is sent once"
+      - "js/test05/foundation.test.ts#two tabs share one outbox: every change is made once, and a newer position replaces a waiting one"
   acceptance:
   - given: The app is not running
     when: The person runs Add to Play Next from Shortcuts
@@ -95,13 +97,16 @@
       source: [swift/Sources/ColophonSession/LibraryOutbox.swift, swift/Sources/ColophonHosts/Library.swift#write]
       tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#notNowOpensAnUpgradedEarlierLibraryWithItsOwnKey]
     kotlin:
-      status: partial
+      status: implemented
       source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryOutbox.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#write]
-      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryOutboxTest.kt#aWriteIsKeptSealedAndGoesInOnceTheLibraryOpens]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryOutboxTest.kt#aWriteIsKeptSealedAndGoesInOnceTheLibraryOpens, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryOutboxTest.kt#aStoppedRunNeverMakesAChangeTwiceAndAFailedSaveIsSaid]
     js:
-      status: missing
-      source: []
-      tests: []
+      status: implemented
+      source: [js/src/session/outbox.ts, js/src/session/library.ts]
+      tests:
+      - "js/test05/foundation.test.ts#a write made before the library opens and offline survives a reload and is sent once"
+      - "js/test05/foundation.test.ts#a page that stops between the store taking a change and the note of it does not make it twice"
+      - "js/test05/foundation.test.ts#two tabs share one outbox: every change is made once, and a newer position replaces a waiting one"
   acceptance:
   - given: Playback runs with the phone locked for 10 minutes
     when: The person adds an episode to Play Next from Siri
@@ -152,13 +157,14 @@
       source: [swift/Sources/ColophonSession/DeviceMachine.swift, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#launch, swift/Sources/ColophonSession/DeviceDecisions.swift]
       tests: [swift/Tests/ColophonSessionTests/DeviceReasonsTests.swift#theMachineStepsDecodeHere]
     kotlin:
-      status: missing
-      source: []
-      tests: []
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceDecisions.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryJourneyFlow.kt]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#theAppsOwnLibraryWorksUntilItsRecordsAreInTheOtherOneAndTheyCanComeBack, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#theEarlierLibraryClosesIntoTheOneItsRecordsAreIn]
     js:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [js/src/session/decisions.ts, js/src/session/journey.ts, js/src/session/private.ts, crates/colophon-wasm/src/device.rs]
+      tests:
+      - "js/test05/foundation.test.ts#another library comes in as one journey, and can be taken out again"
   acceptance:
   - given: A bring-in was started on an older build
     when: The new build launches
@@ -206,12 +212,13 @@
       tests: []
     kotlin:
       status: partial
-      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryScheduler.kt]
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryScheduler.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/ColophonSession.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#journeyPass, sdk/android/src/main/kotlin/org/luff/colophon/device/AndroidLibrary.kt]
       tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibrarySchedulerTest.kt#aTriggerDuringARunAsksForOneMoreAndTheBudgetDefersWhatNobodyWaitsFor]
     js:
-      status: missing
-      source: []
-      tests: []
+      status: implemented
+      source: [js/src/session/scheduler.ts, js/src/session/session.ts]
+      tests:
+      - "js/test05/foundation.test.ts#a hidden page keeps no timer, and coming back runs what is due"
   acceptance:
   - given: The app plays in the background for 30 minutes with a bring-in waiting
     when: CPU is sampled per minute
@@ -262,13 +269,14 @@
       - swift/Sources/ColophonKitStorage/PackFile.swift
       tests: []
     kotlin:
-      status: missing
-      source: []
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/PrivateState.kt]
       tests: []
     js:
-      status: missing
-      source: []
-      tests: []
+      status: partial
+      source: [js/src/session/indexeddb.ts, js/src/session/private.ts, js/src/session/worker.ts]
+      tests:
+      - "js/test05/foundation.test.ts#an open shows its first rows from the saved copy without reading the history"
   acceptance:
   - given: A library of 40,000 records on a phone
     when: The app opens warm
@@ -307,6 +315,7 @@
       status: implemented
       source:
       - crates/colophon-core/src/device/reasons.rs
+      - crates/colophon-core/src/device/words.rs
       - crates/colophon-core/src/device/launch.rs
       - crates/colophon-core/src/device/journey.rs
       tests:
@@ -317,13 +326,14 @@
       source: [swift/Sources/ColophonSession/LibraryReason.swift, swift/Sources/ColophonSession/LibraryReasonWords.swift]
       tests: [swift/Tests/ColophonSessionTests/DeviceReasonsTests.swift#everyVectorHasWordsAndTheCoreAgrees]
     kotlin:
-      status: partial
-      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryReason.kt]
-      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceReasonsTest.kt#everyVectorHasWords]
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceMachine.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryReason.kt]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceReasonsTest.kt#everyVectorHasWords, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceReasonsTest.kt#theWordsAreTheCoresWithThisPersonsTimes]
     js:
-      status: missing
-      source: []
-      tests: []
+      status: implemented
+      source: [js/src/session/reasons.ts, crates/colophon-core/src/device/words.rs, crates/colophon-wasm/src/device.rs]
+      tests:
+      - "js/test05/foundation.test.ts#every reason is the core's, with words for it"
   acceptance:
   - given: Each reason in the list
     when: Its acceptance test runs against the core, Swift and Kotlin

@@ -538,21 +538,17 @@ pub fn appoint_homes(f: &mut Fixture, homes: &[(&HomeKeys, &str)]) {
         .unwrap();
         let sig = keys.sign(prepared.step().body());
         let req = finish_request(&prepared, &sig).unwrap();
-        appoint.push(json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}));
+        appoint.push((*endpoint, req.raw));
     }
     if !crate::support::old() {
-        let acts: Vec<_> = appoint
-            .into_iter()
-            .map(|home| ("home.add".to_owned(), home))
-            .collect();
-        let seed = f.host.fresh();
-        let evidence = f
-            .account
-            .begin_acts(&acts, vec![], std::slice::from_ref(&f.d), Some(seed))
-            .unwrap();
-        run(&mut f.account, &f.host, evidence);
+        let homes: Vec<_> = appoint.iter().map(|(at, raw)| (*at, raw.as_slice())).collect();
+        let_homes_in(f, &homes);
         return;
     }
+    let appoint: Vec<_> = appoint
+        .iter()
+        .map(|(_, raw)| json!({"request": b64(raw), "terms": {"serves": ["home"]}}))
+        .collect();
     let change = Change::homes(json!({"appoint": appoint}));
     let action = f
         .account

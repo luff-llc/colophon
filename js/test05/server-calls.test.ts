@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CallVerifier, FileReplayStore, HomeAuthority, MEMBERSHIP_PURPOSE, MemoryReplayStore } from '../src/server/index.js';
 import { glue, init, MemoryMedium, signRequest, WebCryptoKeyProvider, type AsyncKeyProvider } from '../src/session/index.js';
+import { requestCallArgs } from '../src/session/request.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { assert, b64url, Device, RelayHome } from './support.ts';
@@ -112,6 +113,15 @@ test('a granted service call is verified, reserved durably, and refused when sta
       .rejects.toMatchObject({ code: 'requestMismatch' });
     await expect(verifier.verify(request(call, 'POST', 'https://other.test/v1' + PATH), authority))
       .rejects.toMatchObject({ code: 'requestMismatch' });
+    // Only the path the server routes is signed or taken, in its final form.
+    for (const path of ['/tasks/../admin', '/tasks/%2e%2E/admin', '/tasks/..%2fadmin', '/tasks%5C..%5cadmin', '/./tasks']) {
+      const raw = { method: 'POST', url: AUDIENCE + path };
+      await expect(signRequest(member.session, AUDIENCE, PURPOSE, raw)).rejects.toThrow(/final form/);
+      await expect(verifier.verify({ ...raw, headers: { Authorization: `Colophon ${call}` } }, authority))
+        .rejects.toMatchObject({ code: 'requestMismatch', message: 'Could not bind the HTTP request' });
+    }
+    expect((await requestCallArgs(AUDIENCE, { method: 'GET', url: AUDIENCE + '/tasks/a%2Fb/v1..2?next=../x' })).path)
+      .toBe('/tasks/a%2Fb/v1..2?next=../x');
     const unbound = await member.session.signCall(AUDIENCE, PURPOSE, { path: PATH });
     await expect(verifier.verify(request(unbound), authority)).rejects.toMatchObject({ code: 'requestMismatch' });
     const caller = await verifier.verify(request(call), authority);
