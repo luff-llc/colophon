@@ -752,18 +752,31 @@ import Observation
 
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
+        try await query(namespace: namespace, name: name, arguments: arguments) { $0 }
+    }
+    /// `query`, with the answer read by `reading` off the main actor before it comes back: a large answer doesn't wait
+    /// for the main actor twice. Fenced the same way: what `reading` made of an answer that went stale is dropped.
+    public func query<Value: Sendable>(namespace: String, name: String, arguments: Data,
+                                       reading: @escaping @Sendable (Data) async throws -> Value) async throws -> Value {
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
         let observed = namespaceRevisions[namespace]
+        let read: Result<Value, any Error>
         do {
-            let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+            read = try await Self.answer(worker, namespace: namespace, name: name, arguments: arguments, reading: reading)
             guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
-            return bytes
         } catch {
             if context == lease { handleReadError(error) }
             throw error
         }
+        // What `reading` threw is the caller's: the session read what it was asked for.
+        return try read.get()
+    }
+    @concurrent private nonisolated static func answer<Value: Sendable>(_ worker: SessionWorker, namespace: String, name: String, arguments: Data,
+                                                                        reading: @Sendable (Data) async throws -> Value) async throws -> Result<Value, any Error> {
+        let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+        do { return .success(try await reading(bytes)) } catch { return .failure(error) }
     }
     /// Reads a bounded core query and returns it with what it read: the `ObservedRevision` taken before the read. A
     /// namespace that moves while the query runs does not fail it (the result is a valid read of the earlier state);
