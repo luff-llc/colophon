@@ -3,7 +3,7 @@ import type { SessionError } from './errors.js';
 import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
-import type { AccountMember, CameSecond, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
+import type { AccountMember, CameSecond, Controller, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 
@@ -313,6 +313,8 @@ export interface SessionState {
   libraryId?: string;
   memberId?: string;
   members: AccountMember[];
+  /** The keys that may change this library, as this device knows them. Empty while it is not open. */
+  libraryKeys: Controller[];
   requests: AccessRequest[];
   lastError?: string;
   context: string;
@@ -336,7 +338,7 @@ export interface SessionState {
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
-  members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
+  members: AccountMember[]; libraryKeys: Controller[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
   testLibraryEndsMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */

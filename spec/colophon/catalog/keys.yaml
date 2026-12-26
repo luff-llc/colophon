@@ -603,9 +603,14 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/let-in.ts#LetIn",
+          "js/src/session/library-words.ts#letInProblem"
+        ],
+        "tests": [
+          "js/test05/let-in.test.ts#a code that is no request this browser can allow says why, and none of them uses up a try"
+        ]
       },
       "cli": {
         "status": "missing",

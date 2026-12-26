@@ -1,7 +1,7 @@
 import { BatchInterruption, ChangeRefused, KeyCustodyError, HomeTransportError, ProvisionRefusal, SessionError, StorageError } from './errors.js';
 import { LibraryCatalog, type CatalogNamespace } from './library-catalog.js';
 import { base64url, keyDescriptorOf, type AsyncKeyProvider } from './keys.js';
-import type { AccountDenial, AccountMember, Home, SealedSeed } from './records.js';
+import type { AccountDenial, AccountMember, Controller, Home, SealedSeed } from './records.js';
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
@@ -114,7 +114,7 @@ export class ColophonSession {
     this.resealJob = this.scheduler.register('reseal', [], async () => { try { await this.worker.saveCheckpoint(true); } catch { /* the checkpoint job reports it */ } return undefined; });
     this.loadJob = this.scheduler.register('load', ['foreground'], async () => { await this.finishLoad(); return undefined; });
     this.current = Object.freeze<SessionState>({
-      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
+      phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], libraryKeys: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
       homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, homeFaults: [], homeIssues: [], setupPending: false,
     });
   }
@@ -131,6 +131,8 @@ export class ColophonSession {
   get libraryId(): string | undefined { return this.current.libraryId; }
   get memberId(): string | undefined { return this.current.memberId; }
   get members(): AccountMember[] { return this.current.members; }
+  /** The keys that may change this library (`addController`, `removeFollowUp`), as this device knows them. Empty while it is not open. */
+  get libraryKeys(): Controller[] { return this.current.libraryKeys; }
   get requests(): AccessRequest[] { return this.current.requests; }
   get notices(): SessionNotices { return this.current.notices; }
   get homes(): Home[] { return this.current.homes; }
@@ -853,7 +855,7 @@ export class ColophonSession {
     this.usable = !lost;
     this.set({
       phase: s.phase, revision: s.revision, namespaceRevisions: s.namespaceRevisions, libraryId: s.libraryId ?? this.current.libraryId,
-      memberId: s.memberId ?? this.current.memberId, members: s.members, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
+      memberId: s.memberId ?? this.current.memberId, members: s.members, libraryKeys: s.libraryKeys, requests: s.requests, notices: s.notices, homes: s.homes, setupPending: s.setupPending,
       testLibraryEndsMs: s.testLibraryEndsMs, duties: { ...s.duties, submissions: this.sortedSubmissions() }, lastError: undefined,
     });
     if (!lost) this.scheduleCheckpoint();
@@ -863,7 +865,7 @@ export class ColophonSession {
   private showRefusal(refusal: SessionRefusal): void { this.apply(refusal.snapshot); this.set({ lastError: refusal.error.message }); }
   private invalidateContext(): void {
     this.usable = false;
-    this.set({ context: crypto.randomUUID(), members: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
+    this.set({ context: crypto.randomUUID(), members: [], libraryKeys: [], requests: [], libraryId: undefined, memberId: undefined, notices: emptyNotices, testLibraryEndsMs: undefined });
   }
   private handleCommandError(error: unknown): void {
     if (isAccountFault(error) && error.kind === 'Denied') {

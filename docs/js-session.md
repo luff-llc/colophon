@@ -32,6 +32,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it, when it was asked and when it ends, waiting, Not let in and an ended request with Ask Again, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
 | `home-inbox.ts` | `postRequest`, `requestStatus`: a home's inbox of requests from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
+| `library-flow.ts`, `let-in.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -325,6 +326,26 @@ same-account member-link action. These are separate authority actions. Swift and
 the same pair of helpers for sessions configured with the namespace. On Swift,
 `ensureCatalog([LibraryCatalog.displayNames])` declares it and gives the owner's device
 an ordinary namespace write grant. The controller link is still a separate authority action.
+
+### Letting a device in, on your own screens
+
+`LibraryFlow` is what a person does with the open library besides using it: state and actions, no page. Give it a session
+that holds a key of the library.
+
+```ts
+const flow = new LibraryFlow(session, { appName: 'Sepia' });
+const asking = await flow.letIn.read(code, 'relayed');       // 'camera' only for your own live camera on the other screen
+if (!asking) show(flow.words.letInProblem(flow.state.letInProblem!));
+// Show flow.words.letIn(asking). While asking.comparesCheck, the only answers are They Match and They Don't Match.
+const compared = await flow.letIn.confirm(asking);            // They Match; flow.letIn.differs(asking) for They Don't Match
+if (compared && await flow.letIn.allow(compared)) show(flow.words.letInDone(compared));
+```
+
+A code that a home, a link, a picture or a pasted line carried is `relayed`: whoever carried it could have put another in
+its place, so `allow` refuses it until `confirm`. What was read decides, never your copy of it; from the copy it takes only
+`allowedServices` (none until you set them) and an `endsMs` no later than was asked for. A review lasts ten minutes, and
+five read and not confirmed within an hour are the limit. `flow.state` has `working`, the `notice` of the last step
+(`flow.words.notice`) and `letInProblem`; `session.libraryKeys` changes `flow.letIn.allowed`, so follow both `subscribe`s.
 
 ## Services and calls: provisioning a test rig by grant
 

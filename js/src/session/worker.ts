@@ -408,7 +408,7 @@ export class SessionWorker {
     if (!samePhase(phase, this.lastPhase) || !sameRevisions) this.revision++;
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
-      members: more.members ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
+      members: more.members ?? [], libraryKeys: more.libraryKeys ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
       setupPending: this.journal.setupPending, testLibraryEndsMs: more.testLibraryEndsMs };
   }
 
@@ -474,7 +474,7 @@ export class SessionWorker {
     }
     const notices = await this.currentNotices();
     const duties = await this.hostDuties(notices, homes);
-    return this.snapshot(phase, { members, requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
+    return this.snapshot(phase, { members, libraryKeys: plain<Controller[]>(engine.run(e => e.controllers())), requests, notices, namespaceRevisions: revisions, homes, duties, testLibraryEndsMs: this.testLibraryEnd(engine) });
   }
 
   private async ownerId(): Promise<string | undefined> {
