@@ -29,6 +29,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     /// A part of the library as a person names it, mid-sentence. Parts outside this list show their own name.
     public static func part(_ namespace: String) -> String {
+        // A part this list doesn't know: its last word, never the dotted name.
+        knownPart(namespace) ?? namespace.split(separator: ".").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? namespace
+    }
+    /// The same for the parts with a name of their own here, and nil for any other.
+    static func knownPart(_ namespace: String) -> String? {
         switch namespace {
         case "listening.podcasts": "podcasts"
         case "reading.saved": "saved articles"
@@ -40,8 +45,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "library.names": "names"
         case "library.tiers": "access tiers"
         case "reading.projects": "reading projects"
-        // A part this list doesn't know: its last word, never the dotted name.
-        default: namespace.split(separator: ".").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? namespace
+        default: nil
         }
     }
     static func parts(_ namespaces: [String]) -> String { andList(namespaces.map(part)) }

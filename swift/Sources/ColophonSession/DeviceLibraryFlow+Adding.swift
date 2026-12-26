@@ -20,7 +20,8 @@ extension DeviceLibraryFlow {
         /// didn't name the collection (`DeviceApp.libraryNamespaces`), or it is one of the library's own (`library…`). Also
         /// when something went wrong before the person had to be asked, so it says nothing of what they want.
         case unavailable
-        /// The person agreed, or didn't have to be asked, and the change still didn't go through.
+        /// The person agreed, or didn't have to be asked, and the change still didn't go through. Nothing was added, but
+        /// access they gave can stay: the next `add` there then doesn't ask.
         case failed
     }
 
@@ -30,8 +31,8 @@ extension DeviceLibraryFlow {
     /// the SDK shows its own question, which names the collection and what is given, in the window passkeys are asked from
     /// (`View.webAuthnAmbientPresentation`), so the app shows none of its own. When they agree, a device that holds a key
     /// of the library signs the change of access. That access stays after this one record: the device's key may read and
-    /// change the whole collection from then on, in every app here that uses the key. Without `askingPerson`, access is never
-    /// widened.
+    /// change the whole collection from then on, in every app here that uses the key, also when the outcome is then
+    /// `.failed` or `.unavailable` and nothing was added. Without `askingPerson`, access is never widened.
     public func add(_ command: DomainCommand, askingPerson: Bool = false) async -> AddOutcome {
         let before = adding
         let work = Task { () -> (AddOutcome, ColophonSession?) in
@@ -96,7 +97,12 @@ extension DeviceLibraryFlow {
                 // The library can have changed while the question was there.
                 guard session === open, !open.holdsWrites, side.libraryID == library,
                       (try? part.keychain.selected())?.account == library else { return (.unavailable, side) }
-                try await Self.widen(to: space, in: side, with: part.keychain.ownerKeys)
+                // So can what this device may give itself: another key may have limited it, or made changes wait. Or another
+                // app here was let in to the collection.
+                if !Self.writes(space, in: side) {
+                    guard try await Self.canWiden(to: space, in: side, keychain: part.keychain) else { return (.needsAccess(canAllow: false), side) }
+                    try await Self.widen(to: space, in: side, with: part.keychain.ownerKeys)
+                }
                 guard Self.writes(space, in: side) else { return (.failed, side) }
             }
             // Another app's change, or a sync, can land between the read and the write.
@@ -140,9 +146,11 @@ extension DeviceLibraryFlow {
     }
 
     nonisolated static func question(_ space: String, app: String, device: String) -> PersonQuestion {
-        let part = LibraryFlowWords.part(space)
-        return PersonQuestion(title: "Let This \(device) Change Your \(part.capitalized)?",
-                              message: "\(app) wants to add to your \(part). This \(device) will be able to read and change all of them, in every app here that uses your library, and that stays after this.",
+        // A collection without a name of its own here is named whole: its last word alone could be another one's name.
+        let known = LibraryFlowWords.knownPart(space)
+        let part = known ?? "collection “\(space)”"
+        return PersonQuestion(title: "Let This \(device) Change Your \(known?.capitalized ?? "Collection “\(space)”")?",
+                              message: "\(app) wants to add to your \(part). This \(device) will be able to read and change all of \(known == nil ? "it" : "them"), in every app here that uses your library, and that stays after this.",
                               yes: "Allow", no: "Don’t Allow")
     }
 

@@ -60,6 +60,8 @@ extension WebAuthnPresentationContext {
   #else
   private var alert: UIAlertController?
   private var watch: Task<Void, Never>?
+  /// How long a question is on screen before it can be agreed to.
+  private static let settling = Duration.milliseconds(500)
   #endif
 
   init(_ question: PersonQuestion) { self.question = question }
@@ -89,13 +91,20 @@ extension WebAuthnPresentationContext {
       self?.alert = nil
       self?.finish(.success(false))
     })
-    alert.addAction(UIAlertAction(title: question.yes, style: .default) { [weak self] _ in
+    let yes = UIAlertAction(title: question.yes, style: .default) { [weak self] _ in
       self?.alert = nil
       self?.finish(.success(true))
-    })
+    }
+    // A tap meant for what was there before the question isn't an answer to it.
+    yes.isEnabled = false
+    alert.addAction(yes)
     top.present(alert, animated: true)
     guard alert.presentingViewController != nil else { return finish(.failure(KeyProviderError.unsupportedHere)) }
     self.alert = alert
+    Task { [weak yes] in
+      try? await Task.sleep(for: Self.settling)
+      yes?.isEnabled = true
+    }
     // An alert taken off the screen by something else than its buttons calls no one: nobody agreed.
     watch = Task { [weak self, weak alert] in
       while !Task.isCancelled, alert?.presentingViewController != nil { try? await Task.sleep(for: .milliseconds(300)) }
