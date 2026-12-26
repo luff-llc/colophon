@@ -570,7 +570,8 @@
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aComputerMakesAnAppAKey",
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#thePasskeyMakesAnAppAKeyAndIsReplaced",
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aKeyThatWaitsLetsNobodyInBeforeItsDate",
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#wherePasskeyChangesWaitNothingIsStarted"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#wherePasskeyChangesWaitNothingIsStarted",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#ofSeveralPasskeysTheOneOnThisDeviceSigns"
         ]
       },
       "js": {

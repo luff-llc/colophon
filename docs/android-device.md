@@ -224,6 +224,10 @@ When the access is not what the person read any more, nothing is signed: `Access
 `replaceKey(id)` makes a new passkey or security key, adds it, then removes the old one. Stopped by a closed prompt or a
 crash, the same call goes on with the key already made. The other apps on the device take the new passkey from the history.
 
+When another app or device replaced the passkey this app came in with, the app follows the library's history. If that names
+several passkeys, only the person's answer tells which one is on this device: the next step that needs a passkey offers them
+all in one prompt, and the one that answered is used from then on.
+
 ## What apps and agents suggest
 
 `flow.suggestions()` gives `rows` and `complete` (false: this device couldn't check everything, so an empty list says

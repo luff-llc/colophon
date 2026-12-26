@@ -534,7 +534,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     @Volatile private var replacementOwner: AsyncKeyProvider? = null
     @get:JvmSynthetic internal val ownerController: AsyncKeyProvider get() = replacementOwner ?: configuration.ownerController
     /** From now on [key], a current key of this library with its own way to open it, signs owner steps. */
-    @JvmSynthetic internal suspend fun useLibraryOwner(key: AsyncKeyProvider) = gated { replacementOwner = key }
+    @JvmSynthetic internal suspend fun useLibraryOwner(key: AsyncKeyProvider) = gated { replacementOwner = key; choosesOwner = null }
+    /** Asked before the next owner step, where it isn't known yet which key this device has: its answer signs from then on. */
+    @Volatile private var choosesOwner: (suspend () -> AsyncKeyProvider)? = null
+    @JvmSynthetic internal suspend fun chooseLibraryOwner(choose: suspend () -> AsyncKeyProvider) = gated { choosesOwner = choose }
 
     private suspend fun ownerId(): String? = keyIdOrNull(ownerController)
     /** The keys this session signs owner steps with, or was opened with: a waiting change either signed is this device's own. */
@@ -893,6 +896,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
     @JvmSynthetic internal suspend fun <T> withOwner(expected: ColophonEngine? = null, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
         val account = accountId ?: throw SessionError.NotReady()
+        choosesOwner?.let { choose -> replacementOwner = choose(); choosesOwner = null }
         val custody = ownerCustody()
         val ownerId = KeyCustody.keyId(ownerController)
         val entries = storage().listing()

@@ -9,6 +9,7 @@ import com.luff.colophon.SignForm
 import com.luff.colophon.accountControllerJson
 import com.luff.colophon.accountNewKeyStatement
 import java.io.File
+import java.security.SecureRandom
 import java.util.Base64
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -40,28 +41,58 @@ internal fun DeviceLibraryFlow.canChangeKeys(st: SessionState): Boolean = st.ope
 internal fun DeviceLibraryFlow.passkeyIsGone(st: SessionState): Boolean {
     if (!st.phase.usable || st.libraryKeys.isEmpty()) return false
     val note = runCatching { app.notes.read() }.getOrNull() ?: return false
-    return note.passkey != null && note.account == st.libraryId && st.libraryKeys.none { it.id == note.passkey } && newestPasskey(st) != null
+    return note.passkey != null && note.account == st.libraryId && st.libraryKeys.none { it.id == note.passkey } && sitePasskeys(st).isNotEmpty()
 }
 
-private fun DeviceLibraryFlow.newestPasskey(st: SessionState): Controller? =
-    st.libraryKeys.filter { it.form == SignForm.WEBAUTHN && it.key.rp == settings.relyingParty && st.opensAlone(it.id) }.maxByOrNull { it.addedSeq }
+/** The library's passkeys of this app's site that open it alone, the newest first. */
+private fun DeviceLibraryFlow.sitePasskeys(st: SessionState): List<Controller> =
+    st.libraryKeys.filter { it.form == SignForm.WEBAUTHN && it.key.rp == settings.relyingParty && st.opensAlone(it.id) }.sortedByDescending { it.addedSeq }
 
 /**
  * Another app or device replaced the library's passkey: this app takes the one the verified history names now, so its
- * owner steps and the apps it answers don't ask for a passkey that is gone.
+ * owner steps and the apps it answers don't ask for a passkey that is gone. Of several it notes the newest, and the next
+ * step that needs one offers them all, since only the person's answer tells which one is on this device.
  */
 internal suspend fun DeviceLibraryFlow.followPasskey(session: ColophonSession) {
     val st = session.state.value
-    if (!passkeyIsGone(st)) return
-    val note = app.notes.read() ?: return
-    val current = newestPasskey(st) ?: return
-    val descriptor = OwnerPasskey.of(current.key)?.registrationDescriptor() ?: return
-    if (descriptorFile.isFile) {
-        storeDescriptor(descriptor)
-        session.worker.useLibraryOwner(passkeys.restore(descriptor))
-    }
-    app.notes.write(note.copy(passkey = current.id))
+    if (passkeyIsGone(st)) {
+        val note = app.notes.read() ?: return
+        val offered = sitePasskeys(st)
+        val current = offered.firstOrNull() ?: return
+        val descriptor = OwnerPasskey.of(current.key)?.registrationDescriptor() ?: return
+        if (descriptorFile.isFile) {
+            storeDescriptor(descriptor)
+            if (offered.size > 1) store(unsurePasskeyFile, current.id.toByteArray())
+        }
+        app.notes.write(note.copy(passkey = current.id))
+    } else if (!passkeyIsUnsure()) return
+    if (descriptorFile.isFile) signWithPasskey(session)
     chooseSigner(session)
+}
+
+private fun DeviceLibraryFlow.passkeyIsUnsure(): Boolean =
+    unsurePasskeyFile.isFile && runCatching { unsurePasskeyFile.readText() == app.notes.read()?.passkey }.getOrDefault(false)
+
+/** Signs owner steps with the passkey this app noted, or, while it may be on another device, with the one the person picks. */
+internal suspend fun DeviceLibraryFlow.signWithPasskey(session: ColophonSession, key: AsyncKeyProvider = passkeys.restore(descriptorFile.readBytes())) {
+    session.worker.useLibraryOwner(key)
+    if (passkeyIsUnsure()) session.worker.chooseLibraryOwner { pickedPasskey(session) }
+}
+
+/** One prompt with every passkey of the site that is a key of the library. The one the person picks is noted from now on. */
+private suspend fun DeviceLibraryFlow.pickedPasskey(session: ColophonSession): AsyncKeyProvider {
+    val offered = sitePasskeys(session.state.value).mapNotNull { c -> OwnerPasskey.of(c.key)?.let { c.id to it } }
+    if (offered.isEmpty()) throw SessionError.OwnerRequired()
+    val (id, passkey) = offered.singleOrNull() ?: run {
+        val challenge = P256.base64url(ByteArray(32).also(SecureRandom()::nextBytes))
+        val picked = passkeys.authenticator().getAmong(challenge, offered.mapNotNull { it.second.view.credential }).credential
+        offered.firstOrNull { it.second.view.credential.contentEquals(picked) } ?: throw SessionError.OwnerRequired()
+    }
+    val descriptor = passkey.registrationDescriptor()
+    storeDescriptor(descriptor)
+    app.notes.read()?.takeIf { it.account == session.libraryId }?.let { app.notes.write(it.copy(passkey = id)) }
+    signingKeyId = id
+    return passkeys.restore(descriptor)
 }
 
 /** Why this device can't let another in: its own key still waits, or it has none. Null when it can. */
@@ -106,7 +137,7 @@ private suspend fun DeviceLibraryFlow.addOwnKey(session: ColophonSession) {
     delayEnd(session)?.let { return say(LibraryFlowNotice.ChangeNeedsProposal(it)) }
     val own = KeyCustody.keyId(deviceOwner)
     if (!holdsPasskey(session.state.value)) throw SessionError.OwnerRequired()
-    session.worker.useLibraryOwner(passkeys.restore(descriptorFile.readBytes()))
+    signWithPasskey(session)
     val label = ownKeyLabel(session, own)
     val outcome = try {
         session.appointHomes(listOf(), AdditionalController(deviceOwner, label, ColophonDevice.OWNER_ROLES, holder = session.memberId))
@@ -226,9 +257,11 @@ internal suspend fun DeviceLibraryFlow.replaceKeyNow(id: String) {
         // The old key goes only once the new one opens the library alone.
         if (!session.state.value.opensAlone(newId)) throw SessionError.NotReady()
         // It takes the old one's place in this app first. The old one can't sign its own removal.
-        if (kind == LibraryKey.Kind.PASSKEY && (note.passkey == null || note.passkey == id)) {
+        // Read again: the step before may have noted another passkey as the one this device has.
+        val noted = app.notes.read() ?: note
+        if (kind == LibraryKey.Kind.PASSKEY && (noted.passkey == null || noted.passkey == id)) {
             storeDescriptor(descriptor)
-            app.notes.write(note.copy(passkey = newId))
+            app.notes.write(noted.copy(passkey = newId))
         }
         if (signingKeyId == id) session.worker.useLibraryOwner(key)
         chooseSigner(session)

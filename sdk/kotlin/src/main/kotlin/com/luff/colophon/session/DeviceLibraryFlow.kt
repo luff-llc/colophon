@@ -218,6 +218,8 @@ class DeviceLibraryFlow(
     val notice: StateFlow<LibraryFlowNotice?> = _notice.asStateFlow()
     private val lock = Mutex()
     internal val descriptorFile get() = File(app.privateDirectory, "library-passkey.json")
+    /** Holds the noted passkey's ID while it was taken from several and this device may have another of them. */
+    internal val unsurePasskeyFile get() = File(app.privateDirectory, "library-passkey.unsure")
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
     internal val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
     /** The keys whose removal the person asked for here and that waited ([askedRemovals]). */
@@ -237,7 +239,6 @@ class DeviceLibraryFlow(
     private var keyWatch: Job? = null
     /** The key the open session signs changes of the library with: this app's own, or the passkey. */
     internal var signingKeyId: String? = null
-        private set
     /** When each entry of the library's history was signed, by seq: dates keys and devices. Refreshed after each change. */
     private val _entryDates = MutableStateFlow<Map<Long, Long>>(mapOf())
     val entryDates: StateFlow<Map<Long, Long>> = _entryDates.asStateFlow()
@@ -1142,6 +1143,7 @@ class DeviceLibraryFlow(
         requests.clear()
         _testLibraryEndsMs.value = null
         _entryDates.value = mapOf()
+            unsurePasskeyFile.delete()
         candidate = null
         machine.reset()
         launch()
@@ -1794,7 +1796,7 @@ class DeviceLibraryFlow(
     private suspend fun removeKeyNow(session: ColophonSession, key: LibraryKey) {
         // This app's own key can't sign its own removal: the passkey this app keeps does.
         val other = if (key.id == signingKeyId) owner().takeIf { KeyCustody.keyId(it) != key.id } else null
-        other?.let { session.worker.useLibraryOwner(it) }
+        other?.let { signWithPasskey(session, it) }
         fun waits() = session.notices.waiting.any { key.id in it.dropsKeys }
         val waited = waits()
         try {
@@ -1982,9 +1984,9 @@ class DeviceLibraryFlow(
 
     private fun owner(): AsyncKeyProvider = journeys.libraryOwner(app)
 
-    internal fun storeDescriptor(descriptor: ByteArray) = store(descriptorFile, descriptor)
+    internal fun storeDescriptor(descriptor: ByteArray) { store(descriptorFile, descriptor); unsurePasskeyFile.delete() }
 
-    private fun store(file: File, bytes: ByteArray) {
+    internal fun store(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, ".${file.name}.tmp")
         FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
