@@ -27,7 +27,7 @@ There is no prose specification of 1.0. It is defined by files that programs are
 | Read | For |
 | --- | --- |
 | [Format list](conformance/1.0/format.json) | Every version marker, kind of entry, bound and rule of 1.0, what is open, and what only one reader judges so far |
-| [Signed cases for 1.0](conformance/1.0) | 337 law cases, 65 imports, 160 first entries, and the cases for records, with [a second reader](conformance/1.0/verifier/run.mjs) that shares no code with the core |
+| [Signed cases for 1.0](conformance/1.0) | 347 law cases, 65 imports, 160 first entries, and the cases for records, with [a second reader](conformance/1.0/verifier/run.mjs) that shares no code with the core |
 | [Law](crates/colophon-law/README.md) and [rules](crates/colophon-rules/README.md) | Who may do what in a 1.0 library, and the part of Cedar a rule may use |
 | [Translations](conformance/translation/README.md) | Reading and changing one app's records as another app's kind |
 | [Agents and chat apps](docs/agent-access.md) | How an agent asks, suggests and is held to its access |

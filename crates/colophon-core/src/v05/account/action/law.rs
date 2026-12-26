@@ -600,7 +600,7 @@ impl Account {
         let stays = |id: &str, ns: &str, level: Writing| asked_anew.iter().any(|(m, n, l)| m == id && n == ns && *l == level);
         // Nothing the rules refuse, or can't be asked about here, is let in by a row of those.
         let accepted = |id: &str, ns: &str, need: Access, at: i64, said: Option<Retained>| {
-            said == Some(Retained::InTime) || st.member_answers_records_at(id, ns, need, at) == Answer::Yes
+            self.d.auth.answers_before(st.asked_before(None, said), id, ns, need, at) == Answer::Yes
         };
         // What the new rules would refuse of those that stay. Nothing else needs a word.
         let mut refused: BTreeSet<&str> = BTreeSet::new();
@@ -655,7 +655,7 @@ impl Account {
                 let decided = if of == Writing::Owner {
                     r.live || !st.still_an_owners(id, ns, r.authority)
                 } else {
-                    said.is_some_and(|said| !matches!(said, Retained::InTime | Retained::MaybeKept))
+                    said.is_some_and(|said| !matches!(said, Retained::InTime(_) | Retained::MaybeKept))
                 };
                 if decided {
                     settled.insert((digest, of));
@@ -701,27 +701,24 @@ impl Account {
             };
             if !digests.contains(head.digest.as_str()) {
                 let (header, _) = OperationHeader::parse(&head.bytes)?;
-                if header.created.1 > issued_ms.saturating_add(CLOCKS_APART_MS) {
-                    left_out.insert(head.digest.as_str());
-                    continue;
-                }
-                require(
-                    header.created.1 <= issued_ms,
-                    "check the playback device clock before reducing access",
-                )?;
+                let at = header.created.1;
                 if stays(&head.author, &head.namespace, Writing::Write) {
-                    let at = header.created.1;
                     let said = st.retained_write(
                         &head.author, &head.namespace, false, header.authority, at, &head.digest, |_| None,
                     );
-                    if said == Some(Retained::Kept) || !accepted(&head.author, &head.namespace, Access::Write, at, said) {
-                        continue;
-                    }
-                    if next.member_answers_records_at(&head.author, &head.namespace, Access::Write, at) == Answer::Yes {
+                    if matches!(said, Some(Retained::Kept(_) | Retained::Lost))
+                        || !accepted(&head.author, &head.namespace, Access::Write, at, said)
+                        || next.member_answers_records_at(&head.author, &head.namespace, Access::Write, at) == Answer::Yes
+                    {
                         continue;
                     }
                     refused.insert(head.digest.as_str());
                 }
+                if at > issued_ms.saturating_add(CLOCKS_APART_MS) {
+                    left_out.insert(head.digest.as_str());
+                    continue;
+                }
+                require(at <= issued_ms, "check the playback device clock before reducing access")?;
                 digests.insert(head.digest.as_str());
                 copies.push(stored_position(head));
             }

@@ -1,7 +1,7 @@
 //! A member may keep reading after its permission to write or propose has ended.
 //! Each loss closes one interval with the exact headers the owner approved.
 
-use super::{carries_member, state::WriteChange, Access, Carried, Entry, Law, Obj, State};
+use super::{carries_member, state::WriteChange, Access, Carried, Entry, Law, LawsBefore, Obj, State};
 use crate::v05::{
     encoding::is_digest, malformed, records::KeptSet, require, write::records::MAX_KEPT_DIGESTS,
     Result,
@@ -55,19 +55,23 @@ pub(crate) struct Brought<'a> {
     pub access: &'a [(String, i64)],
 }
 
+/// Later than any date a record may have.
+const LAST_MS: i64 = crate::v05::write::DATE_RANGE_MS.1;
+
 /// The most chain heads one lost permission names, as for a removed member (§9.5).
 pub const MAX_RETAINED_HEADS: usize = 16;
 
 /// What a closed permission says of one record written before it closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Retained {
-    Kept,
+    /// Named by the entry. With a seq, it stays only if the law before that entry allowed it.
+    Kept(Option<u64>),
     Lost,
     /// A header between a named head and this record is not held yet.
     Unavailable,
     /// Written before the permission ran out by itself. No entry has closed it since, so a
-    /// later one still may.
-    InTime,
+    /// later one still may. With a seq, as for [`Self::Kept`].
+    InTime(Option<u64>),
     /// The permission stayed, and a change of its rules may have kept this record: a header
     /// between a named head and it is not held yet. Where the law in force says no, that is why.
     MaybeKept,
@@ -250,6 +254,7 @@ impl State {
                     heads: Vec::new(),
                     until_ms: None,
                     stays: false,
+                    asks: false,
                 });
             }
         }
@@ -382,6 +387,85 @@ impl State {
         self.could_write(id, ns, need, at_ms) && self.records_answer(id, ns, need, by_keys) != Answer::Yes
     }
 
+    /// Whether the laws before the entry that makes this change might refuse something it keeps.
+    fn may_be_refused(&self, index: usize, change: &WriteChange) -> bool {
+        let Some(member) = self.members.get(index).filter(|_| change.asks) else { return false };
+        let id = member.request.member_id();
+        let need = if change.level == Writing::Write { Access::Write } else { Access::Propose };
+        match change.until_ms {
+            Some(until) => self.writes_by_a_rule(&id, &change.namespace, need, until),
+            None => self.may_refuse(&id),
+        }
+    }
+
+    /// Whether the law may refuse some of what a member writes by its terms: at some date, or
+    /// where a rule says no.
+    pub(super) fn may_refuse(&self, id: &str) -> bool {
+        self.is_v1()
+            && self.permissions().iter().filter(|(_, (member, ..), _)| member == id).any(|(_, (_, ns, _), need)| {
+                let by_keys = |keys: &[String], act: &str| match self.permits_by_keys(keys, act, LAST_MS) {
+                    true => Answer::Yes,
+                    false => Answer::No,
+                };
+                !self.member_granted_at(id, false, LAST_MS) || self.records_answer(id, ns, *need, by_keys) != Answer::Yes
+            })
+    }
+
+    /// Note what stood before the entry that makes this change of what `index` writes, if the law
+    /// is asked about what it keeps.
+    pub(super) fn note_what_stood(&mut self, before: &Self, index: usize, change: &WriteChange) {
+        if !change.asks {
+            return;
+        }
+        self.before.entry(change.seq).or_default();
+        if before.may_be_refused(index, change) {
+            self.keep_laws_of(before, change.seq);
+        }
+    }
+
+    /// Keep the laws of `before` with the entry that keeps only what they allowed.
+    pub(super) fn keep_laws_of(&mut self, before: &Self, seq: u64) {
+        self.before.entry(seq).or_default().laws.get_or_insert_with(|| {
+            let was = &before.constitution;
+            LawsBefore { law: was.law.clone(), owned: was.owned.clone(), left: was.left.clone() }
+        });
+    }
+
+    /// The seqs of the entries that keep only what the law before them allowed.
+    pub(crate) fn asks_before(&self) -> impl Iterator<Item = u64> + '_ {
+        self.before.keys().copied()
+    }
+
+    /// This state under the laws before entry `seq`, with the members it ended. None where they
+    /// could refuse nothing the entry keeps.
+    pub(crate) fn as_before(&self, seq: u64) -> Option<Self> {
+        let was = self.before.get(&seq)?.laws.as_ref()?;
+        let mut out = self.clone();
+        out.before.clear();
+        out.constitution.law = was.law.clone();
+        out.constitution.owned = was.owned.clone();
+        out.constitution.left = was.left.clone();
+        out.members.retain(|m| m.revoked_seq.is_none_or(|out| out >= seq));
+        for member in &mut out.members {
+            member.revoked_seq = None;
+        }
+        Some(out)
+    }
+
+    /// The entry before which the law is asked about a record, for one that is kept only if it
+    /// allowed it then: of several, the first. `said` is what [`Self::retained_write`] answered,
+    /// and `revoked` the entry that ended its writer.
+    pub(crate) fn asked_before(&self, revoked: Option<u64>, said: Option<Retained>) -> Option<u64> {
+        let in_time = match said {
+            Some(Retained::Kept(asks)) => return asks,
+            Some(Retained::Lost | Retained::Unavailable) => return None,
+            Some(Retained::InTime(asks)) => asks,
+            None | Some(Retained::MaybeKept) => None,
+        };
+        let Some(out) = revoked else { return in_time };
+        self.before.get(&out).filter(|was| was.of_ended).map(|_| in_time.unwrap_or(out))
+    }
+
     /// The permissions that stay under `next` and that it gives by a rule, where what is asked is
     /// not what was asked before: records accepted so far may be refused under it.
     pub(crate) fn writing_asked_anew(&self, next: &Self, at_ms: i64) -> Vec<Scope> {
@@ -506,6 +590,11 @@ impl State {
                 remaining -= values.len();
                 (Some(digests_in(values)?), digests_in(heads)?)
             };
+            let asks = match turn {
+                Turn::RanOut { again, .. } => again,
+                Turn::Closes { .. } => !brought.law,
+                _ => false,
+            };
             let (_, namespace, level) = scope;
             changes.push((
                 index,
@@ -518,6 +607,7 @@ impl State {
                     heads,
                     until_ms,
                     stays: turn == Turn::Stays,
+                    asks: self.is_v1() && asks,
                 },
             ));
         }
@@ -565,7 +655,7 @@ impl State {
         let level = if proposal { Writing::Propose } else { Writing::Write };
         let need = if proposal { Access::Propose } else { Access::Write };
         let mut closed = false;
-        let mut in_time = false;
+        let mut in_time = None;
         for (index, change) in member.writing.iter().enumerate() {
             if change.namespace != ns || change.level != level {
                 continue;
@@ -575,7 +665,7 @@ impl State {
                 if written && member.record_entry_at(ns, seq).is_some_and(|entry| entry.access >= need) {
                     let set = reached(index);
                     if change.names(digest) || set.is_some_and(|set| set.digests.contains(digest)) {
-                        return Some(Retained::Kept);
+                        return Some(Retained::Kept(None));
                     }
                     *maybe |= !change.heads.is_empty() && set.is_none_or(|set| set.incomplete);
                 }
@@ -586,10 +676,10 @@ impl State {
                 // until an entry closes the permission, which then says what it keeps.
                 let open = !self.is_v1() || change.digests.is_none();
                 if open && change.until_ms.is_some_and(|until| !closed && created_ms <= until) {
-                    in_time = true;
+                    in_time.get_or_insert(change.asks.then_some(change.seq));
                     continue;
                 }
-                if in_time && change.digests.is_none() {
+                if in_time.is_some() && change.digests.is_none() {
                     continue;
                 }
                 // Only the verifier can create a close, and only after checking
@@ -602,19 +692,20 @@ impl State {
                     && member
                         .record_entry_at(ns, seq)
                         .is_some_and(|entry| entry.access >= need);
+                let kept = Retained::Kept(change.asks.then(|| in_time.flatten().unwrap_or(change.seq)));
                 return Some(match (allowed, reached(index)) {
                     (false, _) => Retained::Lost,
-                    _ if change.names(digest) => Retained::Kept,
-                    (_, Some(set)) if set.digests.contains(digest) => Retained::Kept,
+                    _ if change.names(digest) => kept,
+                    (_, Some(set)) if set.digests.contains(digest) => kept,
                     (_, Some(set)) if set.incomplete => Retained::Unavailable,
                     _ => Retained::Lost,
                 });
             }
             closed = change.digests.is_some();
         }
-        if in_time {
+        if let Some(asks) = in_time {
             let permitted = member.record_entry_at(ns, seq).is_some_and(|e| e.access >= need);
-            return Some(if permitted { Retained::InTime } else { Retained::Lost });
+            return Some(if permitted { Retained::InTime(asks) } else { Retained::Lost });
         }
         closed.then_some(Retained::Lost)
     }

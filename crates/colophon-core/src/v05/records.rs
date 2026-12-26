@@ -732,6 +732,8 @@ pub struct RecordAuthority {
     checks: BTreeMap<(String, u64), String>,
     revokes: BTreeMap<String, RevokeInfo>,
     member_links: BTreeMap<String, Vec<u64>>,
+    /// The state under the laws before an entry that keeps only what they allowed, by its seq.
+    before: BTreeMap<u64, std::sync::OnceLock<Option<Box<State>>>>,
 }
 
 fn entry_value(bytes: &[u8]) -> Option<(String, Value)> {
@@ -782,6 +784,21 @@ impl RecordAuthority {
             needed,
             header.created.1,
         ))
+    }
+
+    /// What the law says of a member's record at its date: the law before entry `seq`, or
+    /// today's. Yes where the law before it could refuse nothing the entry keeps.
+    pub(crate) fn answers_before(&self, seq: Option<u64>, id: &str, ns: &str, need: Access, at_ms: i64) -> Answer {
+        let state = match seq.map(|seq| (seq, self.before.get(&seq))) {
+            None => &self.state,
+            // No entry of this history that keeps anything so.
+            Some((_, None)) => return Answer::No,
+            Some((seq, Some(was))) => match was.get_or_init(|| self.state.as_before(seq).map(Box::new)) {
+                Some(state) => state,
+                None => return Answer::Yes,
+            },
+        };
+        state.member_answers_records_at(id, ns, need, at_ms)
     }
 
     pub(crate) fn modules(&self) -> &crate::domain::ModuleRegistry {
@@ -990,6 +1007,7 @@ impl RecordAuthority {
                 }
             }
         }
+        let before = state.asks_before().map(|seq| (seq, std::sync::OnceLock::new())).collect();
         Ok(Self {
             modules: Default::default(),
             authority_seq: verdict.branch.len() as u64,
@@ -1006,6 +1024,7 @@ impl RecordAuthority {
             checks,
             revokes,
             member_links,
+            before,
         })
     }
 
@@ -2039,8 +2058,12 @@ fn judge_candidate(
     // of law said is kept stays, also where that change left its grant and made it hold
     // nothing: with another holder, out of its reach, or at the level only owners have.
     let state = auth.state();
+    let asks = state.asked_before(member.revoked_seq, interval);
     let allowed = if interval == Some(Retained::Lost) {
         Answer::No
+    } else if asks.is_some() {
+        // Only a change of law keeps what the law and its rules refused.
+        auth.answers_before(asks, &hd.author, &hd.namespace, needed, hd.created.1)
     } else if member.revoked_seq.is_some() || interval.is_some_and(|said| said != Retained::MaybeKept) {
         Answer::Yes
     } else {
@@ -3640,6 +3663,30 @@ mod cache_tests {
         let prepared = super::super::signature::PreparedKeys::default();
         judge_with_prepared(&auth, &keys, &[held], Some(0), None, &prepared);
         assert_eq!(prepared.len(), 0, "unsigned records need no prepared key");
+    }
+
+    #[test]
+    fn an_entry_that_keeps_nothing_by_an_earlier_law_answers_no() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../conformance/0.5/records/proposal-missing/records/authority");
+        let mut entries: Vec<_> = std::fs::read_dir(root)
+            .expect("authority")
+            .map(|e| e.expect("entry").path())
+            .collect();
+        entries.sort();
+        let objects = Objects {
+            entries: entries.iter().map(|p| std::fs::read(p).expect("entry bytes")).collect(),
+            ..Objects::default()
+        };
+        let now = 1_795_132_800_000;
+        let mut auth = RecordAuthority::from_objects(&objects, now).expect("authority");
+        let author = "f17697d3f071101fdd021f98f624dcfb";
+        let ask = |auth: &RecordAuthority, seq| auth.answers_before(seq, author, "notes", Access::Propose, now);
+        assert!(matches!(ask(&auth, None), Answer::Yes), "today's law allows it");
+        let seq = auth.authority_seq();
+        assert!(matches!(ask(&auth, Some(seq)), Answer::No), "no entry keeps anything so");
+        auth.before.insert(seq, std::sync::OnceLock::from(None));
+        assert!(matches!(ask(&auth, Some(seq)), Answer::Yes), "the law before it refused nothing");
     }
 
     #[test]

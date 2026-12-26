@@ -58,6 +58,10 @@ pub(super) struct WriteChange {
     /// The permission stayed: under other rules, with what is named here kept.
     #[serde(default)]
     pub(super) stays: bool,
+    /// The law and its rules as they were before the entry are asked about what it keeps
+    /// ([`State::as_before`]).
+    #[serde(default)]
+    pub(super) asks: bool,
 }
 impl WriteChange {
     /// Whether it closed the permission.
@@ -425,6 +429,9 @@ pub struct State {
     /// `vetoed` or a resolved fork can still displace it.
     #[serde(default)]
     pub(crate) raises: Vec<u64>,
+    /// What stood before each entry that keeps only what the law then allowed, by its seq.
+    #[serde(default)]
+    pub(super) before: BTreeMap<u64, super::law::Before>,
 }
 
 mod keyring_history {
@@ -1620,6 +1627,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         excused: BTreeSet::new(),
         points,
         resolved: Vec::new(),
+        before: BTreeMap::new(),
         raises: Vec::new(),
     })
 }

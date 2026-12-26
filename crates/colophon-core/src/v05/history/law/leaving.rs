@@ -400,7 +400,14 @@ impl State {
         let (mut next, ended) = self.without(grants, seq)?;
         self.check_removed(removed, &ended)?;
         for (index, change) in self.check_writing(&next, Brought::default(), entry.issued, seq, seq, retained)? {
+            next.note_what_stood(self, index, &change);
             next.members[index].writing.push(change);
+        }
+        if ended.iter().any(|id| self.may_refuse(id)) {
+            next.keep_laws_of(self, seq);
+        }
+        if self.is_v1() && !ended.is_empty() {
+            next.before.entry(seq).or_default().of_ended = true;
         }
         Ok(next)
     }

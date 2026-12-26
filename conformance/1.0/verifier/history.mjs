@@ -799,6 +799,8 @@ function ranOutAt(s, world, m, ns, need, at) {
  * have changed: that closes nothing. */
 function closes(s, next, retained, libraries, { at, seq, signed, law }) {
   const [before, after] = [worldOf(s, libraries), worldOf(next, libraries)];
+  // The library before this entry, whose law and rules are asked about what it keeps by no change of law.
+  const asked = { s, world: before };
   const rows = retained === undefined ? [] : retained;
   need(Array.isArray(rows) && (retained === undefined || rows.length > 0), "an empty retained is left out");
   // What closed since a change was signed is settled: its own entry said what is kept.
@@ -812,7 +814,7 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
     for (const { namespace, access } of [...m.reads].sort((a, b) => byCodePoint(a.namespace, b.namespace))) {
       const over = m.ends !== undefined && at > m.ends;
       for (const level of WRITING.filter((l) => ACCESS.indexOf(l === "owner" ? "propose" : l) <= ACCESS.indexOf(access))) {
-        const c = { member: id, namespace, level, seq, at };
+        const c = { member: id, namespace, level, seq, at, ...(law ? {} : { asked }) };
         if (level === "owner") {
           if (isOwners(s, id, libraries) && !isOwners(next, id, libraries)) out.push(c);
           continue;
@@ -824,7 +826,7 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
         const byRule = () => !mayUseRecords(next, after, id, namespace, level, at);
         if (law && could && can && waiting.some((row) => isAbout(row, c)) && byRule()) out.push({ ...c, stays: true });
         else if (could && !can) out.push(c);
-        else if (!could && can) out.push({ ...c, opens: true, until });
+        else if (!could && can) out.push({ ...c, opens: true, until, asked });
         else if (!could && !can && law && until !== undefined) out.push({ ...c, until });
       }
     }
@@ -1638,7 +1640,8 @@ function apply(after, e, evidence, now) {
   // Who is out since this entry, with what it keeps of theirs.
   const { removed = [] } = isEnactment(e) ? s.proposals.get(e.body.proposal).entry.body : e.body;
   const left = [...s.members.values()].filter((m) => !next.members.has(m.id))
-    .map((m) => [m.id, { ...m, out: e.body.seq, kept: [], heads: [], ...removed.find((i) => i.member === m.id) }]);
+    .map((m) => [m.id, { ...m, out: e.body.seq, kept: [], heads: [], ...removed.find((i) => i.member === m.id),
+      asked: ["end", "leave"].includes(e.body.operation) ? { s, world: worldOf(s, evidence.libraries) } : undefined }]);
   return { ...next, day, branch: [...s.branch, e.digest], issued: e.issued, recordings: by, ahead, left: new Map([...s.left, ...left]),
     owners: [...s.owners, ...owners], prior: s, entry: e };
 }
