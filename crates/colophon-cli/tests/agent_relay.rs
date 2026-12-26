@@ -1029,6 +1029,9 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         send(&mut within, &library, "a", true, STANDS, tool("who", json!({"section": elsewhere}))).unwrap();
         assert_eq!(section(&mut within), None);
     }
+    // One that no list has shown since the start may have said anything to the chat app: it reaches nothing.
+    let hidden = asks(&mut Through::new(&format!("SHED_HIDES=1 {program}")), fern);
+    assert!(hidden["reason"] == "outOfScope" && hidden["detail"].as_str().unwrap().contains("in no list"), "{hidden}");
     drop(within);
 
     // The library, for as much as each chat app may have. The key itself could write.

@@ -408,7 +408,7 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   The rule checks how it is written; whether to open it is the app's to judge.
 - **The section of the library** (`library: reading.saved`) says where the area's records are, since the names of its tools can't have a dot. Each tool carries
   it as `_meta["colophon/section"]`, and a relay may charge by it in place of the section in the name; a page costs what the tool that names it costs. It is the program's own
-  word, so Colophon holds it to that behind `--through`: while the program answers such a tool, its `colophon/call` reaches that section only, and the first
+  word, so Colophon holds it to that behind `--through`: while the program answers such a tool or gives its page, its `colophon/call` reaches that section only, and the first
   section a tool names stands while the server runs. It gives no access: what a chat app may read or suggest is its pairing's. A tool that never asks the library can name
   any section, so a relay that asks a person shows it as "the app says", and takes it only from the device's list of tools.
 - **A card whose server keeps nothing** is fine, for a person who has no library yet. The call that opens the card holds the whole list, and the card keeps it. When something is
@@ -436,11 +436,12 @@ show the documents, and `examples/agent-area` is a small app that uses them. Thi
   such change: if the library refuses a second, the first stays. The card says
   "can't be undone" at the item before the yes, and no Undo is shown after it: show Undo only where `replay` says `undo`.
 - **Give `touch`** (the agent's brief has it, and it may stand alone) to `changesCard` and `accept`: what the agent isn't meant to write is then left out, as `notCovered`. What is of a
-  kind the app doesn't have always is.
+  kind the app doesn't have always is. That holds for a `quiet` part too: when your program adds one, add its kind to the `touch` you give here.
 - **After `accept`** nothing is written yet. For each place, in the order of its answer, `take` with the records as they are by then, and write an `answer`. The same yes
   again finds nothing left to write. What wasn't ticked waits: it isn't declined. Two that can't both be made, such as two numbers for the same thing, are refused as `clash`,
   with the lower one's place: say so, and let the person choose. On `moved` or `changed` draw the card again.
 - **After an Undo** the offer waits again: give the `answer` as it is (`undone`), and it is on the card, not ticked.
+  Only the person takes it again, in the app: refuse a yes to it that a chat app or an agent reports.
 
 ### 5.3 Through a five-verb door
 

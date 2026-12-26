@@ -856,7 +856,7 @@ pub fn item<'a>(changes: &'a Value, place: &str) -> Vec<(&'a str, &'a Value)> {
 }
 
 /// The writes that make an [`item`], each a kind and its fields: empty when all of it stands, none when a part no
-/// longer fits its record, and then nothing of it is made. A library writes them one after the other, so a
+/// longer fits its record or two of them can't both stand, and then nothing of it is made. A library writes them one after the other, so a
 /// reader may see the first before the last; doing it again makes only what is missing.
 pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, kinds: &[Value], remove: &str) -> Option<Vec<(String, Value)>> {
     let parts = item(changes, place);
@@ -866,6 +866,10 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
     // A quiet part has no line of its own on a card: it is one at most, and a new record.
     let quiet: Vec<_> = parts.iter().filter(|(_, c)| c["quiet"] == true).collect();
     if quiet.len() > 1 || quiet.iter().any(|(_, c)| c.get("was").is_some()) {
+        return None;
+    }
+    // Each part is held against the records as they are, so two that can't both stand would pass one by one.
+    if parts.iter().enumerate().any(|(n, (_, a))| parts[..n].iter().any(|(_, b)| card::at_odds(a, b, remove))) {
         return None;
     }
     let mut out = Vec::new();

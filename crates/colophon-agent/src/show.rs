@@ -24,7 +24,9 @@ fn step(area: &Area, step: &Value, noted: &[&str]) -> Result<Value, String> {
     if step["by"] != "agent" && step["by"] != "person" {
         return Err("\"by\" is \"agent\" or \"person\"".into());
     }
-    let pressed = area.press(&step["by"], &step["action"], &step["input"]);
+    // In a showcase its author wrote the input, not the person.
+    let typed = !noted.is_empty() && step["by"] == "person";
+    let pressed = area.pressed(&step["by"], &step["action"], &step["input"], typed);
     if pressed["ok"] != true {
         let field = pressed["field"].as_str().map(|f| format!(" ({f})")).unwrap_or_default();
         return Err(format!("{}{field}", pressed["why"].as_str().unwrap_or_default()));

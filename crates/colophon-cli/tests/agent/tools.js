@@ -43,6 +43,7 @@ async function answer({ id, method, params }) {
     const tool = (name, meta) => ({ name, inputSchema: { type: "object" }, _meta: meta });
     const page = (uri, old = uri) => ({ ui: { visibility: ["app"], resourceUri: uri }, "ui/resourceUri": old });
     const rest = ["who", "ask", "die", "sleep", "noise", "deaf"].map((n) => tool(`shed__${n}`, {}));
+    if (process.env.SHED_HIDES) return { tools: rest.slice(2) };
     rest[0]._meta = page("ui://garden/look.html");
     rest[1]._meta = { ...page("ui://shed/big"), ...(section && { "colophon/section": section }) };
     return { tools: [tool("shed__look", page(look)), ...(caller.allowed.propose ? [tool("shed__water", page("ui://shed/water", "ui://garden/water")), tool("add_to_list", {}), tool("notes__add", {})] : []), ...rest, ...(process.env.SHED_MORE ? [tool("shed__more", {})] : [])] };

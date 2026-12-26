@@ -199,6 +199,11 @@ impl Area {
     /// `by` is `person` only for a press the app saw itself. A call that
     /// came through a chat app is the agent's, also one from a card there; so is whatever else `by` says.
     pub fn press(&self, by: &Value, action: &Value, input: &Value) -> Value {
+        self.pressed(by, action, input, by == "person")
+    }
+
+    /// The same. `typed` says that a text of the input is what the person typed, which nothing here judges.
+    pub(crate) fn pressed(&self, by: &Value, action: &Value, input: &Value, typed: bool) -> Value {
         let no = |why: &str| json!({"ok": false, "why": why});
         let Some((action, c)) = action.as_str().and_then(|a| self.controls.get_key_value(a)) else {
             return no("unknown");
@@ -212,7 +217,7 @@ impl Area {
         if size(input) > MAX_GIVEN {
             return no("large");
         }
-        match input.as_object().ok_or(None).and_then(|given| fits(&c.inputs, given, by == "person")) {
+        match input.as_object().ok_or(None).and_then(|given| fits(&c.inputs, given, typed)) {
             Err(field) => {
                 let mut no = no("input");
                 if let Some(field) = field {
@@ -227,9 +232,9 @@ impl Area {
     }
 
     /// The first control, by name, that makes all of these changes, each a kind and its fields; when none does, the first that
-    /// makes the first of them.
+    /// makes the first of them. One that takes back or says no makes none, though it may write the same fields.
     pub(crate) fn writer(&self, changes: &[(&str, &Map<String, Value>)]) -> Option<(&str, &Control)> {
-        let first = |of: &[(&str, &Map<String, Value>)]| self.controls.iter().find(|(_, c)| of.iter().all(|(kind, set)| c.changes(kind, set)));
+        let first = |of: &[(&str, &Map<String, Value>)]| self.controls.iter().find(|(_, c)| !matches!(c.does, "undo" | "decline") && of.iter().all(|(kind, set)| c.changes(kind, set)));
         let head = changes.get(..1)?;
         first(changes).or_else(|| first(head)).map(|(action, c)| (action.as_str(), c))
     }

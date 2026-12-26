@@ -27,8 +27,8 @@
 //!   kept from the network and from the person's other pages is the chat app's word. Of a program without `resources` nothing
 //!   of this is read or changed.
 //! - **Section.** A tool can say in `_meta["colophon/section"]` which section of the library it works in, for a relay to charge
-//!   by. That is the program's word, so it is held to it: while it answers that tool, a `colophon/call` to another section is
-//!   refused. The first word on a tool stands as long as this server runs; a later one, or one that names no section, is taken out.
+//!   by. That is the program's word, so it is held to it: while it answers that tool, or gives the tool's page, a `colophon/call` to
+//!   another section is refused. So is any for a tool that no list has shown since this server started. The first word on a tool stands as long as this server runs; a later one, or one that names no section, is taken out.
 //! - **The library.** While it answers message 7, the program may send
 //!   `{"jsonrpc":"2.0","id":"a","method":"colophon/call","params":{"message":7,"tool":"notes__get","input":{},"requestId":"…"}}`.
 //!   The result is what `colophon call` prints. It reads, and where the pairing may suggest, a write is kept as a
@@ -702,12 +702,15 @@ impl Through {
             _ => return Ok(Err("`requestId` is a string")),
         };
         // A relay may have charged for the section the tool names: it reaches no other.
-        let own = self.line.front().filter(|open| open.method() == "tools/call").and_then(|open| self.section_of(&open.asked["params"]["name"]));
-        if let Some(own) = own {
+        if let Some(own) = self.line.front().and_then(|open| self.held_to(&open.asked)) {
             let calls = p["groups"].as_array().into_iter().flatten().flat_map(|g| g["calls"].as_array().into_iter().flatten());
             let mut asks = p.get("tool").into_iter().chain(calls.map(|c| &c["tool"])).filter_map(Value::as_str);
-            if asks.any(|t| t.split_once("__").is_none_or(|(section, _)| section != own)) {
-                return Ok(Ok(json!({"ok": false, "reason": "outOfScope", "detail": format!("this tool said that it works in {own}, so it reaches no other section")})));
+            if asks.any(|t| t.split_once("__").is_none_or(|(section, _)| !own.contains(&section))) {
+                let detail = match own.as_slice() {
+                    [] => "Colophon has seen this tool in no list since it started: list the tools again".to_string(),
+                    own => format!("this tool said that it works in {}, so it reaches no other section", own.join(", ")),
+                };
+                return Ok(Ok(json!({"ok": false, "reason": "outOfScope", "detail": detail})));
             }
         }
         if Instant::now() >= until {
@@ -818,6 +821,23 @@ impl Through {
     /// The section of the library a tool works in, when it said one.
     fn section_of(&self, tool: &Value) -> Option<&str> {
         self.sections.iter().find(|(name, _)| tool == name.as_str())?.1.as_deref()
+    }
+
+    /// The sections of the library that the answer to a message may reach, when it is held to any: that of the tool, or those of
+    /// the tools that bring the page. A tool no list has shown reaches none: what it said to the chat app isn't known here.
+    fn held_to(&self, asked: &Value) -> Option<Vec<&str>> {
+        let said = |tool: &str| self.sections.iter().find(|(name, _)| tool == name).map(|(_, section)| section.as_deref());
+        match asked["method"].as_str() {
+            Some("tools/call") => match said(asked["params"]["name"].as_str().unwrap_or_default()) {
+                None => Some(Vec::new()),
+                Some(section) => section.map(|s| vec![s]),
+            },
+            Some("resources/read") => {
+                let of = self.pages.iter().filter(|(_, address)| asked["params"]["uri"] == address.as_str());
+                of.map(|(tool, _)| said(tool).flatten()).collect()
+            }
+            _ => None,
+        }
     }
 
     /// Takes a section out of a listed tool that isn't the one it said first.
