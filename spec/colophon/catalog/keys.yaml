@@ -52,9 +52,16 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#finishWaitingKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#stopChanges",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#addSecurityKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#aKeyThatWaitsShowsItsDateIsStoppedAndIsFinishedAfterARelaunch",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#aPasskeyThatWaitedIsNotCalledAWayInUntilItIsFinished"
+        ]
       },
       "js": {
         "status": "implemented",
@@ -139,9 +146,14 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#facts",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#keysAreListedWithTheirDatesAndRemovedButNotTheLast"
+        ]
       },
       "js": {
         "status": "implemented",
@@ -227,9 +239,14 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeKey"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/WaitingKeysTest.kt#aRemovalAndMoreAccessSayWhen"
+        ]
       },
       "js": {
         "status": "implemented",

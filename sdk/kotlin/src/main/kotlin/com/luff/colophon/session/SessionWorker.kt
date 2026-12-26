@@ -513,7 +513,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return slots.map { s -> s.controllers.map { it.id }.toSet() }.filter { activeIds.containsAll(it) && it.any(owners::contains) }
     }
 
-    private suspend fun ownerId(): String? = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    /** The key owner steps are signed with, when it is not the one this session was opened with. */
+    @Volatile private var replacementOwner: AsyncKeyProvider? = null
+    @get:JvmSynthetic internal val ownerController: AsyncKeyProvider get() = replacementOwner ?: configuration.ownerController
+    /** From now on [key], a current key of this library with its own way to open it, signs owner steps. */
+    @JvmSynthetic internal suspend fun useLibraryOwner(key: AsyncKeyProvider) = gated { replacementOwner = key }
+
+    private suspend fun ownerId(): String? = keyIdOrNull(ownerController)
+    /** The keys this session signs owner steps with, or was opened with: a waiting change either signed is this device's own. */
+    private suspend fun ownerIds(): Set<String> = listOfNotNull(ownerId(), keyIdOrNull(configuration.ownerController)).toSet()
+    private suspend fun keyIdOrNull(key: AsyncKeyProvider): String? =
+        try { KeyCustody.keyId(key) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     /** The owner key this session signs with, for a screen that says what a change does to it. */
     @JvmSynthetic internal suspend fun signingKeyId(): String? = ownerId()
@@ -521,7 +531,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private suspend fun localKeyIds(): List<String> {
         val ids = ArrayList<String>()
         memberId?.let { ids.add(it) }
-        ownerId()?.let { ids.add(it) }
+        ids.addAll(ownerIds())
         configuration.recoveryKeys?.let { kit -> try { ids.add(KeyCustody.keyId(kit)) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
         return ids
     }
@@ -835,7 +845,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     @JvmSynthetic internal suspend fun <T> withOwner(expected: ColophonEngine? = null, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
         val account = accountId ?: throw SessionError.NotReady()
         val custody = ownerCustody()
-        val ownerId = KeyCustody.keyId(configuration.ownerController)
+        val ownerId = KeyCustody.keyId(ownerController)
         val entries = storage().listing()
         val owner = tracked(configuration.deviceSecrets.key(account).use { key ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(entries),
@@ -854,7 +864,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         }
     }
     private suspend fun ownerCustody(): KeyCustody =
-        KeyCustody.of(listOfNotNull(SessionKeys(configuration.ownerController), configuration.recoveryKeys?.let { SessionKeys(it) }))
+        KeyCustody.of(listOfNotNull(SessionKeys(ownerController), configuration.recoveryKeys?.let { SessionKeys(it) }))
 
     /** Opens the controller's own slot with the owner's key (a PRF ceremony for a passkey, a silent ECDH for a device key). */
     private suspend fun unlockOwner(owner: ColophonEngine, custody: KeyCustody, ownerId: String) {
@@ -1267,7 +1277,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val account = accountId ?: journal.account ?: try { discoverAccount(storage().listing()) } catch (_: Exception) { null } ?: throw SessionError.NotReady()
         accountId = account
         val custody = ownerCustody()
-        val ownerId = KeyCustody.keyId(configuration.ownerController)
+        val ownerId = KeyCustody.keyId(ownerController)
         val owner = tracked(configuration.deviceSecrets.key(account).use { secret ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(storage().listing()),
                 identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), account = account,
@@ -1335,12 +1345,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val key = change.addsKeys.firstOrNull { it.id == addedId } ?: return true
             return key.label == adding!!.first.label && (key.id in change.addsOwners) == (ControllerRole.CONTROL in adding.first.roles)
         }
-        if (!engine.run(::waitingChanges).filter { it.by == ownerId }.all(::same)) throw SessionError.InvalidCommand()
+        val mine = ownerIds()
+        if (!engine.run(::waitingChanges).filter { it.by in mine }.all(::same)) throw SessionError.InvalidCommand()
         if (adding != null) engine.run { it.controllers() }.firstOrNull { it.id == addedId }?.let { held ->
             if (held.label != adding.first.label ||
                 (ControllerRole.CONTROL in held.roles) != (ControllerRole.CONTROL in adding.first.roles)) throw SessionError.InvalidCommand()
         }
-        return due(engine, ownerId) { it == addedId || it == ownerId }
+        return mine.flatMap { signer -> due(engine, signer) { it == addedId || it == ownerId } }
             .filter { change -> change.addsKeys.any { it.id == addedId } || homes.any { covers(change.homeEndpoints, it) } }.map { it.id }
     }
     private suspend fun appoint(homes: List<HomeConfiguration>, adding: Pair<ControllerSpec, AsyncKeyProvider>?, addedId: String?): Pair<HomesAppointment, SessionSnapshot> {
@@ -1348,7 +1359,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         fun isCurrent(configured: HomeConfiguration, current: List<Home>) = current.any { it.status == HomeStatus.HOME && covers(it.endpoints, configured) }
         val outcome = withOwner<HomesAppointment> { owner, ownerCustody, ownerId ->
             val custody = if (adding != null && addedId != null) ownerCustody.merging(addedId, SessionKeys(adding.second)) else ownerCustody
-            val mine = owner.run(::waitingChanges).filter { it.by == ownerId }
+            val signers = ownerIds()
+            val mine = owner.run(::waitingChanges).filter { it.by in signers }
             val inFlight = ArrayList<String>()
             // 1. Each home neither current nor pending: its request for this account, checked, and the terms it asks.
             val current = owner.run { it.homes() }
@@ -1528,7 +1540,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * passkey owner is never prompted for this. Null when nothing was needed or possible.
      */
     suspend fun ensureCatalog(catalog: List<CatalogNamespace>): SessionSnapshot? {
-        if (catalog.isEmpty() || configuration.ownerController.keyDescriptor().form != SignForm.RAW) return null
+        if (catalog.isEmpty() || ownerController.keyDescriptor().form != SignForm.RAW) return null
         // Every open asks; almost every open finds nothing to do and costs one local read.
         val needed = gated {
             val shown = reconcile()
@@ -1749,7 +1761,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      */
     private suspend fun markOwnersDevice(engine: ColophonEngine, namespace: String): ColophonEngine {
         val member = memberId ?: return engine
-        val own = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { return engine }
+        val own = try { KeyCustody.keyId(ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { return engine }
         if (engine.run { e -> e.writeDenial(namespace) != null || e.ownersMark(member, own, namespace) != "needed" }) return engine
         // A library from before 1.0 needs an address in the mark, and one with no home has none to give.
         val home = engine.run { it.homes() }.firstOrNull { it.primary }?.endpoints?.firstOrNull()?.trimEnd('/') ?: ""

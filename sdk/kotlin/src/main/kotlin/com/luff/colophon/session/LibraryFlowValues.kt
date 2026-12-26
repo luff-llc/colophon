@@ -24,6 +24,8 @@ sealed class LibraryFlowNotice {
     data object NotSyncing : LibraryFlowNotice()
     /** A new key ([name]) waits out the library's delay before it takes effect: until [untilMs], when known. */
     data class KeyWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** Another key is still being added here: finish it, or stop its change, before adding one more. */
+    data object KeyPending : LibraryFlowNotice()
     /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
     data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** The library's own rules make this change wait: a computer with its key proposes it, for [untilMs]. */
@@ -96,6 +98,8 @@ data class LibraryKey(
     val waitingUntilMs: Long? = null,
     /** In the library, but it can't unlock it yet: `finishWaitingKey` gives it its own way in. */
     val isUnfinished: Boolean = false,
+    /** Nothing holds it back any more: `finishWaitingKey` makes it a key now, with one more prompt. Offer Finish then. */
+    val canFinish: Boolean = false,
     /** A removal of this key waits; it stops being a key at [removingAtMs], when known. */
     val isBeingRemoved: Boolean = false,
     val removingAtMs: Long? = null,

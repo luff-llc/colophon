@@ -15,6 +15,10 @@ class PhonesAtAHome(name: String) {
     val now = AtomicLong(System.currentTimeMillis())
     val relay = RelayHome(base, clockSource = now::get)
     val passkey = TestPasskey()
+    val securityKey = TestPasskey(rp = "keys.example.com", credential = byteArrayOf(4, 5, 6))
+    /** The person closes the next security key prompt instead of touching the key. */
+    @Volatile var closesPrompt = false
+    private class PromptClosed : Exception("closed")
     private val phones = ArrayList<Phone>()
 
     inner class Phone(val name: String) {
@@ -38,6 +42,8 @@ class PhonesAtAHome(name: String) {
             private val folder = FolderMedium(records)
             override fun write(writes: List<MediumWrite>) { if (storageFull) throw StorageException.Unavailable("full"); folder.write(writes) }
         }
+        /** How many security keys this phone registered. */
+        @Volatile var registered = 0
         /** Runs before a request goes out. */
         @Volatile var before: suspend (HttpRequest) -> Unit = {}
         lateinit var app: DeviceApp private set
@@ -64,11 +70,22 @@ class PhonesAtAHome(name: String) {
                 notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get)
             val passkeys = object : LibraryPasskeys {
                 override suspend fun register(account: String, name: String) = RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+                override suspend fun registerSecurityKey(account: String, name: String, relyingParty: String): RegisteredPasskey {
+                    registered++
+                    return RegisteredPasskey(securityKey, OwnerPasskey.of(securityKey.keyDescriptor())!!.registrationDescriptor())
+                }
+                override fun restoreAny(descriptor: ByteArray): AsyncKeyProvider =
+                    if (String(descriptor).contains(securityKey.rp)) object : AsyncKeyProvider by securityKey {
+                        override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion {
+                            if (closesPrompt) { closesPrompt = false; throw PromptClosed() }
+                            return securityKey.assert(challenge, prfSalt)
+                        }
+                    } else passkey
                 override fun authenticator(): PasskeyAuthenticator = passkey.authenticator()
                 override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
-                override fun isCancellation(error: Throwable) = false
+                override fun isCancellation(error: Throwable) = error is PromptClosed
             }
-            flow = DeviceLibraryFlow(app, LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Home",
+            flow = DeviceLibraryFlow(app, LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, securityKeyRelyingParty = securityKey.rp, homeFor = { "$base/" }, homeLabel = "Home",
                 homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }, now = now::get), passkeys, ownerKeys)
             return flow
         }

@@ -83,7 +83,7 @@ private suspend fun ColophonSession.deviceRecord(kind: String, id: String): Map<
 private suspend fun ColophonSession.keepDeviceRecord(json: String): Boolean {
     val write = Json.obj(json) ?: return false
     // A key of this library here declares the namespace first; any other device waits until one does.
-    if (!keepsDeviceRecords && worker.configuration.ownerController.form == SignForm.RAW) { worker.addCatalog(); refresh() }
+    if (!keepsDeviceRecords && worker.ownerController.form == SignForm.RAW) { worker.addCatalog(); refresh() }
     if (!keepsDeviceRecords) return false
     val command = DomainCommand(DeviceRecordsTerms.DEVICE_NAMESPACE, write["kind"] as String,
         Json.write(write.obj("fields").orEmpty() + ("id" to write["id"])))

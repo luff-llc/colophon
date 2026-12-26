@@ -106,6 +106,13 @@ val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read
   row are read with `flow.read(row)`, always as relayed.
 - Listing and declining are `colophon.home.read` calls by this app's own key (`ColophonSession.inboxListCall`, `inboxDeclineCall`).
 
+## Keys that wait
+
+Where the library's rules make changes wait, `addPasskey` and `addSecurityKey` say until when (`KeyWaiting`) and the key
+is listed in `facts(…).keys` with `isWaiting` and `waitingUntilMs`. Once `canFinish`, `finishWaitingKey()` makes it a key
+with one more prompt, after a relaunch too. `stopChanges()` calls off everything that waits. One key is added at a time
+(`KeyPending`). While this app's own key is a key of the library it signs owner steps, so they ask for no passkey.
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, from -> reply }` is the device side

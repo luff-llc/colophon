@@ -248,7 +248,7 @@ class LibraryFlowWords(
     /** The waiting line while the library's home can't be reached. */
     val waitingOffline: String get() = "Not online. $capitalThisDevice keeps asking when it’s back."
 
-    fun notice(kind: LibraryFlowNotice): String = when (kind) {
+    fun notice(kind: LibraryFlowNotice, nowMs: Long = System.currentTimeMillis()): String = when (kind) {
         LibraryFlowNotice.PasskeyCancelled -> "No passkey was used. Nothing changed."
         LibraryFlowNotice.PasskeyNotHere -> "No passkey for your library is on $thisDevice. Use the device where you made it, or ask another device instead."
         is LibraryFlowNotice.NoPasskeyYet -> if (kind.apps.isEmpty()) "Your library has no passkey yet. Add one in the app that made it, then try again."
@@ -258,7 +258,9 @@ class LibraryFlowWords(
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
         LibraryFlowNotice.NotSyncing -> "Done on $thisDevice. It reaches your other devices once your library’s home answers; $appName keeps trying."
-        is LibraryFlowNotice.KeyWaiting -> "“${kind.name}” is being added. It becomes a key of your library ${at(kind.untilMs)}; come back then and choose Finish."
+        is LibraryFlowNotice.KeyWaiting -> if ((kind.untilMs ?: Long.MAX_VALUE) <= nowMs) "“${kind.name}” can become a key now. Open Library > Keys and choose ${Page.finishKey}."
+            else "“${kind.name}” is being added. It becomes a key of your library ${at(kind.untilMs)}; come back then and choose Finish."
+        LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
         is LibraryFlowNotice.ChangeNeedsProposal -> "Your library’s own rules make this change wait. Propose it with colophon on a computer that has your library’s key; it takes effect ${at(kind.untilMs)}."
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
@@ -356,7 +358,7 @@ class LibraryFlowWords(
             LibraryKey.Kind.SECURITY_KEY -> "Security key"
         })
         when {
-            key.isUnfinished || (key.isWaiting && (key.waitingUntilMs ?: Long.MAX_VALUE) <= nowMs) -> add("not finished: finish adding it to use it")
+            key.isUnfinished || key.canFinish -> add("not finished: finish adding it to use it")
             key.isWaiting -> add("becomes a key ${at(key.waitingUntilMs)}")
             key.isBeingRemoved && (key.removingAtMs ?: Long.MAX_VALUE) <= nowMs ->
                 add(if (key.isRemovedWithMore) "being removed with other changes: finish them in ${Page.waitingChanges}" else "being removed: remove it again to finish")
