@@ -37,7 +37,8 @@ struct LibraryRecords: Sendable {
     /// app here (`DeviceKeychain.historyMark`) or gave a receipt for, whoever signed it. Who signed an entry says nothing:
     /// one kept while the home was away may never have reached it. A home that serves less of the history, or another one,
     /// isn't believed. Where no app here noted what the home had, it is all of the history here: the home has to have the
-    /// rest of it before it is believed. It throws when that can't be told.
+    /// rest of it before it is believed, what this device signed while the home was away included. It throws when that can't
+    /// be told, and when the history here isn't the one the home had.
     @concurrent static func knownHead(_ location: StorageLocation, account: String, keychain: DeviceKeychain, now: Date) async throws -> KnownHead? {
         let kept = try keychain.historyMark(of: account)
         let medium = try location.resolve()
@@ -46,7 +47,11 @@ struct LibraryRecords: Sendable {
             if let kept { return kept }
             throw SessionError.notReady
         }
-        guard let kept else { return report.branch.last.map { KnownHead(seq: UInt64(report.branch.count), digest: $0) } }
+        guard let kept else {
+            guard !report.rollback else { throw SessionError.notReady }
+            return report.branch.last.map { KnownHead(seq: UInt64(report.branch.count), digest: $0) }
+        }
+        if kept.seq > 0, kept.seq <= UInt64(report.branch.count), report.branch[Int(kept.seq) - 1] != kept.digest { throw SessionError.notReady }
         let receipted = Set(files.filter { $0.key.hasPrefix("receipts/") }.values.compactMap { body($0)?["object"] as? String })
         guard let index = report.branch.lastIndex(where: receipted.contains) else { return kept }
         let served = KnownHead(seq: UInt64(index) + 1, digest: report.branch[index])

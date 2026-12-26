@@ -485,7 +485,9 @@ extension DeviceKeychain {
 
 // How far the history of each library went at its homes, as they told the apps of this device: one item for each library in
 // the device's shared group, as the apps share the records. It only ever goes on, and stays when the library is left or its
-// records are set aside, so a home that later serves less is found out by whichever app asks it.
+// records are set aside, so a home that later serves less is found out by whichever app asks it. Only `forget()`, which
+// erases all this device keeps, removes it: after that the device knows nothing of what a home had. That is also the one way
+// on from an item that can't be read, as the device asks no library again without knowing.
 extension DeviceKeychain {
     private static let historyMarks = service + ".history"
     private func historyMarkItem(_ library: String) -> KeychainItem {

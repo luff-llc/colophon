@@ -502,6 +502,15 @@ import Testing
         await #expect(throws: (any Error).self) {
             _ = try await LibraryRecords.knownHead(broken, account: world.library, keychain: nothing, now: Date())
         }
+        // Nor do records that verify, but aren't what the home had.
+        let first = KnownHead(seq: 1, digest: world.library), whole = world.ownerApp.records
+        try nothing.raiseHistoryMark(of: world.library, to: first)
+        #expect(try await LibraryRecords.knownHead(whole, account: world.library, keychain: nothing, now: Date()) != nil)
+        let other = world.fixture.app("Other", items: MemoryKeychainItems(), transport: world.place).keychain
+        try other.raiseHistoryMark(of: world.library, to: KnownHead(seq: 1, digest: String(repeating: "ab", count: 32)))
+        await #expect(throws: (any Error).self) {
+            _ = try await LibraryRecords.knownHead(whole, account: world.library, keychain: other, now: Date())
+        }
         await world.lock()
     }
 

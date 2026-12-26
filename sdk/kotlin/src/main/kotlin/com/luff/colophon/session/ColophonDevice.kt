@@ -575,10 +575,13 @@ object ColophonDevice {
         app.notes.write(note.copy(asked = JoinAsked(P256.base64url(request), app.now(), comparesCheck)))
         OwnRequest.keep(request, app.medium, app.memberKeyId())
         // After the note: records that are in use again always have one that says for what. [openOwn] finishes this.
-        if (here) ColophonSession(app.configuration(note, NoOwner)).let { session ->
-            try { app.rejoin(session) } finally { session.shutdown() }
-        }
+        if (here) onRecords(app, note) { app.rejoin(it) }
         return request
+    }
+
+    private suspend fun onRecords(app: DeviceApp, note: DeviceNote, body: suspend (ColophonSession) -> Unit) {
+        val session = ColophonSession(app.configuration(note, NoOwner))
+        try { body(session) } finally { session.shutdown() }
     }
 
     private suspend fun newRequest(app: DeviceApp, note: DeviceNote): ByteArray {
@@ -615,12 +618,15 @@ object ColophonDevice {
         val note = waitingOn(app, code) ?: return false
         // A request given up on is never the one a later ask shows. One that stays asked is stored again from the note.
         app.medium.forget(OwnRequest.path(app.memberKeyId()))
-        // Records it kept from before it asked are again those of a library it left, before the note goes. Where it
-        // stays, [openOwn] takes them up again.
-        if (hasAuthority(app.medium)) ColophonSession(app.configuration(note, NoOwner)).let { session ->
-            try { session.leave() } finally { session.shutdown() }
+        // Records it kept from before it asked are again those of a library it left, before the note goes. Stopped in
+        // between, [openOwn] takes them up again.
+        val kept = hasAuthority(app.medium)
+        if (kept) onRecords(app, note) { it.leave() }
+        if (!app.notes.replace(note, null)) {
+            // It was let in, or asked anew, just now: the records are in use again.
+            if (kept) app.notes.read()?.takeIf { it.account == note.account }?.let { now -> onRecords(app, now) { app.rejoin(it) } }
+            return false
         }
-        if (!app.notes.replace(note, null)) return false
         app.deviceSecrets.remove(note.account)
         return true
     }
