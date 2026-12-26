@@ -1055,8 +1055,22 @@ A person can also ask the agent in a chat outside the app. The agent then answer
 `agent_look` with `said`, their exact words, and the app shows them with who reported them
 (`heard`). The library can't check such a report, so it counts only where the person allows it:
 `agent mcp --save` for an agent on this computer, `mcp-approve --save <section>` for a chat app
-that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Pressing a button
-on a card that shows one change is a yes to that change (`agent_take`), under the same permission.
+that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Under the same
+permission a chat app can report a yes to one change (`agent_take`). That is the chat app's word, not the person's press: the answer keeps
+who reported it, `agent replay` says `reported` and not `taken` (as it does for any yes that the agent's own key wrote), and a change that can't be undone is refused.
+
+An app can also say which of its controls an agent may use, and show how that goes ([agent access](agent-access.md) §5.2;
+examples: `crates/colophon-agent/conformance/area-list.json` and `showcase-list.json`):
+
+```sh
+colophon agent area area.json --page ui://kitchen/list.html   # checks it and prints its tools
+colophon agent play showcase.json --area area.json            # the steps of a sample; --json gives the frames
+colophon agent rule press pressed.json                        # {"area", "by", "action", "input"}; - reads standard input
+colophon --dir .owner agent replay <request id> --brief brief.json --area area.json
+```
+
+`area`, `play` and `rule` need no library. `rule` asks one rule, for a program in a language without an SDK. `replay` tells what an agent did for a request and what became of it, as this computer has the
+library; it writes nothing.
 
 ### Ligature relay
 
@@ -1072,7 +1086,8 @@ colophon --dir .library-agent mcp --relay https://relay.example
 `--through <command>` serves an app's own tools in place of the key's: the command is an MCP server that holds no
 key and gets the library through this server, by the rules of each chat app's pairing
 ([agent access](agent-access.md) §5.1). A chat app can't save there. `mcp-approve` shows the program and its
-tools and asks before it lets a chat app in (`--yes` for scripts; `mcp-pairings` shows them too); `mcp-approve --tools a,b <pairing id>` lets a chat app use tools that came later.
+tools and asks before it lets a chat app in (`--yes` for scripts; `mcp-pairings` shows them too); `mcp-approve --tools a,b <pairing id>` lets a chat app use tools that came later. It also
+says which tools bring a page that the chat app shows.
 
 `https://relay.example` stands for the Ligature relay you use; a staging home pairs with
 its staging relay. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,

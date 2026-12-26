@@ -1,5 +1,5 @@
-//! The cases an implementation in any language is held to (`conformance/agent.json`), and the four
-//! kinds as the library's core reads them.
+//! The cases an implementation in any language is held to (`conformance/agent.json` and `conformance/area.json`), and
+//! the four kinds as the library's core reads them.
 #![allow(clippy::unwrap_used)]
 
 use colophon_agent::{apply, kinds, rule, Brief, OWN_KINDS};
@@ -66,7 +66,18 @@ fn judging() {
 #[test]
 fn the_rest_of_the_rules() {
     for name in ["covers", "serves", "take", "putBack", "apply", "stands", "undo", "outcome", "standing"] {
-        each(name, |c| (rule(name, c).unwrap(), c["expect"].clone()));
+        each(name, |c| {
+            // A case may bring its own kinds.
+            let mut input = c.clone();
+            if input.get("kinds").is_none() {
+                input["kinds"] = cases()["kinds"].clone();
+            }
+            (rule(name, &input).unwrap(), c["expect"].clone())
+        });
+    }
+    // Without the kinds nobody can say what can't be undone, so none of these answers.
+    for name in ["take", "putBack", "undo"] {
+        assert!(rule(name, &json!({"changes": {}, "place": "0", "change": {}, "now": {}})).is_err_and(|e| e.contains("kinds")), "{name}");
     }
     assert!(rule("sudo", &json!({})).is_err());
 }
@@ -131,4 +142,126 @@ fn what_lasts_is_what_the_core_refuses_to_undo() {
         }
     }
     assert!(lasted > 5 && undone > 5, "{lasted} {undone}");
+}
+
+fn file(name: &str) -> Option<Value> {
+    let text = match name {
+        "area-links" => include_str!("../conformance/area-links.json"),
+        "area-list" => include_str!("../conformance/area-list.json"),
+        "showcase-links" => include_str!("../conformance/showcase-links.json"),
+        "showcase-list" => include_str!("../conformance/showcase-list.json"),
+        _ => return None,
+    };
+    Some(serde_json::from_str(text).unwrap())
+}
+
+/// Puts a value at a pointer, or takes it away.
+fn put(input: &mut Value, pointer: &str, value: Option<Value>) {
+    let (parent, last) = pointer.rsplit_once('/').unwrap();
+    match input.pointer_mut(parent).unwrap_or_else(|| panic!("{pointer}")) {
+        Value::Array(list) => list[last.parse::<usize>().unwrap()] = value.unwrap(),
+        parent => match value {
+            Some(value) => drop(parent.as_object_mut().unwrap().insert(last.into(), value)),
+            None => assert!(parent.as_object_mut().unwrap().remove(last).is_some(), "{pointer}"),
+        },
+    }
+}
+
+/// Every input of `conformance/area.json`, with its rule, its case and where it stands.
+fn area_inputs() -> Vec<(String, Value, String, Value)> {
+    let all: Value = serde_json::from_str(include_str!("../conformance/area.json")).unwrap();
+    let mut out = vec![];
+    for (rule, cases) in all.as_object().unwrap().iter().filter(|(_, cases)| cases.is_array()) {
+        for case in cases.as_array().unwrap() {
+            let mut input = case.clone();
+            for field in ["area", "showcase", "changes", "kinds", "records", "card"] {
+                let named = case[field].as_str().and_then(|name| file(name).or_else(|| all["given"].get(name).cloned()));
+                if let Some(value) = named {
+                    input[field] = value;
+                }
+            }
+            for (pointer, value) in case["but"].as_object().into_iter().flatten() {
+                put(&mut input, pointer, Some(value.clone()));
+            }
+            for (pointer, fill) in case["fill"].as_object().into_iter().flatten() {
+                put(&mut input, pointer, Some(json!(fill[0].as_str().unwrap().repeat(fill[1].as_u64().unwrap() as usize))));
+            }
+            for pointer in case["without"].as_array().into_iter().flatten() {
+                put(&mut input, pointer.as_str().unwrap(), None);
+            }
+            let name = format!("{rule}: {}", case["name"].as_str().unwrap());
+            match case["each"]["values"].as_array() {
+                None => out.push((rule.clone(), case.clone(), name, input)),
+                Some(values) => out.extend(values.iter().map(|value| {
+                    let mut input = input.clone();
+                    put(&mut input, case["each"]["pointer"].as_str().unwrap(), Some(value.clone()));
+                    (rule.clone(), case.clone(), format!("{name}: {:.80}", value.to_string()), input)
+                })),
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn areas_cards_and_showcases() {
+    let all = area_inputs();
+    for (name, case, at, input) in &all {
+        let got = rule(name, input);
+        if let Some(words) = case["refused"].as_str() {
+            let why = got.expect_err(at);
+            assert!(why.contains(words), "{at}: {why}");
+            continue;
+        }
+        let got = got.unwrap_or_else(|why| panic!("{at}: {why}"));
+        if let Some(expected) = case.get("expect") {
+            assert_eq!(&got, expected, "{at}");
+        } else {
+            for (pointer, expected) in case["at"].as_object().unwrap_or_else(|| panic!("{at}: expects nothing")) {
+                assert_eq!(got.pointer(pointer).unwrap_or(&Value::Null), expected, "{at}: {pointer}");
+            }
+        }
+        // What a rule makes is something the next rule takes.
+        if name == "changesCard" && got["ok"] == true {
+            assert_eq!(rule("card", &json!({"card": got["card"], "from": "host"})).unwrap()["ok"], true, "{at}");
+        }
+    }
+    let cards: Value = serde_json::from_str(include_str!("../cards.json")).unwrap();
+    assert_eq!(rule("cards", &Value::Null).unwrap(), cards);
+}
+
+/// Whatever stands anywhere in an input, a rule answers or refuses. It never panics.
+#[test]
+fn nothing_breaks_a_rule() {
+    fn places(value: &Value, at: &str, out: &mut Vec<String>) {
+        let mut go = |key: &str, v: &Value| {
+            let at = format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+            places(v, &at, out);
+            out.push(at);
+        };
+        match value {
+            Value::Object(m) => m.iter().for_each(|(k, v)| go(k, v)),
+            Value::Array(l) => l.iter().take(5).enumerate().for_each(|(n, v)| go(&n.to_string(), v)),
+            _ => {}
+        }
+    }
+    let deep = (0..100).fold(json!(1), |v, n| if n % 2 == 0 { json!([v]) } else { json!({"with": v}) });
+    let nasty = [json!(null), json!(true), json!(-1), json!(1e308), json!(u64::MAX), json!("01"), json!("\u{202e}"), json!([]), json!({}),
+        json!({"0": {"with": 0}, "01": {"with": 1}, "-1": [], "1": {"form": "offer", "set": 5}}), deep];
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, _, _, input) in area_inputs().into_iter().filter(|(_, case, ..)| case.get("each").is_none() && case.get("refused").is_none()) {
+        let mut all = vec![];
+        places(&input, "", &mut all);
+        for pointer in all.iter().filter(|p| !p.starts_with("/expect") && !p.starts_with("/at")) {
+            if !seen.insert(format!("{name}{pointer}")) {
+                continue;
+            }
+            for value in &nasty {
+                let mut input = input.clone();
+                *input.pointer_mut(pointer).unwrap() = value.clone();
+                let _ = rule(&name, &input);
+            }
+        }
+    }
+    assert!(seen.len() > 500, "{}", seen.len());
 }

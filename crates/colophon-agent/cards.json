@@ -1,0 +1,23 @@
+{
+  "format": "colophon/cards/1",
+  "limits": {"line": 200, "short": 600, "long": 2000, "longLines": 40, "bytes": 16384, "items": 200, "facts": 8, "marks": 8},
+  "characters": {
+    "hidden": ["00AD", "034F", "061C", "115F-1160", "17B4-17B5", "180B-180F", "200B-200C", "200E-200F", "202A-202E", "2060-206F", "3164", "FEFF", "FFA0", "FFF0-FFFB", "1BCA0-1BCA3", "1D173-1D17A", "E0000-E007F"],
+    "blank": ["200D", "2800", "FE00-FE0F", "E0100-E01EF"]
+  },
+  "fields": {
+    "agent": ["format", "kind", "id", "says"],
+    "host": ["by", "at", "facts", "marks", "request", "items", "area"],
+    "item": ["place", "label", "form", "ticked", "parts", "why", "quote", "condition", "lasting"],
+    "part": ["kind", "id", "set", "was", "quiet", "lasting"]
+  },
+  "cards": {
+    "update": {"is": "Something the agent wants the person to know.", "says": {"text": {"text": "long"}}},
+    "try": {"is": "Something to try.", "says": {"text": {"text": "short"}, "lookAt": {"text": "short", "optional": true}}},
+    "choice": {"is": "A question with answers to pick from.", "says": {"question": {"text": "long"}, "options": {"list": "line", "min": 2, "max": 16, "distinct": true}, "suggest": {"placeIn": "options", "from": 1, "optional": true}, "why": {"text": "short", "optional": true, "with": "suggest"}}},
+    "comparison": {"is": "Before and after.", "says": {"text": {"text": "short"}, "before": {"list": "line", "min": 1, "max": 20}, "after": {"list": "line", "min": 1, "max": 20}}},
+    "request": {"is": "Something only the person can allow, elsewhere.", "says": {"why": {"text": "short"}}},
+    "hand-in": {"is": "Work that is done.", "says": {"summary": {"text": "long"}}},
+    "changes": {"is": "Changes to tick, made or drafted by an agent.", "says": {"note": {"text": "short", "optional": true}}, "items": true}
+  }
+}
