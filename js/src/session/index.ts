@@ -32,8 +32,9 @@ export { type JoinRequest, type JoinRequestList, type JoinRequests } from './joi
 export { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFETIME_MS, type HomeInboxStatus } from './home-inbox.js';
 export { LibraryFlow, type LibraryFlowCause, type LibraryFlowNotice, type LibraryFlowOptions, type LibraryFlowState } from './library-flow.js';
 export { type LibrarySuggestion, type LibrarySuggestions, type SuggestionAnswer, type SuggestionList } from './library-suggestions.js';
-export { KeysWords, LetInWords, LibraryFlowWords, partWords, SuggestionsWords } from './library-words.js';
+export { AccessWords, KeysWords, LetInWords, LibraryFlowWords, partWords, SuggestionsWords } from './library-words.js';
 export { type LibraryPasskeys, type PendingPasskey } from './library-passkeys.js';
+export { type AccessEnd, type LibraryAccess, type LibraryAppAccess, type RenewalResult } from './library-access.js';
 export { type LibraryDevice, type LibraryDevices, type MemberAccess } from './library-devices.js';
 export { type ChangeEffects, type ChangeParty, type LibraryKey, type LibraryKeys, type LibraryWaitingChange } from './library-keys.js';
 export { servicesLeftOut, type AskedOperations, type CodeSource, type DeviceAsking, type LetIn, type LetInProblem } from './let-in.js';

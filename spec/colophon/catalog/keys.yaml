@@ -563,9 +563,17 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "partial",
+        "gap": "Gives a new end; giving more of the library is not built yet.",
+        "source": [
+          "js/src/session/library-access.ts#giveAgain",
+          "js/src/session/library-access.ts#change",
+          "js/src/session/library-access.ts#rows"
+        ],
+        "tests": [
+          "js/test05/library-access.test.ts#access that ended is given again as it was shown, services too, and not once it changed since",
+          "js/test05/library-access.test.ts#access that must wait says until when, and is there once the change is finished"
+        ]
       },
       "cli": {
         "status": "implemented",

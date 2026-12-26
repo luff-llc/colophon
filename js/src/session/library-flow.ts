@@ -11,6 +11,7 @@ import { keyIdOf, type AsyncKeyProvider } from './keys.js';
 import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
 import { JoinRequestList, noJoinRequests, type JoinRequests } from './join-requests.js';
 import { LibraryKeys, webPasskey, type LibraryKey } from './library-keys.js';
+import { LibraryAccess } from './library-access.js';
 import { LibraryDevices } from './library-devices.js';
 import { LibraryPasskeys, registerWebPasskey } from './library-passkeys.js';
 import { SuggestionList } from './library-suggestions.js';
@@ -78,6 +79,10 @@ export type LibraryFlowNotice =
   | { kind: 'deviceMayHoldKey'; name?: string }
   /** The library's rules make this change wait, `delayMs` from when it is proposed. */
   | { kind: 'changeNeedsProposal'; delayMs: number }
+  /** More access waits the library's delay. `dueMs`: absent while no home has recorded the change. */
+  | { kind: 'accessWaiting'; name: string; dueMs?: number }
+  /** The library's rules end this access at `untilMs` at the latest. */
+  | { kind: 'accessLimited'; name: string; untilMs: number }
   | { kind: 'keyRemovalWaiting'; key: LibraryKey; dueMs: number }
   /** Its removal is due, as part of a change that does more: read it whole and finish it (`keys.finish`). */
   | { kind: 'keyRemovedWithMore'; key: LibraryKey }
@@ -127,6 +132,8 @@ export class LibraryFlow {
   readonly requests: JoinRequestList;
   /** The devices in the library, and removing one. */
   readonly devices: LibraryDevices;
+  /** The apps and agents in the library, and what any member may do. */
+  readonly access: LibraryAccess;
   /** The library's keys, and the changes that wait. */
   readonly keys: LibraryKeys;
   /** Adding a passkey from this browser, finishing one that had to wait, and changing the library with one it has. */
@@ -147,6 +154,7 @@ export class LibraryFlow {
     this.requests = new JoinRequestList(this);
     this.keys = new LibraryKeys(this);
     this.devices = new LibraryDevices(this);
+    this.access = new LibraryAccess(this);
     this.passkeys = new LibraryPasskeys(this);
     this.suggestions = new SuggestionList(this);
     // One subscription is enough for a screen: this object also says when the library changed.
@@ -241,6 +249,7 @@ function noticeFor(error: unknown): LibraryFlowNotice {
   if (error instanceof HomeTransportError || error instanceof HomeInboxError && (error.status === 429 || error.status >= 500)) return { kind: 'couldNotFinish', cause: 'homeUnreachable' };
   if (error instanceof ChangeRefused) return { kind: 'couldNotFinish', cause: 'changedMeanwhile' };
   if (error instanceof SessionError) {
+    if (error.code === 'ownerRequired') return { kind: 'cannotChangeKeys' };
     if (error.code === 'notReady') return { kind: 'couldNotFinish', cause: 'libraryDidNotOpen' };
     if (error.code === 'destinationChanged' || error.code === 'staleRevision') return { kind: 'couldNotFinish', cause: 'changedMeanwhile' };
   }

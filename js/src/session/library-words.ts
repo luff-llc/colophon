@@ -6,10 +6,12 @@ import type { JoinRequest } from './join-requests.js';
 import type { AskedOperations, DeviceAsking, LetInProblem } from './let-in.js';
 import { servicesLeftOut } from './let-in.js';
 import type { ChangeEffects, ChangeParty, LibraryKey, LibraryWaitingChange } from './library-keys.js';
+import type { AccessEnd, LibraryAppAccess } from './library-access.js';
 import type { LibraryDevice } from './library-devices.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
 import type { LibrarySuggestion, SuggestionAnswer } from './library-suggestions.js';
-import type { ServiceTerms } from './types.js';
+import type { LibraryRenewal, RenewalRecord, ServiceTerms } from './types.js';
+import { glue } from './wasm.js';
 
 const lists = new Intl.ListFormat('en', { type: 'conjunction' });
 /** @internal */
@@ -92,6 +94,12 @@ export const KeysWords = {
   usePasskeyLine: 'Change your library from here with a passkey that is already one of its keys.',
   waitingFooter: 'A new key waits your library’s waiting period before it takes effect, so a lost or stolen key can’t add keys unseen.',
 } as const;
+/** The fixed words of what a device, app or agent may do. */
+export const AccessWords = {
+  title: 'Access', button: 'Edit Access', giveAgain: 'Give Access Again', remove: 'Remove', none: 'No other apps or agents can use your library.',
+  endTitle: 'Ends', endNever: 'Until you remove it', endMonth: 'In 30 days', endYear: 'In a year', save: 'Save',
+  footer: 'You can give more here. To give less, remove it and let it in again with less.',
+} as const;
 /** The fixed words of what apps and agents suggested. */
 export const SuggestionsWords = {
   title: 'Waiting for you', accept: 'Accept', decline: 'Don’t Accept',
@@ -146,6 +154,10 @@ export class LibraryFlowWords {
       case 'deviceMayHoldKey': return `The device was removed, but it may still hold a key of your library: a key ${notice.name === undefined ? 'with its name' : `called “${notice.name}”`} stays. Check ${KeysWords.title}, and remove that key if it was this device’s.`;
       case 'changeNeedsProposal':
         return `Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name. It could take effect ${when(nowMs + notice.delayMs, nowMs)}.`;
+      case 'accessWaiting':
+        return notice.dueMs === undefined || notice.dueMs <= nowMs ? `More access for “${notice.name}” is proposed and takes effect after your library’s waiting period. ${KeysWords.waitingChanges} shows it until then.`
+          : `More access for “${notice.name}” is proposed. It can take effect ${when(notice.dueMs, nowMs)}: finish it in ${KeysWords.waitingChanges} then.`;
+      case 'accessLimited': return `Your library’s own rules end access for “${notice.name}” ${day(notice.untilMs, nowMs)} at the latest. Nothing changed. Choose an earlier end.`;
       case 'keyRemovalWaiting':
         return notice.dueMs <= nowMs ? `Removing ${this.quotedKey(notice.key)} waits your library’s waiting period. It shows as being removed in Keys until then.`
           : `${this.quotedKey(notice.key)} stops being a key ${when(notice.dueMs, nowMs)}. The removal waits, so a stolen key can’t remove your others unseen.`;
@@ -240,6 +252,35 @@ export class LibraryFlowWords {
     const key = device.mayHoldKey ? ` It may also hold a key of your library, which stays: check ${KeysWords.title} afterwards.` : device.keyId === undefined ? '' : ' It is also a key of your library: its key is removed too, so it can’t change your library’s keys.';
     return { title: `Remove “${device.name ?? 'a device without a name'}”?`,
       message: `Once removal syncs, it can’t receive updates or change your library.${key} Files it already downloaded stay on it.` };
+  }
+
+  /** All that an app or agent may do, a line each. */
+  accessLines(access: LibraryAppAccess, nowMs: number = Date.now()): string[] {
+    const { endsMs } = access;
+    const lines = [
+      ...(access.reads.length > 0 ? [`Reads ${parts(access.reads)}`] : []), ...(access.changes.length > 0 ? [`Changes ${parts(access.changes)}`] : []),
+      ...(access.suggests.length > 0 ? [suggests(access.suggests)] : []),
+      ...(access.services ? access.services.map(s => `Signs for ${service(s)}`) : [`May sign for services ${this.thisDevice} can’t list`]),
+    ];
+    if (lines.length === 0) lines.push('Nothing in your library');
+    return [...lines, ...(endsMs === undefined ? [] : [`Access ${endsMs > nowMs ? 'ends' : 'ended'} ${day(endsMs, nowMs)}`])];
+  }
+  /** Shown before access is given again or for longer: everything that `ends` goes for, a line each. */
+  grant(review: LibraryRenewal, ends: AccessEnd, nowMs: number = Date.now()): { title: string; lines: string[] } {
+    const part = ({ namespace, access, kinds }: RenewalRecord): string => {
+      const what = access === 'Read' ? `Reads ${partWords(namespace)}` : access === 'Write' ? `Changes ${partWords(namespace)}` : `Suggests changes to ${partWords(namespace)}`;
+      return kinds ? `${what}, only ${andList(kinds)}` : what;
+    };
+    return { title: `What “${glue.account_shown_name(review.name) ?? 'a device, app or agent without a name'}” can use`, lines: [
+      ...review.records.map(part), ...review.services.map(s => `Signs for ${service({ audience: s.audience, purposes: [...s.purposes ?? ['*']] })}`),
+      ...(review.records.length + review.services.length === 0 ? ['Nothing in your library'] : []),
+      ...(review.remaining === null ? [] : [`Can still make ${review.remaining} ${review.remaining === 1 ? 'change' : 'changes'}`]),
+      ends === null ? AccessWords.endNever : `Until ${format(ends, { ...DAY, month: 'long', year: 'numeric' })}`,
+    ] };
+  }
+  /** Asked before `access.remove`. */
+  removeAccess(access: LibraryAppAccess): { title: string; message: string } {
+    return { title: `Remove access for “${access.name ?? 'an app or agent without a name'}”?`, message: 'Once removal syncs, it can’t get new records or change your library. It keeps what it already read.' };
   }
 
   /** A waiting change, whole: everything it does, whose it is, and when it can take effect. */

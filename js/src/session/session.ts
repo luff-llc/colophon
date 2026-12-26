@@ -5,7 +5,7 @@ import type { AccountDenial, AccountMember, Controller, Home, SealedSeed } from 
 import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTransport } from './transport.js';
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
+  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LibraryRenewal, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
@@ -616,6 +616,10 @@ export class ColophonSession {
       return appointed.snapshot;
     }));
     return { done, ...(change === undefined ? {} : { change }) };
+  }
+  /** Gives a member already in a later end, while its grant is exactly the `reviewed` one (`worker.renewalReview`). @internal */
+  changeAccess(reviewed: LibraryRenewal, change: { expiresMs?: number }): Promise<void> {
+    return this.owner(signal => this.queueSync(() => this.worker.changeAccess(reviewed, change, signal)));
   }
   /**
    * Removes one of the library's own keys (`libraryKeys`), never the last that can open and change it. `keeping`: as for

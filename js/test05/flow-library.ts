@@ -37,11 +37,12 @@ export async function flowLibrary(host: RelayHost, namespaces: string[] = ['note
     return flow;
   };
   /** Another device or app on a store of its own, let in with what it asks for. */
-  const join = async (label: string, options: { memberKind?: glue.AccountMemberKind; asks?: string[]; services?: ServiceTerms[]; owner?: Device['owner']; /** What it gets, when that isn't all it asks for. */ terms?: string } = {}): Promise<Device> => {
+  const join = async (label: string, options: { memberKind?: glue.AccountMemberKind; asks?: string[]; services?: ServiceTerms[]; owner?: Device['owner']; /** Beside all it asks for: an end, or other terms. */ terms?: object } = {}): Promise<Device> => {
     const device = await Device.make({ now: clock, homes, label, medium: authorityOnly(owner.medium as MemoryMedium), namespaces: options.asks ?? ['notes'], libraryNamespaces: namespaces, memberKind: options.memberKind ?? glue.AccountMemberKind.Device,
       services: options.services, owner: options.owner });
     await device.session.restore(); device.session.stopSync();
-    await approveByScan(device.session, owner.session, options.terms ?? plain<RequestInfo>(glue.account_request_info(await device.session.exportRequest())).termsJson);
+    const asked = JSON.parse(plain<RequestInfo>(glue.account_request_info(await device.session.exportRequest())).termsJson) as object;
+    await approveByScan(device.session, owner.session, JSON.stringify({ ...asked, ...options.terms }));
     await settle(owner);
     for (let n = 0; n < 4 && device.session.phase.kind !== 'ready'; n++) { await device.session.syncNow(); await device.session.refresh(); }
     return device;

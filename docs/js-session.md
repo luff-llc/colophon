@@ -33,7 +33,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
-| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-devices.ts`, `library-passkeys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, `flow.devices` the devices in it, `flow.passkeys` adds a passkey, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
+| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-devices.ts`, `library-access.ts`, `library-passkeys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, `flow.devices` the devices in it, `flow.access` what apps and agents may do, `flow.passkeys` adds a passkey, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -423,6 +423,22 @@ library's rules make the removal wait, nothing is signed and the notice says wha
 couldn't be removed, the notice says that the key stays. An older key that doesn't name its device is matched by name only
 while nobody else in the library ever had that name; otherwise the row has `mayHoldKey`, the question says so, the key stays,
 and the notice `deviceMayHoldKey` says to look in Keys.
+
+### What apps and agents may do, on your own screens
+
+`flow.access.rows` has every app and agent that was let in, those whose access ended too (`hasEnded`), with
+`flow.words.accessLines(row)`. `access.remove(row)` removes one; ask with `flow.words.removeAccess(row)`.
+
+Every other change begins with `const review = await flow.access.review(row)`, for a row here or in `flow.devices.rows`: the
+whole grant. Show `flow.words.grant(review, ends)`, because a new end gives all of it back, what it signs for too. Then
+`access.giveAgain(review, ends)` gives access that ended until `ends` (milliseconds, or `null` until someone removes it), and
+`access.change(review, { ends })` gives a later end to access that still runs. Pass the very review that was shown: if the
+grant changed since, nothing is signed and the answer is `reviewAgain`. The key that signs reads the grant again itself.
+`review` gives `undefined` for a row that isn't current, and for a grant with conditions that can't be shown here. Where the
+library's rules make it wait, the answer is `waiting`, and it is finished in the changes that wait.
+
+An app or agent whose access ran out signs no call to a home until it knows its new end, so it may have to be given the
+library's history another way, or be let in again.
 
 ### Suggestions, on your own screens
 

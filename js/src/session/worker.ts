@@ -1362,6 +1362,27 @@ export class SessionWorker {
       return services;
     });
   }
+  /** One member's grant under the law in force, read from the library as it is now. */
+  renewalReview(member: string): Promise<LibraryRenewal> {
+    return this.gated(async () => { await this.reconcile(); return this.grantOf(this.requireEngine(), member); });
+  }
+  private grantOf(engine: ColophonEngine, member: string): LibraryRenewal {
+    const scope = engine.run(e => refusable(() => e.renewal_scope_json(member)));
+    if (!scope) throw new SessionError('staleRevision');
+    return JSON.parse(scope) as LibraryRenewal;
+  }
+  /**
+   * Gives a member a later end (`member.access`), signed only while its grant is exactly the one that was `reviewed`: the
+   * key that signs reads it again, whatever this device showed.
+   */
+  changeAccess(reviewed: LibraryRenewal, { expiresMs }: { expiresMs?: number }, signal?: AbortSignal): Promise<SessionSnapshot> {
+    return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
+      if (JSON.stringify(this.grantOf(owner, reviewed.member)) !== JSON.stringify(reviewed)) throw new SessionError('staleRevision');
+      if (expiresMs !== undefined && (expiresMs <= this.nowMs || reviewed.expires === null || expiresMs <= reviewed.expires || reviewed.limit !== null && expiresMs > reviewed.limit)) throw new SessionError('staleRevision');
+      const args = { member: reviewed.member, ...(expiresMs === undefined ? {} : { expires: glue.account_format_date(BigInt(expiresMs)) }) };
+      await this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'do', act: 'member.access', args }), waiting);
+    });
+  }
   /** How long the law in force makes a change wait before it takes effect. */
   lawDelayMs(): Promise<number> {
     return this.gated(async () => ((JSON.parse(this.requireEngine().run(e => e.law_show_json())) as { law?: { amendDelay?: number } }).law?.amendDelay ?? 0) * 1000);
