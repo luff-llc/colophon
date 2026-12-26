@@ -99,6 +99,32 @@ import ColophonHosts
         #expect(session.staysOpen)
     }
 
+    /// Off until the person turns it on, and one switch for every app of the group on the device.
+    @Test func followingAlongIsOffUntilThePersonTurnsItOn() throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Player")
+        let player = fixture.flow(app, named: "Player")
+        let reader = fixture.flow(fixture.app("Reader"), named: "Reader")
+        // An app that tells nothing has no switch to turn.
+        player.setFollowAlong(true)
+        #expect(player.followAlong == nil)
+        player.offerFollowAlong()
+        reader.offerFollowAlong()
+        #expect(player.followAlong == false)
+        #expect(reader.followAlong == false)
+        player.setFollowAlong(true)
+        reader.readFollowAlong()
+        #expect(reader.followAlong == true)
+        reader.setFollowAlong(false)
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        // Leaving takes it along: the next library on this device starts with it off.
+        player.setFollowAlong(true)
+        try app.keychain.forget()
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+    }
+
     /// An episode suggests a book: Taupe adds it to a collection it doesn't open. The change lands in the one library, the
     /// open session stays the same, and a device that may not change the collection adds nothing.
     @Test func anAppAddsToACollectionItDoesNotOpen() async throws {

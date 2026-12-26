@@ -13,7 +13,12 @@ import ColophonSession
     private var context: UUID?
     private var stopped = false
     private var retryOnUnlock = false
-    private var homes: [String: (task: Task<Void, Never>, host: HomeStreamHost?, live: Bool)] = [:]
+    private var homes: [String: (task: Task<Void, Never>, host: HomeStreamHost?, live: Bool)] = [:] {
+        didSet { reportMain() }
+    }
+    /// The stream to the library's main home (its only one, when it has one), and who hears that it changed.
+    private(set) var main: HomeStreamHost?
+    var onMain: (() -> Void)?
 
     public convenience init(session: ColophonSession) {
         self.init(session: session, socket: nil, fallback: .seconds(60))
@@ -86,6 +91,7 @@ import ColophonSession
             stopHost(id)
         }
         updateCeiling(for: wanted)
+        reportMain()
         guard session.phase == .ready, let account = try? ColophonHostAccount(session: session) else { return }
         let retry = retryOnUnlock
         retryOnUnlock = false
@@ -153,6 +159,14 @@ import ColophonSession
               session.homes.contains(where: { $0.id == id }) else { return false }
         homes[id]?.host = host
         return true
+    }
+
+    private func reportMain() {
+        let home = session.homes.first(where: \.primary) ?? session.homes.first
+        let host = home.flatMap { homes[$0.id]?.host }
+        guard host !== main else { return }
+        main = host
+        onMain?()
     }
 
     private func updateCeiling(for wanted: Set<String>) {
