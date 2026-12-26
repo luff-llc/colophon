@@ -99,14 +99,23 @@ struct KeychainSecret: KeychainItemStore {
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
         let status = SecItemCopyMatching(lookup as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let value = result, CFGetTypeID(value) == CFDataGetTypeID() else {
+        guard try Self.found(status) else { return nil }
+        guard let value = result, CFGetTypeID(value) == CFDataGetTypeID() else {
             throw StorageError.unavailable("Keychain: \(status)")
         }
         let data = unsafeDowncast(value, to: CFData.self)
         let length = CFDataGetLength(data)
         guard length > 0, let bytes = CFDataGetBytePtr(data) else { return SecretBytes(count: 0) { _ in } }
         return SecretBytes(copying: UnsafeRawBufferPointer(start: bytes, count: length))
+    }
+    /// Whether the keychain has the item. Every answer but these two throws: a key is made only where there is none, never
+    /// where one can't be read, as on a device that is locked.
+    static func found(_ status: OSStatus) throws -> Bool {
+        switch status {
+        case errSecSuccess: return true
+        case errSecItemNotFound: return false
+        default: throw StorageError.unavailable("Keychain: \(status)")
+        }
     }
     /// Adds an item whose data is `secret`, lent without a copy for the duration of the call.
     func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus {

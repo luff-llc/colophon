@@ -1,11 +1,15 @@
+import CryptoKit
 import Foundation
 import Security
+import ColophonKeys
 import ColophonKit
 
 /// Device-local Keychain identity. Never replaces an unreadable or invalid existing key.
 ///
 /// Production keys are Secure Enclave keys: the item holds the enclave's two encrypted key handles (not scalars;
-/// useless off this device's enclave). Shared items are read again on each operation so removal is visible to other apps.
+/// useless off this device's enclave). A shared key that works only while the device is unlocked has a second item beside it
+/// with its two public keys, so that its ID is known while it can't be used. Shared items are read again on each operation
+/// so removal is visible to other apps.
 ///
 /// The software backend exists only in debug builds and simulator builds (`#if DEBUG || targetEnvironment(simulator)`):
 /// a release build for a real device has no way to create or read one. Its item holds the two raw P-256 scalars in a
@@ -24,14 +28,18 @@ public actor KeychainKeys: AsyncKeyProvider {
     private let item: KeychainItem
     private let items: any KeychainItemStore
     private let backend: Backend
+    /// For a key made here. One already stored keeps what it was made with.
+    private let use: SecureEnclaveKeys.Use
     private var enclave: SecureEnclaveKeys?
-    public init(service: String, account: String = "member", accessGroup: String? = nil, backend: Backend = .secureEnclave) {
-        self.init(service: service, account: account, accessGroup: accessGroup, backend: backend, items: KeychainSecret())
+    public init(service: String, account: String = "member", accessGroup: String? = nil, backend: Backend = .secureEnclave,
+                use: SecureEnclaveKeys.Use = .afterFirstUnlock) {
+        self.init(service: service, account: account, accessGroup: accessGroup, backend: backend, use: use, items: KeychainSecret())
     }
 
-    init(service: String, account: String, accessGroup: String?, backend: Backend, items: any KeychainItemStore) {
+    init(service: String, account: String, accessGroup: String?, backend: Backend, use: SecureEnclaveKeys.Use = .afterFirstUnlock,
+         items: any KeychainItemStore) {
         item = KeychainItem(service: service, account: account, accessGroup: accessGroup)
-        self.backend = backend; self.items = items
+        self.backend = backend; self.use = use; self.items = items
     }
 
     // Layout: [version 1][backend: 0 enclave, 1 software][u16 length][signing][u16 length][agreement], lengths big-endian.
@@ -39,10 +47,18 @@ public actor KeychainKeys: AsyncKeyProvider {
 
     private func loadKey() throws -> any AsyncKeyProvider {
         if let enclave { return enclave }
-        guard let stored = try items.read(item) else {
-            try create()
-            return try loadKey()
-        }
+        return try key(in: try storedItem())
+    }
+
+    /// The key's item, made first when there is none.
+    private func storedItem() throws -> SecretBytes {
+        if let stored = try items.read(item) { return stored }
+        try create()
+        guard let stored = try items.read(item) else { throw StorageError.unavailable("Keychain: the new key is not there") }
+        return stored
+    }
+
+    private func key(in stored: SecretBytes) throws -> any AsyncKeyProvider {
         let parts = try Self.parse(stored)
         switch parts.backend {
         case 0:
@@ -71,7 +87,7 @@ public actor KeychainKeys: AsyncKeyProvider {
         let item: SecretBytes
         switch backend {
         case .secureEnclave:
-            let keys = try SecureEnclaveKeys()
+            let keys = try SecureEnclaveKeys(use: use)
             guard let signing = keys.signingReference, let agreement = keys.agreementReference else { throw KeyError.secureEnclaveUnavailable }
             item = try Self.encode(backend: 0, signing.count, agreement.count) { s, a in
                 signing.withUnsafeBytes { s.copyMemory(from: $0) }; agreement.withUnsafeBytes { a.copyMemory(from: $0) }
@@ -125,7 +141,48 @@ public actor KeychainKeys: AsyncKeyProvider {
     }
     #endif
 
-    public func publicKeys() async throws -> KeyPublicPoints { try await loadKey().publicKeys() }
-    public func sign(body: Data) async throws -> Data { try await loadKey().sign(body: body) }
-    public func sharedSecret(peer: Data) async throws -> SecretBytes { try await loadKey().sharedSecret(peer: peer) }
+    public func publicKeys() async throws -> KeyPublicPoints {
+        guard use == .whileUnlocked, item.accessGroup != nil, backend == .secureEnclave else { return try await loadKey().publicKeys() }
+        let stored = try storedItem()
+        if let known = knownPublicKeys(of: stored) { return known }
+        let points = try await key(in: stored).publicKeys()
+        try? keepPublicKeys(points, of: stored)
+        return points
+    }
+
+    // The public keys beside a key: [SHA-256 of the key's item][signing, 65 bytes][agreement, 65 bytes]. The digest ties
+    // them to that very key: those of one that another app deleted or replaced count for nothing. They are an aid only: the
+    // key's own item stays as every version reads it, and when they can't be kept, the key answers while it can.
+    static func publicAccount(_ account: String) -> String { account + ".public" }
+    private var publicItem: KeychainItem {
+        KeychainItem(service: item.service, account: item.account.map { Self.publicAccount($0) }, accessGroup: item.accessGroup)
+    }
+    private func knownPublicKeys(of stored: SecretBytes) -> KeyPublicPoints? {
+        guard let beside = try? items.read(publicItem) else { return nil }
+        let digest = Self.digest(stored)
+        return beside.withUnsafeBytes { bytes in
+            guard bytes.count == 32 + 2 * 65, bytes.prefix(32).elementsEqual(digest) else { return nil }
+            return KeyPublicPoints(signing: Data(bytes[32..<97]), agreement: Data(bytes[97..<162]))
+        }
+    }
+    private func keepPublicKeys(_ points: KeyPublicPoints, of stored: SecretBytes) throws {
+        guard points.signing.count == 65, points.agreement.count == 65 else { return }
+        try items.remove(publicItem)
+        var beside = Self.digest(stored)
+        beside.append(points.signing); beside.append(points.agreement)
+        _ = items.add(publicItem, secret: SecretBytes(copying: beside), tag: nil)
+    }
+    private static func digest(_ stored: SecretBytes) -> Data { stored.withUnsafeBytes { Data(SHA256.hash(data: $0)) } }
+
+    public func sign(body: Data) async throws -> Data {
+        do { return try await loadKey().sign(body: body) } catch { throw refusal(error) }
+    }
+    public func sharedSecret(peer: Data) async throws -> SecretBytes {
+        do { return try await loadKey().sharedSecret(peer: peer) } catch { throw refusal(error) }
+    }
+    /// What the system says of a key it doesn't let be used while the device is locked, in the word the apps' screens
+    /// answer with "unlock this device". An invalid or missing key stays what it is.
+    private func refusal(_ error: any Error) -> any Error {
+        use == .whileUnlocked && KeyProviderError.map(error) == .presenceFailed ? KeyProviderError.presenceFailed : error
+    }
 }

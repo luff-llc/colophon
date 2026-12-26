@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import ColophonKeys
+import ColophonKit
 @testable import ColophonSession
 
 @MainActor struct MemberReadinessTests {
@@ -50,6 +52,41 @@ import Testing
         // The worker wrote behind the session's back: the session may see the folder change and be refreshing just now.
         for _ in 0..<500 where owner.session.phase != .ready { try await Task.sleep(for: .milliseconds(10)) }
         #expect(owner.session.phase == .ready, "\(owner.session.phase)")
+    }
+
+    /// On a locked device the owner's key signs nothing: what the library owes waits, the sync stands, and the first one
+    /// after the device is unlocked makes it.
+    @Test func whatTheLibraryOwesWaitsWhileTheOwnerKeyIsLocked() async throws {
+        let clock = ReadinessClock()
+        let relay = SimHome(base: "https://home.example/v1/accounts/locked-owner")
+        let key = LockableKeys()
+        relay.now = { Int64(clock.now.timeIntervalSince1970 * 1000) }
+        let home = HomeConfiguration(endpoint: try #require(URL(string: relay.base + "/")), request: { account in
+            relay.setAccount(account)
+            return try relay.memberRequest(account: account, createdMs: Int64(clock.now.timeIntervalSince1970 * 1000) - 5_000)
+        }, transport: relay)
+        let owner = Device(homes: [home], createWithoutHome: false, namespaces: ["notes"], ownerKey: key, clock: { clock.now })
+        await owner.session.create()
+        owner.session.stopSync()
+        try #require(owner.session.phase == .ready, "\(owner.session.phase)")
+        let guest = Device(medium: owner.medium, namespaces: ["notes"], clock: { clock.now })
+        await guest.session.restore()
+        let expiry = Date(timeIntervalSince1970: floor(clock.now.timeIntervalSince1970) + 3600)
+        let scanned = try await owner.session.scanRequest(try await guest.session.exportRequest())
+        try await owner.session.approve(scanned.request, pairing: scanned.pairing,
+                                        grant: RecordGrantOptions(namespaces: nil, access: nil, expires: ISO8601DateFormatter().string(from: expiry), writeBudget: nil))
+        try #require(await owner.session.syncNow(), "\(owner.session.homeIssues) \(owner.session.homeFaults)")
+        let entries = { try owner.medium.listing().filter { $0.path.hasPrefix("authority/") }.count }
+        let before = try entries()
+        clock.advance(by: 3700)
+        await owner.session.refresh()
+        key.locked = true
+        #expect(await owner.session.syncNow(), "\(owner.session.homeIssues) \(owner.session.homeFaults)")
+        #expect(owner.session.hasUsableContent)
+        #expect(try entries() == before)
+        key.locked = false
+        _ = await owner.session.syncNow()
+        #expect(try entries() == before + 1)
     }
 
     @Test func provisionalAndRevokedMembersAreDeniedAndMissingEpochKeysStayUnavailable() async throws {
@@ -150,6 +187,18 @@ import Testing
         }
     }
 
+}
+
+/// An owner key as the system gives it: its ID is known, and it is refused while the device is locked.
+private final class LockableKeys: AsyncKeyProvider, @unchecked Sendable {
+    private let base = SoftwareKeys()
+    private let lock = NSLock()
+    private var isLocked = false
+    var locked: Bool { get { lock.withLock { isLocked } } set { lock.withLock { isLocked = newValue } } }
+    private func check() throws { if locked { throw KeyProviderError.presenceFailed } }
+    func publicKeys() async throws -> KeyPublicPoints { try await base.publicKeys() }
+    func sign(body: Data) async throws -> Data { try check(); return try base.sign(body: body) }
+    func sharedSecret(peer: Data) async throws -> SecretBytes { try check(); return try await base.sharedSecret(peer: peer) }
 }
 
 /// A fixed clock keeps the inclusive expiry boundary independent of test execution time.
