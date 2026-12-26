@@ -292,5 +292,14 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
         try await settle(app, relay, clock)
         try await settle(owner, relay, clock)
         #expect(try await SavedStore(session: owner.session).load(ItemsQuery(limit: 50)).get().total == 1, "what it writes from then on arrives")
+
+        // Removed while its time still ran, or a moment after it ended: it can't learn the second.
+        if !late { clock.set(Self.t0 + 90 * 86_400_000 + 1) }
+        try await owner.session.revoke(memberID: member)
+        try await settle(owner, relay, clock)
+        _ = await app.session.syncNow()
+        let code = late ? "refused:revoked" : "refused:expired"
+        #expect(app.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: code, retryAfterSeconds: nil)], "\(describe(app))")
+        #expect(app.session.removedAtHome == late, "\(describe(app))")
     }
 }

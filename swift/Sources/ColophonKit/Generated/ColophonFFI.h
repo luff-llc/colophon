@@ -1032,6 +1032,11 @@ RustBuffer uniffi_colophon_ffi_fn_method_accountengine_query_json(uint64_t ptr, 
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_query_saved_json(uint64_t ptr, RustBuffer namespace, RustBuffer name, RustBuffer args_json, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_RAN_OUT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_RAN_OUT
+int8_t uniffi_colophon_ffi_fn_method_accountengine_ran_out(uint64_t ptr, int64_t now_ms, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_READ_BLOB
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_READ_BLOB
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_read_blob(uint64_t ptr, RustBuffer namespace, RustBuffer digest, RustCallStatus *_Nonnull out_status
@@ -3840,6 +3845,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_query_json(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_QUERY_SAVED_JSON
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_QUERY_SAVED_JSON
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_RAN_OUT
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_RAN_OUT
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_ran_out(void
     
 );
 #endif

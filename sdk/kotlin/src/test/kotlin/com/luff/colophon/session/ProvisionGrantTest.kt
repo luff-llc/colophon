@@ -272,6 +272,15 @@ class ProvisionGrantTest {
                 settle(app, relay)
                 settle(owner, relay)
                 assertEquals(1, admitted(owner.session), "what it writes from then on arrives")
+
+                // Removed while its time still ran, or a moment after it ended: it can't learn the second.
+                if (!late) now.set(t0 + 90 * 86_400_000L + 1)
+                owner.session.revoke(member)
+                settle(owner, relay)
+                app.session.syncNow()
+                val told = app.session.homeIssues.map { (it.problem as? HomeProblem.RemoteCallRefused)?.code }
+                assertEquals(listOf(if (late) "refused:revoked" else "refused:expired"), told, app.describe())
+                assertEquals(late, app.session.state.value.removedAtHome, app.describe())
             } finally {
                 devices.forEach { it.close() }
                 relay.stop()

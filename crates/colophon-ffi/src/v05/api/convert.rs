@@ -566,7 +566,6 @@ pub(crate) fn member(m: &acc::MemberInfo) -> AccountMember {
         session: m.session,
         granted_by: m.granted_by.clone(),
         last_ms: m.last_ms,
-        ran_out: m.ran_out,
     }
 }
 pub(crate) fn standing(s: &acc::Standing) -> Standing {

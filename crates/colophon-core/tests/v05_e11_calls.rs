@@ -1267,10 +1267,14 @@ fn a_member_past_its_end_asks_for_the_history_and_nothing_else() {
                                    ("PUT", &op), ("POST", "/records/batch"), ("POST", "/stream/ticket"), ("GET", "")] {
                 assert_eq!(check(&ahead, method, path, false).as_deref(), Some(refused), "{case}: {method} {path}");
             }
-            // What every host reads to tell an end from a removal.
-            f.account.advance(LATER).unwrap();
-            let row = f.account.members().into_iter().find(|m| m.member.id == a).unwrap();
-            assert_eq!(row.ran_out, holds == Holds::Nothing, "{case}");
+            // What a host asks to tell an end from a removal, with its own clock: this engine's still stands before the end.
+            let src = MemSource::new();
+            src.store_account(&f.account);
+            let member = member_engine(&f, &f.host, &src, &a, NOW);
+            let ran_out = |at: i64| member.account().ran_out(at);
+            let last = if by_law { END + 999 } else { END };
+            assert_eq!((ran_out(last), ran_out(last + 1)), (false, holds == Holds::Nothing), "{case}");
+            assert!(!f.account.ran_out(last + 1), "{case}: the owner is no member");
         }
     }
 }

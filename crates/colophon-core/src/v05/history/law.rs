@@ -1101,7 +1101,8 @@ impl State {
         let Some(m) = record.filter(|m| m.revoked_seq.is_none() && m.provisional.is_none()) else {
             return false;
         };
-        let law_end = self.member_law_end_ms(id).filter(|end| *end < at_ms);
+        // The law counts whole seconds and holds through its last.
+        let law_end = self.member_law_end_ms(id).filter(|end| end.saturating_add(999) < at_ms);
         (law_end.is_some() || m.expires_ms.is_some_and(|end| at_ms > end))
             && self.member_granted_at(id, false, law_end.unwrap_or(at_ms))
     }

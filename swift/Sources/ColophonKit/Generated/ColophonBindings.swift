@@ -1834,6 +1834,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func querySavedJson(namespace: String, name: String, argsJson: String) throws  -> String
     
     /**
+     * Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
+     * holds no removal of it. Its home may know of one: it answers `refused:revoked` for both.
+     */
+    func ranOut(nowMs: Int64) throws  -> Bool
+    
+    /**
      * The whole blob's authenticated plaintext.
      */
     func readBlob(namespace: String, digest: String) throws  -> Data
@@ -3768,6 +3774,20 @@ open func querySavedJson(namespace: String, name: String, argsJson: String)throw
         FfiConverterString.lower(namespace),
         FfiConverterString.lower(name),
         FfiConverterString.lower(argsJson),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
+     * holds no removal of it. Its home may know of one: it answers `refused:revoked` for both.
+     */
+open func ranOut(nowMs: Int64)throws  -> Bool  {
+    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_ran_out(
+            self.uniffiCloneHandle(),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
     )
 })
 }
@@ -9398,11 +9418,6 @@ public struct AccountMember: Equatable, Hashable {
      * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
      */
     public let lastMs: Int64?
-    /**
-     * Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
-     * Its home may know of one: it answers `refused:revoked` for a removal and for an end that the law set.
-     */
-    public let ranOut: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -9412,11 +9427,7 @@ public struct AccountMember: Equatable, Hashable {
          */grantedBy: [String], 
         /**
          * The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
-         */lastMs: Int64?, 
-        /**
-         * Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
-         * Its home may know of one: it answers `refused:revoked` for a removal and for an end that the law set.
-         */ranOut: Bool) {
+         */lastMs: Int64?) {
         self.id = id
         self.label = label
         self.kind = kind
@@ -9431,7 +9442,6 @@ public struct AccountMember: Equatable, Hashable {
         self.session = session
         self.grantedBy = grantedBy
         self.lastMs = lastMs
-        self.ranOut = ranOut
     }
 
     
@@ -9463,8 +9473,7 @@ public struct FfiConverterTypeAccountMember: FfiConverterRustBuffer {
                 home: FfiConverterBool.read(from: &buf), 
                 session: FfiConverterUInt64.read(from: &buf), 
                 grantedBy: FfiConverterSequenceString.read(from: &buf), 
-                lastMs: FfiConverterOptionInt64.read(from: &buf), 
-                ranOut: FfiConverterBool.read(from: &buf)
+                lastMs: FfiConverterOptionInt64.read(from: &buf)
         )
     }
 
@@ -9483,7 +9492,6 @@ public struct FfiConverterTypeAccountMember: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.session, into: &buf)
         FfiConverterSequenceString.write(value.grantedBy, into: &buf)
         FfiConverterOptionInt64.write(value.lastMs, into: &buf)
-        FfiConverterBool.write(value.ranOut, into: &buf)
     }
 }
 
@@ -25357,6 +25365,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_query_saved_json() != 42594) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_ran_out() != 11253) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_read_blob() != 64929) {

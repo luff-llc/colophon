@@ -4400,7 +4400,10 @@ actor SessionWorker {
                         if let said = refusal.code, said.hasPrefix("refused:") {
                             // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
                             var code = said
-                            if said == "refused:revoked", try await engine.run({ try $0.me() }).member?.ranOut == true { code = "refused:expired" }
+                            if said == "refused:revoked" {
+                                let time = nowMs
+                                if (try? await engine.run({ try $0.ranOut(nowMs: time) })) == true { code = "refused:expired" }
+                            }
                             problem = awaitingApproval && code == "refused:revoked"
                                 ? .waitingForApproval : .remoteCallRefused(code: code, retryAfterSeconds: wait)
                         } else {

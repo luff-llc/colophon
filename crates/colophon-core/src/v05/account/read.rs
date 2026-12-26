@@ -94,9 +94,6 @@ pub struct MemberInfo {
     /// The last millisecond it is in. The law counts whole seconds and holds through the last, so where the law
     /// ends it this is up to 999 ms after `expires_ms`.
     pub last_ms: Option<i64>,
-    /// Time alone keeps it out now: its terms' end or the law's passed, and the history here holds no removal of it.
-    #[serde(default)]
-    pub ran_out: bool,
     /// Added by an activation that is not final yet.
     pub provisional: bool,
     /// A home of the account.
@@ -1037,7 +1034,6 @@ impl Account {
                     // given no end after it had one: shown as none, like a member that never had one.
                     expires_ms: ends_ms.filter(|at| *at < NO_END_MS),
                     last_ms: last_ms.filter(|at| *at < NO_END_MS),
-                    ran_out: st.member_ran_out(&id, self.now_ms),
                     provisional: m.provisional.is_some(),
                     home: m.home != HomeStatus::NotHome,
                     session: m.end_sessions.len() as u64,
@@ -1177,9 +1173,11 @@ impl Account {
         self.d.auth.state().member_law_end_ms(id)
     }
 
-    /// Whether time alone keeps a member out now: its terms' end or the law's passed, and nobody removed it.
-    pub fn member_ran_out(&self, id: &str) -> bool {
-        self.d.auth.state().member_ran_out(id, self.now_ms)
+    /// Whether time alone keeps this member out at `now_ms`: its terms' end or the law's passed, and the history here
+    /// holds no removal of it. Its home may know of one: it answers `refused:revoked` for a removal and for an end that
+    /// the law set. Every host asks this one, with its own clock, before it calls such a refusal a removal.
+    pub fn ran_out(&self, now_ms: i64) -> bool {
+        matches!(self.me, Identity::Member(_)) && self.d.auth.state().member_ran_out(self.me.id(), now_ms)
     }
 
     /// The home that orders this library's changes: the law's main home while it is current,

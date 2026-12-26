@@ -1464,7 +1464,7 @@ impl Session {
                             // Its time ran out here and it wasn't renewed. Whether it was removed since, it can't learn:
                             // a home also says `refused:revoked` of an end that the library's law set.
                             let ended = matches!(f, Fault::Unauthorized { .. })
-                                .then(|| self.engine.account().member_ran_out(&self.identity.id()))
+                                .then(|| self.engine.account().ran_out(env.now()))
                                 .filter(|ran_out| *ran_out)
                                 .and_then(|_| Some(CliError::standing("expired", crate::words::reason("expired")?)));
                             out.failure = ended.or_else(|| failure_of(f)).or(out.failure.take());

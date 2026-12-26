@@ -53,7 +53,7 @@ for (const [name, late, removed] of [
       await sync(app, () => app.session.phase.kind === 'ready');
 
       if (removed) {
-        if (late) now = end + 10_000;
+        if (late) now = end + 1;
         await owner.session.revoke(app.session.memberId!);
         await sync(owner, clean(owner));
         await app.session.syncNow();
@@ -87,3 +87,51 @@ for (const [name, late, removed] of [
     } finally { for (const d of devices) d.close(); }
   }, 60_000);
 }
+
+test('a change of law that drops a member is no end of its time, once the member holds it', async () => {
+  let now = T0;
+  const clock = (): number => now;
+  const relay = await RelayHome.make(host, `https://home.test/v1/accounts/dropped-${crypto.randomUUID().slice(0, 8)}`, clock);
+  const homes = [{ endpoint: `${relay.base}/`, transport: relay.transport() }];
+  const owner = await Device.make({ now: clock, homes: [{ ...homes[0]!, request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+  let app: Device | undefined;
+  const sync = async (device: Device): Promise<void> => { for (let n = 0; n < 4; n++) { now += 1000; await device.session.syncNow(); await relay.tick(); } };
+  try {
+    await owner.session.create();
+    owner.session.stopSync();
+    await sync(owner);
+    app = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), homes });
+    await app.session.restore();
+    app.session.stopSync();
+    const { request, pairing } = await owner.session.scanRequest(await app.session.exportRequest());
+    const end = T0 + 600_000;
+    await owner.session.approve(request, pairing, { expires: iso(end) });
+    await sync(owner);
+    await sync(app);
+    equal(app.session.phase.kind, 'ready', app.describe());
+
+    // No session drafts a law, so this signs one below it.
+    const member = app.session.memberId!;
+    const worker = (owner.session as any).worker;
+    await worker.withOwner(undefined, async (engine: any, custody: unknown, id: string, waiting: AbortSignal) => {
+      const { law } = JSON.parse(engine.run((e: any) => e.law_show_json()));
+      law.grants = law.grants.filter((g: { id: string }) => g.id !== member);
+      await worker.byLaw(engine, custody, id, JSON.stringify({ operation: 'amend', law }), waiting);
+    });
+    await sync(owner);
+    await sync(app);
+    const problems = (): unknown[] => app!.session.state.homeIssues.map(i => i.problem);
+    // Its home gives it no history any more, so this is the home's word for as long as its time runs.
+    expect(problems()).toEqual([{ kind: 'remoteCallRefused', code: 'refused:revoked' }]);
+    equal(removedAtHome(app.session.state), true, app.describe());
+    now = end + 1;
+    await sync(app);
+    expect(problems()).toEqual([{ kind: 'remoteCallRefused', code: 'refused:expired' }]);
+    // The change reaches it another way, such as a shared folder: now it knows better.
+    await app.medium.write(owner.medium.listing().filter(e => e.path.startsWith('authority/')).map(e => ({ path: e.path, bytes: owner.medium.read(e.path) })));
+    await sync(app);
+    equal(app.session.phase.kind, 'denied', app.describe());
+    expect(problems()).toEqual([{ kind: 'callRefused', code: 'refused:revoked' }]);
+    equal(removedAtHome(app.session.state), false, 'it knows so itself');
+  } finally { app?.close(); owner.close(); }
+}, 60_000);

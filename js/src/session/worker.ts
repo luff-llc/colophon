@@ -1917,6 +1917,7 @@ export class SessionWorker {
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
     try { awaitingApproval = plain<Standing>(engine.run(e => e.me())).kind === glue.StandingKind.Unknown; } catch { /* not known */ }
+    const ranOut = (): boolean => { try { return engine.run(e => e.ran_out(BigInt(this.nowMs))); } catch { return false; } };
     for (const home of homes) {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
@@ -2030,8 +2031,7 @@ export class SessionWorker {
             const wait = refusal?.retryAfterSeconds;
             if (refusal && (!authorityReply || wait !== undefined)) {
               // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
-              const code = refusal.code === 'refused:revoked' && plain<Standing>(engine.run(e => e.me())).member?.ranOut
-                ? 'refused:expired' : refusal.code;
+              const code = refusal.code === 'refused:revoked' && ranOut() ? 'refused:expired' : refusal.code;
               const retry = wait === undefined ? {} : { retryAfterSeconds: wait };
               let problem: HomeProblem | undefined;
               if (code !== undefined && code.startsWith('refused:')) {
