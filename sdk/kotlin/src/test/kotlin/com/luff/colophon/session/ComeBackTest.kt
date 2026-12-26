@@ -210,7 +210,8 @@ class ComeBackTest {
         asker.flow.askToBeLetInAgain()
         assertEquals(key, asker.keys.id)
 
-        library.renewAccess(key, System.currentTimeMillis() + 3_600_000)
+        val read = assertNotNull(library.worker.renewalReview(key))
+        library.renewAccess(key, System.currentTimeMillis() + 3_600_000, read)
         settled(library)
         asker.restart()
         assertEquals(library.libraryId, asker.open().libraryId)
