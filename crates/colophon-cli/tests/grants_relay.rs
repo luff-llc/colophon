@@ -324,7 +324,16 @@ fn a_key_that_is_touched_signs_for_production_and_nothing_else() {
         touch(&owner, &["keys", "add", line, "--signs", purposes, "--expires", expires, "--yes"])
     };
     touch(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--check", finger["check"].as_str().unwrap(), "--dry-run"]);
-    assert!(no(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--check", "2222 2222 2222", "--dry-run"]).contains("check"));
+    assert!(no(&owner, &["keys", "add", line, "--signs", "production.deploy", "--expires", "7d", "--check", "2222 2222 2222", "--dry-run"]).starts_with("checkDiffers"));
+    // Without its proof, nothing shows that a key was held where it was asked for.
+    let bare = {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+        let mut asked: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(line).unwrap()).unwrap();
+        asked.as_object_mut().unwrap().remove("proof").unwrap();
+        URL_SAFE_NO_PAD.encode(asked.to_string())
+    };
+    let said = no(&owner, &["keys", "add", &bare, "--signs", "production.deploy", "--expires", "7d", "--yes"]);
+    assert!(said.starts_with("notGranted") && said.contains("no proof"), "{said}");
     assert_eq!(touch(&owner, &["keys"])["keys"].as_array().unwrap().len(), 1, "a preview adds nothing");
     assert_eq!(give(line, "production.deploy", "7d")["signer"], true);
     let listed = touch(&owner, &["keys"]);
