@@ -663,7 +663,8 @@
         ],
         "tests": [
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aRemovedDeviceTakesItsKeyWithIt",
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aKeyWhoseRemovalHasToWaitIsSaid"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aKeyWhoseRemovalHasToWaitIsSaid",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aKeyWithOnlyADevicesNameStays"
         ]
       },
       "js": {

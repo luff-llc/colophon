@@ -1233,12 +1233,12 @@ class DeviceLibraryFlow(
         val waitingChanges = st.notices.waiting
         val removed = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt != null }
         val here = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt == null }.map { it.label }.toSet()
-        /** The device that held key [c] and was removed, by the rule [devices] knows a device's key by. */
+        /** The device that held key [c] and was removed, or, for a key that names no holder, may have. */
         fun removedHolder(c: Controller): String? = when {
             c.form == SignForm.WEBAUTHN || c.id == deviceOwnerId -> null
             // One that was let in again under the same ID holds it, removed or not before.
             c.holder != null -> if (st.members.any { it.id == c.holder && it.revokedAt == null }) null else removed.lastOrNull { it.id == c.holder }?.label
-            c.label in here || st.libraryKeys.count { it.label == c.label && it.holder == null && it.form != SignForm.WEBAUTHN && !it.provisional } != 1 -> null
+            c.label in here -> null
             else -> removed.lastOrNull { it.label == c.label }?.label
         }
         val askedRemovals = askedRemovals(st.libraryId)
@@ -1258,6 +1258,7 @@ class DeviceLibraryFlow(
                 isLastOwner = st.isLastOwner(c.id),
                 isBeingRemoved = removal != null,
                 removedDevice = removedHolder(c),
+                removedDeviceIsByName = c.holder == null && removedHolder(c) != null,
                 removalEnded = removal == null && c.id in askedRemovals,
                 // Until a home recorded it, it can't be finished, whatever the clock says.
                 removingAtMs = removal?.takeIf { it.recorded || it.dueMs > settings.now() }?.dueMs,
@@ -1289,10 +1290,10 @@ class DeviceLibraryFlow(
         return members.map { m ->
             val keyId = if (m.id == st.memberId) deviceKeys.firstOrNull { it.id == deviceOwnerId }?.id
                 else deviceKeys.firstOrNull { it.holder == m.id }?.id
-                    ?: deviceKeys.filter { it.label == m.label && it.holder == null && it.id != deviceOwnerId }
-                        .takeIf { it.size == 1 && members.count { o -> o.label == m.label } == 1 }?.first()?.id
+            // A name proves nothing: another device can have had it.
+            val mayHold = keyId == null && m.id != st.memberId && deviceKeys.any { it.label == m.label && it.holder == null && it.id != deviceOwnerId }
             LibraryDevice(m.id, m.label, m.id == st.memberId, _entryDates.value[m.since.toLong()], keyId,
-                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs), keyIsLastOwner = keyId != null && st.isLastOwner(keyId))
+                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs), keyIsLastOwner = keyId != null && st.isLastOwner(keyId), mayHoldKey = mayHold)
         }
     }
 
@@ -1636,7 +1637,10 @@ class DeviceLibraryFlow(
 
     // Devices and access
 
-    /** Removes another device, and the library key it holds, so a lost phone can't change keys or homes. */
+    /**
+     * Removes another device, and the library key it holds, so a lost phone can't change keys or homes. A key it only may hold
+     * ([LibraryDevice.mayHoldKey]) stays, and the notice says to look in Keys.
+     */
     suspend fun removeDevice(id: String) = act {
         val session = openSession()
         val facts = facts(session.state.value)
@@ -1650,6 +1654,7 @@ class DeviceLibraryFlow(
         if (!out) return@act
         // From here the device is out, whatever becomes of its key: what the library holds then says what the person hears.
         if (key?.isLastOwner == true) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name, isLastOwner = true)
+        else if (device.mayHoldKey) _notice.value = LibraryFlowNotice.RemovedDeviceMayHoldKey(device.name)
         else if (key != null) {
             try { removeKeyNow(session, key) } catch (e: CancellationException) { throw e } catch (_: Exception) { readAgain(session) }
             if (session.libraryKeys.any { it.id == key.id } && notice.value !is LibraryFlowNotice.KeyRemovedWithMore) {

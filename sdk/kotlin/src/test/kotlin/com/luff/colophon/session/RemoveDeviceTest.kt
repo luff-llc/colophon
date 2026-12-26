@@ -140,4 +140,34 @@ class RemoveDeviceTest {
             assertEquals(listOf(true), page.removedDeviceKeys.map { it.isBeingRemoved })
         } finally { test.close() }
     }
+
+    /** A key that only shares a device's name is never removed with it: the person is told to look. */
+    @Test(timeout = 300_000)
+    fun aKeyWithOnlyADevicesNameStays() = runBlocking<Unit> {
+        val test = PhonesAtAHome("remove-by-name")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet")
+            val words = LibraryFlowWords("Taupe", "notes")
+            val address = test.library(phone)
+            test.sync(phone)
+            tablet.flow.start(); tablet.flow.signInWithPasskey(address)
+            test.sync(tablet); test.sync(phone)
+            fun page() = phone.flow.facts(phone.session.state.value)
+            val name = page().devices.single { !it.isThisDevice }.name
+            // An older key: it names no holder.
+            val older = SoftwareKeys()
+            phone.session.appointHomes(listOf(), AdditionalController(older, name, ColophonDevice.OWNER_ROLES))
+            test.sync(phone)
+            val key = page().keys.single { it.id == KeyCustody.keyId(older) }
+            val row = page().devices.single { !it.isThisDevice }
+            assertEquals(null to true, row.keyId to row.mayHoldKey)
+            assertTrue("may hold a key" in words.device(row) && words.confirmRemoveDevice(row).lines.any { "which stays" in it })
+            phone.flow.removeDevice(row.id)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.RemovedDeviceMayHoldKey(name), phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(page().devices.none { it.id == row.id } && phone.session.libraryKeys.any { it.id == key.id })
+            val left = page().removedDeviceKeys.single()
+            assertEquals(Triple(key.id, name, true), Triple(left.id, left.removedDevice, left.removedDeviceIsByName))
+            assertTrue("may still hold a key" in words.removedDeviceKey(left))
+        } finally { test.close() }
+    }
 }
