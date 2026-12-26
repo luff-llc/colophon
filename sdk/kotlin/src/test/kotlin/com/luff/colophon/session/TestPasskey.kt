@@ -15,6 +15,8 @@ class TestPasskey(val rp: String = "id.example.com", val credential: ByteArray =
     private val signing = P256.point(key.public as ECPublicKey)
     private val assertions = AtomicInteger()
     val assertCount: Int get() = assertions.get()
+    /** What the platform kept with it when it was made: a library's passkey carries the library's ID. */
+    @Volatile var userHandle: ByteArray? = null
     override val form: SignForm get() = SignForm.WEBAUTHN
     override val supportsPrf: Boolean get() = true
     override suspend fun publicKeys() = KeyPublicPoints(signing.copyOf(), ByteArray(0))
@@ -42,7 +44,7 @@ class TestPasskey(val rp: String = "id.example.com", val credential: ByteArray =
         override suspend fun get(challenge: String, credential: ByteArray?): PasskeyGet {
             if (credential != null && !credential.contentEquals(this@TestPasskey.credential)) throw KeyCustodyException.Unsupported()
             val a = assertFrom(origin, challenge, null)
-            return PasskeyGet(this@TestPasskey.credential.copyOf(), a.signature, a.authenticatorData, a.clientData)
+            return PasskeyGet(this@TestPasskey.credential.copyOf(), a.signature, a.authenticatorData, a.clientData, userHandle)
         }
     }
 }

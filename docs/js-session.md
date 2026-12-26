@@ -29,7 +29,12 @@ the engine's; the session only chooses what to show and what to call next.
 | `books.ts`, `books-lookup.ts`, `books-import.ts` | `setBookPlace`, `changedBooks` (what a sync reads again, from the heads in one list), `lookupBook`, `pickEdition`, `fillBookCovers`, `previewBooksImport` and `addImportedBooks`. The core builds and ranks a lookup and decides every write; the page fetches and signs. |
 | `gate.ts` | `gateContent` (what a library screen shows for each phase), `GateActionWords` (each action's button), `attachPageLifecycle` (lock when the page is hidden). A screen's `message` is always the SDK's words; the engine's own text is only in `detail`. |
 | `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
-| `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it and when it was asked, waiting, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
+| `locate.ts` | `findHostedLibrary` and `locateLibrary`: where a hosted library lives, by the purchase that pays for it or by its ID, as the app's service answers it. A place to look and nothing more. |
+| `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it, when it was asked and when it ends, waiting, Not let in and an ended request with Ask Again and Check, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
+| `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
+| `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
+| `join-wait.ts` | `JoinWait`: the wait behind those screens. The code stays on the screen through every check; the line under it says when the home last answered (`checkedMs`) and, offline, that the browser keeps asking. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
+| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-devices.ts`, `library-access.ts`, `library-passkeys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, `flow.devices` the devices in it, `flow.access` what apps and agents may do, `flow.passkeys` adds a passkey, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -223,6 +228,30 @@ Phases: `opening`, `noLibrary`, `creating`, `waitingForApproval` (with its code)
 usable)` maps a phase to the library or to a screen with its actions; content is shown only while the session says it
 is usable.
 
+**A library that can't be opened says why** (`library-problem.ts`). `libraryProblem(session.state)` while
+`!session.hasUsableContent`, or `problemFor(error)` for what `start` or `join` threw, is `unreachable`, `homeBusy`,
+`updateRequired`, `keysUnavailable`, `deviceFull`, `homeGone`, `testLibraryEnded` or `other`; undefined is a phase with a
+screen of its own (`gateContent`). `LibraryFlowWords.cannotOpen` has the words. Only `unreachable` and `homeBusy` try again by
+themselves (`triesAgain`); leaving is offered only where waiting can't help (`canLeave`). `homeGone` comes only from the read
+of the library's history: a 404 in an exchange doesn't say what was missing. `mountWebLibrary` shows them, also when the page
+opens offline before the engine is loaded (30 s, doubling to 5 min, at once when online or shown again). It says that the
+home no longer has the library only if that home answered for it before; otherwise the address may be wrong.
+
+**Leaving in a browser** deletes its key and everything it keeps, and asks first while changes wait. Nothing is signed: the
+library lists this browser until a device removes it, and the question says how to end its access. Every tab of the site goes back to the first
+screen, and a store that another tab deletes is closed at once and answers nothing from then on. While a tab doesn't close
+them, the deletion waits for it, also after a reload, and the first screen says to close the other tabs. A page that Back or
+Forward brings back as it was looks again at what is kept, and starts over when its library was left.
+
+**The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `notYet`,
+`synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `unfinished`, `updateNeeded`
+or `notAccepted`, with `lastMs`, when one last worked. It is `synced` only after an exchange that finished with no issue and no
+fault at any home, and only then does `state.lastSyncedMs` move; before the first it is `notYet`, and a stopped library is
+`updateNeeded`. A home that
+answers 5xx or "busy" is `homeUnavailable`, not `offline`; one that names why it refused, as a full one does with 507, is
+`refused`. While an exchange is under way the status stays what the one before it came to. `flow.words.rowStatus` and
+`flow.words.syncLine` have the words, and `mountWebLibrary` shows the line over the content while something is wrong.
+
 **A namespace this member was never granted.** A session is `denied` only when its own member has lost access it was
 granted, never because the library declares namespaces this member was never granted (`libraryNamespaces` wider than
 `namespaces`). The member itself is judged first, as the core judges a member current (spec §10.1): a member that is
@@ -301,7 +330,7 @@ where a key is removed `enactChange(id, keeping)` and `performAct(act, args, kee
 A change that needs one of those, or gives what this device's key can't open, stays waiting until then.
 Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
 someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
-to leave it out, or when a home is gone for good. `endsWriting` says when that is likely, as far as this device can tell.
+to leave it out, or when a home is gone for good. That refusal is a `WouldTakeBack`, a `SessionError` with the code `invalidCommand`. `endsWriting` says when that is likely, as far as this device can tell.
 An act or a waiting change the core refuses was never signed: the call throws `SessionError` `invalidCommand` with the
 core's own words, and the session stays as it was.
 `cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
@@ -323,6 +352,155 @@ same-account member-link action. These are separate authority actions. Swift and
 the same pair of helpers for sessions configured with the namespace. On Swift,
 `ensureCatalog([LibraryCatalog.displayNames])` declares it and gives the owner's device
 an ordinary namespace write grant. The controller link is still a separate authority action.
+
+### Letting a device in, on your own screens
+
+`LibraryFlow` is what a person does with the open library besides using it: state and actions, no page. Give it a session
+that holds a key of the library.
+
+```ts
+const flow = new LibraryFlow(session, { appName: 'Sepia' });
+const asking = await flow.letIn.read(code, 'relayed');       // 'camera' only for your own live camera on the other screen
+if (!asking) show(flow.words.letInProblem(flow.state.letInProblem!));
+// Show flow.words.letIn(asking). While asking.comparesCheck, the only answers are They Match and They Don't Match.
+const compared = await flow.letIn.confirm(asking);            // They Match; flow.letIn.differs(asking) for They Don't Match
+if (compared && await flow.letIn.allow(compared)) show(flow.words.letInDone(compared));
+```
+
+A code that a home, a link, a picture or a pasted line carried is `relayed`: whoever carried it could have put another in
+its place, so `allow` refuses it until `confirm`. What was read decides, never your copy of it; from the copy it takes only
+`allowedServices` (none until you set them) and an `endsMs` no later than was asked for. When an approval didn't go
+through, such as a closed passkey prompt, `allow` can be called again for the same review. A review lasts ten minutes, and
+five read and not confirmed within an hour are the limit. `flow.state` has `working`, the `notice` of the last step
+(`flow.words.notice`) and `letInProblem`; `flow.subscribe` also calls when the library changed, so a screen needs only that one.
+
+`flow.requests` lists the devices and apps that wait at the library's home: `watch()` while the screen shows, `refresh()`
+once, `state.joinRequests` for the rows and how the last read went (a failed one keeps the rows and says `failed`). Each
+row was checked again here. Allow is `letIn.read(row.code, 'relayed')` and its check; Don't Allow is
+`requests.dontAllow(row)`, which the asking device reads at the home. It declines the request in that row and no other:
+when the device asked anew, or its request waits no more, nothing is declined, the list is read again and the notice says
+which. A review that ends in Don't Allow or They Don't Match is told at the home too, and the notice says when that failed.
+Only the library's first home is asked and told; a request that waits at another comes by code. The home shows the list to
+a device of the library only, so the session needs `memberKind: Device`; an app's session gets `notAllowed`.
+
+Enter a Code is `letIn.enterCode(code, signal)`: it tells the device that shows the code which library this is, waits
+(`state.awaitingCodeFrom`) and reads its request, whose check is compared like any other. Both sides meet at one home:
+name it with `LibraryFlowOptions.meetingHome` when the library is kept elsewhere. A browser shows a code of its own when
+`mountWebLibrary` has `meetingHome` (From Another Device on the first screen); its renderer draws `shortCode`. The web
+app's origin has to be in that home's CORS list. `ShortCode` is the same without a page.
+
+A library that a short code named was named through a home, so the browser asks its own person too: `mountWebLibrary` shows
+the check with They Match (`join.check.matches`) and They Don't Match (`join.check.differs`), on `join.waiting` and, once
+the library let it in, on `join.compare`. Until They Match it calls only `session.wasLetIn(account)`, which asks the home
+and stores and opens nothing; then `session.join`. The answer is kept in this browser with the check it was for, so it
+counts after a reload and in every tab of the site, and a new request is compared again. They Don't Match closes the
+meeting, forgets the request with its key and goes back to the first screen. An address the person typed or pasted, or one
+from a purchase, is not asked about. An app that uses `ShortCode` without these screens does the same.
+
+### Finding a hosted library
+
+`await findHostedLibrary(origin, proof)` asks the app's service at `origin` which library a purchase pays for: `found` with
+its ID and https home, or `failed` with why. `unreachable` means that nobody knows, so never say that there is none. The
+answer is only a place to look: ask that library with `session.requestJoin`, and a device of the library lets this browser
+in. `locateLibrary(origin, id)` gives the home of a library that is known by its ID. `mountWebLibrary` offers Find My
+Library when it is given `hosted`, the service and the purchase. The service has to allow the app's origin (CORS).
+
+With `hosted` or `meetingHome` the first screen of `mountWebLibrary` lists the ways in, in order: Find My Library, From
+Another Device, and By Its Address last, on a screen of its own (`join.address`). With neither it asks for the address as
+before. A browser has no passkey sign-in yet; it will come first.
+
+### Keys and waiting changes, on your own screens
+
+`flow.keys.rows` lists the library's keys, the oldest first, each with the day it was made, and the keys that wait to become
+one (`flow.words.keyName`, `keyLine`). `keys.remove(id)` removes one, never the last that can change the library; where the
+library's rules make it wait, the notice says until when, and removing it again after that finishes it.
+
+`flow.keys.waiting` has every change that waits: whose it is, when it can take effect and everything it does. Show all the
+lines of `flow.words.waitingChange(change)`; what can't be told from here is said there (`mayDoMore`), never left out.
+`keys.finish(change)` takes the change the person read: it asks every home first, and if the change does something else by
+then, no longer waits, or would take back what someone wrote, it signs nothing and the notice says so. Offer it while
+`change.finish` is `now`. `keys.stop(shown)` stops everything that waits, so ask with
+`flow.words.stopChange` and pass the whole list that was on the screen: when something else waits by then, nothing is stopped. The library's
+other passkeys are asked for where a key is removed: give `LibraryFlowOptions.relyingParty`, and `passkey` where the page's
+own prompt is not the way to ask.
+
+`flow.passkeys.add()` makes a passkey for the library (`relyingParty` is needed) and adds it as a key: one prompt to make it
+and one more that proves it is held and makes its own lock, so it opens the library by itself. Where the library's rules
+make it wait, the answer is `waiting` and a notice says until when. The step is kept in this browser's private store, public
+parts only: `passkeys.pending` has it after a reload too, and while `pending.canFinish`, Finish Adding is
+`passkeys.finishAdding()`, which asks for the passkey once. Its row in `keys.rows` has `isUnfinished`. If the key is
+removed or its change is stopped, here or on another device, the step ends. Finish Adding finishes only the change that this
+browser signed and kept. If another one adds the key, `pending.canFinish` stays false and the notice `keyChangeUnread` says to
+read that change whole and finish it (`flow.keys.finish`); Finish Adding goes on after that. `session.appointKey(key, label)`
+is the same without a flow: keep the `change` it answers with, and pass it again as `made`.
+
+Ask `flow.canChangeKeys` before offering anything that changes keys, devices or access: it is false for a browser that was
+let in only to use the library, and turns true without a reload. Say who does it instead:
+`flow.words.notice({ kind: 'ownerAddsPasskeys' })`. A step that is asked for anyway signs nothing and says the same.
+
+A browser that was only let in can change the library with a passkey that is already one of its keys: `flow.passkeys.usable`
+lists those that may sign from this page's address and open the library by themselves, and `flow.passkeys.use(id)` asks for
+one once, to know that the person has it here: the core checks its answer against the library's own record of the key. From
+then on `canChangeKeys` is true, without a reload, and the passkey is asked for with every change. Only its ID is kept in this
+browser: after a reload it is looked up in the library's verified history, and forgotten once it isn't a key any more. That
+ID is a hint about which passkey to ask for, not proof that the person is there: `canChangeKeys` says what to offer, and
+the library takes a change only with the passkey's own signature.
+
+**The browser's own stored key is never offered as a key of a library** (Swift's Make This Device a Key). A key in
+IndexedDB can't be exported, but any script that runs on the page's address can use it: one injected script, or one harmful
+dependency, could change the library's keys and put the person's other devices out, with nobody there and nothing asked. A
+passkey asks the person each time. The browser may also clear IndexedDB by itself, and the key would be gone. So a browser's
+own key reads and writes what it was let in for, and no more. An app that makes a library with a `WebCryptoKeyProvider` as
+`ownerController` takes that risk itself: add a passkey, then remove the browser's key.
+
+### Devices, on your own screens
+
+`flow.devices.rows` has the devices in the library with what each may read, change, suggest and sign for, when its access
+ends, and `keyId` when it holds a key of the library; `flow.words.deviceLine(row)` is the line under its name. Without
+`services`, what it may sign for can't be listed here, and the line says so. A page let in as an app is not a device, so it
+isn't in the list. Ask with `flow.words.removeDevice(row)`, then `flow.devices.remove(row)` with the row that was shown: the
+device's key goes with it. If the device became a key since, nothing is done, because the person wasn't told. Where the
+library's rules make the removal wait, nothing is signed and the notice says what to do. If the device is out but its key
+couldn't be removed, the notice says that the key stays. An older key that doesn't name its device is matched by name only
+while nobody else in the library ever had that name; otherwise the row has `mayHoldKey`, the question says so, the key stays,
+and the notice `deviceMayHoldKey` says to look in Keys.
+
+### What apps and agents may do, on your own screens
+
+`flow.access.rows` has every app and agent that was let in, those whose access ended too (`hasEnded`), with
+`flow.words.accessLines(row)`. `access.remove(row)` removes one; ask with `flow.words.removeAccess(row)`.
+
+Every other change begins with `const review = await flow.access.review(row)`, for a row here or in `flow.devices.rows`: the
+whole grant. Show `flow.words.grant(review, ends)`, because a new end gives all of it back, what it signs for too. Then
+`access.giveAgain(review, ends)` gives access that ended until `ends` (milliseconds, or `null` until someone removes it), and
+`access.change(review, { reads, suggests, changes, ends })` gives more of the library, a later end, or both, to access that
+still runs. Offer `flow.access.parts`; a part it has already is left as it is, and nothing is ever taken away here. An agent
+gets parts or an end, not both at once, and only the operations the library allows agents by default (`review.agentOptions`).
+Someone whose access to a part has limits of its own isn't given more of that part, because the limit would go. Pass the very review that was shown: if the
+grant changed since, nothing is signed and the answer is `reviewAgain`. The key that signs reads the grant again itself.
+`review` gives `undefined` for a row that isn't current, and for a grant with conditions that can't be shown here. Where the
+library's rules make it wait, the answer is `waiting`, and it is finished in the changes that wait.
+
+An app or agent whose access ran out signs no call to a home until it knows its new end, so it may have to be given the
+library's history another way, or be let in again.
+
+### Suggestions, on your own screens
+
+`await flow.suggestions.read()` gives what apps and agents suggested in the session's own namespaces and waits for the
+person: `rows`, `complete` (false: something couldn't be read, so no rows doesn't mean that nothing waits) and
+`mayBeOutOfDate`. Read it again when `flow.subscribe` calls. What waits in `library`, such as an app that offers itself, is
+listed too where the session opens that part: list `library` in `namespaces`, or in `libraryNamespaces` once
+`ensureCatalog` gave this device access to it. Show `flow.words.suggestion(row)`, the title with its line breaks, and offer Accept only while
+`row.canAccept`. An app that offers itself as the default is one row for its two suggestions. A change to a book is shown
+whole beside the book as it is, or can't be accepted, and neither can a value that can't be shown as it was written. In
+`library` only an app and a default can be accepted here. Several records in one suggestion are answered by the app whose
+they are. What a suggester wrote is shown by the core's rule for a shown name.
+
+`suggestions.accept(row)` and `decline(row)` take the row that was shown. It is read again first, and if it reads
+differently nothing is signed. The outcome is read after a sync: no notice when the answer stands, else that another device
+answered the other way first, that an app's details and its place as the default were answered in opposite ways, or that the
+homes couldn't confirm it yet. `suggestions.answer(rows, accept)` answers several and gives a `SuggestionAnswer` for each
+(`flow.words.suggestionAnswer`). `Suggestion.chatApp` says which chat app a suggestion was made for.
 
 ## Services and calls: provisioning a test rig by grant
 
