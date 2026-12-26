@@ -67,6 +67,12 @@ sealed class LibraryFlowNotice {
     data class AskedAnew(val name: String) : LibraryFlowNotice()
     /** The person said the two checks differ: the request was turned down. */
     data class ChecksDiffered(val name: String, val kind: DeviceAsking.Kind) : LibraryFlowNotice()
+    /** The answer to a suggestion was saved on this device; what the library decided couldn't be confirmed yet. */
+    data object SuggestionUnconfirmed : LibraryFlowNotice()
+    /** Another device had answered this suggestion the other way, and that stands: it is [accepted] now, or declined. */
+    data class SuggestionChanged(val accepted: Boolean) : LibraryFlowNotice()
+    /** An app's details and its place as the default were answered in opposite ways. */
+    data class AppChoiceSplit(val detailsAccepted: Boolean) : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
     data object NeedsHomeFirst : LibraryFlowNotice()
     /** This device can't make that kind of key (no security key support here). */

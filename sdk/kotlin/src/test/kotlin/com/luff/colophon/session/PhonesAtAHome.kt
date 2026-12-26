@@ -21,7 +21,7 @@ class PhonesAtAHome(name: String) {
     private class PromptClosed : Exception("closed")
     private val phones = ArrayList<Phone>()
 
-    inner class Phone(val name: String) {
+    inner class Phone(val name: String, private val namespaces: List<String> = listOf("notes")) {
         val dir: File = Files.createTempDirectory("colophon-phone-").toFile()
         private val memberKeys = SoftwareKeys()
         /** Runs while this app's owner key is asked to sign, as a prompt would. */
@@ -65,7 +65,7 @@ class PhonesAtAHome(name: String) {
                     plain.send(HttpRequest(r.ticket, r.home, r.method, r.url.replace("https://phones.test", "http://127.0.0.1:${relay.port}"), r.headers, r.body))
                 }
             }
-            app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = listOf("notes"), medium = medium(),
+            app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = namespaces, medium = medium(),
                 privateDirectory = File(dir, "session"), memberKeys = memberKeys, deviceSecrets = secrets,
                 notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get)
             val passkeys = object : LibraryPasskeys {

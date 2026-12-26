@@ -561,5 +561,118 @@
       }
     ],
     "notes": []
+  },
+  {
+    "id": "sharing.suggestions",
+    "title": "See and answer what apps and agents suggest",
+    "summary": "The library page lists what apps and agents with propose access suggested: who, in which part, and what would change in plain lines; an app and its place as the default are one choice. Each is read again before an answer is signed, so only what was shown is accepted, and what can’t be shown whole can only be declined. After one sync the person hears when another device had decided otherwise, or the decision couldn’t be confirmed.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Library > Waiting for you > Accept or Don’t Accept",
+        "result": "The answer is signed, synced once, and the row goes; a notice says when the library holds another answer"
+      }
+    ],
+    "states": [
+      "waiting",
+      "can only be declined",
+      "incomplete",
+      "settled",
+      "differs",
+      "split",
+      "unconfirmed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "suggestions",
+        "library.app",
+        "library.default",
+        "reading.books"
+      ],
+      "writes": [
+        "suggestion answers"
+      ]
+    },
+    "copy": [
+      "Waiting for you",
+      "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept.",
+      "Your choice was saved here. The library’s decision couldn’t be confirmed."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.default-app"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#suggestions",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#accept",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#decline",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#answer"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#DeviceLibraryFlowTests"
+        ]
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#suggestions",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#accept",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#decline",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#answer",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowSuggestions.kt#DeviceLibrarySuggestions",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/BookReview.kt#BookReview"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#aBookChangeIsShownWholeAndOnlyWhatWasShownIsSigned",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#anAnswerSaysWhatTheLibraryDecided",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#anAppAndItsPlaceAsTheDefaultAreOneChoice"
+        ]
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A suggested change whose record changed after it was shown",
+        "when": "The person accepts it",
+        "then": "Nothing is signed, and the suggestion shows again as it is now"
+      },
+      {
+        "given": "Another device declined a suggestion first",
+        "when": "The person accepts it",
+        "then": "After the sync a notice says it shows as declined"
+      },
+      {
+        "given": "The home can’t be reached",
+        "when": "The person answers",
+        "then": "The answer is kept, and a notice says the decision couldn’t be confirmed"
+      }
+    ],
+    "notes": []
   }
 ]

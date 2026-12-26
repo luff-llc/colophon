@@ -1736,11 +1736,42 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     /** What is suggested in [namespace] and waits for a person, oldest first. */
     suspend fun suggestions(namespace: String): List<Suggestion> = onLane {
-        val rows = Json.parse((engine ?: throw SessionError.NotReady()).run { it.proposalsJson(namespace) }) as? List<*> ?: throw SessionError.NotReady()
-        rows.map { it as? Map<*, *> ?: throw SessionError.NotReady() }.filter { it["state"] == "pending" }.map { row ->
+        proposalList(namespace).filter { it["state"] == "pending" }.map { row ->
             fun text(name: String) = row[name] as? String ?: throw SessionError.NotReady()
-            Suggestion(text("id"), text("namespace"), text("kind"), text("proposer"), Json.write(row["payload"]))
+            val chatApp = (row["chatApp"] as? Map<*, *>)?.let { app -> (app["id"] as? String)?.let { Suggestion.ChatApp(it, app["callsItself"] as? String ?: "") } }
+            Suggestion(text("id"), text("namespace"), text("kind"), text("proposer"), Json.write(row["payload"]), chatApp)
         }
+    }
+    private suspend fun proposalList(namespace: String): List<Map<*, *>> {
+        val rows = Json.parse((engine ?: throw SessionError.NotReady()).run { it.proposalsJson(namespace) }) as? List<*> ?: throw SessionError.NotReady()
+        return rows.map { it as? Map<*, *> ?: throw SessionError.NotReady() }
+    }
+    /** Whether this device holds all it should of the library: a readable list alone can't rule out missing suggestions. */
+    @JvmSynthetic internal suspend fun suggestionReadComplete(): Boolean = onLane {
+        val open = engine ?: return@onLane false
+        val whole = try { open.run { e ->
+            val status = e.status()
+            val stats = e.stats()
+            status.kind == StatusKind.OK && !status.rollback && status.stopped == null && stats.unreadPaths == 0uL &&
+                stats.skippedReads == 0uL && e.missingCovered().isEmpty() && e.sourceFaults().isEmpty()
+        } } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+        whole && engine === open && !locked
+    }
+    /** What the library holds for the answer [accept] to suggestion [id], and to [registrationId] when one row covered both. */
+    @JvmSynthetic internal suspend fun suggestionOutcome(namespace: String, id: String, registrationId: String?, accept: Boolean): SuggestionOutcome = onLane {
+        val rows = proposalList(namespace)
+        if (!suggestionReadComplete()) return@onLane SuggestionOutcome.Unknown
+        fun accepted(target: String): Boolean? = when (rows.firstOrNull { it["namespace"] == namespace && it["id"] == target }?.get("state")) {
+            "accepted" -> true
+            "declined" -> false
+            else -> null
+        }
+        val decision = accepted(id) ?: return@onLane SuggestionOutcome.Unknown
+        if (registrationId != null) {
+            val details = accepted(registrationId) ?: return@onLane SuggestionOutcome.Unknown
+            if (details != decision) return@onLane SuggestionOutcome.Split(details)
+        }
+        if (decision == accept) SuggestionOutcome.Matches else SuggestionOutcome.Differs
     }
     /** Accepts or declines suggestions in one namespace, in one signed record. An accepted one then counts as its writer's. */
     suspend fun resolve(namespace: String, proposals: List<String>, accept: Boolean, observed: Long): Pair<WriteReceipt, SessionSnapshot> = gated {

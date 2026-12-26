@@ -1683,6 +1683,53 @@ class DeviceLibraryFlow(
         refreshDates(session)
     }
 
+    // Suggestions
+
+    private val suggested = DeviceLibrarySuggestions({ app }, { session })
+
+    /** What apps and agents with propose access suggested, waiting for the person. Read it again after each answer. */
+    suspend fun suggestions(): LibrarySuggestions = suggested.read()
+
+    /** Accepts [suggestion] as it was shown. [notice] says so when the library holds another answer, or it couldn't be confirmed. */
+    suspend fun accept(suggestion: LibrarySuggestion) = resolve(suggestion, accept = true)
+    suspend fun decline(suggestion: LibrarySuggestion) = resolve(suggestion, accept = false)
+    private suspend fun resolve(suggestion: LibrarySuggestion, accept: Boolean) = act {
+        val session = openSession()
+        val context = session.context
+        if (!suggested.sign(suggestion, accept, session)) throw SessionError.DestinationChanged()
+        when (val answer = suggested.confirmed(listOf(suggestion), accept, session, context)?.get(suggestion.id)) {
+            is SuggestionAnswer.Differs -> _notice.value = LibraryFlowNotice.SuggestionChanged(answer.accepted)
+            is SuggestionAnswer.Split -> _notice.value = LibraryFlowNotice.AppChoiceSplit(answer.detailsAccepted)
+            SuggestionAnswer.Unconfirmed -> _notice.value = LibraryFlowNotice.SuggestionUnconfirmed
+            SuggestionAnswer.Settled, is SuggestionAnswer.NotAnswered, null -> {}
+        }
+    }
+
+    /** Answers several at once, each checked again first and all confirmed with one sync. What became of each, by its ID. */
+    suspend fun answer(suggestions: List<LibrarySuggestion>, accept: Boolean): Map<String, SuggestionAnswer> {
+        val answers = LinkedHashMap<String, SuggestionAnswer>()
+        act {
+            val session = openSession()
+            val context = session.context
+            val signed = ArrayList<LibrarySuggestion>()
+            // An app's details are answered with the row that offers the app as a default.
+            val twins = suggestions.mapNotNull { it.registrationId }.toSet()
+            for (one in suggestions.filter { it.id !in twins }.distinctBy { it.id }) {
+                if (this.session !== session || session.context != context) break
+                // Each is read again: an answer before it may have changed what it is about.
+                val done = try { suggested.sign(one, accept, session) } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { answers[one.id] = SuggestionAnswer.NotAnswered(failed(e)); continue }
+                if (done) { signed.add(one); answers[one.id] = SuggestionAnswer.Unconfirmed } else answers[one.id] = SuggestionAnswer.NotAnswered(null)
+            }
+            if (signed.isNotEmpty()) suggested.confirmed(signed, accept, session, context)?.let(answers::putAll)
+        }
+        for (one in suggestions) {
+            val twin = one.registrationId?.takeIf { id -> suggestions.any { it.id == id } } ?: continue
+            answers[one.id]?.let { answers[twin] = it }
+        }
+        return answers
+    }
+
     // Homes
 
     /** Adds the home at [address] (`https://` origin), asking it for a place with [setupCode] when it needs one. */
@@ -1812,6 +1859,20 @@ class DeviceLibraryFlow(
         }
     }
 
+    /** What the person is told when a step failed with [error]. */
+    private fun failed(error: Exception): LibraryFlowNotice {
+        val chain = generateSequence<Throwable>(error) { it.cause }.toList()
+        val busy = chain.any { it is JoinError.Refused && (it.status == 429 || it.status == 503) ||
+            it is HomeInbox.Failure.Refused && (it.status == 429 || it.status == 503) }
+        return when {
+            chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled
+            chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
+            busy -> LibraryFlowNotice.HomeBusy
+            chain.any { it is HomeTransportException } -> LibraryFlowNotice.HomeNotAnswering
+            else -> LibraryFlowNotice.CouldNotFinish
+        }
+    }
+
     /**
      * Runs one step. A failure leaves the person on the screen they were on, with a notice that says why; only a
      * failure before anything showed becomes a screen of its own ([LibraryFlowState.Unreachable] when the home did not
@@ -1826,24 +1887,14 @@ class DeviceLibraryFlow(
             // This step, or what it read from the homes, ended a removal that waited: that is never left unsaid.
             if (_notice.value == null) removalsEnded().firstOrNull { it.id !in ended }?.let { _notice.value = LibraryFlowNotice.KeyRemovalEnded(it.name) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            val chain = generateSequence<Throwable>(e) { it.cause }.toList()
-            val silent = chain.firstNotNullOfOrNull { it as? AppsNotAnsweringException }
-            val busy = chain.any { it is JoinError.Refused && (it.status == 429 || it.status == 503) ||
-                it is HomeInbox.Failure.Refused && (it.status == 429 || it.status == 503) }
-            val offline = chain.any { it is HomeTransportException }
-            val kind: LibraryFlowNotice = when {
-                chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled
-                chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
-                busy -> LibraryFlowNotice.HomeBusy
-                offline -> LibraryFlowNotice.HomeNotAnswering
-                else -> LibraryFlowNotice.CouldNotFinish
-            }
+            val silent = generateSequence<Throwable>(e) { it.cause }.firstNotNullOfOrNull { it as? AppsNotAnsweringException }
+            val kind = failed(e)
             when {
                 silent != null -> _state.value = LibraryFlowState.AppsNotAnswering(silent.apps)
                 before !is LibraryFlowState.Starting && before !is LibraryFlowState.Unavailable && before !is LibraryFlowState.Unreachable -> {
                     _state.value = before; _notice.value = kind
                 }
-                busy || offline -> { _state.value = LibraryFlowState.Unreachable; _notice.value = kind }
+                kind == LibraryFlowNotice.HomeBusy || kind == LibraryFlowNotice.HomeNotAnswering -> { _state.value = LibraryFlowState.Unreachable; _notice.value = kind }
                 kind == LibraryFlowNotice.PasskeyCancelled || kind == LibraryFlowNotice.PasskeyNotHere -> { _state.value = before; _notice.value = kind }
                 else -> { _state.value = LibraryFlowState.Unavailable; _notice.value = kind }
             }

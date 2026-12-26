@@ -118,6 +118,14 @@ A change that takes effect ends every other one that waits. A key whose removal 
 stopped on another device, is still a key: the step that finds it says `KeyRemovalEnded`, and its row has `removalEnded` until it is
 removed again or kept with `keepKey(id)`.
 
+## What apps and agents suggest
+
+`flow.suggestions()` gives `rows` and `complete` (false: this device couldn't check everything, so an empty list says
+nothing). `accept(row)` and `decline(row)` read the suggestion again and sign only if it still reads the same; `notice` says
+when another device had answered otherwise (`SuggestionChanged`, `AppChoiceSplit`) or the home couldn't confirm it
+(`SuggestionUnconfirmed`). `answer(rows, accept)` answers several and returns a `SuggestionAnswer` for each. An app that
+shows its own default-app or book suggestions asks for `library` or `reading.books` among its namespaces.
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, from -> reply }` is the device side

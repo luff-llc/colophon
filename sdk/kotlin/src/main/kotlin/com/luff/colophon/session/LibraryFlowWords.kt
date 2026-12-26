@@ -260,6 +260,10 @@ class LibraryFlowWords(
         LibraryFlowNotice.NotSyncing -> "Done on $thisDevice. It reaches your other devices once your library’s home answers; $appName keeps trying."
         is LibraryFlowNotice.KeyWaiting -> if ((kind.untilMs ?: Long.MAX_VALUE) <= nowMs) "“${kind.name}” can become a key now. Open Library > Keys and choose ${Page.finishKey}."
             else "“${kind.name}” is being added. It becomes a key of your library ${at(kind.untilMs)}; come back then and choose Finish."
+        LibraryFlowNotice.SuggestionUnconfirmed -> "Your choice was saved here. The library’s decision couldn’t be confirmed."
+        is LibraryFlowNotice.SuggestionChanged -> "A suggestion you ${if (kind.accepted) "declined now shows as accepted" else "accepted now shows as declined"}."
+        is LibraryFlowNotice.AppChoiceSplit -> if (kind.detailsAccepted) "The app’s details were accepted. The proposed change of default app was declined."
+            else "The proposed change of default app was accepted. The app’s details were declined."
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
         is LibraryFlowNotice.KeyRemovalEnded -> "“${kind.name}” is still a key of your library. Another change took effect before its removal, or someone stopped it. To remove it, choose ${Page.removeKey} again."
@@ -293,6 +297,29 @@ class LibraryFlowWords(
         LibraryFlowNotice.HomeCannotRemove -> "The main home can’t be removed. Make another home the main one first."
         LibraryFlowNotice.LastKey -> "This is the last key that can change your library’s keys, so it can’t be removed. Add another key first."
         LibraryFlowNotice.CouldNotFinish -> "That didn’t finish. Nothing changed. Try again."
+    }
+
+    /** What apps and agents suggested ([DeviceLibraryFlow.suggestions]). */
+    object Suggestions {
+        const val title = "Waiting for you"
+        const val incomplete = "This device couldn’t check every suggestion. If trying again doesn’t help, reopen the library."
+        const val footer = "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept."
+        const val accept = "Accept"                           // accept(suggestion)
+        const val decline = "Don’t Accept"                    // decline(suggestion)
+        fun from(name: String, part: String): String = "From $name, in ${part(part)}"
+        /** A suggester the library has no name for. */
+        internal const val UNKNOWN_SUGGESTER = "an app or agent you let in"
+        /** A chat app that asked through a device or agent. Its name is only what it says. */
+        internal fun chatApp(name: String, suggester: String): String = "a chat app that calls itself “$name”, through $suggester"
+        /** Under a row that can't be accepted. */
+        const val cannotAccept = "You can decline this suggestion. It can’t be accepted here."
+        fun kind(kind: String): String = when (kind) {
+            "capture" -> "A saved item"
+            "default" -> "Which app opens this kind of item"
+            "app" -> "An app to open items with"
+            "colophon.suggest" -> "Several changes at once"
+            else -> "A change"
+        }
     }
 
     // The Library page
@@ -516,4 +543,16 @@ class LibraryFlowWords(
     fun confirmLeave(unsentItems: Int?): Screen = Screen("Leave your library on $thisDevice?", listOfNotNull(
         "$appName stops opening your library here. Your other devices and apps keep it.",
         unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. Leaving removes them from $thisDevice." }))
+
+    companion object {
+        /** What a part of the library is called, mid-sentence. One not known here: its last word, never the dotted name. */
+        fun part(namespace: String): String = when (namespace) {
+            "listening.podcasts" -> "podcasts"
+            "reading.saved" -> "saved articles"
+            "reading.books" -> "books"
+            "library" -> "app settings"
+            "library.tiers" -> "access tiers"
+            else -> namespace.substringAfterLast('.').replace('_', ' ')
+        }
+    }
 }

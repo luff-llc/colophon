@@ -92,7 +92,31 @@ data class ObservedRevision(val context: String, val revision: Long)
 
 /** A record someone suggested ([ColophonSession.propose]), which waits until a person who may write there decides (spec §11.6).
  * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
-data class Suggestion(val id: String, val namespace: String, val kind: String, val proposer: String, val payloadJson: String)
+data class Suggestion(val id: String, val namespace: String, val kind: String, val proposer: String, val payloadJson: String,
+                      /** The chat app that asked the suggester for it. */
+                      val chatApp: ChatApp? = null) {
+    /** A chat app as one plain line of text may name it. [callsItself] is its own claim, so say it as one. */
+    data class ChatApp(val id: String, val callsItself: String)
+
+    /**
+     * The change itself where this is a `colophon.suggest` of just one; otherwise the suggestion as it is. It keeps the ID,
+     * and only that is needed to answer it. One that is left out where its record is there already (`ifThere`) stays as it is.
+     */
+    val alone: Suggestion get() {
+        val only = if (kind == "colophon.suggest") (Json.obj(payloadJson)?.get("children") as? List<*>)?.singleOrNull() as? Map<*, *> else null
+        val change = only?.get("kind") as? String ?: return this
+        if (only["ifThere"] != null || "payload" !in only) return this
+        return copy(kind = change, payloadJson = Json.write(only["payload"]))
+    }
+}
+
+/** What the library holds for an answered suggestion. One row can cover two suggestions, each with its own winning decision. */
+internal sealed class SuggestionOutcome {
+    data object Matches : SuggestionOutcome()
+    data object Differs : SuggestionOutcome()
+    data class Split(val detailsAccepted: Boolean) : SuggestionOutcome()
+    data object Unknown : SuggestionOutcome()
+}
 
 /** One write: the namespace, the record kind and the JSON object payload, passed to the engine as written. */
 class DomainCommand(val namespace: String, val kind: String, val payloadJson: String) {
