@@ -1,7 +1,7 @@
 // A device removed elsewhere can't fetch the entry that removed it: its home only refuses its calls. The session says so,
 // and what is on the device stays readable.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { glue, init, type LibraryReason, removedAtHome } from '../src/session/index.js';
+import { glue, init, type LibraryReason, type MemoryMedium, removedAtHome } from '../src/session/index.js';
 import { BunRelayHost } from './relay-bun.ts';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, assert, Device, note, RelayHome } from './support.ts';
@@ -22,7 +22,7 @@ test('a device removed elsewhere is told that its home says so', async () => {
     first.session.stopSync();
     await note(first.session, 'kept');
     await settled(first);
-    second = await Device.make({ medium: await authorityOnly(first.medium), homes, createWithoutHome: true });
+    second = await Device.make({ medium: authorityOnly(first.medium as MemoryMedium), homes, createWithoutHome: true });
     await second.session.restore();
     second.session.stopSync();
     await second.session.syncNow();
