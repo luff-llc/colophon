@@ -688,6 +688,9 @@
         "when": "It is removed from Devices",
         "then": "Its key is removed too"
       }
+    ],
+    "notes": [
+      "JavaScript: only a key that names the device as its holder goes with it. A key with only its name stays, and the question and the notice say to check Keys."
     ]
   },
   {
