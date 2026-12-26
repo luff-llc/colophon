@@ -48,7 +48,9 @@ struct LibraryRecords: Sendable {
             throw SessionError.notReady
         }
         guard let kept else {
-            guard !report.rollback else { throw SessionError.notReady }
+            // An entry that doesn't go on from the others is left out of the history, and nobody knows what the home had of it.
+            let entries = files.keys.count { $0.hasPrefix("authority/") }
+            guard !report.rollback, report.branch.count == entries else { throw SessionError.notReady }
             return report.branch.last.map { KnownHead(seq: UInt64(report.branch.count), digest: $0) }
         }
         if kept.seq > 0, kept.seq <= UInt64(report.branch.count), report.branch[Int(kept.seq) - 1] != kept.digest { throw SessionError.notReady }

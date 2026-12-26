@@ -586,6 +586,8 @@ impl Device {
             }
             DeviceEvent::Opened { opened } => self.opened(opened, now_ms, &mut effects),
             DeviceEvent::WaitingForApproval => {
+                // This launch is over: the next one goes on from here, not from what came before it.
+                self.before = None;
                 // The library a join left in place is no found records: the device goes back to it if the
                 // join stops.
                 let found = self.facts.as_ref().is_some_and(|f| {

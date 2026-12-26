@@ -639,6 +639,29 @@ fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
 }
 
 #[test]
+fn a_waiting_device_that_launches_again_keeps_its_code_up_when_the_home_is_away() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, Some(note("L", true))));
+    m.step(DeviceEvent::WaitingForApproval, NOW);
+    // Asked to look again by the person: a launch that no wake announced.
+    for _ in 0..2 {
+        launch(&mut m, facts(None, Some(note("L", true))));
+        let s = m.step(
+            DeviceEvent::Failed {
+                fault: Fault::Offline,
+            },
+            NOW,
+        );
+        assert_eq!(
+            s.state,
+            DeviceState::WaitingForDevice {
+                cannot_reach_home: true
+            }
+        );
+    }
+}
+
+#[test]
 fn a_new_library_declares_the_catalog_and_a_passkey_open_welcomes_back() {
     let mut m = Device::default();
     launch(&mut m, facts(None, None));
