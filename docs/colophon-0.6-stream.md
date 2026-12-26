@@ -353,7 +353,7 @@ over.
 **Pushing to an Apple device** (`relay/push.js`). A home whose settings hold an Apple push key names
 the apps it can push to in `GET {base}`, as `"push":{"apns":["<bundle ID>",…]}`. A device of such an
 app registers a `push` route with the address `apns:<production|development>:<bundle ID>:<device
-token in hex>`. A `push` address in any other form is kept and never sent to.
+token in hex>`. A `push` address in any other form than this and the browser's below is kept and never sent to.
 
 - **What is pushed:** a change that waits, `transition` or `proposal`. Not a `veto`, which counts
   only once enough homes have it, nor a `suspend`, which is already in effect.
@@ -370,6 +370,25 @@ token in hex>`. A `push` address in any other form is kept and never sent to.
   event, a readable alert with fixed words, the expiry and the collapse identifier. The payload
   holds no library ID, person, key ID or record content. The home knows the account, who registered
   the route, its address and label, and the change's digest and time.
+
+**Pushing to a browser** (`relay/push-web.js`), by the Web Push standard. A home whose settings hold a key for
+it gives the public key in `GET {base}`, as `"push":{"web":"<P-256 point, uncompressed, unpadded base64url>"}`,
+beside or without `apns`. A browser subscribes with that key and registers a `push` route with the address
+`web:<endpoint URL>`. What is pushed, to whom and until when is as for an Apple device. Besides:
+
+- **Where to.** `https` on port 443, no user information and no fragment, to a host on the home's list of push
+  services. A member chooses the address, so without the list it could have the home send requests anywhere. An
+  address elsewhere is kept and never sent to. A redirect is a failed delivery, and at most 4 KiB of an answer
+  are read.
+- **No payload.** The push says only that something waits. The app's service worker shows the same fixed words
+  as on an Apple device, always under one tag, so the person sees one notification.
+- **The request** (RFC 8030): `TTL` up to the deadline, four weeks at most; `Urgency: high`; `Topic` the first
+  24 bytes of the change's digest in base64url, so a later push of the change replaces one that still waits.
+  `Authorization` is a VAPID token (RFC 8292) for the endpoint's origin that lives 12 hours.
+- **The answer.** 404 and 410 drop the route. 429 and 5xx are tried again, after `Retry-After` up to an hour;
+  401 and 403, about the home's own key, after 20 minutes. Anything else is not tried again.
+- **Who learns what.** The push service gets the endpoint it made, the home's network address and contact, the
+  expiry and the topic, and no word about the library or the kind of event.
 
 **Delivering to a webhook** (no sender exists yet; this binds any that is added). The checks
 above are syntactic, but a public name can resolve, or later rebind, to private infrastructure.

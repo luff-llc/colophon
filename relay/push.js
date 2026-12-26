@@ -1,8 +1,10 @@
 // Tells the devices that registered a `push` route of a change that waits on their library
-// (docs/colophon-0.6-stream.md §6), through Apple's push service. I/O only: which changes wait, and
-// until when, is the home module's to say. What it said is in the home's notice queue.
+// (docs/colophon-0.6-stream.md §6), through Apple's push service or a browser's (push-web.js). I/O
+// only: which changes wait, and until when, is the home module's to say. What it said is in the
+// home's notice queue.
 import { createPrivateKey, sign } from 'node:crypto';
 import http2 from 'node:http2';
+import { WebPushSender, webAddress, webPushConfig } from './push-web.js';
 
 const HOSTS = { production: 'https://api.push.apple.com', development: 'https://api.sandbox.push.apple.com' };
 const TOPIC = /^[A-Za-z0-9][A-Za-z0-9.-]{0,154}$/;
@@ -26,20 +28,25 @@ const AT_ONCE = 16;
 /** Refusals that say the device's address is dead (the app was deleted, or the token replaced). */
 const GONE = new Set(['BadDeviceToken', 'DeviceTokenNotForTopic', 'Unregistered', 'ExpiredToken']);
 
-/** `{environment, topic, token}` of a push route's address, or null when this sender can't use it. */
+/** `{environment, topic, token}` or, for a browser, `{endpoint}` of a push route's address; null when it is neither. */
 export function pushAddress(address) {
   const match = ADDRESS.exec(address);
-  return match && { environment: match[1], topic: match[2], token: match[3] };
+  return match ? { environment: match[1], topic: match[2], token: match[3] } : webAddress(address);
 }
 
-/** Check the `push` settings: `{"apns": {"key" (a .p8 file's text), "keyId", "teamId", "topics": [bundle IDs]}}`. */
+/** Check the `push` settings, either or both of `{"apns": {"key" (a .p8 file's text), "keyId", "teamId",
+ * "topics": [bundle IDs]}, "web": {"key", "contact", "services"}}` (`webPushConfig`). */
 export function pushConfig(raw) {
   if (raw === undefined || raw === null) return null;
   const only = (value, name, keys) => {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new Error(`${name} must be an object of settings`);
     for (const key of Object.keys(value)) if (!keys.includes(key)) throw new Error(`${name}.${key} is not a setting`);
   };
-  only(raw, 'push', ['apns']);
+  only(raw, 'push', ['apns', 'web']);
+  if (raw.apns === undefined && raw.web === undefined) throw new Error('push needs apns, web or both');
+  if (raw.web !== undefined) only(raw.web, 'push.web', ['key', 'contact', 'services']);
+  const web = raw.web === undefined ? null : webPushConfig(raw.web);
+  if (raw.apns === undefined) return { topics: new Set(), web };
   only(raw.apns, 'push.apns', ['key', 'keyId', 'teamId', 'topics']);
   const { key, keyId, teamId, topics } = raw.apns;
   for (const [name, value] of [['keyId', keyId], ['teamId', teamId]]) {
@@ -51,18 +58,27 @@ export function pushConfig(raw) {
   let privateKey;
   try { privateKey = createPrivateKey(key); } catch { throw new Error('push.apns: the key is not a .p8 signing key'); }
   if (privateKey.asymmetricKeyType !== 'ec' || privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1') throw new Error('push.apns: the key is not a P-256 signing key');
-  return { privateKey, keyId, teamId, topics: new Set(topics) };
+  return { privateKey, keyId, teamId, topics: new Set(topics), web };
 }
 
-/** The connection to Apple's push service, shared by every home of a relay. */
+/** The connections to the push services, shared by every home of a relay. */
 export class PushSender {
   constructor(config, { hosts = HOSTS, clock = Date.now } = {}) {
     Object.assign(this, config, { hosts, clock });
     this.connections = new Map();
     this.token = null;
+    this.browsers = config.web && new WebPushSender(config.web, { clock, standIn: hosts.web });
   }
 
-  can(address) { return Boolean(address && this.topics.has(address.topic)); }
+  /** What `GET {base}` says of push: the apps this home can push to, and the key a browser subscribes with. */
+  published() {
+    return { ...(this.topics.size ? { apns: [...this.topics] } : {}), ...(this.browsers ? { web: this.browsers.publicKey } : {}) };
+  }
+
+  can(address) {
+    if (address?.endpoint) return Boolean(this.browsers?.can(address));
+    return Boolean(address && this.topics.has(address.topic));
+  }
 
   bearer() {
     const now = this.clock();
@@ -92,6 +108,7 @@ export class PushSender {
    * least `wait`). The collapse identifier is the change's digest, so every push of one change, from
    * whichever home, and the app's own notification of it replace one another on the device. */
   async send(address, { kind, object, deadline }, signal) {
+    if (address.endpoint) return this.browsers.send(address, { object, deadline }, signal);
     const headers = {
       'apns-topic': address.topic, 'apns-push-type': 'alert', 'apns-priority': '10',
       'apns-expiration': String(Math.floor(Date.parse(deadline) / 1000)), 'apns-collapse-id': object,
@@ -148,6 +165,7 @@ export class PushSender {
 
   close() {
     this.closed = true;
+    this.browsers?.close();
     for (const session of this.connections.values()) session.destroy();
     this.connections.clear();
   }

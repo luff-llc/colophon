@@ -180,7 +180,7 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | TLS | `COLOPHON_RELAY_TLS_CERT`, `COLOPHON_RELAY_TLS_KEY`, or `"tls":{…}` | off |
 | CORS origins | `COLOPHON_RELAY_CORS_ORIGINS="https://app.example,…"` or `cors.origins`: each exactly `scheme://host[:port]`, lower case, compared whole; `*`, `null`, a path or a default port refuse start-up | none: no CORS header |
 | Provisioning | config `provision` (below) | off |
-| Push notices | config `push: {"apns": {"keyFile", "keyId", "teamId", "topics"}}`: the path of an Apple push key (`.p8`), its two IDs, and the bundle IDs of the apps to push to. See “Notices” | off |
+| Push notices | config `push: {"apns": {"keyFile", "keyId", "teamId", "topics"}}`: the path of an Apple push key (`.p8`), its two IDs, and the bundle IDs of the apps to push to. For browsers, beside it or alone, `"web": {"keyFile", "contact"}`: the path of a key you make, and a `mailto:` or `https:` address for the browsers' push services to reach you at. See “Notices” | off |
 | Private listener | `COLOPHON_PRIVATE_LISTEN=unix:/path/to.sock` (preferred) or `host:port`, or config `privateListen: {"path"}` / `{"host","port"}`: serves `/v1/provision` and `/v1/operator/*` only, and the public listener answers 404 for them (below) | none: the public listener serves both |
 | Client address | config `clientAddress`: `{"header": "CF-Connecting-IP", "trustedPeers": ["127.0.0.1", "::1", "172.16.0.0/12"]}` (addresses or CIDR ranges; a `/0` or a range with host bits set refuses start-up) | the socket address |
 
@@ -762,6 +762,27 @@ Apple gets the device token, the bundle ID, the kind of event, a readable alert 
 library is waiting”), the expiry and the collapse identifier, which is the change's digest. The
 payload holds no library ID, person, key ID or record content. The home knows the account, who
 registered the route, its address and label, and the change's digest and time.
+
+**Push to a browser.** It needs no account anywhere, only a key of your own:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out push-web.pem && chmod 600 push-web.pem
+```
+
+```json
+{ "push": { "web": { "keyFile": "/etc/colophon/push-web.pem", "contact": "mailto:you@example.org" } } }
+```
+
+`GET {base}` then gives the public key as `"push":{"web":"<key>"}`, and a browser that subscribed with it
+registers `web:<endpoint URL>`. Keep the key: with another one, every browser has to subscribe again, which
+it does when its app is next opened. The home sends only to the push services of the browsers
+(`fcm.googleapis.com`, `*.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`), over https
+on port 443, and follows no redirect: a route's address comes from a member, who must not choose where the home
+sends requests. `"services": ["push.example.org"]` in `push.web` adds the push service you run or trust, with
+`*.` in front for every name under it. Name none that leads into your own network.
+
+A push to a browser has no content at all. Its push service gets the address it gave out, your contact, the
+expiry, and 32 characters of the change's digest, so that a later push of one change replaces the earlier one.
 
 **A webhook sender** (none is built in) MUST resolve the host at delivery time
 and refuse loopback, private, link-local, unique-local, CGNAT, multicast and other non-global

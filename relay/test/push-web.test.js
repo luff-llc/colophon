@@ -1,0 +1,213 @@
+// Push notices to browsers (Web Push), against a local stand-in for the browsers' push services.
+import assert from 'node:assert/strict';
+import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { after, before, test } from 'node:test';
+import fixture from './home-stream.fixture.json' with { type: 'json' };
+import { pushConfig, pushAddress, PushSender } from '../push.js';
+import { sha, rawBody, testHome } from './stream-support.js';
+
+const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+const web = { key: privateKey.export({ type: 'pkcs8', format: 'pem' }), contact: 'mailto:home@example.org' };
+const browser = { kind: 'push', address: 'web:https://fcm.googleapis.com/fcm/send/abc:DEF-1?x=1', reaches: 'reader.example.org' };
+
+let service;
+let answers = [];
+let received = [];
+let hold = null;
+before(async () => {
+  service = http.createServer((request, response) => {
+    let bytes = 0;
+    request.on('data', (chunk) => { bytes += chunk.length; });
+    request.on('end', async () => {
+      received.push({ method: request.method, url: request.url, headers: request.headers, bytes });
+      await hold;
+      const { status, headers, body } = answers.shift() ?? { status: 201 };
+      response.writeHead(status, headers);
+      response.end(body);
+    });
+  });
+  await new Promise((resolve) => service.listen(0, '127.0.0.1', resolve));
+});
+after(() => { service.closeAllConnections?.(); service.close(); });
+
+const origin = () => `http://127.0.0.1:${service.address().port}`;
+const options = { push: { web }, pushHosts: { get web() { return origin(); } } };
+const home = (name, run, more = options) => testHome(fixture, name, async (t) => { answers = []; received = []; hold = null; await run(t); }, more);
+const register = async (signed, body = browser) => {
+  const response = await signed('/routes', 'POST', JSON.stringify(body), { signer: 'member' });
+  assert.equal(response.status, 201, await response.clone().text());
+  return (await response.json()).id;
+};
+const change = async (request) =>
+  assert.equal((await request('/pending', 'POST', JSON.stringify({ objects: [fixture.transition] }))).status, 200);
+async function until(check, what) {
+  for (let i = 0; i < 400; i += 1) { if (await check()) return; await new Promise((r) => setTimeout(r, 5)); }
+  assert.fail(`never: ${what}`);
+}
+const settled = async (slot, waiting) => {
+  const queue = (await slot()).home.push;
+  await until(() => !queue.running && queue.waiting.length === waiting, `${waiting} waiting`);
+  return queue;
+};
+
+home('a waiting change reaches a registered browser with no content, signed with the key the home names', async ({ request, signed, slot }) => {
+  const { push } = await (await signed('')).json();
+  assert.deepEqual(Object.keys(push), ['web']);
+  await register(signed);
+  await change(request);
+  await until(() => received.length, 'a push');
+  await settled(slot, 0);
+  assert.equal(received.length, 1);
+  const [{ method, url, headers, bytes }] = received;
+  assert.deepEqual([method, url, headers.host, bytes], ['POST', '/fcm/send/abc:DEF-1?x=1', 'fcm.googleapis.com', 0]);
+  assert.deepEqual([headers.ttl, headers.urgency], ['3600', 'high']);
+  const digest = sha(rawBody(fixture.transition));
+  assert.equal(headers.topic, Buffer.from(digest, 'hex').toString('base64url').slice(0, 32), 'one push of a change replaces another');
+  const [, jwt, k] = /^vapid t=([^,]+), k=(.+)$/.exec(headers.authorization);
+  assert.equal(k, push.web, 'the key a browser subscribes with');
+  const point = Buffer.from(k, 'base64url');
+  assert.deepEqual([point.length, point[0]], [65, 4]);
+  const key = createPublicKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url') } });
+  const [head, claims, signature] = jwt.split('.');
+  assert.ok(verify('sha256', Buffer.from(`${head}.${claims}`), { key, dsaEncoding: 'ieee-p1363' }, Buffer.from(signature, 'base64url')));
+  const read = (part) => JSON.parse(Buffer.from(part, 'base64url'));
+  assert.equal(read(head).alg, 'ES256');
+  const { aud, sub, exp } = read(claims);
+  assert.deepEqual([aud, sub], ['https://fcm.googleapis.com', web.contact]);
+  assert.ok(exp * 1000 > fixture.now && exp * 1000 < fixture.now + 24 * 3_600_000);
+  assert.ok(!JSON.stringify(received).includes(fixture.account));
+});
+
+test('only an address at a push service is sent to, whatever a member registers', () => {
+  const sender = (services) => new PushSender(pushConfig({ web: { ...web, services } }), {});
+  const can = (url, services) => sender(services).can(pushAddress(`web:${url}`));
+  for (const url of ['https://fcm.googleapis.com/fcm/send/a', 'https://updates.push.services.mozilla.com/wpush/v2/a', 'https://web.push.apple.com/a',
+    'https://api.push.apple.com/a', 'https://wns2-par02p.notify.windows.com/w/?token=a', 'https://FCM.googleapis.com:443/a']) assert.ok(can(url), url);
+  for (const url of ['http://fcm.googleapis.com/a', 'https://fcm.googleapis.com:8443/a', 'https://me@fcm.googleapis.com/a', 'https://fcm.googleapis.com/a#b',
+    'https://fcm.googleapis.com@evil.example/a', 'https://evil.example/fcm.googleapis.com', 'https://fcm.googleapis.com.evil.example/a', 'https://evilnotify.windows.com/a',
+    'https://notify.windows.com/a', 'https://a.fcm.googleapis.com/a', 'https://127.0.0.1/a', 'https://[::1]/a', 'https://localhost/a', 'https://push.example.org/a', 'nonsense']) assert.ok(!can(url), url);
+  assert.ok(can('https://push.example.org/a', ['push.example.org']), 'the operator adds a service');
+  assert.ok(!can('https://other.example.org/a', ['push.example.org']));
+});
+
+home('a route the home may not send to is kept and nothing is requested', async ({ request, signed, slot }) => {
+  const kept = await register(signed, { ...browser, address: 'web:https://internal.example.org/hook' });
+  await register(signed);
+  await change(request);
+  await until(() => received.length, 'a push');
+  await settled(slot, 0);
+  assert.deepEqual(received.map((r) => r.headers.host), ['fcm.googleapis.com']);
+  assert.ok((await slot()).home.routes.has(kept));
+});
+
+home('a redirect is not followed', async ({ request, signed, slot }) => {
+  await register(signed);
+  answers = [{ status: 307, headers: { location: `${origin()}/elsewhere` } }];
+  await change(request);
+  await until(() => received.length, 'a push');
+  await settled(slot, 0);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(received.length, 1);
+  assert.equal((await slot()).home.routes.size, 1);
+});
+
+home('a browser that unsubscribed is forgotten', async ({ request, signed, slot }) => {
+  await register(signed);
+  await register(signed, { ...browser, address: 'web:https://web.push.apple.com/gone' });
+  answers = [{ status: 410 }, { status: 404 }];
+  await change(request);
+  await until(() => received.length === 2, 'both pushes');
+  await settled(slot, 0);
+  await until(async () => (await slot()).home.routes.size === 0, 'both routes dropped');
+});
+
+home('a busy service is asked again when it says, within an hour, and what it wrote is not logged', async ({ request, signed, slot, advance }) => {
+  await register(signed);
+  answers = [{ status: 429, headers: { 'retry-after': '600' }, body: `slow down ${browser.address}` },
+    { status: 503, headers: { 'retry-after': '999999' }, body: 'x'.repeat(100_000) }];
+  const held = (await slot()).home;
+  const said = [];
+  const note = held.note;
+  held.note = function (...args) { said.push(args.join(' ')); return note.apply(this, args); };
+  await change(request);
+  await until(() => received.length, 'the first try');
+  const queue = await settled(slot, 1);
+  assert.equal(queue.waiting[0].at, fixture.now + 600_000);
+  advance(600_000);
+  await queue.run();
+  assert.equal(received.length, 2);
+  assert.equal(queue.waiting[0].at, fixture.now + 600_000 + 3_600_000);
+  assert.ok(said.some((line) => line.includes('answered 429')));
+  assert.ok(!said.join().includes('abc:DEF-1'));
+});
+
+home('a refusal of the home\'s key waits, with a new token at the next try', async ({ request, signed, slot, advance }) => {
+  await register(signed);
+  answers = [{ status: 403 }];
+  await change(request);
+  await until(() => received.length, 'the first try');
+  const queue = await settled(slot, 1);
+  advance(19 * 60_000);
+  await queue.run();
+  assert.equal(received.length, 1);
+  advance(60_000);
+  await queue.run();
+  await settled(slot, 0);
+  assert.equal(received.length, 2);
+  assert.notEqual(received[1].headers.authorization, received[0].headers.authorization);
+});
+
+home('a stop cuts a send short and the notice is sent after the restart', async ({ request, signed, slot, restart }) => {
+  await register(signed);
+  let release;
+  hold = new Promise((resolve) => { release = resolve; });
+  await change(request);
+  await until(() => received.length, 'the first try');
+  const began = Date.now();
+  await restart();
+  assert.ok(Date.now() - began < 5000, 'the stop does not wait for the push service');
+  release();
+  hold = null;
+  await (await slot()).home.push.run();
+  await settled(slot, 0);
+  assert.equal(received.length, 2);
+});
+
+const apns = { key: web.key, keyId: 'ABCDE12345', teamId: 'TEAM123456', topics: ['test.app'] };
+home('a home with both keys names both', async ({ signed }) => {
+  const { push } = await (await signed('')).json();
+  assert.deepEqual(push.apns, ['test.app']);
+  assert.equal(push.web, pushConfig({ web }).web.publicKey);
+}, { push: { apns, web } });
+
+home('a route is kept, and nothing sent, while the home has no key for browsers', async ({ request, signed, slot }) => {
+  await register(signed);
+  await change(request);
+  await until(async () => (await settled(slot, 0)).after === 1, 'the notice taken');
+  assert.equal(received.length, 0);
+  assert.equal((await slot()).home.routes.size, 1);
+}, { ...options, push: { apns } });
+
+test('settings for browsers are checked before the home starts', async () => {
+  const other = generateKeyPairSync('ec', { namedCurve: 'P-384' }).privateKey.export({ type: 'pkcs8', format: 'pem' });
+  for (const bad of [{ contact: undefined }, { contact: 'me' }, { contact: 'http://example.org' }, { key: 'no' }, { key: other }, { services: ['https://push.example.org'] },
+    { services: ['*'] }, { services: ['127.0.0.1'] }, { more: 1 }]) assert.throws(() => pushConfig({ web: { ...web, ...bad } }), JSON.stringify(bad));
+  const dir = await mkdtemp(path.join(tmpdir(), 'colophon-push-'));
+  try {
+    // The key as `openssl ecparam -name prime256v1 -genkey -noout` writes it.
+    const keyFile = path.join(dir, 'push-web.pem');
+    await writeFile(keyFile, privateKey.export({ type: 'sec1', format: 'pem' }));
+    const start = async (settings) => {
+      await writeFile(path.join(dir, 'config.json'), JSON.stringify({ push: { web: settings } }));
+      return spawnSync(process.execPath, [fileURLToPath(new URL('../server.js', import.meta.url)), '--config', path.join(dir, 'config.json')], { encoding: 'utf8' }).stderr;
+    };
+    assert.match(await start({ keyFile, contact: web.contact }), /No library slots configured/);
+    assert.match(await start(web), /push\.web needs keyFile/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
