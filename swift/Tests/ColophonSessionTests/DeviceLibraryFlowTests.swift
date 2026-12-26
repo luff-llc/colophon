@@ -356,8 +356,19 @@ import ColophonHosts
         #expect(await session.worker.holdsLibraryOwner)
         await session.worker.useLibraryOwner(NoOwnerHere())
         await session.releaseWrites()
+
+        // The key got the collection and the app's entry didn't: the next yes makes up for it.
+        await session.worker.useLibraryOwner(keys)
+        try await session.ensureCatalog([CatalogNamespace(namespace: "reading.books", kindsJSON: "[]")])
+        await session.worker.useLibraryOwner(NoOwnerHere())
+        func grant() throws -> AccountGrant { try #require(session.members.first { $0.id == session.memberID }?.grant) }
+        #expect(try grant().namespaces.contains("reading.books") && !grant().writable.contains("reading.books"))
+        #expect(try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: app.keychain))
         try await DeviceLibraryFlow.widen(to: "reading.books", in: session, for: "Reader", with: keys)
         #expect(await session.worker.holdsLibraryOwner == false)
+        #expect(try grant().writable.contains("reading.books"))
+        // Nothing is left to give.
+        #expect(try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: app.keychain) == false)
     }
 
     /// A bring-in doesn't wait for a question nobody answers: it goes away and nothing is added.

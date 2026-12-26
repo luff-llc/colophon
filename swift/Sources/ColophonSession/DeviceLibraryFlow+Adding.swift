@@ -93,7 +93,7 @@ extension DeviceLibraryFlow {
             mayWrite = Self.writes(space, in: side)
             if !mayWrite {
                 guard try await side.declaredNamespaces().contains(space) else { return (.unavailable, side) }
-                let canAllow = try await Self.canWiden(to: space, in: side, keychain: part.keychain)
+                let canAllow = try await Self.canWiden(to: space, in: side, for: settings.appName, keychain: part.keychain)
                 guard asking, canAllow else { return (.needsAccess(canAllow: canAllow), side) }
                 guard await personAllows(space) else { return (.needsAccess(canAllow: true), side) }
                 mayWrite = true
@@ -103,7 +103,7 @@ extension DeviceLibraryFlow {
                 // So can what this device may give itself: another key may have limited it, or made changes wait. Or another
                 // app here was let in to the collection.
                 if !Self.writes(space, in: side) {
-                    guard try await Self.canWiden(to: space, in: side, keychain: part.keychain) else { return (.needsAccess(canAllow: false), side) }
+                    guard try await Self.canWiden(to: space, in: side, for: settings.appName, keychain: part.keychain) else { return (.needsAccess(canAllow: false), side) }
                     try await Self.widen(to: space, in: side, for: settings.appName, with: part.keychain.ownerKeys)
                 }
                 guard Self.writes(space, in: side) else { return (.failed, side) }
@@ -173,10 +173,14 @@ extension DeviceLibraryFlow {
     }
 
     /// Whether this device's own key can give it `space` at once: it is one of the library's keys, nobody set limits on
-    /// this device's access, and the library's rules make no change wait.
-    private static func canWiden(to space: String, in session: ColophonSession, keychain: DeviceKeychain) async throws -> Bool {
-        guard try keychain.hasOwnerKey(), let grant = grant(in: session), !grant.limited, !grant.import, grant.writeBudget == nil,
-              !grant.namespaces.contains(space) else { return false }
+    /// this device's access, and the library's rules make no change wait. Where the key has `space` already, only what
+    /// `app`'s entry still lacks of what the key was given since is left to do: a yes whose second change failed. What an
+    /// owner left out of the entry on purpose isn't that.
+    static func canWiden(to space: String, in session: ColophonSession, for app: String, keychain: DeviceKeychain) async throws -> Bool {
+        guard try keychain.hasOwnerKey(), let grant = grant(in: session), !grant.limited, !grant.import, grant.writeBudget == nil else { return false }
+        if grant.namespaces.contains(space) {
+            guard try await session.worker.lawApp(nonce: app.lowercased())?.widen?[space] == "write" else { return false }
+        }
         let id = try await KeyCustody.keyID(of: keychain.ownerKeys)
         guard session.libraryKeys.contains(where: { $0.id == id && $0.roles.contains(.control) && !$0.provisional && !$0.suspended }) else { return false }
         return try await session.worker.lawDelay() == 0
