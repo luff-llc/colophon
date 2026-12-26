@@ -701,7 +701,7 @@ actor SessionWorker {
             try await persistSaved(engine, account: account)
         }
     }
-    /// What the last stored saved state held: the engine, its head, its namespace revisions and the paths it holds. A
+    /// The mark (`savedMark`) of the last stored saved state, and its engine. A
     /// session applies a snapshot after every sync pass, and each asks for a checkpoint; sealing an unchanged state again
     /// re-encodes and re-encrypts the whole library (about 1 s of CPU a minute at 4,000 episodes while the app sat idle).
     private var lastSavedMark: (engine: ObjectIdentifier, account: String, mark: String)?
@@ -717,9 +717,8 @@ actor SessionWorker {
             // The rolling integrity audit runs on every request, whether or not the state is sealed again.
             let (saved, current): (SavedState?, String) = try await engine.run { engine in
                 _ = try engine.verifyBatch(limit: 128)
-                let stats = try engine.stats()
-                let revisions = try engine.revisions().map { "\($0.namespace)=\($0.revision)" }.sorted().joined(separator: ",")
-                let current = "\(try engine.headSeq()) \(try engine.headDigest()) \(stats.heldPaths) \(stats.unreadPaths) \(revisions)"
+                // The core's digest of everything a save seals (its cursors and head marks too), not a list kept here.
+                let current = try engine.savedMark()
                 guard force || current != previous else { return (nil, current) }
                 return (try withEntropy(32) { try engine.save(nonceSeed: $0) }, current)
             }

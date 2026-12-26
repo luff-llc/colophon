@@ -1820,6 +1820,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func save(nonceSeed: Data) throws  -> SavedState
     
     /**
+     * A digest of what `save` would seal, without sealing it: equal marks mean the same saved state.
+     */
+    func savedMark() throws  -> String
+    
+    /**
      * The slots of the current vault.
      */
     func slots() throws  -> [SlotInfo]
@@ -3604,6 +3609,18 @@ open func save(nonceSeed: Data)throws  -> SavedState  {
     uniffi_colophon_ffi_fn_method_accountengine_save(
             self.uniffiCloneHandle(),
         FfiConverterData.lower(nonceSeed),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * A digest of what `save` would seal, without sealing it: equal marks mean the same saved state.
+     */
+open func savedMark()throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_saved_mark(
+            self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
 }
@@ -23566,6 +23583,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_save() != 36982) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_saved_mark() != 15645) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_slots() != 4053) {

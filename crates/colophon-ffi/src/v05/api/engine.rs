@@ -1628,6 +1628,10 @@ impl AccountEngine {
                 .collect())
         })
     }
+    /// A digest of what `save` would seal, without sealing it: equal marks mean the same saved state.
+    pub fn saved_mark(&self) -> Result<String, AccountError> {
+        self.run(|e| Ok(e.saved_mark()?))
+    }
     /// The sealed state to store atomically (caches sealed under the key given at open).
     /// `nonce_seed` is 32 fresh bytes, wiped.
     pub fn save(&self, nonce_seed: Vec<u8>) -> Result<SavedState, AccountError> {

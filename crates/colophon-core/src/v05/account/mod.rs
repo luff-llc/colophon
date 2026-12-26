@@ -2370,6 +2370,49 @@ impl Account {
     // -----------------------------------------------------------------------------------------
     // Persisted verifier state (§17.2).
 
+    /// What a save would store, as comparable JSON, without folding or sealing it: the objects the checkpoint is
+    /// folded from (a head by its claim), the verifier's marks, the stop it records as a floor, and a summary of the record memo and the
+    /// namespace folds sealed beside it. The verifier's clock is left out: a state that differs only in when it was
+    /// made is the same state.
+    pub fn persisted_mark(&self) -> serde_json::Value {
+        // A head is marked by what it claims (its home, seq and authority digest) and when it was issued, to half the
+        // policy's head age, not by its bytes: each pass brings a newer head over an unchanged history, which replaces
+        // the latest one held for that claim (`prune_heads`). Rollback is caught by the head marks, which are in the
+        // mark; a resumed state holds a head at most half a head age older than the newest one held, so a head that
+        // was fresh is not lost by skipping a save.
+        let window = (self.d.auth.state().keyring().policy.head_max_age().max(2) * 500) as i64;
+        let heads: BTreeSet<String> = self
+            .objects
+            .heads
+            .iter()
+            .map(|b| {
+                crate::v05::signature::RawEnvelope::parse(b, crate::v05::encoding::bounds::HEAD_BODY, true)
+                    .ok()
+                    .and_then(|raw| {
+                        let a = raw.value.get("authority")?;
+                        let issued = crate::v05::encoding::parse_date(raw.value.get("issued")?.as_str()?)?;
+                        Some(
+                            serde_json::json!([raw.value.get("by")?, a.get("seq")?, a.get("digest")?, issued.div_euclid(window)])
+                                .to_string(),
+                        )
+                    })
+                    .unwrap_or_else(|| crate::v05::encoding::digest(b))
+            })
+            .collect();
+        serde_json::json!({
+            "entries": self.objects.entries,
+            "pending": self.objects.pending,
+            "heads": heads,
+            "persisted": self.persisted.mark(),
+            "stopped": self.stopped().map(|s| (s.seq, s.layout)),
+            // The caches a save seals beside it: the record memo and each namespace's fold.
+            "memo": self.d.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner).memo_mark(),
+            "print": crate::v05::engine::hex(&self.d.print),
+            "folds": self.d.folded.iter().map(|(ns, f)| {
+                (ns.clone(), f.fold.clock, f.fold.applied, f.fold.order.len(), f.fold.order.last().cloned(), f.admitted.len())
+            }).collect::<Vec<_>>(),
+        })
+    }
     /// The verifier's persisted state (§17.2), protected under the host's 32-byte device-held
     /// `key` and bound to this account and identity, for the host to store atomically.
     /// `nonce_seed` is fresh host entropy for this export. The bytes carry the retained objects

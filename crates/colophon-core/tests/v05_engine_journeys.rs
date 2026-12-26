@@ -468,3 +468,79 @@ fn journey_reading_a_required_original_an_optional_image_and_a_revoked_device() 
         home: String::new(),
     };
 }
+
+/// A host stores a saved state only when its mark moved (`saved_mark`). Through a session's life (the unlock, a
+/// write while offline, passes that push, pull, only move a cursor or an acknowledgment, idle passes), the state
+/// it last stored resumes to the same state a save made right now would: nothing a skipped save would have
+/// carried is lost.
+#[test]
+fn a_saved_state_stored_only_when_its_mark_moves_loses_nothing() {
+    use colophon_core::v05::engine::{Engine, Saved};
+    let (mut s, ids) = setup(LISTEN, &[("Phone", 31, "write"), ("Laptop", 32, "write")]);
+    let (phone_id, laptop_id) = (ids[0].clone(), ids[1].clone());
+    let (phone_src, laptop_src) = (device_source(&s), device_source(&s));
+    let mut phone = member_engine(&s.f, &s.f.host, &phone_src, &phone_id, NOW);
+    let mut laptop = member_engine(&s.f, &s.f.host, &laptop_src, &laptop_id, NOW);
+    let mut host = std::mem::replace(&mut s.f.host, Host::new());
+    let home = s.home.clone();
+
+    let mut stored: Option<(String, Saved)> = None;
+    let (mut skipped, mut sealed) = (0, 0);
+    let mut seed = 40u8;
+    // What a host does after each step: store a saved state when the mark moved, then check the stored state against
+    // one sealed now.
+    let mut step = |e: &mut Engine<MemSource>, host: &Host, now: i64, what: &str| {
+        let mark = e.saved_mark().unwrap();
+        assert_eq!(mark, e.saved_mark().unwrap(), "{what}: the mark is stable");
+        seed = seed.wrapping_add(1);
+        if stored.as_ref().is_some_and(|(m, _)| *m == mark) {
+            skipped += 1;
+        } else {
+            stored = Some((mark.clone(), e.save([seed; 32]).unwrap()));
+            sealed += 1;
+        }
+        let fresh = e.save([seed.wrapping_add(100); 32]).unwrap();
+        let from_stored = open_saved(&s.f, host, &phone_src, &phone_id, &stored.as_ref().unwrap().1, now);
+        let from_fresh = open_saved(&s.f, host, &phone_src, &phone_id, &fresh, now);
+        assert_eq!(
+            from_stored.saved_mark().unwrap(),
+            from_fresh.saved_mark().unwrap(),
+            "{what}: the stored state resumes to the state of a save made now"
+        );
+        assert_eq!(
+            from_stored.stats().signatures_verified,
+            from_fresh.stats().signatures_verified,
+            "{what}: no verification is redone"
+        );
+        assert_eq!(
+            q(&from_stored, LISTEN, "queue", json!({})),
+            q(e, LISTEN, "queue", json!({})),
+            "{what}: the same data"
+        );
+    };
+
+    step(&mut phone, &host, NOW, "after the unlock");
+    step(&mut phone, &host, NOW, "nothing happened");
+    engine_write(&mut phone, &mut host, &phone_src, LISTEN, "follow", json!({"id": "show", "url": "https://example.org/feed", "title": "The Show"}));
+    step(&mut phone, &host, NOW, "a write while offline");
+    engine_live(&mut phone, &mut host, &phone_src, json!({"id": "e1", "show": "show", "seconds": 100.0}));
+    step(&mut phone, &host, NOW, "a live position while offline");
+    assert!(sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 100).is_empty());
+    step(&mut phone, &host, NOW + 100, "a pass that pushed");
+    assert!(sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 200).is_empty());
+    step(&mut phone, &host, NOW + 200, "a pass after the push");
+    engine_write(&mut laptop, &mut host, &laptop_src, LISTEN, "queue", json!({"episodes": ["e2", "e1"]}));
+    assert!(sync_pass(&mut laptop, &laptop_src, &home, &mut s.sim, &host, NOW + 300).is_empty());
+    assert!(sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 400).is_empty());
+    step(&mut phone, &host, NOW + 400, "a pass that pulled another device's write");
+    for i in 0..3 {
+        assert!(sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 500 + i * 100).is_empty());
+        step(&mut phone, &host, NOW + 500 + i * 100, "an idle pass");
+    }
+    // A pass half a head age later stores the newer head, so a resumed device never holds only a stale one.
+    assert!(sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 200_000).is_empty());
+    step(&mut phone, &host, NOW + 200_000, "an idle pass half a head age later");
+    drop(step);
+    // Skipped: "nothing happened" and the three idle passes. Stored: every other step, the last included.
+    assert_eq!((skipped, sealed), (4, 7), "idle passes store nothing again; every change is stored");
+}

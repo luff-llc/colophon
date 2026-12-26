@@ -2045,6 +2045,15 @@ impl JudgeCache {
     pub(crate) fn opened_put(&mut self, body: &str, v: Option<Value>) {
         self.opened.insert(body.to_string(), v);
     }
+    /// How much the memo holds: records staged, signatures verified, bodies opened (with a plaintext). The memo only
+    /// grows, so equal counts mean `export_memo` would give the same memo.
+    pub(crate) fn memo_mark(&self) -> (usize, usize, usize) {
+        (
+            self.stage.len(),
+            self.verified.len(),
+            self.opened.values().filter(|v| v.is_some()).count(),
+        )
+    }
     /// The memo of the given held records.
     pub(crate) fn export_memo(&self, held: &[HeldRecord]) -> Vec<RecordMemo> {
         use sha2::{Digest, Sha256};

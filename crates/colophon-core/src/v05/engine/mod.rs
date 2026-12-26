@@ -1812,6 +1812,52 @@ impl<S: RecordSource> Engine<S> {
     // -----------------------------------------------------------------------------------------
     // Saving and the integrity audit.
 
+    /// The checkpoint body a save seals: one builder, so [`Engine::saved_mark`] covers exactly what is sealed.
+    fn checkpoint_body(&self) -> checkpoint::Body {
+        let mut index: Vec<checkpoint::IndexEntry> = self
+            .ix
+            .have
+            .iter()
+            .map(|(p, h)| checkpoint::IndexEntry {
+                path: p.clone(),
+                version: h.version.clone(),
+                sha256: hex(&h.sha),
+            })
+            .collect();
+        index.sort_by(|a, b| a.path.cmp(&b.path));
+        checkpoint::Body {
+            format: checkpoint::FORMAT,
+            head: self.account.head(),
+            index,
+            revisions: self.revisions(),
+            live_witness: self.live_witness.clone(),
+            exchange: self.exchange.export(),
+            intake_pending_count: (self.exchange.has_skipped_intake()
+                || self.account.has_waiting())
+            .then(|| self.account.objects().pending.len()),
+        }
+    }
+
+    /// A digest of what [`Engine::save`] would seal, without sealing it: two equal marks mean the same saved state,
+    /// so a host that stored the first need not store the second. It covers the checkpoint body (the head, every held
+    /// path with its bytes' digest and provider version, the namespace revisions, the live witnesses, each home's
+    /// cursors and remembered remote set, intake), the verifier state the account persists
+    /// and a summary of the record memo and the folds ([`Account::persisted_mark`]), and the read scope.
+    pub fn saved_mark(&self) -> Result<String> {
+        self.check_ready()?;
+        let body = self.checkpoint_body();
+        let mut h = Sha256::new();
+        h.update(serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?);
+        h.update(b"\0");
+        h.update(
+            serde_json::to_vec(&self.account.persisted_mark())
+                .map_err(|e| malformed(e.to_string()))?,
+        );
+        h.update(b"\0");
+        h.update(self.scope().join("\n").as_bytes());
+        Ok(hex(&h.finalize()))
+    }
+
     /// The sealed state to store atomically: the account's verifier state and the engine's
     /// checkpoint, both caches under the device-held key. `nonce_seed` is fresh host entropy.
     pub fn save(&mut self, nonce_seed: [u8; 32]) -> Result<Saved> {
@@ -1836,28 +1882,7 @@ impl<S: RecordSource> Engine<S> {
         }
         let key = KeyCopy(self.options.checkpoint_key);
         let verifier = self.account.export_persisted(&key.0, nonce_seed)?;
-        let mut index: Vec<checkpoint::IndexEntry> = self
-            .ix
-            .have
-            .iter()
-            .map(|(p, h)| checkpoint::IndexEntry {
-                path: p.clone(),
-                version: h.version.clone(),
-                sha256: hex(&h.sha),
-            })
-            .collect();
-        index.sort_by(|a, b| a.path.cmp(&b.path));
-        let body = checkpoint::Body {
-            format: checkpoint::FORMAT,
-            head: self.account.head(),
-            index,
-            revisions: self.revisions(),
-            live_witness: self.live_witness.clone(),
-            exchange: self.exchange.export(),
-            intake_pending_count: (self.exchange.has_skipped_intake()
-                || self.account.has_waiting())
-            .then(|| self.account.objects().pending.len()),
-        };
+        let body = self.checkpoint_body();
         let plain = serde_json::to_vec(&body).map_err(|e| malformed(e.to_string()))?;
         let mut h = Sha256::new();
         h.update(nonce_seed);

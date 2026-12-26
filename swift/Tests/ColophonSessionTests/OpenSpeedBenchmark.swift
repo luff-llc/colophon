@@ -20,6 +20,47 @@ private let openSpeedEnabled = !openSpeedSizes.isEmpty
         for size in openSpeedSizes { try await run(size) }
     }
 
+    /// Opt in with `IDLE_CPU_SIZE=4000`: the process's CPU over 2 minutes of sync passes (one every 5 s) on an open library
+    /// of that size whose data doesn't change, and how many times its saved state was stored again. The home is in
+    /// process, so its CPU is counted too.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["IDLE_CPU_SIZE"] != nil)) func idleCPUOverTwoMinutesOfPasses() async throws {
+        let size = Int(ProcessInfo.processInfo.environment["IDLE_CPU_SIZE"] ?? "") ?? 4000
+        let fixture = try Fixture()
+        let clock = TestClock(Int64(Date().timeIntervalSince1970 * 1_000))
+        let home = FlowHome(clock: clock)
+        var phone = fixture.app("Phone", folder: true, transport: home)
+        phone.now = { clock.date }
+        let place = fixture.homeBase.appendingPathComponent("idle")
+        let homeConfiguration = HomeConfiguration(endpoint: place, label: "Home", request: { id in
+            try await home.request(account: id, address: place)
+        }, transport: home)
+        let session = try await ColophonDevice.create(phone, home: homeConfiguration, owner: phone.keychain.ownerKeys)
+        defer { session.stopSync() }
+        let id = try #require(session.libraryID)
+        try await fill(session, count: size, tag: "idle")
+        try #require(await session.syncNow())
+        try await Task.sleep(for: .seconds(3))
+        let saved = phone.privateContainer.appendingPathComponent("Checkpoints").appendingPathComponent("\(id).checkpoint")
+        func modified() -> Date? { (try? FileManager.default.attributesOfItem(atPath: saved.path))?[.modificationDate] as? Date }
+        func cpu() -> Double {
+            var usage = rusage()
+            getrusage(RUSAGE_SELF, &usage)
+            return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6
+        }
+        var last = modified(), stored = 0, passes = 0
+        let start = cpu(), began = ContinuousClock.now
+        while ContinuousClock.now - began < .seconds(120) {
+            clock.advance(5_000)
+            _ = await session.syncNow()
+            passes += 1
+            try await Task.sleep(for: .seconds(5))
+            let now = modified()
+            if now != last { stored += 1; last = now }
+        }
+        let used = cpu() - start
+        print("IDLECPU N=\(size) passes \(passes) cpu \(String(format: "%.2f", used)) s over 120 s (\(String(format: "%.2f", used / 2)) s a minute); saved state stored \(stored) times")
+    }
+
     /// Live heap bytes, in MB. The process footprint keeps freed pages, so it can't show a reader being let go.
     static func footprintMB() -> Int { Int(mstats().bytes_used / 1_048_576) }
 

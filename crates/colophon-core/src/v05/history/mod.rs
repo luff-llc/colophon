@@ -234,6 +234,18 @@ impl Persisted {
             .filter(|version| newer_release(version))
     }
 
+    /// Everything of this state a save stores apart from the folded checkpoint itself, which is derived from
+    /// `objects` (see `Account::persisted_mark`): the laws of other libraries verified here, the high-water mark,
+    /// each home's head mark and the stop floor.
+    pub(crate) fn mark(&self) -> serde_json::Value {
+        serde_json::json!({
+            "libraries": self.libraries,
+            "highWater": self.high_water,
+            "headMarks": self.head_marks,
+            "stopFloor": self.stop_floor,
+        })
+    }
+
     /// The stop this verifier once verified for the account, `(seq, layout)` (§1 "A stop"): a floor
     /// that holds even when the evidence of the raise is no longer held. Never cleared.
     pub fn stop_floor(&self) -> Option<(u64, Option<u64>)> {
