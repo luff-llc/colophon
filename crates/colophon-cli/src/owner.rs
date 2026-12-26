@@ -3050,7 +3050,7 @@ fn readable<T: serde::Serialize>(answer: Outcome<T>) -> CliResult<Value> {
 // sign
 
 fn sign(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
-    let o = Opts::parse(rest, &["--audience", "--purpose", "--args", "--session"], &[])?;
+    let o = Opts::parse(rest, &["--audience", "--purpose", "--args", "--session"], &["--touch"])?;
     no_more(&o.positionals)?;
     let audience = o
         .get("--audience")
@@ -3064,6 +3064,13 @@ fn sign(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply
     };
     if !args.is_object() {
         return Err(usage("--args is a JSON object"));
+    }
+    if o.has("--touch") {
+        if o.get("--session").is_some() {
+            return Err(usage("a session's key signs by itself: choose --touch or --session"));
+        }
+        let s = acting(env, wanted)?;
+        return crate::touch::sign(env, s, audience, purpose, args);
     }
     if let Some(path) = o.get("--session") {
         let call = crate::sessions::sign(env, path, audience, purpose, args)?;
@@ -3097,14 +3104,21 @@ fn session(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
 }
 
 fn check(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
-    let o = Opts::parse(rest, &["--audience", "--purpose"], &[])?;
+    let o = Opts::parse(rest, &["--audience", "--purpose", "--key"], &["--touch"])?;
     let ([call], Some(audience), Some(purpose)) =
         (o.positionals.as_slice(), o.get("--audience"), o.get("--purpose"))
     else {
-        return Err(usage("check <the signed call> --audience <a> --purpose <p>"));
+        return Err(usage("check <the signed call> --audience <a> --purpose <p> [--touch [--key <id>[,<id>]]]"));
     };
+    let keys: Vec<String> = o.get("--key").into_iter().flat_map(|ids| ids.split(',')).map(|id| id.trim().to_owned()).collect();
+    if !keys.is_empty() && !o.has("--touch") {
+        return Err(usage("--key goes with --touch"));
+    }
+    if !keys.iter().all(|id| colophon_core::v05::encoding::is_lower_hex(id, 32)) {
+        return Err(usage("--key is the whole ID of a key: `colophon --json keys` shows it"));
+    }
     let s = crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?;
-    crate::sessions::check(env, s, call, audience, purpose)
+    crate::sessions::check(env, s, call, audience, purpose, o.has("--touch").then_some(keys.as_slice()))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4126,19 +4140,25 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     use colophon_core::v05::descriptor::Controller;
     let o = Opts::parse(
         rest,
-        &["--service", "--purposes", "--expires", "--longest", "--label", "--check"],
+        &["--service", "--purposes", "--expires", "--longest", "--label", "--check", "--signs", "--touch"],
         &["--yes", "-y", "--dry-run", "--unlimited", "--approver", "--owner", "--security-key"],
     )?;
     let limited = ["--service", "--purposes", "--expires", "--longest"].iter().any(|k| o.get(k).is_some());
-    let given = limited || o.get("--check").is_some();
+    let given = limited || o.get("--check").is_some() || o.get("--signs").is_some();
     let adding = o.positionals.first().is_some_and(|v| v == "add");
     let asking = o.positionals.first().is_some_and(|v| v == "request");
-    if (!adding && (given || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.has("--approver") || o.has("--owner") || o.has("--security-key"))) {
-        return Err(usage("--service, --purposes, --expires, --longest, --unlimited and --check go with `keys add`; --label, --owner, --approver and --security-key with `keys request`"));
+    if (!adding && (given || o.has("--unlimited"))) || (!asking && (o.get("--label").is_some() || o.get("--touch").is_some() || o.has("--approver") || o.has("--owner") || o.has("--security-key"))) {
+        return Err(usage("--service, --purposes, --signs, --expires, --longest, --unlimited and --check go with `keys add`; --label, --owner, --approver, --security-key and --touch with `keys request`"));
     }
     let line = match o.positionals.as_slice() {
         [verb, address @ ..] if verb == "request" && !address.is_empty() => {
             let label = o.get("--label").ok_or_else(|| usage("keys request needs --label <this computer's name>"))?;
+            if let Some(kind) = o.get("--touch") {
+                if o.has("--owner") || o.has("--approver") || o.has("--security-key") {
+                    return Err(usage("a key made with --touch only signs: leave out --owner, --approver and --security-key"));
+                }
+                return crate::touch::request(env, &address.join(" "), label, crate::touch::Kind::parse(kind)?);
+            }
             if o.has("--security-key") {
                 if o.has("--owner") || o.has("--approver") {
                     return Err(usage("a security key is a key of the owner who adds it: leave out --owner and --approver"));
@@ -4194,13 +4214,24 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
         .flatten()
         .filter_map(|r| r.as_str().map(str::to_string))
         .collect();
-    if hardware.is_some() && (together || !roles.iter().any(|r| r == "control")) {
+    let signer = crate::touch::Kind::of(&parsed);
+    if signer.is_some() != o.get("--signs").is_some() {
+        return Err(usage(if signer.is_some() {
+            "that key only signs, and each time by a touch. Say for what and until when: --signs production.deploy --expires 365d"
+        } else {
+            "--signs is for a key made with `colophon keys request <address> --label <name> --touch <touch-id|security-key>`"
+        }));
+    }
+    if signer.is_some() && (o.has("--unlimited") || ["--service", "--purposes", "--longest"].iter().any(|k| o.get(k).is_some())) {
+        return Err(usage("a key that only signs takes --signs and --expires, and no other limits"));
+    }
+    if signer.is_none() && hardware.is_some() && (together || !roles.iter().any(|r| r == "control")) {
         return Err(usage(
             "a security key is added as a key of the owner who adds it, able to change the library's keys: \
              it can't be the other owner or a limited approver, because this program can't ask it to sign",
         ));
     }
-    if hardware.is_some() {
+    if hardware.is_some() && signer.is_none() {
         security_key_asks(&parsed, &controller, &proven, o.has("--unlimited"))?;
     }
     let (owner, _) = dirs(env, wanted)?;
@@ -4222,7 +4253,7 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if o.get("--check").is_some_and(|given| !same_check(given, &check)) {
         return Err(check_differs());
     }
-    if hardware.is_none() {
+    if hardware.is_none() || signer.is_some() {
         env.say(&format!("Its check: {check}. The device that asks shows the same one."));
     }
     let me = s.id().to_string();
@@ -4235,6 +4266,9 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
              the app on the device, then make a new request (Library > Make This Device a Key)",
         ));
     };
+    if let (Some(kind), Some(purposes)) = (signer, o.get("--signs")) {
+        return add_signer(env, &mut s, &o, &id, &label, kind, purposes, key);
+    }
     let approve_only = !roles.iter().any(|r| r == "control");
     if limited && !approve_only {
         return Err(usage(
@@ -4733,6 +4767,93 @@ fn add_approver(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str,
     Ok(ok(value, format!("\"{label}\" may let others in now, only to: {words}.")))
 }
 
+/// Change the rules to `next`, bringing in `keys`: now, or once the rules' delay has passed (the waiting change's ID).
+fn change_rules(env: &mut Env, s: &mut Session, next: colophon_law::Law, keys: Vec<Value>) -> CliResult<Option<String>> {
+    use colophon_core::v05::account::LawChange;
+    let account = s.engine.account();
+    let (lib, world) = account.law_world();
+    let change = if world.accounts[&lib].amend_delay > 0 { LawChange::Propose(next) } else { LawChange::Amend(next) };
+    let evidence = account.begin_law_evidence(change, keys, &[s.id().to_owned()])?;
+    let waits = s.adopt_or_wait(env, evidence)?;
+    crate::law::publish_law(env, s)?;
+    Ok(waits)
+}
+
+/// `keys add --signs`: a key a person touches may sign calls for these purposes, and does nothing else. Run for one
+/// that is in already, the new purposes and end replace the old.
+#[allow(clippy::too_many_arguments)]
+fn add_signer(
+    env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str, kind: crate::touch::Kind, purposes: &str, key: Value,
+) -> CliResult<Reply> {
+    use colophon_law::modules::signers;
+    let account = s.engine.account();
+    if !account.law_installed() {
+        return Err(CliError::refused("unavailable", "this library has no rules of its own yet, so it can't hold a key to limits"));
+    }
+    if account.controllers().iter().any(|c| c.id == id) {
+        return Err(usage(format!("\"{label}\" is a key of the library without limits already: `colophon keys remove` it first")));
+    }
+    let mut purposes: Vec<String> = purposes.split(',').map(|p| p.trim().to_owned()).collect();
+    purposes.sort();
+    purposes.dedup();
+    let until = o.get("--expires").ok_or_else(|| usage("say when it stops signing: --expires 365d"))?;
+    let end = expiry(until, account.issue_ms())?;
+    let (lib, world) = account.law_world();
+    let law = &world.accounts[&lib];
+    let at = u64::try_from(end.div_euclid(1_000)).unwrap_or(0);
+    let next = signers::signer_add(law, id, &purposes, at).map_err(|e| usage(e.0))?;
+    let grant = |law: &colophon_law::Law| law.grants.iter().find(|g| g.id == signers::signer_id(id)).cloned();
+    let had = grant(law);
+    let value = |waiting: bool| json!({"ok": true, "key": id, "label": label, "signer": true, "touch": kind.name(),
+                                       "signs": purposes, "expires": format_date(end), "waiting": waiting});
+    let waiting = account.law_waiting().into_iter()
+        .find_map(|w| Some((grant(&account.waiting_law(&w.id).ok()?).filter(|g| Some(g) != had.as_ref())?, w.id)));
+    if let Some((asked, proposal)) = waiting {
+        if asked.acts != purposes {
+            return Err(waits_otherwise(label, &proposal));
+        }
+        let mut value = value(true);
+        value["expires"] = json!(asked.expires.map(|at| format_date((at as i64).saturating_mul(1_000))));
+        return Ok(held(s, value, &format!("\"{label}\" may sign"), &proposal));
+    }
+    let words = format!("{}, until {}", crate::words::and_list(&purposes), crate::words::when(end));
+    env.say(&format!(
+        "\"{label}\" ({}) may sign for {words}, each time by a touch, and do nothing else in this library.{}\n  Its key: {id}",
+        kind.words(),
+        if had.is_some() { " It signs already: this replaces what it may sign for." } else { "" },
+    ));
+    // The library keeps the descriptor of a key it knows.
+    let keys = if account.law_key(id).is_some() { vec![] } else { vec![key] };
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    agree(env, s, o.yes(), "Let it sign for that? [y/N] ", "nothing changed")?;
+    if end <= env.now() {
+        return Err(usage("nothing changed: its time ended before the answer. Ask for a later end"));
+    }
+    if let Some(proposal) = change_rules(env, s, next, keys)? {
+        return Ok(held(s, value(true), &format!("\"{label}\" may sign"), &proposal));
+    }
+    Ok(ok(value(false), format!("\"{label}\" may sign for {words}. `colophon sign --touch` asks for it.")))
+}
+
+/// `keys remove` for a key that only signs.
+fn remove_signer(env: &mut Env, s: &mut Session, o: &Opts, id: &str, label: &str) -> CliResult<Reply> {
+    env.say(&format!("Remove \"{label}\" ({id})? It will sign nothing for this library any more."));
+    if o.has("--dry-run") {
+        return Ok(dry_run());
+    }
+    agree(env, s, o.yes(), "Remove this key? [y/N] ", "nothing changed")?;
+    let (lib, world) = s.engine.account().law_world();
+    let next = colophon_law::modules::signers::signer_remove(&world.accounts[&lib], id).map_err(|e| usage(e.0))?;
+    let waits = change_rules(env, s, next, vec![])?;
+    let value = json!({"ok": true, "key": id, "label": label, "removed": waits.is_none()});
+    if let Some(proposal) = waits {
+        return Ok(held(s, value, &format!("\"{label}\" stops signing"), &proposal));
+    }
+    Ok(ok(value, format!("Removed \"{label}\". It signs nothing any more.")))
+}
+
 /// The entry that gives key `id` its own way to open the library.
 pub(crate) fn own_slot(s: &Session, me: &str, id: &str, label: &str) -> CliResult<colophon_core::v05::account::PendingAction> {
     let plan = SlotPlan { controllers: vec![id.to_owned()], label: label.to_owned() };
@@ -4859,6 +4980,11 @@ fn keys_list(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         rows.push(row);
         lines.push(line);
     }
+    for signer in crate::touch::signers(account) {
+        let (row, line) = signer.row();
+        rows.push(row);
+        lines.push(line);
+    }
     let together = crate::cosign::together(account);
     if together {
         lines.push("The owners decide together: a change needs each owner's signature (`colophon cosign`).".into());
@@ -4885,6 +5011,8 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     // Keys without limits and approvers alike: a name that fits one of each fits several.
     let mut ids: Vec<String> = keys.iter().map(|k| k.id.clone()).collect();
     ids.extend(crate::second_key::approver_grants(s.engine.account()).into_iter().map(|(id, _)| id));
+    let signers: Vec<String> = crate::touch::signers(s.engine.account()).into_iter().map(|signer| signer.id).collect();
+    ids.extend(signers.iter().cloned());
     ids.sort();
     ids.dedup();
     if ids.iter().any(|id| id == target) {
@@ -4895,6 +5023,9 @@ fn keys_remove(env: &mut Env, wanted: Option<&str>, target: &str, o: &Opts) -> C
     let key = match ids.as_slice() {
         [one] => match keys.iter().find(|k| k.id == *one) {
             Some(key) => key.clone(),
+            None if signers.contains(one) => {
+                return remove_signer(env, &mut s, o, one, labels.get(one).map_or("a key", String::as_str))
+            }
             None => return remove_approver(env, &mut s, o, one, labels.get(one).map_or("a key", String::as_str)),
         },
         [] => {

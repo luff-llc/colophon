@@ -184,6 +184,43 @@ colophon --dir .agent session end      # ends every session this key started
 
 The file holds the session's secret (mode 0600) and is all the helper needs.
 
+## Sign only after a person touches a key
+
+For what an agent must not do alone, such as a production deploy, let the call be signed by a key that waits for a
+touch: this Mac's Touch ID, or a USB security key. The agent runs the command, the person sees what is being signed and
+touches the key, or doesn't.
+
+```sh
+colophon keys request "$address" --label 'My Mac' --touch touch-id     # or --touch security-key; prints a line
+colophon keys add "$line" --signs production.deploy --expires 365d     # where the library's key is
+call=$(colophon --dir .agent sign --touch --audience https://deploy.example/production \
+  --purpose production.deploy --args '{"commit":"4f1c…"}')
+colophon --dir .gate check "$call" --audience https://deploy.example/production --purpose production.deploy \
+  --touch --key "$key"                                                 # the key ID `keys request` gave with --json
+```
+
+- The key signs for the purposes in `--signs` until its end, and does nothing else in the library. A purpose is words with
+  dots between, such as `production.deploy`, and never one of the library's own acts. Running `keys add` again replaces both.
+  `keys` lists the key and `keys remove` ends it.
+- `check --touch` refuses a call nobody touched a key for, without using it up. Its answer has `touch`, and `verified`: whether
+  the key also checked who it was. Touch ID does. A security key shows only that someone was there, unless it always asks for
+  its PIN or a fingerprint.
+- A script compares `args` with what it is about to do. The touch covers them, and the answer of `check` repeats them.
+- Nothing is stored on this computer: the library keeps what finds the key again. A Touch ID key works on the Mac that made
+  it only, and stops working when a fingerprint is added there: make another.
+- **Whoever adds the key vouches for it.** A request can't prove that it came from Touch ID or a security key: a program could
+  make a key that says it was touched. So add only a key you made yourself just now, compare its check, and name it at the gate:
+  `check --touch --key <id>[,<id>]` refuses every other key. Without `--key` it takes any key that the library's own key ever
+  adds with `--signs`, so a gate that matters names them.
+- Each call is accepted once per `--dir`, so a gate keeps to one folder. While one check runs there, a second is refused as
+  in use: run it again.
+- A security key needs libfido2's tools (`brew install libfido2`, `apt install fido2-tools`). Touch ID needs the helper
+  `colophon-touch-id` beside `colophon`. A packaged copy for the Mac has it; from a checkout, `scripts/build-touch-id.sh <folder>`
+  makes it.
+- To try it with your own finger or key in a made-up library that is gone afterwards: `scripts/try-touch.sh [touch-id|security-key]`.
+- A touch shows that a person was there and agreed. A security key has no screen, and a program that has taken over the computer
+  can say one thing and ask the key for another. What is signed is what `check` reports, so the gate's own record of it counts.
+
 ## Your library on a second computer
 
 ```sh
@@ -694,7 +731,7 @@ colophon --as "$NEW/owner" keys add "$line"                             # shows 
 colophon --dir "$FRESH" status                                          # it takes up the key
 ```
 
-**Two security keys.** This program can't reach a security key; an app can. This prints what to do:
+**Two security keys.** A security key that can change the library's keys is made in an app. This prints what to do:
 
 ```sh
 colophon --dir "$FRESH" keys request "$address" --label 'Blue' --security-key

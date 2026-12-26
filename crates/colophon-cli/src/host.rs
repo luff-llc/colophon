@@ -91,6 +91,8 @@ pub struct Env {
     pub confirm: Option<Confirm>,
     /// Ask the person for a line pasted from another device; none when there is no terminal.
     pub answer: Option<Answer>,
+    /// The keys here that a person touches.
+    pub touch: Box<dyn crate::touch::Touch>,
 }
 
 impl Env {
@@ -142,6 +144,7 @@ impl Env {
                     (!line.is_empty()).then_some(line)
                 })
             }),
+            touch: Box::new(crate::touch::ThisComputer::default()),
         }
     }
     /// Now, in milliseconds.

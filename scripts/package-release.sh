@@ -296,6 +296,11 @@ build_cli_native() {
   rm -rf "$TMPDIR/cli-native-stage"; mkdir -p "$stage/bin"
   cp "$CARGO_TARGET_DIR/$target/release/colophon" "$stage/bin/colophon"
   chmod 0755 "$stage/bin/colophon"
+  local files='"bin/colophon", "LICENSE"'
+  if [[ "$os" == darwin ]]; then
+    scripts/build-touch-id.sh "$stage/bin" "${target%%-*}"
+    files='"bin/colophon", "bin/colophon-touch-id", "LICENSE"'
+  fi
   # The export has no Git metadata. The binary must identify the same source as the manifest.
   "$stage/bin/colophon" --json version | node -e '
     const id = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -311,7 +316,7 @@ build_cli_native() {
   "license": "Apache-2.0",
   "os": [$(json_str "$os")],
   "cpu": [$(json_str "$cpu")],
-  "files": ["bin/colophon", "LICENSE"]
+  "files": [$files]
 }
 JSON
   file="colophon-cli-$os-$cpu-$version.tgz"
