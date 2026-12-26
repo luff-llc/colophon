@@ -20,6 +20,9 @@ import kotlin.coroutines.cancellation.CancellationException
 internal fun SessionState.opensAlone(id: String?): Boolean = id != null && setOf(id) in libraryOwnerSlots &&
     libraryKeys.any { it.id == id && ControllerRole.CONTROL in it.roles && !it.provisional && !it.suspended }
 
+/** Whether no key but [id] can change the library's keys: it can't be removed. */
+internal fun SessionState.isLastOwner(id: String): Boolean = libraryOwnerSlots.none { id !in it }
+
 /** Whether a change adding key [id] was signed: it waits, or the key is in the library. */
 internal fun ColophonSession.hasSigned(id: String): Boolean =
     libraryKeys.any { it.id == id } || notices.waiting.any { change -> change.addsKeys.any { it.id == id } }

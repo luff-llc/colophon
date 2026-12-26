@@ -662,7 +662,8 @@
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#removedDeviceKey"
         ],
         "tests": [
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aRemovedDeviceTakesItsKeyWithIt"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aRemovedDeviceTakesItsKeyWithIt",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aKeyWhoseRemovalHasToWaitIsSaid"
         ]
       },
       "js": {

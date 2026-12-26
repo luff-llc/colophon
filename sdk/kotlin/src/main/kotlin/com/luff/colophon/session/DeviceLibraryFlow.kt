@@ -1236,7 +1236,8 @@ class DeviceLibraryFlow(
         /** The device that held key [c] and was removed, by the rule [devices] knows a device's key by. */
         fun removedHolder(c: Controller): String? = when {
             c.form == SignForm.WEBAUTHN || c.id == deviceOwnerId -> null
-            c.holder != null -> removed.lastOrNull { it.id == c.holder }?.label
+            // One that was let in again under the same ID holds it, removed or not before.
+            c.holder != null -> if (st.members.any { it.id == c.holder && it.revokedAt == null }) null else removed.lastOrNull { it.id == c.holder }?.label
             c.label in here || st.libraryKeys.count { it.label == c.label && it.holder == null && it.form != SignForm.WEBAUTHN && !it.provisional } != 1 -> null
             else -> removed.lastOrNull { it.label == c.label }?.label
         }
@@ -1254,7 +1255,7 @@ class DeviceLibraryFlow(
             val unfinished = c.id == waiting?.id && setOf(c.id) !in st.libraryOwnerSlots
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished, canFinish = unfinished,
-                isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
+                isLastOwner = st.isLastOwner(c.id),
                 isBeingRemoved = removal != null,
                 removedDevice = removedHolder(c),
                 removalEnded = removal == null && c.id in askedRemovals,
@@ -1291,7 +1292,7 @@ class DeviceLibraryFlow(
                     ?: deviceKeys.filter { it.label == m.label && it.holder == null && it.id != deviceOwnerId }
                         .takeIf { it.size == 1 && members.count { o -> o.label == m.label } == 1 }?.first()?.id
             LibraryDevice(m.id, m.label, m.id == st.memberId, _entryDates.value[m.since.toLong()], keyId,
-                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs))
+                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs), keyIsLastOwner = keyId != null && st.isLastOwner(keyId))
         }
     }
 
@@ -1640,7 +1641,7 @@ class DeviceLibraryFlow(
         val session = openSession()
         val facts = facts(session.state.value)
         val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
-        val key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k && !it.isLastOwner } }
+        val key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k } }
         val out = try { revokeOrSayWhen(session, id) } catch (e: CancellationException) { throw e } catch (e: Exception) {
             readAgain(session)
             if (session.state.value.members.none { it.id == id && it.revokedAt != null }) throw e
@@ -1648,7 +1649,8 @@ class DeviceLibraryFlow(
         }
         if (!out) return@act
         // From here the device is out, whatever becomes of its key: what the library holds then says what the person hears.
-        if (key != null) {
+        if (key?.isLastOwner == true) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name, isLastOwner = true)
+        else if (key != null) {
             try { removeKeyNow(session, key) } catch (e: CancellationException) { throw e } catch (_: Exception) { readAgain(session) }
             if (session.libraryKeys.any { it.id == key.id } && notice.value !is LibraryFlowNotice.KeyRemovedWithMore) {
                 val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }

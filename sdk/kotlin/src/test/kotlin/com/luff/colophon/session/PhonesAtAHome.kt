@@ -43,10 +43,16 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null) {
         @Volatile var storageFull = false
         /** The next time the session takes in its records fails; one that only counts what waits goes on without them. */
         @Volatile var readFails = false
+        /** Runs once, before the session next takes in its records: what is written to them then came from elsewhere. */
+        @Volatile var beforeTakingIn: (() -> Unit)? = null
         private fun takingIn() = Throwable().stackTrace.firstOrNull { it.className.endsWith(".SessionWorker") }?.methodName.orEmpty().startsWith("reconcile")
         fun medium(): RecordMedium = object : RecordMedium by FolderMedium(records) {
             private val folder = FolderMedium(records)
-            override fun listing(): List<MediumEntry> { if (readFails && takingIn()) { readFails = false; throw StorageException.Unavailable("busy") }; return folder.listing() }
+            override fun listing(): List<MediumEntry> { 
+                if (readFails && takingIn()) { readFails = false; throw StorageException.Unavailable("busy") }
+                beforeTakingIn?.takeIf { takingIn() }?.let { beforeTakingIn = null; it() }
+                return folder.listing()
+            }
             override fun write(writes: List<MediumWrite>) { if (storageFull) throw StorageException.Unavailable("full"); folder.write(writes) }
         }
         /** How many security keys this phone registered. */

@@ -39,7 +39,7 @@ sealed class LibraryFlowNotice {
     /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
     data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. */
-    data class RemovedDeviceKeyStays(val name: String, val key: String) : LibraryFlowNotice()
+    data class RemovedDeviceKeyStays(val name: String, val key: String, /** No other key changes keys: another one is added first. */ val isLastOwner: Boolean = false) : LibraryFlowNotice()
     /** Device [name] was removed; its key goes too, but only once the library's delay is over: until [untilMs], when known. */
     data class RemovedDeviceKeyWaits(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Key [name] stays: another change took effect before its removal, or someone stopped it ([LibraryKey.removalEnded]). */
@@ -178,13 +178,15 @@ data class LibraryDevice(
     val name: String,
     val isThisDevice: Boolean,
     val addedMs: Long?,
-    /** The library key this device holds (it was made a key), removed with it. */
+    /** The library key that names this device as its holder, removed with it. */
     val keyId: String? = null,
     val reads: List<String> = listOf(),
     val changes: List<String> = listOf(),
     val suggests: List<String> = listOf(),
     /** When its access ends, if it was let in for a while. */
     val endsMs: Long? = null,
+    /** The key [keyId] is the only one that changes keys: it stays when the device goes. */
+    val keyIsLastOwner: Boolean = false,
 )
 
 /** An app or agent that was given access. [hasEnded]: its end passed; it stays listed so it can be given access again. */
