@@ -1,7 +1,7 @@
 /**
  * The rules for a standing agent, the agent area, cards and showcases (docs/agent-access.md §5.1 and §5.2). They are
  * the Rust ones, called by name: `init()` has to be done first. What each takes and gives in full is in
- * `crates/colophon-agent/conformance/agent.json` and `area.json`.
+ * the case files of the crate `colophon-agent`, `agent.json` and `area.json`.
  */
 import { glue } from './wasm.js';
 
