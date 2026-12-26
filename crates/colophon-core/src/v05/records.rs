@@ -2283,6 +2283,19 @@ fn kept_sets(auth: &RecordAuthority, cands: &[&Arc<Cand>]) -> KeptSets {
         .collect()
 }
 
+/// What a member's removal kept of `namespace`, walked over the headers in `held`, by digest. None when the member was
+/// not removed.
+pub(crate) fn kept_of_section(
+    auth: &RecordAuthority,
+    member: &str,
+    namespace: &str,
+    held: &BTreeMap<String, Walk>,
+) -> Option<KeptSet> {
+    let info = auth.revokes.get(member)?;
+    let heads: Vec<_> = info.heads.iter().filter(|(of, _)| of == namespace).cloned().collect();
+    Some(kept_set(&info.kept, &heads, member, held, auth.state().is_v1()))
+}
+
 /// What a member's removal kept, walked over the records of several copies of the library.
 /// None when the member was not removed.
 pub(crate) fn kept_by_removal<'a>(

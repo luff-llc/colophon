@@ -486,14 +486,14 @@ fn names_a_file(operation: &Value) -> bool {
 }
 
 /// The IDs others may name `operation` by: its own, and those the records of a suggestion take effect under.
-fn ids(id: &str, operation: &Value) -> Vec<String> {
+pub(super) fn ids(id: &str, operation: &Value) -> Vec<String> {
     let made = operation["payload"]["children"].as_array().filter(|_| operation["kind"] == suggest::KIND);
     let made = (0..made.map_or(0, Vec::len)).map(|at| suggest::child_id(id, at));
     std::iter::once(id.to_owned()).chain(made).collect()
 }
 
 /// Whether `operation` names one of `ids`.
-fn names(operation: &Value, ids: &BTreeSet<String>) -> bool {
+pub(super) fn names(operation: &Value, ids: &BTreeSet<String>) -> bool {
     match operation {
         Value::String(s) => ids.contains(s),
         Value::Array(items) => items.iter().any(|v| names(v, ids)),
@@ -503,7 +503,7 @@ fn names(operation: &Value, ids: &BTreeSet<String>) -> bool {
 }
 
 /// Every string that is an old ID becomes the new one. An ID is a digest, so no other text is one.
-fn rename(payload: &mut Value, renamed: &BTreeMap<String, String>) {
+pub(super) fn rename(payload: &mut Value, renamed: &BTreeMap<String, String>) {
     each_string(payload, &mut |s| {
         if let Some(new) = renamed.get(s.as_str()) {
             s.clone_from(new);

@@ -218,6 +218,17 @@ enum FolderFiles {
     }
 }
 
+/// One of the apps that share a folder at a time, for work of several writes, until this is released: the same lock as a
+/// batch's, in a folder of its own (created when missing). `StorageError.busy` when another keeps it.
+package final class FolderTurn {
+    private let held: FolderFiles.Lock
+    package init(in folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        guard let directory = try DirectoryHandle.open(folder.path) else { throw StorageError.unavailable("No folder to lock") }
+        held = try FolderFiles.Lock(directory, exclusive: true)
+    }
+}
+
 /// One batch: its paths with their bytes. It is written whole and twice in the batch's directory, each time after its
 /// own digest, before anything moves into place, so either file completes the batch without the other.
 struct BatchRecord: Codable, Equatable {

@@ -1242,6 +1242,72 @@ actor SessionWorker {
         }
     }
 
+    private func earlierMembers() throws -> [String] {
+        guard let earlier = configuration.earlierMembers else { throw SessionError.notReady }
+        return earlier
+    }
+    private func apartRecords() throws -> ApartRecords {
+        let medium = try storage()
+        return try ApartRecords(beside: medium, earlier: try earlierMembers(), held: Set(medium.listing().map(\.path)))
+    }
+
+    /// What an earlier key of this device wrote and the library never took.
+    func unsentChanges() async throws -> UnsentChanges {
+        try await gated {
+            try await unlockIfPossible()
+            guard let engine, !locked, !combining else { throw SessionError.notReady }
+            let earlier = try earlierMembers()
+            guard !earlier.isEmpty else { return UnsentChanges() }
+            let of = try apartRecords().unsent(earlier)
+            return try UnsentChanges(json: try await engine.run { try $0.unsentJson(of: of) })
+        }
+    }
+
+    /// Writes the `picked` ones again, each as the person was shown it. Whether anything was, and why the rest was left,
+    /// by ID.
+    func writeUnsent(_ picked: [UnsentChange]) async throws
+        -> (made: Bool, refused: [String: UnsentChange.Refusal], snapshot: SessionSnapshot) {
+        try await gated {
+            try await unlockIfPossible()
+            guard engine != nil, !locked, !combining else { throw SessionError.notReady }
+            let earlier = try earlierMembers(), apart = try apartRecords()
+            // Two apps may get the same yes at once: the second finds what the first wrote.
+            let turn = try apart.turn()
+            defer { withExtendedLifetime(turn) {} }
+            // The chunks of a file come to the library's own folder before anything names them there.
+            let medium = try storage()
+            let held = Set(try medium.listing().map(\.path))
+            var chunks: [Store] = []
+            for path in Set(picked.flatMap(\.chunks)).subtracting(held).sorted() {
+                if let bytes = try apart.chunk(path) { chunks.append(Store(path: path, bytes: bytes)) }
+            }
+            if !chunks.isEmpty { try await persist(chunks) }
+            // The engine made neither these nor what another app wrote, so it is told of them: the next exchange sends what
+            // it knows of.
+            try await refreshEngine(try medium.listing())
+            guard let engine, let custody = memberCustody else { throw SessionError.notReady }
+            let picks = picked.map { UnsentPick(id: $0.id, over: $0.newer?.mark) }
+            var made = false
+            // Each round writes one of them.
+            for _ in picks {
+                guard let written = try await engine.executeIfAny(custody: custody, { account in
+                    let action = try withEntropy(32) { try account.beginUnsent(of: try apart.unsent(earlier), picked: picks, entropy: $0) }
+                    if let action {
+                        let info = try action.info()
+                        guard let again = info?.again else { throw SessionError.notReady }
+                        try apart.note(again)
+                    }
+                    return action
+                }) else { break }
+                try await persist(written, on: engine)
+                made = true
+            }
+            let of = try apart.unsent(earlier)
+            let refused = try UnsentChange.Refusal.each(json: try await engine.run { try $0.unsentRefusedJson(of: of, picked: picks) })
+            return (made, refused, try await build())
+        }
+    }
+
     // MARK: Host duties (§17.5)
 
     private func hostDuties(notices: SessionNotices, homes: [Home]) async throws -> HostDuties {

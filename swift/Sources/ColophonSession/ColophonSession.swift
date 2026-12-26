@@ -950,6 +950,28 @@ import Observation
     public func writeAgain() async throws {
         do { let again = try await worker.writeAgain(); apply(again.snapshot); if again.made { requestSync() } } catch { handleCommandError(error); throw error }
     }
+    /// What this device wrote before its library removed it, and that never got there, once it is let in again. It syncs
+    /// first and needs every home's whole answer, because a change that only didn't arrive yet looks the same. Show the
+    /// person each one, and what it would go over (`UnsentChange.newer`), before `writeUnsent`.
+    public func unsentChanges() async throws -> UnsentChanges {
+        try await wholeSync()
+        return try await worker.unsentChanges()
+    }
+    /// Writes the `picked` changes again as this device's own, in their old order and with today's date. Only when the
+    /// person asks, with the changes as they were shown: one that would go over something newer than that is left. Returns
+    /// what is left, with the reasons. When it was cut short, call it again: nothing is written twice.
+    @discardableResult public func writeUnsent(_ picked: [UnsentChange]) async throws -> UnsentChanges {
+        try await wholeSync()
+        do {
+            let again = try await worker.writeUnsent(picked)
+            apply(again.snapshot)
+            if again.made { requestSync() }
+            return try await worker.unsentChanges().refused(again.refused)
+        } catch { handleCommandError(error); throw error }
+    }
+    private func wholeSync() async throws {
+        guard await syncNow(), homeFaults.isEmpty, homeIssues.isEmpty else { throw SessionError.notReady }
+    }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
 

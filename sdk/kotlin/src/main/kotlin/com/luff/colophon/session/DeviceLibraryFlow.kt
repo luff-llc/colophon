@@ -204,7 +204,7 @@ class DeviceLibraryFlow(
     private val asking get() = ColophonDevice.askingFile(app)
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
     private val waitingKeyFile get() = File(app.privateDirectory, ColophonDevice.WAITING_KEY_FILE)
-    internal val earlierMembers: List<String> get() = ColophonDevice.earlierMembers(original)
+    internal val earlierMembers: List<String> get() = ColophonDevice.earlierMembers(original).orEmpty()
     /** This app's own owner key's ID in the library, once known. */
     private var deviceOwnerId: String? = null
     /** The key the open session signs changes of the library with: this app's own, or the passkey. */
