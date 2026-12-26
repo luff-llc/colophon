@@ -114,14 +114,24 @@ test('a granted service call is verified, reserved durably, and refused when sta
     await expect(verifier.verify(request(call, 'POST', 'https://other.test/v1' + PATH), authority))
       .rejects.toMatchObject({ code: 'requestMismatch' });
     // Only the path the server routes is signed or taken, in its final form.
-    for (const path of ['/tasks/../admin', '/tasks/%2e%2E/admin', '/tasks/..%2fadmin', '/tasks%5C..%5cadmin', '/./tasks']) {
+    for (const path of [
+      '/tasks/../admin', '/tasks/%2e%2E/admin', '/tasks/..%2fadmin', '/tasks%5C..%5cadmin', '/./tasks',
+      '//admin', '/tasks//admin', '/tasks//', '/%2Fadmin', '/tasks/%2F/admin', '/tasks/a%2Fb', '/tasks/%5Cadmin',
+      '/tasks/..;/admin', '/tasks/..%3Bx/admin', '/admin;x', '/admin%3Bx', '/a:b', '/%61dmin', '/tasks/%7Ea', '/tasks/%c3%a9',
+      '/%2561dmin', '/%252e%252e/admin', '/%C0%AE%C0%AE/admin', '/a%C0%AFb', '/admin%00', '/admin%0A', '/..%00/admin',
+      '/%zz', '/a%', '/%C2%85',
+    ]) {
       const raw = { method: 'POST', url: AUDIENCE + path };
       await expect(signRequest(member.session, AUDIENCE, PURPOSE, raw)).rejects.toThrow(/final form/);
       await expect(verifier.verify({ ...raw, headers: { Authorization: `Colophon ${call}` } }, authority))
         .rejects.toMatchObject({ code: 'requestMismatch', message: 'Could not bind the HTTP request' });
     }
-    expect((await requestCallArgs(AUDIENCE, { method: 'GET', url: AUDIENCE + '/tasks/a%2Fb/v1..2?next=../x' })).path)
-      .toBe('/tasks/a%2Fb/v1..2?next=../x');
+    for (const path of ['admin', '#', '/tasks#admin']) {
+      await expect(requestCallArgs(AUDIENCE, { method: 'GET', url: AUDIENCE + path })).rejects.toThrow(/HTTPS call audience/);
+    }
+    for (const path of ['', '/', '/tasks/', '/...', '/%EF%BC%8E%EF%BC%8E/%EF%BC%8F', '/tasks/~me/...a_b-c/v1.2/v1..2', "/a%20b%3Av1!'()*", '/%C3%A9/%F0%9F%93%9A', '/tasks?next=../x;//%61', '?a=%2F']) {
+      expect((await requestCallArgs(AUDIENCE, { method: 'GET', url: AUDIENCE + path })).path).toBe(path);
+    }
     // A backslash is never sent as it is; a URL parser turns it into a slash.
     const backslash = { method: 'POST', url: AUDIENCE + '/tasks\\..\\admin' };
     await expect(signRequest(member.session, AUDIENCE, PURPOSE, backslash)).rejects.toThrow(TypeError);
