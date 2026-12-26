@@ -1,5 +1,6 @@
 import ColophonKeys
 import Foundation
+import Security
 import Testing
 @testable import ColophonSession
 
@@ -18,11 +19,13 @@ import Testing
         var left = DeviceAccount(account: "left", home: nil, homeLabel: "")
         left.memberID = removed
         try keychain.setAccount(left)
-        await #expect(throws: SessionError.destinationChanged) { try await keychain.replaceMemberKey(removed) }
-        #expect(try await KeyCustody.keyID(of: keychain.keys) == removed, "a library in use keeps its key")
+        try await keychain.finishReplacingKey()
+        #expect(try await KeyCustody.keyID(of: keychain.keys) == removed, "nothing removed it")
 
-        try keychain.deselect("left")
-        try await keychain.replaceMemberKey(removed)
+        // The app stops right after the device left: whichever app starts next makes the new key.
+        try keychain.deselect("left", removed: removed)
+        #expect(try await KeyCustody.keyID(of: keychain.keys) == removed)
+        try await keychain.finishReplacingKey()
         let new = try await KeyCustody.keyID(of: keychain.keys)
         #expect(new != removed)
         #expect(try await KeyCustody.keyID(of: try keychain.keys(of: "left")) == removed)
@@ -31,13 +34,86 @@ import Testing
         joined.memberID = new
         try keychain.setAccount(joined)
         #expect(try await KeyCustody.keyID(of: try keychain.keys(of: "joined")) == new)
-        // Another app here that shows the same removal changes nothing more.
-        try await keychain.replaceMemberKey(removed)
+        #expect(try keychain.earlierMembers() == [removed])
+        // Another app here that starts now changes nothing more.
+        try await keychain.finishReplacingKey()
         #expect(try await KeyCustody.keyID(of: keychain.keys) == new)
 
         try keychain.forget()
         try keychain.setAccount(left)
         #expect(try await KeyCustody.keyID(of: try keychain.keys(of: "left")) != removed, "forgetting this device forgets the earlier key too")
+    }
+
+    /// Two apps make the new key at the same time, and one of them stops for so long that the other has finished and used
+    /// it: both end with that key, and the note names a key that is there.
+    @Test func twoAppsMakeTheSameNewKey() async throws {
+        let shared = MemoryKeychainItems()
+        let slow = SlowKeychain(shared, at: .replacing)
+        let first = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: slow)
+        let second = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: shared)
+        let removed = try await KeyCustody.keyID(of: second.keys)
+        var library = DeviceAccount(account: "library", home: nil, homeLabel: "")
+        library.memberID = removed
+        try second.setAccount(library)
+        try second.deselect("library", removed: removed)
+
+        let behind = Task.detached { try await first.finishReplacingKey() }
+        for _ in 0..<1000 where !slow.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(slow.isWaiting)
+        try await second.finishReplacingKey()
+        let new = try await KeyCustody.keyID(of: second.keys)
+        #expect(new != removed)
+        var joined = DeviceAccount(account: "joined", home: nil, homeLabel: "")
+        joined.memberID = new
+        try second.setAccount(joined)
+        slow.goOn()
+        try await behind.value
+        #expect(try await KeyCustody.keyID(of: second.keys) == new, "the slower app put another key there")
+        #expect(try await KeyCustody.keyID(of: try second.keys(of: "joined")) == new)
+        #expect(try await KeyCustody.keyID(of: try second.keys(of: "library")) == removed)
+        #expect(try second.earlierMembers() == [removed])
+    }
+
+    /// The other app finished, joined, was removed again and made another key meanwhile: the slow app leaves that one.
+    @Test func aSlowAppPutsNoOlderKeyBack() async throws {
+        let shared = MemoryKeychainItems()
+        let slow = SlowKeychain(shared, at: .madeTheNewKey)
+        let first = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: slow)
+        let second = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: shared)
+        var library = DeviceAccount(account: "library", home: nil, homeLabel: "")
+        let removed = try await KeyCustody.keyID(of: second.keys)
+        library.memberID = removed
+        try second.setAccount(library)
+        try second.deselect("library", removed: removed)
+
+        let behind = Task.detached { try await first.finishReplacingKey() }
+        for _ in 0..<1000 where !slow.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(slow.isWaiting)
+        try await second.finishReplacingKey()
+        let next = try await KeyCustody.keyID(of: second.keys)
+        library.memberID = next
+        try second.setAccount(library)
+        try second.deselect("library", removed: next)
+        try await second.finishReplacingKey()
+        let last = try await KeyCustody.keyID(of: second.keys)
+        #expect(Set([removed, next, last]).count == 3)
+        slow.goOn()
+        try await behind.value
+        #expect(try await KeyCustody.keyID(of: second.keys) == last, "a removed key came back")
+        #expect(try second.earlierMembers() == [removed, next])
+    }
+
+    /// The new key's item is kept as the first one is: on this device only, and never overwritten by another `add`.
+    @Test func theFirstNewKeyMadeIsTheOne() async throws {
+        let shared = MemoryKeychainItems()
+        let one = KeychainKeys(service: "test.later", account: "key", accessGroup: "test.come-back", backend: .software, items: shared)
+        let two = KeychainKeys(service: "test.later", account: "key", accessGroup: "test.come-back", backend: .software,
+                               items: MissesOnce(shared))
+        let first = try await KeyCustody.keyID(of: one)
+        #expect(try await KeyCustody.keyID(of: two) == first, "it found none, made its own, and takes the one that is there")
+        let item = KeychainItem(service: "test.later", account: "key", accessGroup: "test.come-back")
+        #expect(item.query[kSecAttrSynchronizable as String] as? Bool == false)
+        #expect(item.query[kSecAttrAccessGroup as String] as? String == "test.come-back")
     }
 
     /// Leaving is this device's own choice: the library still lists it, so it opens again with nobody's yes.
@@ -72,15 +148,28 @@ import Testing
         await world.lock()
     }
 
-    /// The home says the device was removed, the person leaves, and the library lets the device in again.
-    @Test func aDeviceRemovedElsewhereIsLetInAgain() async throws {
+    /// A device that was let in, and then removed on another one: its home says so.
+    private func removedDevice(items: MemoryKeychainItems = MemoryKeychainItems()) async throws -> (world: JoinCheckTests.World, app: DeviceApp, flow: DeviceLibraryFlow, removed: String) {
+        let (world, app, flow, door) = try await letInDevice(items: items)
+        let owner = try #require(world.owner.session), session = try #require(flow.session)
+        let removed = try #require(session.memberID)
+        try await owner.revoke(memberID: removed, publish: true)
+        door.remove(removed)
+        _ = await session.syncNow()
+        #expect(session.removedAtHome, "\(session.homeIssues) \(session.homeFaults)")
+        #expect(session.hasUsableContent, "what is here stays readable")
+        return (world, app, flow, removed)
+    }
+
+    /// A device that was let in, and its way to the home.
+    private func letInDevice(items: MemoryKeychainItems = MemoryKeychainItems()) async throws -> (world: JoinCheckTests.World, app: DeviceApp, flow: DeviceLibraryFlow, door: MembersOnly) {
         let world = try await JoinCheckTests.World()
-        var app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        var app = world.fixture.app("Fresh", folder: true, items: items, transport: world.place)
         let door = MembersOnly(world.place, keys: app.keychain.keys)
         app.homeTransport = door
         let home = try #require(URL(string: world.home.base))
         guard case .waiting(let request) = try await ColophonDevice.join(app, account: world.library, home: home, homeLabel: "Home")
-        else { Issue.record("expected to wait"); return }
+        else { throw SessionError.notReady }
         let owner = try #require(world.owner.session)
         let scanned = try await owner.scanRequest(request.request)
         try await owner.approve(scanned.request, pairing: scanned.pairing)
@@ -91,13 +180,40 @@ import Testing
         #expect(session.libraryID == world.library)
         _ = await session.syncNow()
         #expect(!session.removedAtHome)
-        let removed = try #require(session.memberID)
+        return (world, app, flow, door)
+    }
 
-        try await owner.revoke(memberID: removed, publish: true)
-        door.remove(removed)
+    /// The removed screen shows only what this device read in the library's own signed history, so it asks from there
+    /// without the home's word.
+    @Test func aRemovalReadInTheHistoryNeedsNoHome() async throws {
+        let (world, app, flow, _) = try await letInDevice()
+        let session = try #require(flow.session)
+        let removed = try #require(session.memberID)
+        try await world.owner.session?.revoke(memberID: removed, publish: true)
         _ = await session.syncNow()
-        #expect(session.removedAtHome, "\(session.homeIssues) \(session.homeFaults)")
-        #expect(session.hasUsableContent, "what is here stays readable")
+        for _ in 0..<200 {
+            if case .removed(let shown) = flow.state, shown.canAskAgain { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard case .removed = flow.state else { Issue.record("expected the removed screen: \(flow.state)"); return }
+        world.place.offline = true
+        await flow.askToBeLetInAgain(withPasskey: false)
+        let new = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(new != removed)
+        #expect(try app.keychain.account()?.account == world.library)
+        world.place.offline = false
+        let again = world.fixture.flow(app, named: "Fresh")
+        await again.start()
+        try await letIn(again, world)
+        #expect(again.session?.libraryID == world.library && again.session?.memberID == new, "\(again.state)")
+        await again.session?.lock()
+        await world.lock()
+    }
+
+    /// The home says the device was removed, the person leaves, and the library lets the device in again.
+    @Test func aDeviceRemovedElsewhereIsLetInAgain() async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        let owner = try #require(world.owner.session)
         await flow.leave()
         #expect(flow.state == .open(.created), "\(String(describing: flow.notice))")
         let member = try #require(flow.session?.memberID)
@@ -119,6 +235,460 @@ import Testing
         await flow.session?.lock()
         await world.lock()
     }
+
+    /// One call from the open library, once its home says that this device was removed.
+    @Test func aRemovedDeviceAsksFromTheOpenLibrary() async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        let owner = try #require(world.owner.session)
+        await flow.askToBeLetInAgain(withPasskey: false)
+        let waiting = try JoinCheckTests.waiting(flow)
+        #expect(!waiting.comparesCheck, "it asks at the address it already used")
+        let new = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(new != removed)
+        #expect(try await KeyCustody.keyID(of: try app.keychain.keys(of: world.library)) == new)
+        let scanned = try await owner.scanRequest(try #require(DeviceLibraryFlow.requestEnvelope(waiting.code)))
+        try await owner.approve(scanned.request, pairing: scanned.pairing)
+        #expect(await owner.syncNow())
+        await flow.checkAgain()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.notice))")
+        #expect(session.libraryID == world.library && session.memberID == new)
+        #expect(await session.syncNow())
+        #expect(!session.removedAtHome)
+        #expect(owner.members.contains { $0.id == new && $0.revokedAt == nil })
+        #expect(owner.members.contains { $0.id == removed && $0.revokedAt != nil })
+        await session.lock()
+        await world.lock()
+    }
+
+    /// A device that wasn't removed has nothing to ask.
+    @Test func aDeviceInItsLibraryKeepsItsKey() async throws {
+        let world = try await JoinCheckTests.World()
+        let key = try await KeyCustody.keyID(of: world.joinerApp.keychain.keys)
+        await world.joiner.askToBeLetInAgain(withPasskey: false)
+        #expect(world.joiner.session?.libraryID == world.own && world.joiner.notice?.kind == .couldNotFinish)
+        #expect(try await KeyCustody.keyID(of: world.joinerApp.keychain.keys) == key)
+        await world.lock()
+    }
+
+    /// Lets in the device that `flow` shows waiting: the other device reads the pasted code, so the check is compared.
+    private func letIn(_ flow: DeviceLibraryFlow, _ world: JoinCheckTests.World) async throws {
+        let waiting = try JoinCheckTests.waiting(flow)
+        let asking = try #require(await world.owner.read(code: waiting.code, from: .relayed), "\(String(describing: world.owner.letInProblem))")
+        let check = try #require(waiting.check)
+        #expect(asking.check == check, "both devices show the same check")
+        // The person compares it on the other device, so this one shows it also where it doesn't ask.
+        #expect(!waiting.comparesCheck)
+        let words = LibraryFlowWords(appName: "Fresh", collection: "library", items: "items", device: "iPhone")
+        #expect(words.waiting(waiting).lines.contains { $0.contains(check) })
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        #expect(await world.owner.session?.syncNow() == true)
+        await flow.checkAgain()
+    }
+
+    /// Where the app was stopped while it asked.
+    enum Stop: CaseIterable { case afterTheMove, afterTheNote, afterTheKey }
+
+    /// Stopped at any step, also with the home away at the next start, the device goes on asking the same library with a new key.
+    @Test(arguments: Stop.allCases) func anInterruptedAskGoesOn(stop: Stop) async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        await flow.session?.lock()
+        let keychain = app.keychain
+        let library = world.library
+        try keychain.updateAccount(library) { $0.leftWith = removed }
+        try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: Date()) {
+            if stop != .afterTheMove { try keychain.goOnAsking(library, removed: removed, knownHead: nil) }
+        }
+        if stop == .afterTheKey { try await keychain.finishReplacingKey() }
+
+        world.place.offline = true
+        let away = world.fixture.flow(app, named: "Fresh")
+        await away.start()
+        #expect(away.session == nil, "no other library is made meanwhile: \(away.state)")
+        #expect(try keychain.account()?.account == library)
+        world.place.offline = false
+
+        let again = world.fixture.flow(app, named: "Fresh")
+        await again.start()
+        let new = try await KeyCustody.keyID(of: keychain.keys)
+        #expect(new != removed)
+        try await letIn(again, world)
+        #expect(again.session?.libraryID == library && again.session?.memberID == new, "\(again.state)")
+        await again.session?.lock()
+        await world.lock()
+    }
+
+    /// The home doesn't answer when it is asked once more, or the exchange breaks off: nothing is moved and the key stays.
+    @Test(arguments: [true, false]) func aHomeThatDoesNotAnswerChangesNothing(offline: Bool) async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        if offline { world.place.offline = true } else { (app.homeTransport as? MembersOnly)?.breaksOff = true }
+        await flow.askToBeLetInAgain(withPasskey: false)
+        #expect(flow.session?.libraryID == world.library && flow.notice?.kind == .couldNotFinish, "\(flow.state)")
+        #expect(try await KeyCustody.keyID(of: app.keychain.keys) == removed)
+        #expect(try app.keychain.account()?.memberID == removed)
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// What the device wrote after it was removed never reaches the library, stays in the records set aside, and doesn't
+    /// hold up what it writes with its new key.
+    @Test func aChangeMadeAfterTheRemovalStaysHere() async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        let old = try #require(flow.session)
+        let sent = world.home.holds(prefix: "ops/\(removed)/")
+        _ = try await old.perform(try .saveLink(url: try #require(URL(string: "https://example.org/late")), title: "Late"),
+                                  observed: old.observedRevision)
+        await flow.askToBeLetInAgain(withPasskey: false)
+        try await letIn(flow, world)
+        let session = try #require(flow.session, "\(flow.state)")
+        let new = try #require(session.memberID)
+        _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/after")), title: "After"),
+                                      observed: session.observedRevision)
+        #expect(await session.syncNow())
+        #expect(!world.home.holds(prefix: "ops/\(new)/").isEmpty)
+        #expect(world.home.holds(prefix: "ops/\(removed)/") == sent)
+        #expect(try world.fixture.archive(for: "Fresh").listing().contains { $0.path.hasPrefix("ops/\(removed)/") })
+        #expect(try app.keychain.earlierMembers() == [removed])
+        await session.lock()
+        await world.lock()
+    }
+
+    /// The device left first and was removed after that. Nothing told it, so it asks with its old key, hears that the home
+    /// doesn't know that key, and goes on with a new one. The library it opened meanwhile still opens.
+    @Test(arguments: [true, false]) func aDeviceRemovedAfterItLeftAsksWithANewKey(membersOnly: Bool) async throws {
+        let world = try await JoinCheckTests.World()
+        var app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        let door = MembersOnly(world.place, keys: app.keychain.keys)
+        app.homeTransport = door
+        let home = try #require(URL(string: world.home.base))
+        guard case .waiting(let request) = try await ColophonDevice.join(app, account: world.library, home: home, homeLabel: "Home")
+        else { throw SessionError.notReady }
+        let owner = try #require(world.owner.session)
+        let scanned = try await owner.scanRequest(request.request)
+        try await owner.approve(scanned.request, pairing: scanned.pairing)
+        #expect(await owner.syncNow())
+        let flow = world.fixture.flow(app, named: "Fresh")
+        await flow.start()
+        let removed = try #require(flow.session?.memberID)
+        await flow.leave()
+        let own = try #require(flow.session?.libraryID)
+        #expect(own != world.library && flow.session?.memberID == removed, "leaving keeps the key")
+        try await owner.revoke(memberID: removed, publish: true)
+        // Otherwise the home serves the history, which says so.
+        if membersOnly { door.remove(removed) }
+
+        await flow.useLibrary(address: try #require(world.owner.libraryAddress))
+        let new = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(new != removed)
+        #expect(try JoinCheckTests.waiting(flow).putsBackLibrary)
+        // Given up, the library made meanwhile is back, with the key that made it.
+        await flow.stopWaiting()
+        #expect(flow.session?.libraryID == own && flow.session?.memberID == removed, "\(flow.state)")
+        #expect(flow.session?.hasUsableContent == true)
+        await flow.useLibrary(address: try #require(world.owner.libraryAddress))
+        try await letIn(flow, world)
+        // The library made meanwhile is empty, so nothing asks about it.
+        #expect(flow.session?.libraryID == world.library && flow.session?.memberID == new, "\(flow.state)")
+        #expect(owner.members.contains { $0.id == new && $0.revokedAt == nil })
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// A home that serves less of the history than it had isn't believed.
+    @Test func theKnownHistoryIsAFloor() async throws {
+        let (world, app, flow, _) = try await removedDevice()
+        let head = try #require(try await known(world.library, by: app))
+        #expect(head.seq > 1)
+        await flow.askToBeLetInAgain(withPasskey: false)
+        #expect(try app.keychain.account()?.knownHead == head)
+        try await letIn(flow, world)
+        #expect(flow.session?.libraryID == world.library, "\(flow.state)")
+        #expect(try app.keychain.account()?.knownHead == nil)
+
+        let member = try #require(flow.session?.memberID)
+        let home = try #require(URL(string: world.home.base))
+        var elsewhere = app
+        elsewhere.records = .memory(MemoryMedium())
+        let configuration = elsewhere.configuration(home: HomeConfiguration(endpoint: home, label: "Home", transport: world.place))
+        func join(_ seq: UInt64, _ digest: String) -> ColophonJoin {
+            ColophonJoin(configuration: configuration, account: world.library, home: home, seq: seq, head: digest)
+        }
+        func refusal(_ join: ColophonJoin) async -> String? {
+            do { _ = try await join.fetchDeviceHistory(); return nil }
+            catch JoinError.rejected(let code, _) { return code }
+            catch { return "\(error)" }
+        }
+        #expect(try await join(head.seq, head.digest).memberID() == member)
+        guard case .admitted = try await join(head.seq, head.digest).fetchDeviceHistory() else { Issue.record("expected to be let in"); return }
+        #expect(await refusal(join(UInt64(world.home.entryCount) + 1, head.digest)) == "unavailable")
+        // As long as it was, and another one.
+        #expect(await refusal(join(head.seq, String(repeating: "ab", count: 32))) == "refused:fork")
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// What an app here knows of how far the library went at its home.
+    private func known(_ library: String, by app: DeviceApp) async throws -> KnownHead? {
+        try await LibraryRecords.knownHead(app.records, account: library, keychain: app.keychain, now: Date())
+    }
+
+    /// The device that made the library signed all of it, and still knows how far its home had it. What it signs while the
+    /// home is away, with whichever key, is not at the home.
+    @Test func aDeviceThatSignedItAllKnowsWhatItsHomeHad() async throws {
+        let world = try await JoinCheckTests.World()
+        let owner = try #require(world.owner.session)
+        try await owner.addController(SoftwareKeys(), label: "Laptop", roles: [.approve, .control])
+        #expect(await owner.syncNow())
+        let last = UInt64(world.home.entryCount)
+        let head = try #require(try await known(world.library, by: world.ownerApp))
+        #expect(head.seq == last && last > 1)
+        // With an early note, from a receipt of its home. Homes give one only for a change that waits or an act, and none
+        // of those is here: this one has the shape of theirs.
+        let early = world.fixture.app("Early", items: MemoryKeychainItems(), transport: world.place).keychain
+        try early.raiseHistoryMark(of: world.library, to: KnownHead(seq: 1, digest: world.library))
+        let medium = try world.ownerApp.records.resolve()
+        var files = Dictionary(uniqueKeysWithValues: try medium.listing().map { ($0.path, try medium.read($0.path)) })
+        let first = try await LibraryRecords.knownHead(.memory(MemoryMedium(files: files)), account: world.library, keychain: early, now: Date())
+        #expect(first?.seq == 1)
+        let receipt = try JSONSerialization.data(withJSONObject: ["object": head.digest])
+        files["receipts/\(head.digest)/\(world.home.id).receipt.json"] =
+            try JSONSerialization.data(withJSONObject: ["body": receipt.base64EncodedString()])
+        let receipted = try await LibraryRecords.knownHead(.memory(MemoryMedium(files: files)), account: world.library, keychain: early, now: Date())
+        #expect(receipted == head)
+
+        world.place.offline = true
+        try await owner.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        _ = await owner.syncNow()
+        #expect(try world.ownerApp.records.resolve().listing(prefix: "authority/").count > Int(last))
+        #expect(try await known(world.library, by: world.ownerApp) == head)
+        // An app that knows nothing of what the home had takes no less than all that is here.
+        let new = world.fixture.app("New", items: MemoryKeychainItems(), transport: world.place).keychain
+        let all = try #require(try await LibraryRecords.knownHead(world.ownerApp.records, account: world.library, keychain: new, now: Date()))
+        #expect(all.seq > last)
+        world.place.offline = false
+        #expect(await owner.syncNow())
+        #expect(try #require(try await known(world.library, by: world.ownerApp)).seq > last)
+        await world.lock()
+    }
+
+    /// The mark the apps here share only goes on, and one that can't be read is no "nothing known".
+    @Test func theHistoryMarkOnlyGoesOn() throws {
+        let items = MemoryKeychainItems()
+        let keychain = DeviceKeychain(accessGroup: "group", backend: .software, items: items)
+        let other = DeviceKeychain(accessGroup: "group", backend: .software, items: items)
+        let first = KnownHead(seq: 5, digest: "aa"), later = KnownHead(seq: 9, digest: "bb")
+        #expect(try keychain.historyMark(of: "one") == nil)
+        try keychain.raiseHistoryMark(of: "one", to: first)
+        #expect(try other.historyMark(of: "one") == first)
+        try other.raiseHistoryMark(of: "one", to: later)
+        try keychain.raiseHistoryMark(of: "one", to: first)
+        try keychain.raiseHistoryMark(of: "one", to: KnownHead(seq: 9, digest: "cc"))
+        #expect(try keychain.historyMark(of: "one") == later)
+        #expect(try keychain.historyMark(of: "two") == nil)
+        let damaged = KeychainItem(service: "works.luff.colophon.device.history", account: "three", accessGroup: "group")
+        #expect(items.add(damaged, secret: SecretBytes(copying: Data("no".utf8)), tag: nil) == errSecSuccess)
+        #expect(throws: (any Error).self) { _ = try keychain.historyMark(of: "three") }
+    }
+
+    /// Another app here synced last, long after the one that asks: what the home had is known to both.
+    @Test func theAppsShareWhatTheHomeHad() async throws {
+        let (world, app, flow, _) = try await removedDevice()
+        let head = try #require(try app.keychain.historyMark(of: world.library))
+        let further = KnownHead(seq: head.seq + 3, digest: String(repeating: "ab", count: 32))
+        try app.keychain.raiseHistoryMark(of: world.library, to: further)
+        await flow.askToBeLetInAgain(withPasskey: false)
+        #expect(try app.keychain.account()?.knownHead == further)
+        await world.lock()
+    }
+
+    /// Records that don't verify say nothing of what the home had: the device then asks for nothing and keeps its key.
+    @Test func recordsThatDoNotVerifyAreNoFloor() async throws {
+        let world = try await JoinCheckTests.World()
+        let medium = try world.ownerApp.records.resolve()
+        var files = Dictionary(uniqueKeysWithValues: try medium.listing().map { ($0.path, try medium.read($0.path)) })
+        files["authority/00000002.json"] = files["authority/00000001.json"]
+        let nothing = world.fixture.app("New", items: MemoryKeychainItems(), transport: world.place).keychain
+        let broken = StorageLocation.memory(MemoryMedium(files: files))
+        await #expect(throws: HistoryUnclear.self) {
+            _ = try await LibraryRecords.knownHead(broken, account: world.library, keychain: nothing, now: Date())
+        }
+        // Nor do records that verify, but aren't what the home had.
+        let first = KnownHead(seq: 1, digest: world.library), whole = world.ownerApp.records
+        try nothing.raiseHistoryMark(of: world.library, to: first)
+        #expect(try await LibraryRecords.knownHead(whole, account: world.library, keychain: nothing, now: Date()) != nil)
+        let other = world.fixture.app("Other", items: MemoryKeychainItems(), transport: world.place).keychain
+        try other.raiseHistoryMark(of: world.library, to: KnownHead(seq: 1, digest: String(repeating: "ab", count: 32)))
+        await #expect(throws: HistoryUnclear.self) {
+            _ = try await LibraryRecords.knownHead(whole, account: world.library, keychain: other, now: Date())
+        }
+        await world.lock()
+    }
+
+    /// What an interrupted write left beside the entries, and an entry kept beside the one that took its place, say
+    /// nothing against the history.
+    @Test func otherFilesBesideTheHistoryKeepNobodyOut() async throws {
+        let world = try await JoinCheckTests.World()
+        let medium = try world.ownerApp.records.resolve()
+        var files = Dictionary(uniqueKeysWithValues: try medium.listing().map { ($0.path, try medium.read($0.path)) })
+        let last = files.keys.compactMap(DeviceAuthorityCopy.entrySeq).max()
+        files["authority/00000002.json.tmp"] = Data("{".utf8)
+        files["authority/00000002-\(String(repeating: "ab", count: 32)).json"] = files["authority/00000002.json"]
+        let nothing = world.fixture.app("New", items: MemoryKeychainItems(), transport: world.place).keychain
+        let head = try await LibraryRecords.knownHead(.memory(MemoryMedium(files: files)), account: world.library, keychain: nothing, now: Date())
+        #expect(last != nil && head?.seq == last)
+        await world.lock()
+    }
+
+    /// The records don't tell what the home had: the device says so, keeps its key, and asks as a new one after it left.
+    @Test func aDeviceWithUnclearRecordsAsksAfterItLeft() async throws {
+        let items = MemoryKeychainItems()
+        let (world, app, flow, removed) = try await removedDevice(items: items)
+        let medium = try app.records.resolve()
+        let last = try #require(try medium.listing().map(\.path).compactMap(DeviceAuthorityCopy.entrySeq).max())
+        // An entry from another time, which the history leaves out, and no note of what the home had.
+        try medium.write([MediumWrite(path: String(format: "authority/%08llu.json", last + 1), bytes: try medium.read("authority/00000001.json"))])
+        try items.remove(KeychainItem(service: "works.luff.colophon.device.history", account: nil, accessGroup: "test.library-flow"))
+        await #expect(throws: HistoryUnclear.self) { _ = try await known(world.library, by: app) }
+        let notice = DeviceLibraryFlow.cause(of: HistoryUnclear())
+        #expect(notice == .historyUnclear)
+
+        await flow.leave()
+        #expect(flow.session?.libraryID != world.library, "\(flow.state)")
+        await flow.useLibrary(address: try #require(world.owner.libraryAddress))
+        let new = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(new != removed)
+        try await letIn(flow, world)
+        #expect(flow.session?.libraryID == world.library && flow.session?.memberID == new, "\(flow.state)")
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// Giving up needs no home.
+    @Test func aWaitingDeviceStopsAskingWithoutItsHome() async throws {
+        let (world, _, flow, _) = try await removedDevice()
+        await flow.askToBeLetInAgain(withPasskey: false)
+        world.place.offline = true
+        await flow.checkAgain()
+        #expect(try JoinCheckTests.waiting(flow).cannotReachHome)
+        await flow.stopWaiting()
+        if case .waiting = flow.state { Issue.record("still waiting") }
+        #expect(flow.session?.libraryID != world.library, "\(flow.state)")
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// The home shows less of the history once the device asks again: it opens nothing there, and opens when all is back.
+    @Test func aHomeThatWentBackLetsNobodyIn() async throws {
+        let (world, app, flow, _) = try await removedDevice()
+        await flow.askToBeLetInAgain(withPasskey: false)
+        let floor = try #require(try app.keychain.account()?.knownHead)
+        let waiting = try JoinCheckTests.waiting(flow)
+        let asking = try #require(await world.owner.read(code: waiting.code, from: .relayed))
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        #expect(await world.owner.session?.syncNow() == true)
+        world.home.showsUpTo = floor.seq - 1
+        await flow.checkAgain()
+        #expect(flow.session == nil)
+        // It goes on waiting, and can still stop asking.
+        #expect(try JoinCheckTests.waiting(flow).cannotReachHome)
+        #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty)
+        world.home.showsUpTo = nil
+        await flow.checkAgain()
+        #expect(flow.session?.libraryID == world.library, "\(flow.state)")
+        await flow.session?.lock()
+        await world.lock()
+    }
+
+    /// The device that asks holds to the history it knew: let in at a home that serves another, it opens nothing.
+    /// `compares`: also where the person hasn't compared the check of a library found by a short code.
+    @Test(arguments: [true, false]) func aWaitingDeviceOpensNoOtherHistory(compares: Bool) async throws {
+        let (world, app, flow, _) = try await removedDevice()
+        await flow.askToBeLetInAgain(withPasskey: false)
+        let waiting = try JoinCheckTests.waiting(flow)
+        let asking = try #require(await world.owner.read(code: waiting.code, from: .relayed))
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        #expect(await world.owner.session?.syncNow() == true)
+
+        var note = try #require(try app.keychain.account())
+        let known = try #require(note.knownHead)
+        note.knownHead = KnownHead(seq: known.seq, digest: String(repeating: "ab", count: 32))
+        if compares {
+            note.comparesCheck = true
+            try app.keychain.clearAccount()
+            try app.keychain.setAccountForOpening(note)
+        } else {
+            try app.keychain.setAccount(note)
+        }
+        await #expect(throws: JoinError.self) { _ = try await ColophonDevice.open(app) }
+        #expect(try app.records.resolve().listing(prefix: "authority/").isEmpty)
+
+        note.knownHead = known
+        if compares {
+            try app.keychain.clearAccount()
+            try app.keychain.setAccountForOpening(note)
+            guard case .waiting(let request) = try await ColophonDevice.open(app) else { Issue.record("expected to wait"); return }
+            #expect(request.wasLetIn)
+        } else {
+            try app.keychain.setAccount(note)
+            guard case .opened(let session) = try await ColophonDevice.open(app) else { Issue.record("expected to open"); return }
+            session.stopSync()
+            await session.lock()
+        }
+        await world.lock()
+    }
+}
+
+/// A shared keychain where the first look finds nothing, as when another app adds the item right after it.
+private final class MissesOnce: KeychainItemStore, @unchecked Sendable {
+    private let inner: MemoryKeychainItems
+    private let lock = NSLock()
+    private var looked = false
+    init(_ inner: MemoryKeychainItems) { self.inner = inner }
+    func read(_ item: KeychainItem) throws -> SecretBytes? {
+        let first = lock.withLock { defer { looked = true }; return !looked }
+        return first ? nil : try inner.read(item)
+    }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { inner.add(item, secret: secret, tag: tag) }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
+        inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
+    }
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws { try inner.replace(item, with: secret) }
+    func remove(_ item: KeychainItem) throws { try inner.remove(item) }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
+}
+
+/// The shared keychain as an app sees it that stops while it makes a new key, until `goOn`.
+private final class SlowKeychain: KeychainItemStore, @unchecked Sendable {
+    /// Right after the new key is there, or right before it is put in the place of the removed one.
+    enum Stop { case madeTheNewKey, replacing }
+    private let stop: Stop
+    private let inner: MemoryKeychainItems
+    private let gate = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var waits = false
+    var isWaiting: Bool { lock.withLock { waits } }
+
+    init(_ inner: MemoryKeychainItems, at stop: Stop) { self.inner = inner; self.stop = stop }
+    func goOn() { gate.signal() }
+    private func wait() {
+        lock.withLock { waits = true }
+        gate.wait()
+    }
+
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws {
+        if stop == .replacing { wait() }
+        try inner.replace(item, with: secret)
+    }
+    func read(_ item: KeychainItem) throws -> SecretBytes? { try inner.read(item) }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus {
+        let status = inner.add(item, secret: secret, tag: tag)
+        if stop == .madeTheNewKey, item.service.hasSuffix(".later") { wait() }
+        return status
+    }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
+        inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
+    }
+    func remove(_ item: KeychainItem) throws { try inner.remove(item) }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
 }
 
 /// One device's way to a home that serves the history and the records to members only, as a real one does under
@@ -128,21 +698,40 @@ final class MembersOnly: HomeTransport, @unchecked Sendable {
     private let keys: any AsyncKeyProvider
     private let lock = NSLock()
     private var gone: Set<String> = []
+    private var broken = false
+    /// Every call breaks off, though the home is there.
+    var breaksOff: Bool {
+        get { lock.withLock { broken } }
+        set { lock.withLock { broken = newValue } }
+    }
+
+    private var takes = false
+    /// It still takes changes of the library, and answers nothing else to a key it calls removed.
+    var takesChanges: Bool {
+        get { lock.withLock { takes } }
+        set { lock.withLock { takes = newValue } }
+    }
 
     init(_ home: any HomeTransport, keys: any AsyncKeyProvider) { self.home = home; self.keys = keys }
 
     func remove(_ member: String) { lock.withLock { _ = gone.insert(member) } }
 
     func send(_ request: HttpRequest) async throws -> HttpAnswer {
+        if breaksOff { throw URLError(.cannotParseResponse) }
+        if takesChanges, request.method == .post, request.url.hasSuffix("/authority") { return try await home.send(request) }
         if ["/authority", "/records", "/changes"].contains(where: request.url.contains) {
             let call = request.headers.first { $0.name.lowercased() == "authorization" }?.value
-            var caller = SimHome.caller(call).map { String($0.dropFirst("member:".count)) }
-            if caller == nil { caller = try await KeyCustody.keyID(of: keys) }
-            if let caller, lock.withLock({ gone.contains(caller) }) {
+            if let call {
+                if let caller = SimHome.caller(call).map({ String($0.dropFirst("member:".count)) }), lock.withLock({ gone.contains(caller) }) {
+                    let body = try JSONSerialization.data(withJSONObject: ["result": "refused:revoked"])
+                    return HttpAnswer(status: 403, headers: [], body: body)
+                }
+            } else {
                 // A request without a call is asked for one first, as every home does.
-                if call == nil { return HttpAnswer(status: 401, headers: [Header(name: "WWW-Authenticate", value: "Colophon")], body: Data()) }
-                let body = try JSONSerialization.data(withJSONObject: ["result": "refused:revoked"])
-                return HttpAnswer(status: 403, headers: [], body: body)
+                let own = try await KeyCustody.keyID(of: keys)
+                if lock.withLock({ gone.contains(own) }) {
+                    return HttpAnswer(status: 401, headers: [Header(name: "WWW-Authenticate", value: "Colophon")], body: Data())
+                }
             }
         }
         return try await home.send(request)

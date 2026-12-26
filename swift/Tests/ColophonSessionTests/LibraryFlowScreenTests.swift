@@ -46,9 +46,12 @@ import Testing
         #expect(LibraryFlowScreen.decide(.otherLibrary(OtherLibrary(unsentItems: 12)), words: words) == .journey)
 
         let day = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 3)))
-        let removed = try message(.removed(RemovedDevice(since: day, canStillRead: true)))
+        var away = RemovedDevice(since: day, canStillRead: true)
+        #expect(try message(.removed(away)).controls.map(\.action) == [.leave], "a library without a home can’t be asked")
+        away.canAskAgain = true
+        let removed = try message(.removed(away))
         #expect(removed.title.hasPrefix("This iPhone was removed from your library on "))
-        #expect(removed.primary?.action == .askAnotherDevice && removed.secondary?.action == .leave)
+        #expect(removed.primary?.action == .askToBeLetInAgain && removed.secondary?.action == .leave)
         #expect(removed.secondary?.title == "Start a New Library Here", "leaving opens a new, empty library: the button says so")
         // A library with a passkey lets the removed device come back with a fresh key of its own.
         let comeBack = try message(.removed(RemovedDevice(since: day, canStillRead: true, canUsePasskey: true)))
