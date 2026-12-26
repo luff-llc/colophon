@@ -1413,3 +1413,20 @@ fn drop_home(o: &mut Out) {
         &["8.7"],
     );
 }
+
+/// Two histories of a library from before 1.0 whose first home was named at `address` (the rest of a place follows
+/// it): as that left it, and once the home is gone and another one records its changes.
+pub(super) fn once_at(address: &str) -> [Vec<Vec<u8>>; 2] {
+    let (a, b) = (A.clone(), B.clone());
+    let (mut c, homes) = account(&[(&a, AC), (&b, AC)], 0, 1, &[(address, None)], sg![a]);
+    let named = c.envs.iter().map(canonical).collect();
+    let t = transition(&c, json!({"homes": {"revoke": [homes[0].id]}}), sg![a, b], &ts(R0));
+    activate_at(&mut c, &t, &[], R0);
+    let (item, h2) = appointment(&account_id(&c), "Home two", None);
+    let t = transition(&c, json!({"homes": {"appoint": [item]}}), sg![a], &ts(R0 + 60));
+    activate_at(&mut c, &t, &[], R0 + 60);
+    let t = transition(&c, json!({"policy": {"callWindow": 120}}), sg![a], &ts(R0 + 120));
+    let receipt = receipt_of(&account_id(&c), &t, &h2, &ts(R0 + 121));
+    activate(&mut c, &t, &[receipt]);
+    [named, c.envs.iter().map(canonical).collect()]
+}

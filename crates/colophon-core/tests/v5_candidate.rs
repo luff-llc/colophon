@@ -200,3 +200,18 @@ fn v5_generator_write() {
     }
     eprintln!("wrote {} files", out.len());
 }
+
+/// Apps from before 1.0 let a home in by almost any address that begins with `https://`. Such an entry stays in the
+/// library's history, long after the home at it is gone, and the library goes on.
+#[test]
+fn a_library_goes_on_after_a_home_at_an_address_nobody_may_name_now() {
+    use colophon_core::v05::history::{verify_history, Objects, Persisted};
+    // `https://` stands before it and `.example/v1/accounts/<library>` after it.
+    for address in ["home", "home.example:8443/x", "home.example:443/x", "home.example:08443/x", "home.example/%2e", "home.example//x"] {
+        for (entries, long) in cases_freeze_authority::once_at(address).into_iter().zip([2, 5]) {
+            let objects = Objects { entries, ..Default::default() };
+            let read = verify_history(&objects, &Persisted::default(), 1_900_000_000_000);
+            assert_eq!((read.branch.len(), &read.stop), (long, &None), "{address}");
+        }
+    }
+}
