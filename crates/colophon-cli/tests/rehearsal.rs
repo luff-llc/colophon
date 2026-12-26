@@ -2598,11 +2598,13 @@ fn a_key_that_is_owed_and_refused_is_not_made_again_on_every_sync() {
     let day = 25 * 3_600 * SEC;
     rig.clock.set(rig.clock.get() + day);
     let sent = Rc::new(Cell::new(0));
+    // A command that only reads makes no key: `sync` does it.
+    let argv = strs(&["--as", &format!("{account}/owner"), "sync"]);
     let sync = || {
         let mut env = rig.env(&rig.owner_root);
         env.transport = Box::new(RefusesChanges(env.transport, sent.clone()));
         rig.diag.borrow_mut().clear();
-        colophon_cli::commands::run(&mut env, &colophon_cli::args::parse(&["keys".to_owned()]).unwrap()).unwrap();
+        colophon_cli::commands::run(&mut env, &colophon_cli::args::parse(&argv).unwrap()).unwrap();
         rig.diag.borrow().join("\n").contains("wait for a later sync")
     };
     assert_eq!([sync(), sync(), sync()], [true, false, false], "said once");
@@ -2614,7 +2616,7 @@ fn a_key_that_is_owed_and_refused_is_not_made_again_on_every_sync() {
     assert!(colophon_cli::state::refused_changes(&dir).unwrap().is_empty(), "nobody asked for it");
     // A change of the library ends the wait.
     rig.owner_ok(&["namespace", "add", "listening.podcasts"]);
-    rig.owner_ok(&["keys"]);
+    rig.owner_ok(&["--as", &format!("{account}/owner"), "sync"]);
     let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap();
     let me = [session.id().to_owned()];
     assert!(matches!(session.engine.account().begin_upkeep(&me, [0; 32]), Ok(None)));

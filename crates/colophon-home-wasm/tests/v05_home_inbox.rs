@@ -136,7 +136,7 @@ fn what_the_asking_app_says_it_reads_is_listed_beside_its_request() {
     let mut l = library();
     let (_, raw) = l.asking(66, NOW - 1_000);
     let mut said = |reads: Option<&str>| {
-        l.inbox(json!({"action": "post", "now": NOW, "body": b(&raw), "reads": reads}));
+        l.inbox(json!({"action": "post", "caller": "192.0.2.1", "now": NOW, "body": b(&raw), "reads": reads}));
         l.inbox(json!({"action": "list", "now": NOW}))["requests"][0]["reads"].clone()
     };
     for silent in [None, Some("junk")] {

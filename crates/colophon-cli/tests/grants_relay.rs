@@ -556,7 +556,7 @@ fn a_change_the_home_refuses_is_not_kept() {
     let (one, two) = (tmp.join("owner"), tmp.join("second"));
     let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Second owner"]);
     run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    run(&two, p, &["members"]);
+    run(&two, p, &["sync"]);
     let home = format!("{ORIGIN}/v1/libraries/{account}");
     for label in ["Agent one", "Agent two"] {
         let asked = run(&tmp.join(label), p, &[
