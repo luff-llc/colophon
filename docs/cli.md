@@ -105,7 +105,9 @@ one in once you say the two checks match; without a terminal, pass the device's 
 `colophon requests decline <id>` answers "Don't Allow", which the device shows with its date.
 Listing and declining are for the library's key or one of its devices; the MCP server's
 `library_requests` tool reads the same list. The request line still works where the home keeps
-no inbox.
+no inbox. `request` says its check beside the line, and `approve` and `keys add` ask about it when you
+paste a line on a terminal. `--yes` answers that question too, so a script that got the line from
+somewhere it does not trust passes `--check` with the check the device shows.
 
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`

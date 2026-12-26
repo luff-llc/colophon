@@ -2470,7 +2470,8 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if unchecked && (o.yes() || env.confirm.is_none()) {
         return Err(needs_check());
     }
-    let question = if unchecked {
+    // A line that was sent or pasted can be another's too, so a person is asked about the check for either.
+    let question = if o.get("--check").is_none() {
         format!("Does the device show {check}, and do you want to let it in? [y/N] ")
     } else {
         "Let it in? [y/N] ".to_string()
@@ -4360,13 +4361,12 @@ fn keys_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if o.has("--dry-run") {
         return Ok(dry_run());
     }
-    agree(
-        env,
-        &mut s,
-        o.yes(),
-        "Make it a key of this library? [y/N] ",
-        "nothing changed",
-    )?;
+    let question = if o.get("--check").is_none() {
+        format!("Does the device show {check}, and do you want to make it a key of this library? [y/N] ")
+    } else {
+        "Make it a key of this library? [y/N] ".to_string()
+    };
+    agree(env, &mut s, o.yes(), &question, "nothing changed")?;
     let done = crate::law::do_act(env, &mut s, act, &args)?;
     if let Some(proposal) = done.proposal {
         return Ok(held(&s, waits, &what, &proposal));

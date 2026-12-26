@@ -294,6 +294,8 @@ fn another_device_asks_to_become_a_key() {
     e.diag = Box::new(move |l| heard.borrow_mut().push(l.to_string()));
     let lines = said.clone();
     let me = phone.id();
+    let library = colophon_core::v05::ids::AccountId::parse(&account).unwrap();
+    let check = colophon_core::v05::pairing::request_check(&library, &pk.signing).unwrap();
     e.answer = Some(Box::new(move |_| {
         let text = lines.borrow().join("\n");
         let line = text
@@ -322,6 +324,18 @@ fn another_device_asks_to_become_a_key() {
     }));
     let preview = run(&owner, p, &["keys", "add", &request, "--dry-run"]).unwrap();
     assert_eq!(preview["dryRun"], true);
+    // On a terminal the person is asked whether the device shows the same check.
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let mut asking = env(&owner, p);
+    let question = heard.clone();
+    asking.confirm = Some(Box::new(move |q| {
+        question.borrow_mut().push_str(q);
+        false
+    }));
+    let no = colophon_cli::commands::run(&mut asking, &args::parse(&strs(&["keys", "add", &request])).unwrap());
+    drop(asking);
+    assert!(matches!(&no, Err(colophon_cli::error::CliError::Usage(why)) if why == "nothing changed"), "{no:?}");
+    assert!(heard.borrow().contains(&format!("Does the device show {check}, ")), "{}", heard.borrow());
     let added = colophon_cli::commands::run(
         &mut e,
         &args::parse(&strs(&["keys", "add", &request, "--yes"])).unwrap(),

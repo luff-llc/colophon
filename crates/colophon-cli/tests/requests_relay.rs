@@ -162,6 +162,14 @@ fn requests_lists_declines_and_lets_in_by_id() {
     assert!(heard.contains(&format!("Does the device show {check}, ")), "{heard}");
     let at = |text: &str| heard.find(text).unwrap_or_else(|| panic!("no {text}: {heard}"));
     assert!(at(&format!("Its check: {check}")) < at("“Tablet”"), "{heard}");
+    // A request that came as a line is asked about the same way: a line can be swapped on its way too.
+    let line = second["request"].as_str().unwrap();
+    let (no, heard) = asked(&["approve", line], false);
+    assert!(matches!(&no, Err(CliError::Usage(why)) if why == "not let in"), "{no:?}");
+    assert!(heard.contains(&format!("Does the device show {check}, ")), "{heard}");
+    // With the device's own check given, only whether to let it in is left to ask.
+    let (_, heard) = asked(&["approve", line, "--check", check], false);
+    assert!(heard.contains("Let it in? "), "{heard}");
     // A request whose name draws another check, as a home could swap in, is neither listed nor let in.
     let forged = request_named(&account, &format!("Tablet\" asks.\n  Its check: {check}\nLet it in? [y/N] \u{1b}[8m"));
     let (drawn, heard) = asked(&["approve", &encode_base64url(&forged)], true);
