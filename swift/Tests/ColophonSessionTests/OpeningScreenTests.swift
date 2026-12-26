@@ -84,6 +84,26 @@ import ColophonKitStorage
         next.session?.stopSync()
     }
 
+    /// A library that opens faster than its rows are read still shows them, until the app's own list does.
+    @Test func rowsReadAfterTheLibraryOpenedShowUntilTheAppDismissesThem() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let (app, _, session, library) = try await kept(fixture)
+        session.stopSync()
+        let late = Data("late rows".utf8)
+        let next = DeviceLibraryFlow(app: app, settings: settings { current($0) })
+        await next.start()
+        defer { next.session?.stopSync() }
+        #expect(next.session?.libraryID == library)
+
+        next.keptRowsArrived(late, of: "another library")
+        #expect(next.openingScreen != late)
+        next.keptRowsArrived(late, of: library)
+        #expect(next.openingScreen == late)
+        next.dismissOpeningScreen()
+        next.keptRowsArrived(late, of: library)
+        #expect(next.openingScreen == nil)
+    }
+
     @Test func anythingElseThanThatExactStateOpensAsToday() async throws {
         let fixture = try DeviceLibraryFlowTests.Fixture()
         let (app, _, session, library) = try await kept(fixture)

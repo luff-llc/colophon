@@ -51,6 +51,7 @@ import os
     /// The app's first rows as this device last saved them (`LibraryFlowSettings.openingScreen`), from the moment the
     /// launch decides to open that library until the app dismisses them (`dismissOpeningScreen`). Nil when anything else
     /// decides what shows: another library, a wait for iCloud, a removal, a notice. A picture: never the library's state.
+    /// They can arrive after the library opened, so an app dismisses them once its own list shows, whether it saw them or not.
     public private(set) var openingScreen: Data? { didSet { if openingScreen == nil { openingScreenOf = nil } } }
     /// The library whose kept rows are shown, or still being read. Whatever takes the rows away also stops a late read.
     @ObservationIgnored private(set) var openingScreenOf: String?
@@ -3156,8 +3157,16 @@ import os
         openingScreenOf = library
         Task { [weak self] in
             let rows = await Task.detached(priority: .userInitiated) { await read() }.value
-            guard let self, let rows, self.openingScreenOf == library, self.session == nil, self.state == .starting else { return }
-            self.openingScreen = rows
+            if let self, let rows { self.keptRowsArrived(rows, of: library) }
+        }
+    }
+    /// The library may be open before its rows are read: they still show then, as the app's own list takes longer. Not once
+    /// the app dismissed them, and never for another library: both forget whose rows were asked for, or name another one.
+    func keptRowsArrived(_ rows: Data, of library: String) {
+        guard openingScreenOf == library, session == nil || session?.libraryID == library else { return }
+        switch state {
+        case .starting, .open: openingScreen = rows
+        default: break
         }
     }
     /// The app's records belong to its earlier library while the device keeps another. Only the person's own saved answer
