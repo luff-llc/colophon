@@ -280,7 +280,8 @@
         ],
         "tests": [
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#anAddressIsRegisteredReplacedAndDeleted",
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingDeletesTheAddress"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingDeletesTheAddress",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#keepingThemSeparateEndsThePushesOfTheEarlierLibrary"
         ]
       },
       "js": {

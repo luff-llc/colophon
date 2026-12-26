@@ -806,9 +806,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** The person leaves this library: its homes delete the address. One that doesn't answer within 5 seconds keeps nobody in. Returns what was registered, for a leave that then fails. */
     internal suspend fun forgetPush(): PushRequest? {
         val registered = push.registered ?: return null
-        withTimeoutOrNull(5_000) { push.set(PushRequest(registered.reaches, null, null)) }
+        endPush(registered.reaches)
         return registered
     }
+    /** Every home of this library that answers within 5 seconds deletes the address [app] has there, also one an earlier start registered. */
+    internal suspend fun endPush(app: String) { withTimeoutOrNull(5_000) { setPush(PushRequest(app, null, null)) } }
 
     // Exchange with the homes
 

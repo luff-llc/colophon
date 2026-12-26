@@ -188,7 +188,9 @@ library.turnOffPush()                        // the person turned them off; end 
 - On a push, call `library.backgroundRefresh()`. The push has no content, may be late and may never come, so keep
   `refreshRegularly` too.
 - `turnOffPush` returns false when a home couldn't be asked. It is asked again after the next sync while the app runs.
-  Leaving the library deletes the address as well, and waits at most 5 seconds for that.
+  Leaving the library deletes the address as well, and waits at most 5 seconds for that. Keeping two libraries separate does
+  the same at the homes of the one the app doesn't work on. A home that is offline then keeps the address: end the endpoint at
+  its service, and register the new one, when that matters.
 - The home needs `push.web` in its settings, and pushes only to the push services it knows: the browsers' own, Google's among
   them. For another UnifiedPush server the operator adds its host to `push.web.services` (relay/README.md).
 - A `HomeTransport` of your own implements `delete(url, headers)` too, or the address stays at the home.

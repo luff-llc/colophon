@@ -403,6 +403,9 @@ internal class LibraryJourneyFlow(
         checking = false
         openSide(pair, side)
         keep(pair, decided.copy(choice = choice, working = side))
+        // This app is done with the other library: its homes push no more of that library's changes here.
+        if (choice == PairDecisions.Choice.SEPARATE)
+            quietly { side(pair, LibrarySide.entries.first { it != side }).endPush(settings.appName) }
         change { copy(step = restoredStep(decided), failure = null) }
         releaseAsides()
     }
