@@ -543,6 +543,22 @@ public struct SessionNotices: Equatable, Sendable {
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
+
+    /// When a waiting change that adds one of these keys to the library can take effect; nil when none waits. A change
+    /// signed by a version from before libraries had a law waits in `pending`, not among the changes of law.
+    func addsKeyDue(_ ids: Set<String>) -> Int64? {
+        waiting.first { $0.addsKeys.contains { ids.contains($0.id) } }?.dueMs
+            ?? pending.first { !ids.isDisjoint(with: $0.adds) }?.dueMs
+    }
+
+    /// Whether a waiting change removes this key. Its time may not be known yet (`dropsKeyDue`).
+    func dropsKey(_ id: String) -> Bool {
+        waiting.contains { $0.dropsKeys.contains(id) } || pending.contains { $0.removes.contains(id) }
+    }
+    /// The same for a waiting change that removes this key.
+    func dropsKeyDue(_ id: String) -> Int64? {
+        waiting.first { $0.dropsKeys.contains(id) }?.dueMs ?? pending.first { $0.removes.contains(id) }?.dueMs
+    }
     /// Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen.
     public var unseenActivations: [SeenActivation] { notices.activations }
     /// The account names no home: warn (spec §18, guide §5). Without a home there is no witness of time or order.

@@ -3,6 +3,8 @@
 ## 0.8.0 (unreleased)
 
 - **`colophon read` fails when the read is refused.** It exits with 2 or 3 as every command does, and says why. It used to print the refusal and exit 0, so a script took it for an answer.
+- **An earlier version of an app opens the library again after a newer one used it** (Swift). The session's own file on the device had lost a field that earlier versions refuse to go without, so an app put back to an earlier version never opened its library. The file has the field again, and a file that lacks one is read.
+- **A change signed by an earlier version keeps waiting after an update** (Swift). A bring-in's permission, or a key being added or removed, that was signed before libraries had a law of their own still shows with its date. The bring-in asked for approval again before.
 - **The check two devices compare is made from the whole signed request** (every SDK and the `colophon` command, for a request to join and a request to add a key). Two devices with versions from before and after this show different checks, so nobody is let in until both are updated.
 - **A chat app suggests a whole list in one call** (`groups` in a program's `colophon/call`, the tool `<section>__suggest` for others; docs/agent-access.md §5.1), in 1.0 libraries. The person answers each group with one yes. All of it is checked before anything is signed, and asking again with the same request ID suggests only what is missing. `accept` and `decline` take `--list <id>`.
 - **Every suggestion of a chat app says which one asked**, on every device, in 1.0 libraries (`from`, shown as `chatApp`).

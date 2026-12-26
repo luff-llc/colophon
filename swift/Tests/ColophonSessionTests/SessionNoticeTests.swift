@@ -47,6 +47,22 @@ private func activation() -> SeenActivation {
 
 /// The security notices of an open session.
 @MainActor struct SessionNoticeTests {
+    /// A key change that a version from before libraries had a law signed still shows as waiting after the update.
+    @Test func anEarlierVersionsKeyChangeStillShowsAsWaiting() {
+        let earlier = Pending(digest: "ab", by: "1", signers: [], issuedMs: 1, anchorSeq: 1, firstSeenSeq: 1, dueMs: 500,
+                              vetoDeadlineMs: nil, fullSet: false, components: ["keyring"], removes: ["old"], adds: ["new"],
+                              vetoes: [], vetoable: false)
+        let notices = SessionNotices(notices: Notices(pending: [earlier], activations: [], owed: [], controllersWithoutSlot: [],
+                                                      vaultRetiring: false, noHome: false, cameSecond: nil), waiting: [change()])
+        #expect(notices.addsKeyDue(["new", "other"]) == 500)
+        #expect(notices.dropsKeyDue("old") == 500)
+        #expect(notices.addsKeyDue(["55555555555555555555555555555555"]) == 260_000_000)
+        #expect(notices.addsKeyDue(["none"]) == nil)
+        #expect(notices.dropsKeyDue("new") == nil)
+        #expect(notices.dropsKey("old"))
+        #expect(!notices.dropsKey("new"))
+    }
+
     /// Every notice control calls the session through `GateModel.perform`, the one function the buttons call: the veto
     /// with the change's digest, acknowledge with the activation's seq, calling off what waits.
     @Test func everyControlReachesTheSession() async throws {
