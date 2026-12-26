@@ -8,7 +8,7 @@ use std::process::{Command, Stdio};
 
 fn example() -> Command {
     let mut c = Command::new("bun");
-    c.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/agent-area/server.mjs")).env("AGENT_AREA_COLOPHON", env!("CARGO_BIN_EXE_colophon"));
+    c.arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/agent-area/server.mjs")).env("AGENT_AREA_COLOPHON", env!("CARGO_BIN_EXE_colophon")).env("COLOPHON_THROUGH", "1");
     c
 }
 
@@ -55,7 +55,9 @@ fn the_example_keeps_the_persons_controls_from_the_agent() {
     let names: Vec<_> = a[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["links__show_links", "links__look", "links__add_link", "links__send", "links__tick_link"], "none is the person's");
     // A call through a chat app is never the person's press, whatever the chat app says of it.
-    assert!(a.iter().skip(3).all(|m| m["result"]["structuredContent"]["last"]["by"] != "person"));
+    for done in [4, 6, 7, 9] {
+        assert_eq!(a[done]["result"]["structuredContent"]["last"]["by"], "agent", "{}", a[done]);
+    }
     assert_eq!(a[6]["result"]["structuredContent"]["last"]["control"], "links.tick");
     assert_eq!(a[9]["result"]["structuredContent"]["sent"], 1);
     // A chat app that may not suggest sends nothing.

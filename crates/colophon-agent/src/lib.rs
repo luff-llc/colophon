@@ -17,7 +17,7 @@
 //!
 //! Whether a change stands is read from the record it changed ([`stands`]); an `answer` only tells the
 //! agent what was welcome. A change an app's own program adds with `quiet` true is made with the rest
-//! and neither shown nor undone. Never take `quiet` from a model.
+//! and neither shown nor undone. Never take `quiet` from a model. A change holds one such part at most, and it only makes a new record.
 //!
 //! Of two agents that take one request, one gets it: each write to a `request` names in `basis` the operation that last
 //! wrote it (`updated.operation`), and one that names another is refused as `outdated`. Only the first write of a
@@ -840,7 +840,7 @@ pub fn item<'a>(changes: &'a Value, place: &str) -> Vec<(&'a str, &'a Value)> {
 /// The writes that make an [`item`], each a kind and its fields: empty when all of it stands, none when a part no
 /// longer fits its record, and then nothing of it is made. A library writes them one after the other, so a
 /// reader may see the first before the last; doing it again makes only what is missing.
-pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, remove: &str) -> Option<Vec<(String, Value)>> {
+pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, kinds: &[Value], remove: &str) -> Option<Vec<(String, Value)>> {
     let parts = item(changes, place);
     if parts.is_empty() {
         return None;
@@ -856,10 +856,10 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
                 now[remove] = json!(false);
                 stands(c, Some(&now), remove).then(|| named(c, Map::from_iter([(remove.to_string(), json!(false))])))?
             };
-            out.push((says_lasting(c), (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));
+            out.push((lasts(c, kinds, remove), (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));
         }
     }
-    // What can't be undone comes last: when a library refuses a write before it, the others are taken back.
+    // What can't be undone comes last, read from the kinds whoever wrote the offer: when a library refuses a write before it, the others are taken back.
     out.sort_by_key(|(lasting, _)| *lasting);
     Some(out.into_iter().map(|(_, write)| write).collect())
 }
@@ -868,16 +868,16 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
 /// stays theirs. None when the first part doesn't stand: the rest would be left without what it speaks of. A
 /// `quiet` part stays. None too while a part that is `lasting` stands: the library would refuse it, and the rest would be
 /// taken back alone.
-pub fn put_back(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, remove: &str) -> Option<Vec<(String, Value)>> {
+pub fn put_back(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, kinds: &[Value], remove: &str) -> Option<Vec<(String, Value)>> {
     let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands(c, Some(now), remove));
     let parts = item(changes, place);
-    if parts.iter().any(|(_, c)| says_lasting(c) && c["quiet"] != true && standing(c).is_some()) {
+    if parts.iter().any(|(_, c)| c["quiet"] != true && lasts(c, kinds, remove) && standing(c).is_some()) {
         return None;
     }
     standing(parts.first()?.1)?;
     let mut out = Vec::new();
     for (_, c) in parts.into_iter().rev().filter(|(_, c)| c["quiet"] != true) {
-        if let Some(fields) = standing(c).and_then(|now| undo(c, &now, remove)) {
+        if let Some(fields) = standing(c).and_then(|now| undo(c, &now, kinds, remove)) {
             out.push((c["kind"].as_str()?.to_string(), fields));
         }
     }
@@ -916,12 +916,12 @@ pub fn stands(change: &Value, now: Option<&Value>, remove: &str) -> bool {
     (now[remove] != true || set.get(remove) == Some(&json!(true))) && set.iter().all(|(f, v)| now.get(f) == Some(v))
 }
 
-/// The fields to write to undo a change: none when there is nothing to undo, or when it is `lasting`. A field someone changed
+/// The fields to write to undo a change: none when there is nothing to undo, or when it [lasts](lasts). A field someone changed
 /// since stays theirs. A field that was not there is `null`, which takes it away again (a
 /// tool call names such fields in `clear-fields` instead). `remove` is the brief's first field that puts a record away.
-pub fn undo(change: &Value, now: &Value, remove: &str) -> Option<Value> {
+pub fn undo(change: &Value, now: &Value, kinds: &[Value], remove: &str) -> Option<Value> {
     let set = change.get("set")?.as_object()?;
-    if says_lasting(change) {
+    if lasts(change, kinds, remove) {
         return None;
     }
     if change.get("was").is_none() {
@@ -988,8 +988,9 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `judge` | `brief`, `kinds` (the app's documents), `records` (by kind, then ID), `ground`, `answer` | `reply`, `unsaid`, `changes`, `dropped`, and `language` when given |
 /// | `serves` | `agent`, `request` | whether an `agent` record says it takes such a request |
 /// | `covers` | `brief`, `change` | whether a kept change is one the agent may bring: ask before taking or undoing it |
-/// | `apply`, `stands`, `undo` | `change`, `now`, `remove` | the fields to write or null; `stands`: whether it does |
-/// | `take`, `putBack` | `changes`, `place`, `records`, `remove` | the writes that make or take back what the person ticks as one, each `{kind, fields}`, or null |
+/// | `apply`, `stands` | `change`, `now`, `remove` | the fields to write or null; `stands`: whether it does |
+/// | `undo` | `change`, `now`, `kinds`, `remove` | the fields to write or null |
+/// | `take`, `putBack` | `changes`, `place`, `records`, `kinds`, `remove` | the writes that make or take back what the person ticks as one, each `{kind, fields}`, or null |
 /// | `outcome` | `changes` | `done`, `offered` or `nothing` |
 /// | `standing` | `status`, `waitedMs`, `looks` | how the request stands |
 /// | `area` | `area` | the document, when it is a good one |
@@ -1003,7 +1004,8 @@ pub fn standing(status: Option<&str>, waited_ms: Option<i64>, looks: Option<i64>
 /// | `accept` | `card`, `changes`, `kinds`, `records`, `remove`, `answers`, `ticked` | `{ok, places, lasting}`, or `{ok, why, place}` ([`accept`]) |
 ///
 /// `kinds` are the app's kind documents, all of them: they say what can't be undone, and without them nothing is answered.
-/// `answers` are by an item's place: `{"0": "declined"}`, or the `answer` record in place of the word.
+/// `answers` are by an item's place: `{"0": "declined"}`, or the `answer` record in place of the word. Give the record where there is one: it says when a chat
+/// app reported the answer.
 ///
 /// `Err` says what is wrong with the input, or why an answer is none.
 pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
@@ -1061,11 +1063,14 @@ pub fn rule(name: &str, input: &Value) -> Result<Value, String> {
         }
         "apply" => json!(apply(&input["change"], now, remove)),
         "stands" => json!(stands(&input["change"], now, remove)),
-        "undo" => json!(now.and_then(|now| undo(&input["change"], now, remove))),
+        "undo" => {
+            let kinds = kinds_given()?;
+            json!(now.and_then(|now| undo(&input["change"], now, kinds, remove)))
+        }
         "take" | "putBack" => {
             let plan = if name == "take" { take } else { put_back };
             let place = input["place"].as_str().ok_or("say which \"place\"")?;
-            let writes = plan(&input["changes"], place, &record, remove);
+            let writes = plan(&input["changes"], place, &record, kinds_given()?, remove);
             json!(writes.map(|w| w.into_iter().map(|(kind, fields)| json!({"kind": kind, "fields": fields})).collect::<Vec<_>>()))
         }
         "outcome" => json!(outcome(&input["changes"])),

@@ -560,6 +560,11 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     assert_eq!(both(), (json!("sill"), false), "and one yes makes both again");
     let pressed = g.record("answer", &format!("{heard}.1"));
     assert_eq!((&pressed["answer"], &pressed["heard"]), (&json!("accepted"), &json!("Chat")), "who reported the press");
+    g.set("plant", json!({"id": "p2", "removed": true}));
+    let replay = g.person("replay", &[&heard]);
+    let frame = replay["frames"].as_array().unwrap().iter().find(|f| f["item"] == "1").unwrap().clone();
+    assert_eq!((&frame["state"], &frame["by"], &frame["heard"]), (&json!("reported"), &json!("agent"), &json!("Chat")), "a chat app's word isn't the person's press");
+    g.set("plant", json!({"id": "p2", "removed": false}));
     g.person("undo", &[&format!("{heard}.0")]);
     assert_eq!(g.record("plant", "p1")["watered"], false);
     let second = g.ask("I watered the fern, really");
@@ -880,7 +885,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let who = &r["result"]["structuredContent"];
     let caller = json!({"pairing": "a", "name": "Chat a", "allowed": {"propose": true}});
     assert_eq!(who["meta"], json!({"colophon/caller": caller, "colophon/requestId": "r1", "theirs": 2}));
-    assert_eq!((&who["greeted"], &who["told"][0]["method"], &who["secrets"]), (&json!(1), &json!("notifications/initialized"), &json!([])));
+    assert_eq!((&who["greeted"], &who["told"][0]["method"], &who["secrets"]), (&json!(1), &json!("notifications/initialized"), &json!(["COLOPHON_THROUGH"])));
     assert!(std::env::vars().any(|(k, _)| k == "COLOPHON_PROVISION_TOKEN"), "there was one to keep back");
     let first = who["id"].as_u64().unwrap();
     let seen = app.tools().unwrap().to_vec();

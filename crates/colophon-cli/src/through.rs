@@ -241,6 +241,9 @@ struct Running {
     stage: Stage,
 }
 
+/// Set for the program: `colophon agent rule` then takes every press as the agent's.
+pub(crate) const THROUGH: &str = "COLOPHON_THROUGH";
+
 impl Running {
     fn start(command: &str) -> std::io::Result<Self> {
         let mut c = Command::new("/bin/sh");
@@ -251,6 +254,7 @@ impl Running {
                 c.env_remove(name);
             }
         }
+        c.env(THROUGH, "1");
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;

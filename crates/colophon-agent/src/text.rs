@@ -28,9 +28,24 @@ fn hidden(c: char) -> bool {
 
 /// The characters of a list in the table, such as `202A-202E`.
 fn ranges(name: &str) -> Vec<(u32, u32)> {
-    let one = |s: &str| u32::from_str_radix(s, 16).unwrap_or_default();
     let list = cards()["characters"][name].as_array().into_iter().flatten().filter_map(Value::as_str);
-    list.map(|r| r.split_once('-').map_or((one(r), one(r)), |(from, to)| (one(from), one(to)))).collect()
+    // An entry that can't be read lets nothing through.
+    list.map(|r| range(r).unwrap_or((0, u32::MAX))).collect()
+}
+
+fn range(entry: &str) -> Option<(u32, u32)> {
+    let (from, to) = entry.split_once('-').unwrap_or((entry, entry));
+    let one = |s: &str| char::from_u32(u32::from_str_radix(s, 16).ok()?).map(u32::from);
+    let (from, to) = (one(from)?, one(to)?);
+    (from <= to).then_some((from, to))
+}
+
+#[test]
+fn every_entry_of_the_table_is_read() {
+    for name in ["hidden", "blank"] {
+        assert!(cards()["characters"][name].as_array().is_some_and(|l| !l.is_empty() && l.iter().all(|r| r.as_str().and_then(range).is_some())));
+    }
+    assert!(["", "20ZZ", "2060-", "206F-2060", "D800"].iter().all(|bad| range(bad).is_none()));
 }
 
 fn among(c: char, ranges: &[(u32, u32)]) -> bool {

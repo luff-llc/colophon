@@ -185,8 +185,9 @@ fn check_item(item: &Value) -> Result<(), Fault> {
     let parts = item["parts"].as_array().filter(|p| !p.is_empty()).ok_or(("list", "parts".to_string()))?;
     for (n, part) in parts.iter().enumerate() {
         check_change(part, true).map_err(|why| (why, format!("parts.{n}")))?;
-        // It gets no line of its own, so it writes over nothing.
-        if part["quiet"] == true && !part["was"].is_null() {
+        // It gets no line of its own, so it writes over nothing, and there is one at most.
+        let second = parts[..n].iter().any(|p| p["quiet"] == true);
+        if part["quiet"] == true && (second || !part["was"].is_null()) {
             return Err(("quiet", format!("parts.{n}")));
         }
     }
@@ -296,6 +297,15 @@ impl<'a> Said<'a> {
     pub(crate) fn to(&self, place: &str) -> Option<&'a Value> {
         self.0.get(place).filter(|a| !a.is_null()).map(|a| a.get("answer").unwrap_or(a))
     }
+    /// What the answer says of who reported it: none when it is the person's own.
+    pub(crate) fn heard(&self, place: &str) -> Option<&'a str> {
+        match self.0.get(place)?.get("heard")? {
+            Value::Null => None,
+            Value::String(name) => Some(name.as_str()).filter(|n| !n.is_empty()),
+            // Something else stands there: reported, by nobody that can be named.
+            _ => Some("\u{0}"),
+        }
+    }
 }
 
 /// A place and why it is left out, for the person's app to say that there is more than it shows.
@@ -388,7 +398,7 @@ pub fn accept(
         if !now.iter().any(|s| s.place == place && s.item.as_ref().is_ok_and(|now| bare(now) == bare(item))) {
             return no("changed");
         }
-        if take(changes, place, record, remove).is_none() {
+        if take(changes, place, record, kinds, remove).is_none() {
             return no("moved");
         }
         places.insert(place);

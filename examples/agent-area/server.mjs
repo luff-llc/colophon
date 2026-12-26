@@ -50,7 +50,7 @@ function oneYes() {
     const answer = rule("accept", { card, changes, kinds, records, ticked });
     const now = structuredClone(records), answers = {};
     for (const place of answer.places ?? []) {
-      for (const { kind, fields: { id, ...set } } of rule("take", { changes, place, records: now })) now[kind][id] = { ...now[kind][id], ...set };
+      for (const { kind, fields: { id, ...set } } of rule("take", { changes, place, records: now, kinds })) now[kind][id] = { ...now[kind][id], ...set };
       answers[place] = "accepted";
     }
     ways[ticked.join()] = { answer, after: rule("replay", { changes, answers, records: now, kinds }).frames };

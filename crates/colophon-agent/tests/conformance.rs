@@ -66,7 +66,18 @@ fn judging() {
 #[test]
 fn the_rest_of_the_rules() {
     for name in ["covers", "serves", "take", "putBack", "apply", "stands", "undo", "outcome", "standing"] {
-        each(name, |c| (rule(name, c).unwrap(), c["expect"].clone()));
+        each(name, |c| {
+            // A case may bring its own kinds.
+            let mut input = c.clone();
+            if input.get("kinds").is_none() {
+                input["kinds"] = cases()["kinds"].clone();
+            }
+            (rule(name, &input).unwrap(), c["expect"].clone())
+        });
+    }
+    // Without the kinds nobody can say what can't be undone, so none of these answers.
+    for name in ["take", "putBack", "undo"] {
+        assert!(rule(name, &json!({"changes": {}, "place": "0", "change": {}, "now": {}})).is_err_and(|e| e.contains("kinds")), "{name}");
     }
     assert!(rule("sudo", &json!({})).is_err());
 }
