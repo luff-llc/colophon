@@ -3,13 +3,25 @@ import type { ColophonSession } from './session.js';
 /** A Fetch request, or the absolute URL, method and raw body bytes from an HTTP adapter. */
 export type RequestToSign = Request | { method: string; url: string; body?: Uint8Array };
 
-/** Whether a decoded segment of `path` steps to another folder: `.` or `..`, also spelled with %2e or behind an encoded slash. */
-const hasDotSegment = (path: string) => path
-  .replace(/%2e/gi, '.').split(/\/|%2f|%5c/i).some(segment => segment === '.' || segment === '..');
+/**
+ * Whether every server reads `path` as the same one. Each segment between slashes is written as `encodeURIComponent`
+ * writes its text, and that text is no step to another folder and holds nothing that a server may take for a separator
+ * once it is decoded: a slash, a backslash, a `;`, a `%` or a control character. Only the last segment may be empty.
+ */
+const hasOneReading = (path: string) => path === '' || (path.startsWith('/')
+  && path.slice(1).split('/').every((segment, index, all) => {
+    if (segment === '') return index === all.length - 1;
+    try {
+      const text = decodeURIComponent(segment);
+      return segment === encodeURIComponent(text) && text !== '.' && text !== '..' && !/[/\\;%\p{Cc}]/u.test(text);
+    } catch {
+      return false;
+    }
+  }));
 
 /**
  * The method, path and body digest a request is signed and checked with. The path must be the one a server
- * routes: a path a URL parser rewrites, or that a decoding router could read as another one, is refused.
+ * routes: a path a URL parser rewrites, or that some server could read as another one, is refused.
  */
 export async function requestCallArgs(audience: string, request: RequestToSign): Promise<{
   method: string; path: string; body: string;
@@ -26,8 +38,8 @@ export async function requestCallArgs(audience: string, request: RequestToSign):
     throw new TypeError('The request URL must be at the HTTPS call audience');
   }
   const path = target.split('?', 1)[0]!;
-  if ((path || '/') !== url.pathname || hasDotSegment(path)) {
-    throw new TypeError('The request path must be in its final form, with no "." or ".." segments');
+  if ((path || '/') !== url.pathname || !hasOneReading(path.slice(prefix.length))) {
+    throw new TypeError('The request path must be in its final form: segments as encodeURIComponent writes them, none "." or "..", none empty but the last, and no encoded slash, backslash, ";" or "%". Put such a value in the query or the body');
   }
   const method = request.method;
   const bytes = request instanceof Request
