@@ -315,17 +315,18 @@ import Observation
         waitingRequests.removeAll { $0.id == asking.id }
         notice = LibraryNotice(kind: .checkDiffered(name: asking.name, kind: asking.kind))
     }
-    public func allow(_ asking: DeviceAsking) async {
+    @discardableResult public func allow(_ asking: DeviceAsking) async -> Bool {
         calls.append("allow")
         guard reviewed == asking.reviewID, !unconfirmed else {
             notice = LibraryNotice(kind: .checkNotCompared(name: asking.name))
-            return
+            return false
         }
         await work {
             var device = LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())
             device.services = asking.allowedServices
             devices.append(device)
         }
+        return devices.contains { $0.id == asking.id }
     }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
     public func dontAllow(_ request: LibraryJoinRequest) async {

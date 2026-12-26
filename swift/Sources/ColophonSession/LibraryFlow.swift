@@ -984,8 +984,9 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// They Don’t Match: the request is turned away, and a notice says not to let it in.
     func checkDoesNotMatch(of asking: DeviceAsking) async
     /// Lets it in with the records it asks for, and of its services with `asking.allowedServices` only. A request whose
-    /// check still has to be compared (`DeviceAsking.comparesCheck`) is refused.
-    func allow(_ asking: DeviceAsking) async
+    /// check still has to be compared (`DeviceAsking.comparesCheck`) is refused. Whether the access was saved in the
+    /// library: when it wasn't, `notice` says why, unless the person turned the request away meanwhile.
+    @discardableResult func allow(_ asking: DeviceAsking) async -> Bool
     func refuse(_ asking: DeviceAsking) async
     /// Removes a device and, when it holds one, its key of the library.
     func removeDevice(_ id: String) async
