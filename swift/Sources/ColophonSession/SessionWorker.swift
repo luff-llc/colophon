@@ -218,6 +218,8 @@ actor SessionWorker {
         defer { exit() }
         replacementOwner = key
     }
+    /// Whether this session holds a key of the library to sign with.
+    var holdsLibraryOwner: Bool { !(ownerController is NoOwnerHere) }
 
     init(configuration: SessionConfiguration, expectedAccount: String? = nil, deviceKeychain: DeviceKeychain? = nil) {
         self.expectedAccount = expectedAccount

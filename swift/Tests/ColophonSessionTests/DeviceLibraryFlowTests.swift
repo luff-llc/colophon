@@ -215,6 +215,74 @@ import ColophonHosts
         let later = await flow.add(try book("two"))
         #expect(later == .added)
         #expect(asked.questions.count == 2)
+        // That yes was for books alone.
+        asked.answer = false
+        let other = try DomainCommand(namespace: "notes", kind: "putNotebook", payload: ["id": "n"])
+        #expect(await flow.add(other) == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 2)
+        #expect(await flow.add(other, askingPerson: true) == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 3)
+        #expect(asked.questions.last?.title == "Let This iPhone Change Your Notes?")
+    }
+
+    /// `.failed` means the person agreed or needn't be asked: what goes wrong before that is `.unavailable`, and a question
+    /// that can't be shown is no answer.
+    @Test func aFailureBeforeThePersonIsAskedIsNotAFailedAdd() async throws {
+        let fixture = try Fixture()
+        let items = FaultyKeychainItems()
+        var app = fixture.app("Early")
+        app.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: items)
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        let flow = fixture.flow(app, named: "Reader")
+        let asked = Asked()
+        asked.answer = true
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let book = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one", "title": "Emma", "creator": "Jane Austen"])
+
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            throw CancellationError()
+        }
+        #expect(await flow.add(book, askingPerson: true) == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 1)
+
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            return asked.answer
+        }
+        items.fail("owner", .unreadable)
+        #expect(await flow.add(book, askingPerson: true) == .unavailable)
+        #expect(asked.questions.count == 1)
+        items.fail("none", .gone)
+        // The yes, then a change the library refuses: that is a failed add, and the access stays.
+        let refused = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one"])
+        #expect(await flow.add(refused, askingPerson: true) == .failed)
+        #expect(asked.questions.count == 2)
+        #expect(await flow.add(book) == .added)
+        #expect(asked.questions.count == 2)
+    }
+
+    /// A change of access that fails leaves no key of the library in the session.
+    @Test func theLibrarysKeyIsLetGoWhenTheChangeOfAccessFails() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Widener")
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        let keys = app.keychain.ownerKeys
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        await flow.keepEverydayUse(session)
+        try await session.holdWrites()
+        await #expect(throws: (any Error).self) {
+            try await DeviceLibraryFlow.widen(to: "reading.books", in: session, with: keys)
+        }
+        #expect(await session.worker.holdsLibraryOwner == false)
+        await session.releaseWrites()
+        try await DeviceLibraryFlow.widen(to: "reading.books", in: session, with: keys)
+        #expect(await session.worker.holdsLibraryOwner == false)
     }
 
     /// A bring-in doesn't wait for a question nobody answers: it goes away and nothing is added.

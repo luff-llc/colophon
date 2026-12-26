@@ -17,8 +17,10 @@ extension DeviceLibraryFlow {
         /// agree, or no window could ask them. Nothing was changed.
         case needsAccess(canAllow: Bool)
         /// The library isn't open, is being brought together with another one, or doesn't keep that collection; or the app
-        /// didn't name the collection (`DeviceApp.libraryNamespaces`), or it is one of the library's own (`library…`).
+        /// didn't name the collection (`DeviceApp.libraryNamespaces`), or it is one of the library's own (`library…`). Also
+        /// when something went wrong before the person had to be asked, so it says nothing of what they want.
         case unavailable
+        /// The person agreed, or didn't have to be asked, and the change still didn't go through.
         case failed
     }
 
@@ -77,23 +79,24 @@ extension DeviceLibraryFlow {
         // The open session's background work is not this one's.
         part.scheduler = LibraryScheduler()
         var opened: ColophonSession?
+        // The person agreed, or needn't be asked: until then a failure is never `.failed`.
+        var mayWrite = false
         do {
             // Opened without the library's key: it is there only after the person agreed.
             guard case .opened(let side) = try await ColophonDevice.open(part, owner: NoOwnerHere()) else { return (.unavailable, nil) }
             opened = side
             guard side.libraryID == library, session === open else { return (.unavailable, side) }
-            if !Self.writes(space, in: side) {
+            mayWrite = Self.writes(space, in: side)
+            if !mayWrite {
                 guard try await side.declaredNamespaces().contains(space) else { return (.unavailable, side) }
                 let canAllow = try await Self.canWiden(to: space, in: side, keychain: part.keychain)
                 guard asking, canAllow else { return (.needsAccess(canAllow: canAllow), side) }
                 guard await personAllows(space) else { return (.needsAccess(canAllow: true), side) }
+                mayWrite = true
                 // The library can have changed while the question was there.
                 guard session === open, !open.holdsWrites, side.libraryID == library,
                       (try? part.keychain.selected())?.account == library else { return (.unavailable, side) }
-                await side.worker.useLibraryOwner(part.keychain.ownerKeys)
-                // Already declared, so this only widens what this device may change.
-                try await side.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")])
-                await side.worker.useLibraryOwner(NoOwnerHere())
+                try await Self.widen(to: space, in: side, with: part.keychain.ownerKeys)
                 guard Self.writes(space, in: side) else { return (.failed, side) }
             }
             // Another app's change, or a sync, can land between the read and the write.
@@ -107,8 +110,22 @@ extension DeviceLibraryFlow {
             return (.failed, side)
         } catch {
             Self.log.error("adding to \(space, privacy: .public) failed: \(Self.kind(of: error), privacy: .public)")
-            return (.failed, opened)
+            return (mayWrite ? .failed : .unavailable, opened)
         }
+    }
+
+    /// Lets this device change `space`, signed with the library's key. The session holds that key only for this one
+    /// change, also when it fails: what runs in it afterwards (sending, closing) has none.
+    static func widen(to space: String, in session: ColophonSession, with owner: any AsyncKeyProvider) async throws {
+        await session.worker.useLibraryOwner(owner)
+        do {
+            // Already declared, so this only widens what this device may change.
+            try await session.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")])
+        } catch {
+            await session.worker.useLibraryOwner(NoOwnerHere())
+            throw error
+        }
+        await session.worker.useLibraryOwner(NoOwnerHere())
     }
 
     /// The SDK's question, and the person's answer. No window, a cancelled question or a failure is a no.

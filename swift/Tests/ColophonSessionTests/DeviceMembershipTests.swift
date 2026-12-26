@@ -45,6 +45,34 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
     }
 }
 
+/// A keychain where one item can't be read, isn't there any more or can't be removed, from the moment a test says so.
+final class FaultyKeychainItems: KeychainItemStore, @unchecked Sendable {
+    enum Fault { case unreadable, gone, unremovable }
+    private let inner = MemoryKeychainItems()
+    private let lock = NSLock()
+    private var fault: (account: String, kind: Fault)?
+
+    func fail(_ account: String, _ kind: Fault) { lock.withLock { fault = (account, kind) } }
+    private func fault(of item: KeychainItem) -> Fault? { lock.withLock { fault?.account == item.account ? fault?.kind : nil } }
+
+    func read(_ item: KeychainItem) throws -> SecretBytes? {
+        switch fault(of: item) {
+        case .unreadable: throw StorageError.unavailable("Keychain: \(errSecInteractionNotAllowed)")
+        case .gone: return nil
+        default: return try inner.read(item)
+        }
+    }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { inner.add(item, secret: secret, tag: tag) }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
+        inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
+    }
+    func remove(_ item: KeychainItem) throws {
+        if case .unremovable = fault(of: item) { throw StorageError.unavailable("Keychain: \(errSecInteractionNotAllowed)") }
+        try inner.remove(item)
+    }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
+}
+
 @MainActor struct DeviceMembershipTests {
     #if DEBUG || targetEnvironment(simulator)
     @Test(.timeLimit(.minutes(10))) func appsShareOneDeviceGrantAndAnotherDeviceCanJoin() async throws {
