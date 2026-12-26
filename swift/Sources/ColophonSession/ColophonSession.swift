@@ -1208,8 +1208,14 @@ import Observation
             syncState = .syncing
         }
         do {
-            let result = try await worker.exchange(checkingUnused: check != nil)
+            let result: SessionWorker.ExchangeResult
+            do { result = try await worker.exchange(checkingUnused: check != nil) } catch {
+                await worker.keepKnownHistory()
+                throw error
+            }
             check?.freed = result.freed
+            // However it ended: what a home acknowledged stands.
+            await worker.keepKnownHistory()
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
             let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
             if result.unauthorized || result.failed || offline {

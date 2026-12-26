@@ -28,6 +28,13 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
         }
     }
 
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws {
+        try lock.withLock {
+            guard let held = entries[item] else { throw StorageError.unavailable("Keychain: \(errSecItemNotFound)") }
+            entries[item] = (secret, held.tag)
+        }
+    }
+
     func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus {
         lock.withLock {
             guard entries[item]?.tag == matchingTag else { return errSecItemNotFound }
@@ -170,6 +177,7 @@ final class MemoryKeychainItems: KeychainItemStore, @unchecked Sendable {
         func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus { errSecItemNotFound }
         func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { errSecItemNotFound }
         func remove(_ item: KeychainItem) throws {}
+        func replace(_ item: KeychainItem, with secret: SecretBytes) throws {}
     }
 
     /// What is kept beside a new owner key is the enclave's own, and forgetting the device leaves neither.
