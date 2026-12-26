@@ -420,7 +420,9 @@ ends, and `keyId` when it holds a key of the library; `flow.words.deviceLine(row
 isn't in the list. Ask with `flow.words.removeDevice(row)`, then `flow.devices.remove(row)` with the row that was shown: the
 device's key goes with it. If the device became a key since, nothing is done, because the person wasn't told. Where the
 library's rules make the removal wait, nothing is signed and the notice says what to do. If the device is out but its key
-couldn't be removed, the notice says that the key stays.
+couldn't be removed, the notice says that the key stays. An older key that doesn't name its device is matched by name only
+while nobody else in the library ever had that name; otherwise the row has `mayHoldKey`, the question says so, the key stays,
+and the notice `deviceMayHoldKey` says to look in Keys.
 
 ### Suggestions, on your own screens
 

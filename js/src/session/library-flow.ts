@@ -74,6 +74,8 @@ export type LibraryFlowNotice =
   | { kind: 'lastKey' }
   /** The device is out, but its key couldn't be removed with it. */
   | { kind: 'deviceKeyStays'; key: LibraryKey }
+  /** The device is out. A key with its name stays, because it can't be told whether this device held it. */
+  | { kind: 'deviceMayHoldKey'; name?: string }
   /** The library's rules make this change wait, `delayMs` from when it is proposed. */
   | { kind: 'changeNeedsProposal'; delayMs: number }
   | { kind: 'keyRemovalWaiting'; key: LibraryKey; dueMs: number }

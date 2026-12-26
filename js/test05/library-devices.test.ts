@@ -61,3 +61,24 @@ test('a removal that must wait signs nothing, and a key that stays after its dev
   expect(flow.devices.rows.map(d => d.name)).toContain('Tablet');
   owner.close(); phone.close(); tablet.close();
 }, 90_000);
+
+test("a key that only shares a device's name is never removed with it, and the person is told to look", async () => {
+  const { owner, settle, join, flowOf } = await flowLibrary(host);
+  const flow = await flowOf(owner), phoneKey = await WebCryptoKeyProvider.generate(), id = await keyIdOf(phoneKey);
+  const [first, second] = [await join('Phone', { owner: phoneKey }), await join('Phone')];
+  await owner.session.addController(phoneKey, 'Phone', OWNER);
+  await settle(owner);
+  const phones = () => flow.devices.rows.filter(d => d.name === 'Phone'), isKey = () => owner.session.libraryKeys.some(k => k.id === id);
+  expect(phones().map(d => [d.keyId, d.mayHoldKey])).toEqual([[undefined, true], [undefined, true]]);
+  expect(flow.words.removeDevice(phones()[0]!).message).toContain('It may also hold a key of your library, which stays');
+
+  await flow.devices.remove(phones().find(d => d.id === first.session.memberId)!);
+  expect(flow.state.notice).toEqual({ kind: 'deviceMayHoldKey', name: 'Phone' });
+  expect(flow.words.notice(flow.state.notice!)).toContain('a key called “Phone” stays. Check Keys');
+  // The one that is left has the name of a device that is gone: the key isn't taken for its own.
+  expect(phones().map(d => [d.id, d.keyId, d.mayHoldKey])).toEqual([[second.session.memberId, undefined, true]]);
+  await flow.devices.remove(phones()[0]!);
+  expect(flow.state.notice).toEqual({ kind: 'deviceMayHoldKey', name: 'Phone' });
+  expect([phones(), isKey()]).toEqual([[], true]);
+  owner.close(); first.close(); second.close();
+}, 90_000);

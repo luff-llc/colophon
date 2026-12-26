@@ -143,6 +143,7 @@ export class LibraryFlowWords {
       case 'keyChangeUnread': return `“${notice.name}” isn’t a key yet. Read the change that adds it in ${KeysWords.waitingChanges} and finish it there, then choose ${KeysWords.finishAdding}.`;
       case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
       case 'deviceKeyStays': return `The device was removed, but its key ${this.quotedKey(notice.key)} is still a key of your library. Remove it in ${KeysWords.title}, so it can’t change your library’s keys.`;
+      case 'deviceMayHoldKey': return `The device was removed, but it may still hold a key of your library: a key ${notice.name === undefined ? 'with its name' : `called “${notice.name}”`} stays. Check ${KeysWords.title}, and remove that key if it was this device’s.`;
       case 'changeNeedsProposal':
         return `Your library’s own rules make this change wait, so it has to be proposed. On the computer that made your library, run colophon keys remove or colophon revoke with its name. It could take effect ${when(nowMs + notice.delayMs, nowMs)}.`;
       case 'keyRemovalWaiting':
@@ -229,14 +230,14 @@ export class LibraryFlowWords {
     const { endsMs, services } = device;
     return sentenceCase([
       ...(device.isThisDevice ? [this.thisDevice] : []), ...(device.addedMs === undefined ? [] : [`added ${day(device.addedMs, nowMs)}`]),
-      ...(device.keyId === undefined ? [] : ['a key of your library']),
+      ...(device.keyId === undefined ? [] : ['a key of your library']), ...(device.mayHoldKey ? ['may hold a key of your library'] : []),
       ...(services ? services.map(s => `signs for ${service(s)}`) : [`may sign for services ${this.thisDevice} can’t list`]),
       ...(endsMs === undefined ? [] : [endsMs > nowMs ? `works until ${day(endsMs, nowMs)}` : `stopped ${day(endsMs, nowMs)}`]),
     ].join(' · '));
   }
   /** Asked before `devices.remove`. */
   removeDevice(device: LibraryDevice): { title: string; message: string } {
-    const key = device.keyId === undefined ? '' : ' It is also a key of your library: its key is removed too, so it can’t change your library’s keys.';
+    const key = device.mayHoldKey ? ` It may also hold a key of your library, which stays: check ${KeysWords.title} afterwards.` : device.keyId === undefined ? '' : ' It is also a key of your library: its key is removed too, so it can’t change your library’s keys.';
     return { title: `Remove “${device.name ?? 'a device without a name'}”?`,
       message: `Once removal syncs, it can’t receive updates or change your library.${key} Files it already downloaded stay on it.` };
   }

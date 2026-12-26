@@ -410,7 +410,8 @@
         ],
         "tests": [
           "js/test05/library-devices.test.ts#a device is removed with its key of the library, and only as it was shown",
-          "js/test05/library-devices.test.ts#a removal that must wait signs nothing, and a key that stays after its device is said"
+          "js/test05/library-devices.test.ts#a removal that must wait signs nothing, and a key that stays after its device is said",
+          "js/test05/library-devices.test.ts#a key that only shares a device's name is never removed with it, and the person is told to look"
         ]
       },
       "cli": {
