@@ -294,8 +294,7 @@ fn another_device_asks_to_become_a_key() {
     e.diag = Box::new(move |l| heard.borrow_mut().push(l.to_string()));
     let lines = said.clone();
     let me = phone.id();
-    let library = colophon_core::v05::ids::AccountId::parse(&account).unwrap();
-    let check = colophon_core::v05::pairing::request_check(&library, &pk.signing).unwrap();
+    let check = colophon_core::v05::pairing::request_check(&URL_SAFE_NO_PAD.decode(&request).unwrap());
     e.answer = Some(Box::new(move |_| {
         let text = lines.borrow().join("\n");
         let line = text
