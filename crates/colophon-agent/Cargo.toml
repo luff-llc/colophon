@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 serde_json.workspace = true
+unicode-normalization = "=0.1.26"
 
 [lints]
 workspace = true

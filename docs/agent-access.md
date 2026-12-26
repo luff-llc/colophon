@@ -400,7 +400,7 @@ show the documents. This section says only what no check can.
   is played from its frames: the app calls no control of its own for it, and writes nothing.
 - **Showing a replay**: `state` says what became of a change now. `control` is where the app shows such a change, not something the agent pressed.
 - **A card of changes** shows every part of an item, with what was there before, or at least how many parts there are. It shows a
-  `condition` apart from the quote. It says so when `leftOut` isn't empty. A part marked `quiet` gets no line of its own.
+  `condition` apart from the quote. An item that is `lasting` can't be undone: the card says so before the yes, and no Undo is shown after it. It says so when `leftOut` isn't empty. A part marked `quiet` gets no line of its own.
 - **After `accept`** nothing is written yet. For each place ask `covers` for every part, then `take`, and write an `answer`. What wasn't
   ticked waits: it isn't declined.
 

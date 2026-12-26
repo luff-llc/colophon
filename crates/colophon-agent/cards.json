@@ -4,7 +4,7 @@
   "cards": {
     "update": {"is": "Something the agent wants the person to know.", "says": {"text": {"text": "long"}}},
     "try": {"is": "Something to try.", "says": {"text": {"text": "short"}, "lookAt": {"text": "short", "optional": true}}},
-    "choice": {"is": "A question with answers to pick from.", "says": {"question": {"text": "long"}, "options": {"list": "line", "min": 2, "max": 16, "distinct": true}, "suggest": {"placeIn": "options", "optional": true}, "why": {"text": "short", "optional": true, "with": "suggest"}}},
+    "choice": {"is": "A question with answers to pick from.", "says": {"question": {"text": "long"}, "options": {"list": "line", "min": 2, "max": 16, "distinct": true}, "suggest": {"placeIn": "options", "from": 1, "optional": true}, "why": {"text": "short", "optional": true, "with": "suggest"}}},
     "comparison": {"is": "Before and after.", "says": {"text": {"text": "short"}, "before": {"list": "line", "min": 1, "max": 20}, "after": {"list": "line", "min": 1, "max": 20}}},
     "request": {"is": "Something only the person can allow, elsewhere.", "says": {"why": {"text": "short"}}},
     "hand-in": {"is": "Work that is done.", "says": {"summary": {"text": "long"}}},

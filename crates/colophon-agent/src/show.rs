@@ -197,6 +197,9 @@ pub fn replay(
         if let Some(why) = item.get("why") {
             frame["say"] = why.clone();
         }
+        if item["lasting"] == true {
+            frame["lasting"] = json!(true);
+        }
         let head = shown().next().and_then(|c| Some((c["kind"].as_str()?, c["set"].as_object()?)));
         if let Some((action, c)) = area.zip(head).and_then(|(area, (kind, set))| area.writer(kind, set)) {
             frame["action"] = json!(action);

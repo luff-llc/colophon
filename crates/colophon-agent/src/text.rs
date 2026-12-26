@@ -3,6 +3,7 @@
 
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
+use unicode_normalization::UnicodeNormalization;
 
 /// The most of an ID, in bytes, as in a library.
 const MAX_ID: usize = 256;
@@ -18,13 +19,20 @@ pub(crate) fn limit(name: &str) -> usize {
     cards()["limits"][name].as_u64().and_then(|n| n.try_into().ok()).unwrap_or(0)
 }
 
-/// Characters that show nothing, or turn or hide what stands beside them. U+200D stays: emoji are joined with it.
+/// Characters that show nothing, or turn or hide what stands beside them. U+200D stays: emoji are joined with it. So does
+/// U+200C inside a word of a script that is spelled with it ([`plain`]).
 fn hidden(c: char) -> bool {
     matches!(c,
         '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' |
         '\u{180b}'..='\u{180f}' | '\u{200b}' | '\u{200c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' |
         '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' |
         '\u{e0000}'..='\u{e007f}')
+}
+
+/// Whether U+200C changes how a word with this letter looks: Arabic and its relatives, and the scripts of India.
+fn joins(c: Option<&char>) -> bool {
+    c.is_some_and(|c| c.is_alphanumeric() && matches!(c, '\u{0600}'..='\u{077f}' | '\u{0860}'..='\u{08ff}' | '\u{0900}'..='\u{0dff}')
+        || matches!(c, '\u{064b}'..='\u{0652}' | '\u{094d}' | '\u{09cd}' | '\u{0a4d}' | '\u{0acd}' | '\u{0b4d}' | '\u{0bcd}' | '\u{0c4d}' | '\u{0ccd}' | '\u{0d4d}' | '\u{0dca}'))
 }
 
 /// Whether a character by itself shows nothing.
@@ -37,7 +45,9 @@ fn plain(s: &str, lines: bool) -> Result<(), &'static str> {
     if s.chars().any(|c| (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) && !(lines && c == '\n')) {
         return Err("control");
     }
-    if s.chars().any(hidden) {
+    let all: Vec<char> = s.chars().collect();
+    let spelled = |n: usize| all[n] == '\u{200c}' && n > 0 && joins(all.get(n - 1)) && joins(all.get(n + 1));
+    if (0..all.len()).any(|n| hidden(all[n]) && !spelled(n)) {
         return Err("hidden");
     }
     Ok(())
@@ -81,6 +91,12 @@ pub(crate) fn within(value: &Value) -> Result<(), &'static str> {
         Value::Object(map) => map.iter().try_for_each(|(k, v)| plain(k, false).and_then(|()| within(v))),
         _ => Ok(()),
     }
+}
+
+/// How a text looks when case, spaces and the width or style of its letters are passed over.
+pub(crate) fn looks(s: &str) -> String {
+    let same: String = s.nfkc().collect();
+    same.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 /// How many bytes a value takes as JSON.

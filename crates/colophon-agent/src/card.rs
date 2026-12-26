@@ -5,7 +5,7 @@
 //! [`Area`]. Who said it, when, and what it would change are the app's to add, never the agent's.
 
 use crate::area::{names_section, Area};
-use crate::text::{cards, id, limit, size, tame, unknown, within, words};
+use crate::text::{cards, id, limit, looks, size, tame, unknown, within, words};
 use crate::{condition_of, item};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -111,15 +111,14 @@ fn says(shape: &Value, says: &Value) -> Result<(), Fault> {
             let mut seen = BTreeSet::new();
             for (n, text) in list.iter().enumerate() {
                 words(text, length).map_err(|why| (why, format!("{at}.{n}")))?;
-                // Two answers that differ only in their spaces look the same.
-                let looks: Vec<&str> = text.as_str().unwrap_or_default().split_whitespace().collect();
-                if !seen.insert(looks) && rule["distinct"] == true {
+                if !seen.insert(looks(text.as_str().unwrap_or_default())) && rule["distinct"] == true {
                     return Err(("same", format!("{at}.{n}")));
                 }
             }
         } else {
             let list = rule["placeIn"].as_str().and_then(|l| given.get(l)?.as_array());
-            if !value.as_u64().is_some_and(|n| list.is_some_and(|l| n < l.len() as u64)) {
+            let nth = value.as_u64().zip(rule["from"].as_u64()).and_then(|(n, from)| n.checked_sub(from));
+            if !nth.is_some_and(|n| list.is_some_and(|l| n < l.len() as u64)) {
                 return Err(("place", at));
             }
         }
@@ -154,10 +153,10 @@ fn check_items(items: &Value) -> Result<(), Fault> {
     Ok(())
 }
 
-/// Checks one item: `{place, label, form, ticked, parts, why?, quote?, condition?}`.
+/// Checks one item: `{place, label, form, ticked, parts, why?, quote?, condition?, lasting?}`.
 fn check_item(item: &Value) -> Result<(), Fault> {
     let map = item.as_object().ok_or(("shape", String::new()))?;
-    if unknown(map, &["place", "label", "form", "ticked", "parts", "why", "quote", "condition"]).is_some() {
+    if unknown(map, &["place", "label", "form", "ticked", "parts", "why", "quote", "condition", "lasting"]).is_some() {
         return Err(("unknown", String::new()));
     }
     if !item["place"].as_str().is_some_and(is_place) {
@@ -167,9 +166,13 @@ fn check_item(item: &Value) -> Result<(), Fault> {
     for field in ["why", "quote", "condition"] {
         map.get(field).map_or(Ok(()), |v| words(v, "long")).map_err(|why| (why, field.to_string()))?;
     }
-    // What hangs on a condition is never ticked for the person.
+    if map.get("lasting").is_some_and(|l| l != true) {
+        return Err(("shape", "lasting".into()));
+    }
+    // What hangs on a condition, or can't be undone, is never ticked for the person.
+    let held = map.contains_key("condition") || map.contains_key("lasting");
     let ticked = match item["form"].as_str() {
-        Some("offer") => map.get("ticked").is_some_and(|t| t == false || t == true && !map.contains_key("condition")),
+        Some("offer") => map.get("ticked").is_some_and(|t| t == false || t == true && !held),
         Some("done" | "refused") => !map.contains_key("ticked"),
         _ => return Err(("form", "form".into())),
     };
@@ -260,8 +263,12 @@ fn whole(place: &str, parts: &[(&str, &Value)]) -> Result<Value, Fault> {
     if !on.is_empty() {
         out["condition"] = json!(on.join("\n"));
     }
+    let lasting = parts.iter().any(|(_, c)| c["lasting"] == true && c["quiet"] != true);
+    if lasting {
+        out["lasting"] = json!(true);
+    }
     if head["form"] == "offer" {
-        out["ticked"] = json!(on.is_empty());
+        out["ticked"] = json!(on.is_empty() && !lasting);
     }
     check_item(&out).map(|()| out)
 }

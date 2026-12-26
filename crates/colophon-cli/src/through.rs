@@ -137,11 +137,7 @@ pub fn tool_name(name: &str) -> bool {
 /// the tools, the name in parts of letters, digits, `.`, `_` and `-` between slashes. There is one way to write each address: no `%`,
 /// no empty part, no `.` or `..`.
 pub fn page_address(address: &str, tools: &[String]) -> bool {
-    let Some((section, name)) = address.strip_prefix("ui://").and_then(|a| a.split_once('/')) else { return false };
-    let plain = |part: &str| part.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'));
-    address.len() <= MAX_ADDRESS
-        && tools.iter().any(|t| t.split_once("__").is_some_and(|(s, _)| s == section))
-        && name.split('/').all(|part| !matches!(part, "" | "." | "..") && plain(part))
+    tools.iter().any(|t| t.split_once("__").is_some_and(|(section, _)| colophon_agent::is_page(address, section)))
 }
 
 /// What passes of a page's `_meta`, and the names of what doesn't.
