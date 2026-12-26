@@ -2,9 +2,12 @@
 # Build the Colophon test app for iPhone (apps/test-ios).
 #
 #   scripts/build-test-ios.sh                 simulator build (Debug, arm64)
-#   scripts/build-test-ios.sh --test SIM      also run the UI tests on the simulator named SIM (by name or UDID),
-#                                             against a local home (scripts/local-home.sh: the relay with its door, started and
-#                                             stopped here); boots SIM if it is shut down and shuts it down after
+#   scripts/build-test-ios.sh --test SIM      also run the UI tests on the simulator SIM, against a local home
+#                                             (scripts/local-home.sh: the relay with its door, started and stopped here).
+#                                             A UDID is used as it is: whoever names it holds it. A name such as
+#                                             "iPhone 17 Pro" is leased from Pressroom where `press` is installed, so
+#                                             that no other work shuts the simulator down meanwhile; without `press`
+#                                             the simulator of that name is used. One started here is shut down after
 #   scripts/build-test-ios.sh --device        also a device build, only when COLOPHON_TEAM_ID is set (signing comes
 #                                             from the environment, never from the repository)
 #
@@ -40,17 +43,27 @@ fi
 
 if [[ "$mode" == --test ]]; then
   sim="${2:?build-test-ios: --test needs a simulator name or UDID}"
-  udid=$(xcrun simctl list devices available | grep -F "$sim (" | head -n 1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
-  [[ -n "$udid" ]] || { echo "build-test-ios: no available simulator named $sim" >&2; exit 1; }
   source scripts/local-home.sh
   data="$(mktemp -d "${TMPDIR:-/tmp}/colophon-local-home.XXXXXX")"
+  udid=""
   booted=0
+  leased=0
   cleanup() {
     stop_local_home
-    if [[ $booted == 1 ]]; then xcrun simctl shutdown "$udid" || true; fi
+    if [[ $leased == 1 ]]; then press sim release --udid "$udid" || true
+    elif [[ $booted == 1 ]]; then xcrun simctl shutdown "$udid" || true; fi
     rm -rf "$data"
   }
   trap cleanup EXIT
+  if [[ "$sim" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
+    udid="$sim"
+  elif command -v press >/dev/null; then
+    udid="$(press sim acquire --owner "colophon-test-ios-$$" --device-type "$sim" --boot --ttl 2h --wait)"
+    leased=1
+  else
+    udid=$(xcrun simctl list devices available | grep -F "$sim (" | head -n 1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/') || true
+  fi
+  [[ -n "$udid" ]] || { echo "build-test-ios: no available simulator named $sim" >&2; exit 1; }
   start_local_home "$data"
   token="$local_home_token"
   if xcrun simctl list devices | grep -F "$udid" | grep -q Shutdown; then xcrun simctl boot "$udid"; booted=1; fi
