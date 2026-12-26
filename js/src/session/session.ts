@@ -601,6 +601,21 @@ export class ColophonSession {
     return this.owner(signal => this.queueSync(() => this.worker.addController(descriptor, label, roles, key, signal)));
   }
   /**
+   * Adds a passkey that opens and changes this library by itself, asked for once. False while the library's rules hold the
+   * change (`notices.waiting`): call it again with the same key once that is due, and it asks for the passkey once more.
+   */
+  async appointKey(key: AsyncKeyProvider, label: string): Promise<boolean> {
+    this.worker.requireOwnerController();
+    const descriptor = await keyDescriptorOf(key);
+    let done = false;
+    await this.owner(signal => this.queueSync(async () => {
+      const appointed = await this.worker.appointKey(descriptor, label, key, signal);
+      done = appointed.done;
+      return appointed.snapshot;
+    }));
+    return done;
+  }
+  /**
    * Removes one of the library's own keys (`libraryKeys`), never the last that can open and change it. `keeping`: as for
    * `enactChange`. A removal the library's rules hold shows in `notices.waiting`; once it is due, removing it again finishes it.
    */

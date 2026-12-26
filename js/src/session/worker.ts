@@ -5,6 +5,7 @@ import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfA
 import { withoutCatalog, type CatalogNamespace } from './library-catalog.js';
 import { withExclusiveLock } from './locks.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
+import { AskedOnce } from './passkey.js';
 import { SavedStateCache, SessionJournal, type SavedUpdate } from './private.js';
 import type {
   AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, LostChange, Notices, Policy,
@@ -115,6 +116,9 @@ const ownerSlots = (engine: ColophonEngine): string[][] => {
   return plain<SlotInfo[]>(engine.run(e => e.slots())).map(s => s.controllers.map(c => c.id))
     .filter(ids => ids.every(id => active.some(c => c.id === id)) && ids.some(id => owners.some(c => c.id === id)));
 };
+/** A change that adds the key `id` and does nothing else that can be told from here. */
+const addsOnly = (c: WaitingChange, id: string): boolean => c.addsKeys.length === 1 && c.addsKeys[0]!.id === id && !c.recovery && !c.endsWriting && !c.homes
+  && [c.admits, c.removes, c.widens, c.dropsKeys, c.homeEndpoints].every(list => list.length === 0);
 const waitingChanges = (engine: ColophonEngine): WaitingChange[] =>
   (JSON.parse(engine.run(e => e.law_waiting_json())) as WaitingRow[]).map(waitingChange);
 
@@ -1377,18 +1381,51 @@ export class SessionWorker {
   /** Adds one of the library's own keys (a second device, a passkey): the new key proves it is held, then the owner key signs the change of law. */
   addController(key: KeyDescriptor, label: string, roles: glue.ControllerRole[], possession: AsyncKeyProvider, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, ownerCustody, ownerId, waiting) => {
-      const account = this.accountId!;
-      const id = glue.account_key_id(key.signing);
-      const custody = ownerCustody.merging(id, possession);
-      const passkey = key.form === glue.SignForm.Webauthn;
-      const offered = glue.account_controller_json(new glue.ControllerSpec(descriptorView(key), label, [...roles], passkey, undefined, []));
-      const proof = await this.vote(custody, id, key.form, glue.account_new_key_statement(account, offered), waiting);
-      const proven: unknown = JSON.parse(glue.account_proven_key_json(account, offered, proof));
-      const owns = roles.includes(glue.ControllerRole.Control);
-      const act = passkey && owns ? { act: 'passkey.add', args: { key: proven } }
-        : { act: 'device.add', args: { key: proven, standing: owns ? 'owner' : 'approve' } };
-      await this.act(owner, custody, ownerId, [act], waiting);
+      const custody = ownerCustody.merging(glue.account_key_id(key.signing), possession);
+      await this.act(owner, custody, ownerId, [await this.keyAct(key, label, roles, custody, waiting)], waiting);
     });
+  }
+  /** The act that adds `key`, with its proof that it is held here (`custody` holds it). */
+  private async keyAct(key: KeyDescriptor, label: string, roles: glue.ControllerRole[], custody: KeyCustody, waiting: AbortSignal): Promise<{ act: string; args: unknown }> {
+    const account = this.accountId!, passkey = key.form === glue.SignForm.Webauthn, owns = roles.includes(glue.ControllerRole.Control);
+    const offered = glue.account_controller_json(new glue.ControllerSpec(descriptorView(key), label, [...roles], passkey, undefined, []));
+    const proof = await this.vote(custody, glue.account_key_id(key.signing), key.form, glue.account_new_key_statement(account, offered), waiting);
+    const proven: unknown = JSON.parse(glue.account_proven_key_json(account, offered, proof));
+    return passkey && owns ? { act: 'passkey.add', args: { key: proven } } : { act: 'device.add', args: { key: proven, standing: owns ? 'owner' : 'approve' } };
+  }
+  /**
+   * Adds a passkey that opens and changes the library by itself, or goes on with one whose addition waited: `done` once it
+   * has a lock of its own. A change this device's key signed that adds it and nothing else takes effect first, once it is due.
+   */
+  async appointKey(key: KeyDescriptor, label: string, possession: AsyncKeyProvider, signal?: AbortSignal): Promise<{ done: boolean; snapshot: SessionSnapshot }> {
+    const id = glue.account_key_id(key.signing);
+    const due = await this.gated(async () => {
+      await this.reconcile(signal);
+      const ownerId = await this.ownerId();
+      return waitingChanges(this.requireEngine()).find(c => c.by === ownerId && addsOnly(c, id) && c.recorded && Number(c.dueMs) <= this.nowMs);
+    });
+    if (due) await this.enactChange(due.id, [], signal);
+    let done = false;
+    const once = new AskedOnce(possession);
+    try {
+      const snapshot = await this.ownerOperation(signal, async (owner, ownerCustody, ownerId, waiting) => {
+        const custody = ownerCustody.merging(id, once);
+        const isKey = (): boolean => plain<Controller[]>(owner.run(e => e.controllers())).some(c => c.id === id && !c.provisional);
+        if (!isKey()) {
+          if (waitingChanges(owner).some(c => c.addsKeys.some(k => k.id === id))) return;
+          const roles = [glue.ControllerRole.Approve, glue.ControllerRole.Control, glue.ControllerRole.Recover];
+          await this.act(owner, custody, ownerId, [await this.keyAct(key, label, roles, custody, waiting)], waiting);
+          if (!isKey()) return;
+        }
+        if (!plain<SlotInfo[]>(owner.run(e => e.slots())).some(s => s.controllers.length === 1 && s.controllers[0]!.id === id)) {
+          const single = plain<Policy>(owner.run(e => e.policy())).addThreshold === 1n && this.formOf(owner, ownerId) === glue.SignForm.Raw;
+          await owner.execute(custody, e => withEntropy(32, entropy => e.begin_add_slot_with_signers([single ? ownerId : id], new glue.SlotPlan([id], label),
+            once.input?.salt, once.input?.challenge, entropy)), this.persistOn(owner), waiting);
+        }
+        done = true;
+      });
+      return { done, snapshot };
+    } finally { once.close(); }
   }
   /** The existing device's half of seed transfer: seals the vault seed to the device that confirmed `pairing`. */
   transferSeed(pairing: glue.AccountPairing, signal?: AbortSignal): Promise<SealedSeed> {

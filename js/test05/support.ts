@@ -76,6 +76,7 @@ export class SoftPasskey implements AsyncKeyProvider {
     return { signature: new Uint8Array([0x30, body.length, ...body]), authenticatorData, clientData,
       prf: prfSalt && SecretBytes.adopt(await sha(text('test-prf'), prfSalt)) };
   }
+  async prf(salt: Uint8Array): Promise<SecretBytes> { return (await this.assert('AAAA', salt)).prf!; }
 }
 
 /** The number of admitted records in a namespace's fold (`view_json`). */

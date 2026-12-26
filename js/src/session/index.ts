@@ -33,6 +33,7 @@ export { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFE
 export { LibraryFlow, type LibraryFlowCause, type LibraryFlowNotice, type LibraryFlowOptions, type LibraryFlowState } from './library-flow.js';
 export { type LibrarySuggestion, type LibrarySuggestions, type SuggestionAnswer, type SuggestionList } from './library-suggestions.js';
 export { KeysWords, LetInWords, LibraryFlowWords, partWords, SuggestionsWords } from './library-words.js';
+export { type LibraryPasskeys, type PendingPasskey } from './library-passkeys.js';
 export { type ChangeEffects, type ChangeParty, type LibraryKey, type LibraryKeys, type LibraryWaitingChange } from './library-keys.js';
 export { servicesLeftOut, type AskedOperations, type CodeSource, type DeviceAsking, type LetIn, type LetInProblem } from './let-in.js';
 export { meetingId, MeetingPlace, newShortCode, ShortCode, type Meeting, type ShortCodeState } from './short-code.js';

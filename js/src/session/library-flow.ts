@@ -11,8 +11,10 @@ import { keyIdOf, type AsyncKeyProvider } from './keys.js';
 import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
 import { JoinRequestList, noJoinRequests, type JoinRequests } from './join-requests.js';
 import { LibraryKeys, webPasskey, type LibraryKey } from './library-keys.js';
+import { LibraryPasskeys, registerWebPasskey } from './library-passkeys.js';
 import { SuggestionList } from './library-suggestions.js';
 import { LibraryFlowWords } from './library-words.js';
+import type { PasskeyRegistration } from './passkey.js';
 import type { KeyDescriptor } from './records.js';
 import type { ColophonSession } from './session.js';
 import { MeetingPlace } from './short-code.js';
@@ -36,6 +38,8 @@ export interface LibraryFlowOptions {
   relyingParty?: string;
   /** Asks the person for one of the library's passkeys or security keys. Default: `PasskeyProvider`, this page's own prompt. */
   passkey?: (key: KeyDescriptor) => AsyncKeyProvider;
+  /** Makes a passkey (`flow.passkeys.add`). Default: `PasskeyProvider.register`, this page's own prompt. */
+  registerPasskey?: (registration: PasskeyRegistration) => Promise<AsyncKeyProvider>;
 }
 
 /** Why a step did not finish, when the person can do something about it. */
@@ -53,6 +57,14 @@ export type LibraryFlowNotice =
   | { kind: 'notSyncing' }
   /** This device can't change the library's keys. */
   | { kind: 'cannotChangeKeys' }
+  /** Only a device that can change the library's keys adds a passkey. */
+  | { kind: 'ownerAddsPasskeys' }
+  /** Nothing keeps the library outside this device, so a passkey could open it nowhere else. */
+  | { kind: 'needsHomeFirst' }
+  /** The browser couldn't make a passkey that opens a library. */
+  | { kind: 'passkeyNotMade' }
+  /** A new passkey waits the library's delay. `dueMs`: absent while no home has recorded the change. */
+  | { kind: 'keyWaiting'; name: string; dueMs?: number }
   /** No other key could change the library. */
   | { kind: 'lastKey' }
   | { kind: 'keyRemovalWaiting'; key: LibraryKey; dueMs: number }
@@ -104,6 +116,8 @@ export class LibraryFlow {
   readonly requests: JoinRequestList;
   /** The library's keys, and the changes that wait. */
   readonly keys: LibraryKeys;
+  /** Adding a passkey from this browser, and finishing one that had to wait. */
+  readonly passkeys: LibraryPasskeys;
   /** What apps and agents suggested, for the person to answer. */
   readonly suggestions: SuggestionList;
   private readonly unfollow: () => void;
@@ -119,10 +133,11 @@ export class LibraryFlow {
     this.letIn = new LetIn(this);
     this.requests = new JoinRequestList(this);
     this.keys = new LibraryKeys(this);
+    this.passkeys = new LibraryPasskeys(this);
     this.suggestions = new SuggestionList(this);
     // One subscription is enough for a screen: this object also says when the library changed.
-    this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); });
-    void this.ownKey().then(() => { this.set({}); return this.keys.refreshDates(); });
+    this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); void this.passkeys.settle().catch(() => { /* tried again at the next change */ }); });
+    void this.ownKey().then(() => this.passkeys.load()).then(() => { this.set({}); return this.keys.refreshDates(); });
   }
 
   get state(): LibraryFlowState { return this.current; }
@@ -153,6 +168,8 @@ export class LibraryFlow {
   get relyingParty(): string | undefined { return this.options.relyingParty; }
   /** @internal */
   passkey(key: KeyDescriptor): AsyncKeyProvider { return (this.options.passkey ?? webPasskey)(key); }
+  /** @internal */
+  registerPasskey(registration: PasskeyRegistration): Promise<AsyncKeyProvider> { return (this.options.registerPasskey ?? registerWebPasskey)(registration); }
   /** The ID of the key this session signs the library's changes with. @internal */
   async ownKey(): Promise<string | undefined> {
     const controller = this.session.worker.configuration.ownerController;

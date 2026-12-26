@@ -30,6 +30,8 @@ export interface LibraryKey {
   readonly isBeingRemoved: boolean;
   /** That change does more than remove it, so it is finished by itself, read whole. */
   readonly isRemovedWithMore: boolean;
+  /** Added from this browser and not finished: it can't open the library by itself yet (`flow.passkeys.finishAdding`). */
+  readonly isUnfinished?: true;
 }
 
 /** A key, device, app or agent in a waiting change. No `name` when the library has none for it. */
@@ -70,7 +72,7 @@ export class LibraryKeys {
 
   /** Every key of the library, the oldest first, and those that wait to become one. */
   get rows(): LibraryKey[] {
-    const { flow } = this, { libraryKeys, libraryOwnerSlots, notices: { waiting } } = this.session.state;
+    const { flow } = this, { libraryKeys, libraryOwnerSlots, notices: { waiting } } = this.session.state, unfinished = flow.passkeys.pending?.id;
     const until = (change: WaitingChange): { waitingUntilMs?: number } =>
       // Until a home recorded it, it can't be finished, whatever the clock says.
       change.recorded || Number(change.dueMs) > flow.now ? { waitingUntilMs: Number(change.dueMs) } : {};
@@ -79,12 +81,14 @@ export class LibraryKeys {
       const kind = this.kind(key), name = kind === 'otherDevice' ? this.nameOf(key.id) : undefined;
       return { id: key.id, kind, ...(name === undefined ? {} : { name }), ...(madeMs === undefined ? {} : { madeMs }),
         changesKeys: key.roles.includes(glue.ControllerRole.Control) && !key.suspended, isLastOwner: libraryOwnerSlots.every(slot => slot.includes(key.id)),
-        ...(removal ? until(removal) : {}), isBeingRemoved: removal !== undefined, isRemovedWithMore: removal !== undefined && !removal.removesKeyOnly };
+        ...(removal ? until(removal) : {}), isBeingRemoved: removal !== undefined, isRemovedWithMore: removal !== undefined && !removal.removesKeyOnly,
+        ...(key.id === unfinished ? { isUnfinished: true } : {}) };
     });
     for (const change of waiting) for (const { id, label } of change.addsKeys) {
       if (rows.some(r => r.id === id)) continue;
-      const name = shown(label);
-      rows.push({ id, kind: 'waiting', ...(name === undefined ? {} : { name }), changesKeys: false, isLastOwner: false, ...until(change), isBeingRemoved: false, isRemovedWithMore: false });
+      const name = id === unfinished ? 'Passkey' : shown(label);
+      rows.push({ id, kind: 'waiting', ...(name === undefined ? {} : { name }), changesKeys: false, isLastOwner: false, ...until(change), isBeingRemoved: false, isRemovedWithMore: false,
+        ...(id === unfinished ? { isUnfinished: true } : {}) });
     }
     return rows;
   }
@@ -149,6 +153,7 @@ export class LibraryKeys {
         if (error instanceof SessionError && error.code === 'staleRevision') return flow.set({ notice: { kind: 'waitingChanged' } });
         throw error;
       }
+      await flow.passkeys.settle();
       await this.send();
     });
   }

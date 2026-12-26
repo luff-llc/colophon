@@ -33,7 +33,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
-| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
+| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-passkeys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, `flow.passkeys` adds a passkey, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -386,6 +386,14 @@ then, no longer waits, or would take back what someone wrote, it signs nothing a
 `flow.words.stopChange` and pass the whole list that was on the screen: when something else waits by then, nothing is stopped. The library's
 other passkeys are asked for where a key is removed: give `LibraryFlowOptions.relyingParty`, and `passkey` where the page's
 own prompt is not the way to ask.
+
+`flow.passkeys.add()` makes a passkey for the library (`relyingParty` is needed) and adds it as a key: one prompt to make it
+and one more that proves it is held and makes its own lock, so it opens the library by itself. Where the library's rules
+make it wait, the answer is `waiting` and a notice says until when. The step is kept in this browser's private store, public
+parts only: `passkeys.pending` has it after a reload too, and while `pending.canFinish`, Finish Adding is
+`passkeys.finishAdding()`, which asks for the passkey once. Its row in `keys.rows` has `isUnfinished`. If the key is
+removed or its change is stopped, here or on another device, the step ends. `session.appointKey(key, label)` is the same
+without a flow.
 
 ### Suggestions, on your own screens
 

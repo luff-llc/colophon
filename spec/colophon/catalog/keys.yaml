@@ -57,15 +57,19 @@
         "tests": []
       },
       "js": {
-        "status": "partial",
+        "status": "implemented",
         "source": [
+          "js/src/session/library-passkeys.ts#finishAdding",
+          "js/src/session/library-passkeys.ts#add",
+          "js/src/session/worker.ts#appointKey",
           "js/src/session/library-keys.ts#LibraryKeys",
           "js/src/session/library-words.ts#keyLine"
         ],
         "tests": [
+          "js/test05/library-passkeys.test.ts#a passkey that had to wait is finished after a reload, asked for once, and stopping or removing it ends the step",
+          "js/test05/library-passkeys.test.ts#a passkey is made for this library, asked for once, and opens it by itself",
           "js/test05/library-keys.test.ts#a key or an access that waits says until when, is finished once it is due, and stopping stops it"
-        ],
-        "gap": "A key that waits is listed with its date and finished once it is due. A passkey finished this way changes the library's keys but can't open the library by itself: there is no kept Finish Adding step that asks for the passkey."
+        ]
       },
       "cli": {
         "status": "missing",

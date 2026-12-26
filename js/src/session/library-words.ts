@@ -85,7 +85,10 @@ export const LetInWords = {
 } as const;
 
 /** The fixed words of Keys. */
-export const KeysWords = { title: 'Keys', waitingChanges: 'Waiting Changes', remove: 'Remove', finishAdding: 'Finish Adding' } as const;
+export const KeysWords = {
+  title: 'Keys', waitingChanges: 'Waiting Changes', remove: 'Remove', addPasskey: 'Add Passkey', finishAdding: 'Finish Adding',
+  waitingFooter: 'A new key waits your library’s waiting period before it takes effect, so a lost or stolen key can’t add keys unseen.',
+} as const;
 /** The fixed words of what apps and agents suggested. */
 export const SuggestionsWords = {
   title: 'Waiting for you', accept: 'Accept', decline: 'Don’t Accept',
@@ -126,6 +129,13 @@ export class LibraryFlowWords {
         return `A change to your library’s keys is waiting until ${time(notice.dueMs, nowMs)}, and devices can be let in once it has taken effect. Nothing changed. Try again after that.`;
       case 'notSyncing': return `Not syncing. Changes stay on ${this.thisDevice} until your home answers.`;
       case 'cannotChangeKeys': return 'Keys are changed on a device that can change your library’s keys, such as the one that made it.';
+      case 'ownerAddsPasskeys': return 'Passkeys are added from a device that can change your library’s keys, such as the one that made it.';
+      case 'needsHomeFirst': return 'Your library needs a home before you can add a passkey.';
+      case 'passkeyNotMade': return `Couldn’t make a passkey in ${this.thisDevice}. Nothing changed. Try again on your phone.`;
+      case 'keyWaiting':
+        if (notice.dueMs === undefined) return `“${notice.name}” becomes a key once your home has checked the change. ${KeysWords.title} shows it as waiting until then.`;
+        return notice.dueMs <= nowMs ? `“${notice.name}” can become a key now. Open ${KeysWords.title} and choose ${KeysWords.finishAdding}.`
+          : `“${notice.name}” becomes a key ${when(notice.dueMs, nowMs)}. Until then it waits, so a lost or stolen key can’t add keys unseen. Come back to ${KeysWords.title} then to finish.`;
       case 'lastKey': return 'This is the last key that can change your library’s keys, so it can’t be removed. Add another key first.';
       case 'keyRemovalWaiting':
         return notice.dueMs <= nowMs ? `Removing ${this.quotedKey(notice.key)} waits your library’s waiting period. It shows as being removed in Keys until then.`
@@ -195,6 +205,7 @@ export class LibraryFlowWords {
   keyLine(key: LibraryKey, nowMs: number = Date.now()): string {
     const until = key.waitingUntilMs;
     if (key.kind === 'waiting') return until === undefined ? 'Waiting to become a key' : until <= nowMs ? 'Ready to finish adding' : `Waiting: becomes a key ${when(until, nowMs)}`;
+    if (key.isUnfinished && !key.isBeingRemoved) return 'Ready to finish adding';
     const finish = key.isRemovedWithMore ? `being removed with other changes: finish them in ${KeysWords.waitingChanges}` : 'being removed: remove it again to finish';
     return sentenceCase([
       ...(!key.isBeingRemoved ? [] : [until === undefined ? 'being removed' : until <= nowMs ? finish : `being removed: gone ${when(until, nowMs)}`]),

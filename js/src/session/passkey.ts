@@ -1,5 +1,5 @@
 import { KeyCustodyError } from './errors.js';
-import { base64url, type AsyncKeyProvider, type KeyAssertion } from './keys.js';
+import { base64url, keyDescriptorOf, type AsyncKeyProvider, type KeyAssertion } from './keys.js';
 import type { KeyDescriptor, PublicKeys } from './records.js';
 import { SecretBytes } from './secrets.js';
 import { glue } from './wasm.js';
@@ -139,4 +139,38 @@ export class PasskeyProvider implements AsyncKeyProvider {
   }
   async sign(): Promise<Uint8Array> { throw new KeyCustodyError('unsupportedHere', 'A passkey signs by assertion'); }
   async sharedSecret(): Promise<SecretBytes> { throw new KeyCustodyError('unsupportedHere', 'A passkey has no agreement key'); }
+}
+
+/**
+ * A new passkey that is asked once: its answer to the first request proves it is held and also holds the secret that
+ * makes its own lock (`input`). @internal
+ */
+export class AskedOnce implements AsyncKeyProvider {
+  readonly form = glue.SignForm.Webauthn;
+  private readonly salt = crypto.getRandomValues(new Uint8Array(32));
+  private answer: { challenge: string; result: KeyAssertion } | undefined;
+  private asked = false;
+  constructor(private readonly key: AsyncKeyProvider) {}
+  /** What to make the lock with, once the passkey answered. */
+  get input(): { salt: Uint8Array; challenge: Uint8Array } | undefined { return this.answer && { salt: this.salt.slice(), challenge: fromBase64(this.answer.challenge) }; }
+  close(): void { this.answer?.result.prf?.close(); this.answer = undefined; }
+  publicKeys() { return this.key.publicKeys(); }
+  keyDescriptor() { return keyDescriptorOf(this.key); }
+  sign(body: Uint8Array, signal?: AbortSignal) { return this.key.sign(body, signal); }
+  sharedSecret(peer: Uint8Array, signal?: AbortSignal) { return this.key.sharedSecret(peer, signal); }
+  async assert(challenge: string, prfSalt?: Uint8Array, signal?: AbortSignal) {
+    if (!this.key.assert) throw new KeyCustodyError('unsupportedHere', 'This key cannot perform the requested ceremony.');
+    if (prfSalt) {
+      const { answer } = this;
+      if (answer?.challenge === challenge && answer.result.prf && prfSalt.every((b, i) => b === this.salt[i])) { this.answer = undefined; return answer.result; }
+      return this.key.assert(challenge, prfSalt, signal);
+    }
+    if (this.asked) return this.key.assert(challenge, undefined, signal);
+    this.asked = true;
+    const result = await this.key.assert(challenge, this.salt.slice(), signal);
+    if (!result.prf) return result;
+    if (signal?.aborted) { result.prf.close(); return { ...result, prf: undefined }; }
+    this.answer = { challenge, result };
+    return { ...result, prf: undefined };
+  }
 }
