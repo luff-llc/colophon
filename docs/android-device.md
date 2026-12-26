@@ -118,6 +118,25 @@ A change that takes effect ends every other one that waits. A key whose removal 
 stopped on another device, is still a key: the step that finds it says `KeyRemovalEnded`, and its row has `removalEnded` until it is
 removed again or kept with `keepKey(id)`.
 
+## Make This Device a Key
+
+An app let in by another device reads and writes, but can't change the library's keys or let devices in. `facts(…).becomeKey`
+says how its own Keystore key can become a key of the library (null once it is one, or while its change waits), and
+`makeThisDeviceAKey()` does it:
+
+- `WithPasskey`: this app holds the library's passkey, which agrees to the change. Where changes wait it says
+  `ChangeNeedsProposal`: a home takes a passkey's signature only for reading the history, so it could not finish one.
+- `AtComputer(name)`: `keyApproval` holds the one command to run there (`colophon keys add <line>`, as an iPhone shows).
+  The next sync finds the key; `checkKeys()` looks at once.
+- `NotYet(device)`: only another device holds a key, and it can't make this one a key yet.
+
+From then on the app's own key signs, without a prompt and without a relaunch (`BecameKey`). It names the app's member as
+its holder, so removing the app in Devices removes its key too. While its change waits, letting a device in says until when
+(`WaitsForKeyChange`).
+
+`replaceKey(id)` makes a new passkey or security key, adds it, then removes the old one. Stopped by a closed prompt or a
+crash, the same call goes on with the key already made. The other apps on the device take the new passkey from the history.
+
 ## What apps and agents suggest
 
 `flow.suggestions()` gives `rows` and `complete` (false: this device couldn't check everything, so an empty list says

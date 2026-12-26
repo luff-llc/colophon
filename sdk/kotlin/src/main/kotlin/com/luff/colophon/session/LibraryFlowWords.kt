@@ -264,6 +264,11 @@ class LibraryFlowWords(
         is LibraryFlowNotice.SuggestionChanged -> "A suggestion you ${if (kind.accepted) "declined now shows as accepted" else "accepted now shows as declined"}."
         is LibraryFlowNotice.AppChoiceSplit -> if (kind.detailsAccepted) "The app’s details were accepted. The proposed change of default app was declined."
             else "The proposed change of default app was accepted. The app’s details were declined."
+        LibraryFlowNotice.BecameKey -> "$capitalThisDevice is a key of your library now. It can let devices in and change your library’s keys."
+        is LibraryFlowNotice.KeyFromDeviceNotYet -> "$capitalThisDevice can’t become a key from ${kind.device} yet. Nothing changed. ${kind.device.capitalized()} and your passkey can still change your library’s keys."
+        is LibraryFlowNotice.WaitsForKeyChange -> "A change to your library’s keys is waiting" + (kind.untilMs?.let { " until ${moment(it)}" } ?: "") +
+            ", and devices can be let in once it has taken effect. Nothing changed. Try again after that."
+        LibraryFlowNotice.ReplacementUnfinished -> "Your new key was added, but the old one still opens your library. Choose ${Page.replaceKey} on the old one again to finish."
         LibraryFlowNotice.KeyPending -> "Another key is still being added. Finish it in Keys first, or stop its change in ${Page.waitingChanges}."
         is LibraryFlowNotice.KeyRemovalWaiting -> "“${kind.name}” stops being a key ${at(kind.untilMs)}. Until then a device with another key can stop the removal."
         is LibraryFlowNotice.KeyRemovalEnded -> "“${kind.name}” is still a key of your library. Another change took effect before its removal, or someone stopped it. To remove it, choose ${Page.removeKey} again."
@@ -341,6 +346,10 @@ class LibraryFlowWords(
         const val finishKey = "Finish"
         const val removeKey = "Remove Key"
         const val keepKey = "Keep Key"                         // keepKey(id)
+        const val replaceKey = "Replace Key"                   // replaceKey(id)
+        const val makeThisDeviceAKey = "Make This Device a Key"// makeThisDeviceAKey()
+        const val copyCommand = "Copy Command"                 // keyApproval.command
+        const val checkKeys = "Check Now"                      // checkKeys()
         const val removeDevice = "Remove Device"
         const val editAccess = "Edit Access"
         const val removeAccess = "End Access"
@@ -376,6 +385,21 @@ class LibraryFlowWords(
         LibraryProtection.SECURITY_KEYS_ONLY -> "Your security keys change your library’s keys."
         LibraryProtection.KEY_HELD_ELSEWHERE -> "Another device or a computer holds the key that changes your library’s keys."
     }
+
+    /** Make This Device a Key, before it: what it does and where. */
+    fun becomeKey(b: BecomeKey): Screen = Screen("Make $thisDevice a key", listOf(when (b) {
+        BecomeKey.WithPasskey ->
+            "$appName gets its own key on $thisDevice, so it can let devices in and change your library’s keys. You’re asked for your passkey a few times now; after that $appName doesn’t need it for this."
+        is BecomeKey.AtComputer ->
+            "${b.computer.capitalized()} has your library’s key. Run one command there, and $thisDevice can let devices in and change your library’s keys."
+        is BecomeKey.NotYet ->
+            "$capitalThisDevice can’t become a key from ${b.device} yet. ${b.device.capitalized()} and your passkey can change your library’s keys."
+    }))
+
+    /** The command for the computer that has the library's key. */
+    fun keyApproval(a: LibraryKeyApproval): Screen = Screen("Approve on ${a.computer}", listOf(
+        "On ${a.computer}, run this command. It asks you before it makes $thisDevice a key of your library.",
+        "$appName notices when it’s done. To look at once, choose ${Page.checkKeys}."))
 
     fun testLibraryEnds(endsMs: Long): String = "Test library: ends ${moment(endsMs)}. After that it no longer syncs."
 

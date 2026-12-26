@@ -24,6 +24,14 @@ sealed class LibraryFlowNotice {
     data object NotSyncing : LibraryFlowNotice()
     /** A new key ([name]) waits out the library's delay before it takes effect: until [untilMs], when known. */
     data class KeyWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
+    /** This app's own key is a key of the library now, and signs from here on. */
+    data object BecameKey : LibraryFlowNotice()
+    /** No passkey is held here and no computer has the library's key: only [device] has one, and it can't make this one a key yet. */
+    data class KeyFromDeviceNotYet(val device: String) : LibraryFlowNotice()
+    /** This device lets others in once its own key, which waits until [untilMs] when known, is one of the library's. */
+    data class WaitsForKeyChange(val untilMs: Long?) : LibraryFlowNotice()
+    /** The new key is in, and the one it replaces still opens the library: Replace Key on that one again finishes. */
+    data object ReplacementUnfinished : LibraryFlowNotice()
     /** Another key is still being added here: finish it, or stop its change, before adding one more. */
     data object KeyPending : LibraryFlowNotice()
     /** Removing a key ([name]) waits out the library's delay: until [untilMs], when known. */
@@ -121,6 +129,24 @@ data class LibraryKey(
 ) {
     enum class Kind { THIS_DEVICE, OTHER_DEVICE, PASSKEY, SECURITY_KEY }
 }
+
+/** How this app's own key can become a key of the library ([DeviceLibraryFlow.makeThisDeviceAKey]). */
+sealed class BecomeKey {
+    /** With the library's passkey, which this app holds. */
+    data object WithPasskey : BecomeKey()
+    /** By one command on [computer], which has the library's key ("MacBook", or "the computer that made your library"). */
+    data class AtComputer(val computer: String) : BecomeKey()
+    /** Not from here: only [device], another device with an app, holds a key, and it can't make this one a key yet. */
+    data class NotYet(val device: String) : BecomeKey()
+}
+
+/** The one moment a computer approves: this app's key becomes a key of the library. */
+data class LibraryKeyApproval(
+    /** What the computer is called, or "the computer that made your library". */
+    val computer: String,
+    /** The one command to run there, for a Copy button. */
+    val command: String,
+)
 
 /** A device in the library, with what it may do. */
 data class LibraryDevice(
@@ -320,4 +346,6 @@ data class LibraryPageFacts(
     val unsentItemsIfLeft: Int?,
     /** The parts this app can give access to. */
     val accessParts: List<String>,
+    /** How this app's own key can become a key of the library; null when it is one, or its change waits. */
+    val becomeKey: BecomeKey? = null,
 )

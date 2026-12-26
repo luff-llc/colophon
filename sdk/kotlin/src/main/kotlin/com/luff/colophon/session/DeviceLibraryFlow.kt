@@ -199,26 +199,35 @@ sealed class LibraryFlowState {
 class DeviceLibraryFlow(
     /** The app and its own records. While it works on a second library ([journey]), [app] is that one. */
     private val original: DeviceApp,
-    private val settings: LibraryFlowSettings,
-    private val passkeys: LibraryPasskeys,
+    internal val settings: LibraryFlowSettings,
+    internal val passkeys: LibraryPasskeys,
     /** This app's own owner key (Android Keystore, never exported): the controller of a library this app makes. */
-    private val deviceOwner: AsyncKeyProvider,
+    @get:JvmSynthetic internal val deviceOwner: AsyncKeyProvider,
 ) {
-    private var app: DeviceApp = original
+    internal var app: DeviceApp = original
+        private set
     private val _state = MutableStateFlow<LibraryFlowState>(LibraryFlowState.Starting)
     val state: StateFlow<LibraryFlowState> = _state.asStateFlow()
     private val _notice = MutableStateFlow<LibraryFlowNotice?>(null)
     val notice: StateFlow<LibraryFlowNotice?> = _notice.asStateFlow()
     private val lock = Mutex()
-    private val descriptorFile get() = File(app.privateDirectory, "library-passkey.json")
+    internal val descriptorFile get() = File(app.privateDirectory, "library-passkey.json")
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
-    private val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
+    internal val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
     /** The keys whose removal the person asked for here and that waited ([askedRemovals]). */
     private val askedRemovalsFile get() = File(app.privateDirectory, "library-key-removals.json")
     /** This app's own owner key's ID in the library, once known. */
-    private var deviceOwnerId: String? = null
+    internal var deviceOwnerId: String? = null
+        private set
+    /** Whether this app's own key was a key of the open library when last looked; null until its keys are known. */
+    internal var ownKeyIsKey: Boolean? = null
+    internal val approvalAsked = MutableStateFlow<LibraryKeyApproval?>(null)
+    /** The one command that makes this app's own key a key of the library, for a computer that has its key ([makeThisDeviceAKey]). */
+    val keyApproval: StateFlow<LibraryKeyApproval?> = approvalAsked.asStateFlow()
+    private var keyWatch: Job? = null
     /** The key the open session signs changes of the library with: this app's own, or the passkey. */
-    private var signingKeyId: String? = null
+    internal var signingKeyId: String? = null
+        private set
     /** When each entry of the library's history was signed, by seq: dates keys and devices. Refreshed after each change. */
     private val _entryDates = MutableStateFlow<Map<Long, Long>>(mapOf())
     val entryDates: StateFlow<Map<Long, Long>> = _entryDates.asStateFlow()
@@ -979,7 +988,7 @@ class DeviceLibraryFlow(
      * The descriptor of a key registered once: a retry uses the one an earlier try kept in [pending], so a key that
      * did not finish never leaves a second one in the person's password manager or on a second security key.
      */
-    private suspend fun registeredOnce(pending: File, register: suspend () -> ByteArray): ByteArray =
+    internal suspend fun registeredOnce(pending: File, register: suspend () -> ByteArray): ByteArray =
         pending.takeIf { it.isFile }?.readBytes() ?: register().also { store(pending, it) }
 
     /**
@@ -1009,7 +1018,7 @@ class DeviceLibraryFlow(
     }
 
     /** Whether a key of another kind than [kind] is still being added here: one at a time, or its step would be lost. */
-    private fun addsAnother(session: ColophonSession, kind: LibraryKey.Kind): Boolean =
+    internal fun addsAnother(session: ColophonSession, kind: LibraryKey.Kind): Boolean =
         waitingKey()?.let { it.kind != kind && setOf(it.id) !in session.libraryOwnerSlots } ?: false
 
     /** Hears which library this app left on this device ([Library] forgets what waits for it). */
@@ -1029,7 +1038,9 @@ class DeviceLibraryFlow(
             return
         }
         session?.shutdown()
+        keyWatch?.cancel()
         waitingKeyFile.delete()
+        approvalAsked.value = null
         if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(); app = original }
         else {
             ColophonDevice.leave(app)
@@ -1055,10 +1066,15 @@ class DeviceLibraryFlow(
         }
         _testLibraryEndsMs.value = ends
         deviceOwnerId = try { KeyCustody.keyId(deviceOwner) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        ownKeyIsKey = null
+        approvalAsked.value = null
+        followPasskey(session)
         chooseSigner(session)
         refreshDates(session)
         _state.value = if (session.phase == SessionPhase.Denied) removed(session)
             else LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
+        keyWatch?.cancel()
+        keyWatch = background.launch { session.state.collect { watchKeys(session, it) } }
     }
 
     /**
@@ -1066,8 +1082,10 @@ class DeviceLibraryFlow(
      * open. Any other signs with its own key while that is a key of the library that opens it alone: it asks nobody, and a
      * change it signed is finished with it after a relaunch too.
      */
-    private suspend fun chooseSigner(session: ColophonSession) {
-        if (ColophonDevice.opensAlone(deviceOwnerId, session) && app.notes.read()?.signsWithPasskey != true) session.worker.useLibraryOwner(deviceOwner)
+    internal suspend fun chooseSigner(session: ColophonSession) {
+        val st = session.state.value
+        if (st.opensAlone(deviceOwnerId) && app.notes.read()?.signsWithPasskey != true) session.worker.useLibraryOwner(deviceOwner)
+        if (st.libraryKeys.isNotEmpty()) ownKeyIsKey = st.opensAlone(deviceOwnerId)
         signingKeyId = session.worker.signingKeyId()
     }
 
@@ -1087,8 +1105,7 @@ class DeviceLibraryFlow(
     fun facts(sessionState: SessionState): LibraryPageFacts {
         val keys = keys(sessionState)
         val note = app.notes.read()
-        val canChange = keys.any { it.kind == LibraryKey.Kind.THIS_DEVICE && it.changesKeys } ||
-            (note?.passkey != null && descriptorFile.isFile)
+        val canChange = canChangeKeys(sessionState)
         return LibraryPageFacts(
             keys = keys,
             devices = devices(sessionState),
@@ -1105,6 +1122,7 @@ class DeviceLibraryFlow(
             testLibraryEndsMs = _testLibraryEndsMs.value,
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
+            becomeKey = becomeKey(sessionState),
         )
     }
 
@@ -1139,6 +1157,12 @@ class DeviceLibraryFlow(
             rows.add(LibraryKey(waiting.id, waiting.kind, waiting.name, null, changesKeys = false, isLastOwner = false,
                 isWaiting = true, waitingUntilMs = change?.dueMs?.takeIf { change.recorded || !isDue },
                 canFinish = isDue && change?.recorded != false))
+        }
+        // This app's own key, which another key's change adds: nothing here can finish it.
+        val own = waitingChanges.firstOrNull { c -> c.addsKeys.any { it.id == deviceOwnerId } }
+        if (own != null && rows.none { it.id == deviceOwnerId }) {
+            rows.add(LibraryKey(deviceOwnerId!!, LibraryKey.Kind.THIS_DEVICE, own.addsKeys.first { it.id == deviceOwnerId }.label, null,
+                changesKeys = false, isLastOwner = false, isWaiting = true, waitingUntilMs = own.knownEnd(settings.now())))
         }
         return rows
     }
@@ -1224,7 +1248,7 @@ class DeviceLibraryFlow(
     }
 
     /** Dates each history entry by its seq, from the verified ledger: one read per change, never from a screen. */
-    private suspend fun refreshDates(session: ColophonSession) {
+    internal suspend fun refreshDates(session: ColophonSession) {
         val lines = try { Json.parse(session.ledger()) as? List<*> } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return
         val dates = HashMap<Long, Long>()
         var seq = 0L
@@ -1240,17 +1264,19 @@ class DeviceLibraryFlow(
     private fun end(ms: Long?): Long? = ms?.takeIf { it < NO_END_MS }
 
     /** When the waiting change that adds key [id] takes effect, when known. */
-    private fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
+    internal fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
 
     private val PENDING_KINDS = listOf("passkey", "securitykey")
-    private class WaitingKey(val id: String, val name: String, val kind: LibraryKey.Kind)
-    private fun waitingKey(): WaitingKey? {
+    /** [replacing]: the key it takes the place of, removed once this one is in. */
+    internal class WaitingKey(val id: String, val name: String, val kind: LibraryKey.Kind, val replacing: String? = null)
+    internal fun waitingKey(): WaitingKey? {
         val o = runCatching { Json.obj(waitingKeyFile.readText()) }.getOrNull() ?: return null
         val kind = runCatching { LibraryKey.Kind.valueOf(o.string("kind") ?: "") }.getOrNull() ?: return null
-        return WaitingKey(o.string("id") ?: return null, o.string("name") ?: return null, kind)
+        return WaitingKey(o.string("id") ?: return null, o.string("name") ?: return null, kind, o.string("replacing"))
     }
-    private fun storeWaitingKey(key: WaitingKey) =
-        store(waitingKeyFile, Json.write(mapOf("id" to key.id, "name" to key.name, "kind" to key.kind.name)).toByteArray())
+    internal fun storeWaitingKey(key: WaitingKey) = store(waitingKeyFile, Json.write(buildMap {
+        put("id", key.id); put("name", key.name); put("kind", key.kind.name); key.replacing?.let { put("replacing", it) }
+    }).toByteArray())
 
     /**
      * The keys whose removal was asked for here and had to wait. A change of the library that takes effect ends every other
@@ -1269,11 +1295,11 @@ class DeviceLibraryFlow(
         (state.value as? LibraryFlowState.Open)?.session?.state?.value?.let(::keys).orEmpty().filter { it.removalEnded }
 
     /** The library's passkeys and security keys other than [excluded], for a change that must keep their slots. */
-    private fun ownerKeys(session: ColophonSession, excluded: Set<String>): List<AsyncKeyProvider> =
+    @JvmSynthetic internal fun ownerKeys(session: ColophonSession, excluded: Set<String>): List<AsyncKeyProvider> =
         session.libraryKeys.filter { it.id !in excluded && it.form == SignForm.WEBAUTHN && it.hasSlot }
             .mapNotNull { OwnerPasskey.of(it.key)?.registrationDescriptor()?.let(passkeys::restoreAny) }
 
-    private fun openSession(): ColophonSession =
+    internal fun openSession(): ColophonSession =
         (state.value as? LibraryFlowState.Open)?.session ?: throw SessionError.DestinationChanged()
 
     // Let a Device In
@@ -1402,7 +1428,7 @@ class DeviceLibraryFlow(
      */
     suspend fun allow(asking: DeviceAsking) = act {
         val session = openSession()
-        if (!facts(session.state.value).canChangeKeys) { _notice.value = LibraryFlowNotice.CannotLetIn; return@act }
+        whyCannotLetIn(session.state.value)?.let { _notice.value = it; return@act }
         val approval = pendingApproval?.takeIf { it.asking.request == asking.request } ?: throw SessionError.DestinationChanged()
         if (approval.turnedAway || !isInTime(approval)) return@act
         if (approval.pairing.stage() == PairingStage.CODE) { _notice.value = LibraryFlowNotice.CompareCheckFirst(asking.name); return@act }
@@ -1530,7 +1556,7 @@ class DeviceLibraryFlow(
     }
 
     /** When a change made now takes effect under the library's waiting time; null when changes take effect at once. */
-    private suspend fun delayEnd(session: ColophonSession): Long? =
+    internal suspend fun delayEnd(session: ColophonSession): Long? =
         session.changeDelaySeconds().takeIf { it > 0 }?.let { settings.now() + (it * 1000).toLong() }
 
     /**
@@ -1595,11 +1621,54 @@ class DeviceLibraryFlow(
 
     /** Finishes the key this app is still adding, once its waiting time has passed (Keys shows it with its date). */
     suspend fun finishWaitingKey() {
-        val waiting = waitingKey() ?: return
+        // Its change may be another key's: read the library again.
+        val waiting = waitingKey() ?: return checkKeys()
+        // Not before its date, nor while the date isn't known.
+        session?.notices?.waiting?.firstOrNull { change -> change.addsKeys.any { it.id == waiting.id } }?.let { change ->
+            if (!change.recorded || change.dueMs > settings.now()) return act {
+                _notice.value = LibraryFlowNotice.KeyWaiting(waiting.name, change.knownEnd(settings.now()))
+            }
+        }
+        val replacing = waiting.replacing
+        if (replacing != null && session?.libraryKeys?.any { it.id == replacing } == true) return replaceKey(replacing)
         when (waiting.kind) {
             LibraryKey.Kind.PASSKEY -> addPasskey()
             LibraryKey.Kind.SECURITY_KEY -> addSecurityKey(waiting.name)
             else -> {}
+        }
+    }
+
+    /**
+     * Makes this app's own key a key of the library, as [LibraryPageFacts.becomeKey] says: with the passkey this app holds,
+     * or by [keyApproval]'s command on the computer that has the library's key. It signs from the moment it is one.
+     */
+    suspend fun makeThisDeviceAKey() = act { becomeKeyNow() }
+
+    /** After the computer ran [keyApproval]'s command: reads the library again. Syncing alone finds it too. */
+    suspend fun checkKeys() = act { checkKeysNow() }
+
+    fun dismissKeyApproval() { approvalAsked.value = null }
+
+    /**
+     * Puts a new passkey or security key in the place of [id]: makes it, adds it, then removes the old one, so the library
+     * never lacks a key. Stopped at any step, the same call goes on with the key already made.
+     */
+    suspend fun replaceKey(id: String) = act { replaceKeyNow(id) }
+
+    /** What the library's keys say now, while it is open: this app's own key became one, or another app replaced the passkey. */
+    private suspend fun watchKeys(session: ColophonSession, st: SessionState) {
+        val became = ownKeyIsKey == false && st.opensAlone(deviceOwnerId)
+        if (!became && !passkeyIsGone(st)) return
+        lock.withLock {
+            if (this.session !== session) return
+            try {
+                followPasskey(session)
+                if (ownKeyIsKey == false && session.state.value.opensAlone(deviceOwnerId)) {
+                    // What an earlier step said, such as that this key still waits, is over.
+                    _notice.value = null
+                    becameKey(session)
+                }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Looked at again with the next change. */ }
         }
     }
 
@@ -1795,7 +1864,7 @@ class DeviceLibraryFlow(
 
     private fun owner(): AsyncKeyProvider = journeys.libraryOwner(app)
 
-    private fun storeDescriptor(descriptor: ByteArray) = store(descriptorFile, descriptor)
+    internal fun storeDescriptor(descriptor: ByteArray) = store(descriptorFile, descriptor)
 
     private fun store(file: File, bytes: ByteArray) {
         file.parentFile?.mkdirs()
@@ -1804,7 +1873,7 @@ class DeviceLibraryFlow(
         if (!tmp.renameTo(file)) throw StorageException.Unavailable("cannot store the passkey")
     }
 
-    private fun passkeyName(): String =
+    internal fun passkeyName(): String =
         "LUFF library, made in ${settings.appName}, " +
             DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US).withZone(ZoneOffset.UTC).format(Instant.ofEpochMilli(settings.now()))
 

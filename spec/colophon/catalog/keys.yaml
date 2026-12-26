@@ -331,9 +331,20 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#makeThisDeviceAKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#checkKeys",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#replaceKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#becameKey",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowKeys.kt#whyCannotLetIn"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aComputerMakesAnAppAKey",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#thePasskeyMakesAnAppAKeyAndIsReplaced",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aKeyThatWaitsLetsNobodyInBeforeItsDate",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#wherePasskeyChangesWaitNothingIsStarted"
+        ]
       },
       "js": {
         "status": "implemented",

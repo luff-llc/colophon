@@ -151,7 +151,7 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
         val session = flow.session ?: return null
         val account = session.libraryId ?: return null
         flow.letInProblemIs(null)
-        if (!flow.facts(session.state.value).canChangeKeys) { flow.say(LibraryFlowNotice.CannotLetIn); return null }
+        flow.whyCannotLetIn(session.state.value)?.let { flow.say(it); return null }
         val id = HomeInbox.meetingId(shortCode) ?: run { flow.letInProblemIs(LetInProblem.CodeNotFound); return null }
         val place = place
         val home = app().notes.read()?.home
