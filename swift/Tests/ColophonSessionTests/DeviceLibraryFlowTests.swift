@@ -1986,11 +1986,75 @@ import ColophonHosts
         #expect(try app.keychain.account()?.knownHead?.seq == entries, "it knows what its home had")
         home.showsUpTo = entries - 1
         await flow.signInWithPasskey()
-        #expect(flow.session == nil, "\(flow.state)")
+        #expect(flow.lastFailure?.hasPrefix("JoinError.rejected") == true, "\(String(describing: flow.lastFailure))")
+        _ = try JoinCheckTests.waiting(flow)
         #expect(UInt64(home.entryCount) == entries, "nothing was signed over the shorter history")
         home.showsUpTo = nil
         await flow.signInWithPasskey()
         #expect(flow.session?.libraryID == account, "\(flow.state) \(String(describing: flow.lastFailure))")
+        await flow.session?.lock()
+    }
+
+    /// The home shows less already when the device asks: its word that the device was removed isn't taken either. In one
+    /// call, with the passkey, nothing is moved, made or signed.
+    @Test func aHomeThatWentBackRemovesNobody() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8))
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))"), member = try #require(session.memberID)
+        #expect(await session.syncNow())
+        door.remove(member)
+        _ = await session.syncNow()
+        try #require(session.removedAtHome)
+        let entries = home.entryCount, asked = await ceremonies.allowedRequests.count
+        home.showsUpTo = UInt64(entries) - 1
+        await flow.askToBeLetInAgain(withPasskey: true)
+        #expect(flow.notice?.kind == .couldNotFinish)
+        #expect(flow.session === session && session.hasUsableContent, "\(flow.state)")
+        let key = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(key == member && home.entryCount == entries)
+        #expect(await ceremonies.allowedRequests.count == asked, "the passkey isn't asked for")
+        await session.lock()
+    }
+
+    /// The home takes a change, and before this device syncs again says that it was removed and shows the history without
+    /// that change: the passkey lets nobody in there.
+    @Test func aChangeThatTheHomeTookIsKnownBeforeTheNextSync() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))"), member = try #require(session.memberID)
+        #expect(await session.syncNow())
+        let before = UInt64(home.entryCount)
+        #expect(try app.keychain.historyMark(of: account)?.seq == before)
+        door.takesChanges = true
+        door.remove(member)
+        try await session.addController(SoftwareKeys(), label: "Laptop", roles: [.approve])
+        let taken = UInt64(home.entryCount)
+        #expect(taken > before, "the home took it")
+        #expect(try app.keychain.historyMark(of: account)?.seq == taken)
+
+        _ = await session.syncNow()
+        try #require(session.removedAtHome)
+        await flow.askToBeLetInAgain(withPasskey: false)
+        _ = try JoinCheckTests.waiting(flow)
+        home.showsUpTo = before
+        await flow.signInWithPasskey()
+        #expect(flow.lastFailure?.hasPrefix("JoinError.rejected") == true, "\(String(describing: flow.lastFailure))")
+        _ = try JoinCheckTests.waiting(flow)
+        #expect(UInt64(home.entryCount) == taken, "nothing was signed over the shorter history")
+        await flow.stopWaiting()
         await flow.session?.lock()
     }
 

@@ -2,6 +2,10 @@ import ColophonKit
 import CryptoKit
 import Foundation
 
+/// The records here don't tell how much of its history the library's home had. This device then can't ask from them; once
+/// it left the library, it asks as any new device does.
+struct HistoryUnclear: Error {}
+
 struct LibraryRecords: Sendable {
     let account: String?
     let verifiedHead: String?
@@ -45,15 +49,15 @@ struct LibraryRecords: Sendable {
         let files = try DeviceAuthorityCopy.files(in: medium, entries: medium.listing())
         guard let report = try DeviceAuthorityCopy.verify(files, now: now), report.kind == .ok, report.account == account else {
             if let kept { return kept }
-            throw SessionError.notReady
+            throw HistoryUnclear()
         }
         guard let kept else {
             // An entry that doesn't go on from the others is left out of the history, and nobody knows what the home had of it.
-            let entries = files.keys.count { $0.hasPrefix("authority/") }
-            guard !report.rollback, report.branch.count == entries else { throw SessionError.notReady }
+            let last = files.keys.compactMap(DeviceAuthorityCopy.entrySeq).max() ?? 0
+            guard !report.rollback, last <= UInt64(report.branch.count) else { throw HistoryUnclear() }
             return report.branch.last.map { KnownHead(seq: UInt64(report.branch.count), digest: $0) }
         }
-        if kept.seq > 0, kept.seq <= UInt64(report.branch.count), report.branch[Int(kept.seq) - 1] != kept.digest { throw SessionError.notReady }
+        if kept.seq > 0, kept.seq <= UInt64(report.branch.count), report.branch[Int(kept.seq) - 1] != kept.digest { throw HistoryUnclear() }
         let receipted = Set(files.filter { $0.key.hasPrefix("receipts/") }.values.compactMap { body($0)?["object"] as? String })
         guard let index = report.branch.lastIndex(where: receipted.contains) else { return kept }
         let served = KnownHead(seq: UInt64(index) + 1, digest: report.branch[index])

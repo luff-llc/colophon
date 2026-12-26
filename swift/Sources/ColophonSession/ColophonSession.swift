@@ -1192,7 +1192,11 @@ import Observation
             syncState = .syncing
         }
         do {
-            let result = try await worker.exchange(checkingUnused: check != nil)
+            let result: ExchangeResult
+            do { result = try await worker.exchange(checkingUnused: check != nil) } catch {
+                await worker.keepKnownHistory()
+                throw error
+            }
             check?.freed = result.freed
             // However it ended: what a home acknowledged stands.
             await worker.keepKnownHistory()

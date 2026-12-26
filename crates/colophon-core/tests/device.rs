@@ -644,14 +644,9 @@ fn a_waiting_device_that_launches_again_keeps_its_code_up_when_the_home_is_away(
     launch(&mut m, facts(None, Some(note("L", true))));
     m.step(DeviceEvent::WaitingForApproval, NOW);
     // Asked to look again by the person: a launch that no wake announced.
-    for _ in 0..2 {
+    for fault in [Fault::Offline, Fault::HomeBusy { retry_at_ms: None }, Fault::Offline] {
         launch(&mut m, facts(None, Some(note("L", true))));
-        let s = m.step(
-            DeviceEvent::Failed {
-                fault: Fault::Offline,
-            },
-            NOW,
-        );
+        let s = m.step(DeviceEvent::Failed { fault }, NOW);
         assert_eq!(
             s.state,
             DeviceState::WaitingForDevice {
@@ -659,6 +654,20 @@ fn a_waiting_device_that_launches_again_keeps_its_code_up_when_the_home_is_away(
             }
         );
     }
+    // A failure before the launch got that far, and a closed prompt, leave it there too.
+    for fault in [Fault::Offline, Fault::PasskeyCancelled] {
+        let s = m.step(DeviceEvent::Failed { fault }, NOW);
+        assert!(matches!(s.state, DeviceState::WaitingForDevice { .. }));
+    }
+    // What the home itself says ends the wait.
+    launch(&mut m, facts(None, Some(note("L", true))));
+    let s = m.step(DeviceEvent::Failed { fault: Fault::HomeGone }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::CannotOpen {
+            reason: Reason::HomeGone
+        }
+    );
 }
 
 #[test]

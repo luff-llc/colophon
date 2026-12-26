@@ -313,6 +313,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changedMeanwhile: "The libraries changed while this ran. Try again."
         case .homeUnreachable: "Your home couldn’t be reached. Check the connection and try again."
         case .iCloudStopped: "iCloud hasn’t sent all of your library yet. Check that \(thisDevice) is online, is signed in to iCloud and has free storage, then try again. Your items are still in iCloud."
+        case .historyUnclear: "The records on \(thisDevice) are incomplete, so it can’t ask again from here. Leave the library on \(thisDevice), then ask with the library’s address."
         case .earlierHomeUnreachable: "The home of \(appName)’s earlier library couldn’t be reached. Check the connection and try again."
         }
     }

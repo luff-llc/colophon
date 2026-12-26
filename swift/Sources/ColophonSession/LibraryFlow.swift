@@ -431,7 +431,7 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case changeNotFinishedHere
     }
     /// Why it didn't finish, when the flow knows: shown under the notice in plain words.
-    public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable, earlierHomeUnreachable, iCloudStopped }
+    public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable, earlierHomeUnreachable, iCloudStopped, historyUnclear }
     public var id: UUID
     public var kind: Kind
     public var cause: Cause?
