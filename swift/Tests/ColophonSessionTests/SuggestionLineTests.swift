@@ -51,6 +51,15 @@ struct SuggestionLineTests {
         late.queueHead = .string("newer")
         #expect(late.other("listening.podcasts")
             == "Put 3 episodes in Up Next and take 1 episode out\nUp Next has changed since this was suggested.")
+        // The queue of saved articles, in the same words.
+        let articles = #"{"items":["a","b","c"],"expect":null}"#
+        #expect(try line("setQueue", articles, queue: []).saved() == "Put 3 articles in Up Next")
+        #expect(try line("setQueue", articles, queue: ["a", "b"]).saved() == "Put “The night library” in Up Next")
+        #expect(try line("setQueue", articles, queue: ["c", "b", "a"]).saved() == "Change the order of Up Next")
+        #expect(try line("setQueue", articles).saved() == "Set Up Next to 3 articles")
+        var older = try line("setQueue", articles, queue: ["d"])
+        older.queueHead = .string("newer")
+        #expect(older.saved() == "Put 3 articles in Up Next and take 1 article out\nUp Next has changed since this was suggested.")
     }
 
     @Test func fieldsItCannotShowAreSaidToBeThere() throws {

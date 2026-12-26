@@ -26,6 +26,7 @@ enum SavedTestDispatch {
         case "setAnswerVisibility": return try decoder.decode(ColophonSavedKit.SetAnswerVisibility.self, from: payload).domainCommand()
         case "reviseConnection": return try decoder.decode(ColophonSavedKit.ReviseConnection.self, from: payload).domainCommand()
         case "setMagazineSubscription": return try decoder.decode(ColophonSavedKit.SetMagazineSubscription.self, from: payload).domainCommand()
+        case "setQueue": return try decoder.decode(ColophonSavedKit.SetQueue.self, from: payload).domainCommand()
         case "retainSourceMetadata": return try decoder.decode(ColophonSavedKit.RetainSourceMetadata.self, from: payload).domainCommand()
         case "attachOriginal": return try decoder.decode(ColophonSavedKit.AttachOriginal.self, from: payload).domainCommand()
         case "retainImages": return try decoder.decode(ColophonSavedKit.RetainImages.self, from: payload).domainCommand()
@@ -163,6 +164,13 @@ enum SavedTestDispatch {
             let encoded = try JSONEncoder().encode(actual)
             let decoded = try decoder.decode(DomainQueryResult<ColophonSavedKit.SubscriptionsQuery.Value>.self, from: encoded)
             #expect(actual == decoded)
+        case "queue":
+            let query = try decoder.decode(ColophonSavedKit.QueueQuery.self, from: arguments)
+            let actual = try await store.load(query)
+            if let expected { let wanted = try decoder.decode(DomainQueryResult<ColophonSavedKit.QueueQuery.Value>.self, from: expected); #expect(actual == wanted) }
+            let encoded = try JSONEncoder().encode(actual)
+            let decoded = try decoder.decode(DomainQueryResult<ColophonSavedKit.QueueQuery.Value>.self, from: encoded)
+            #expect(actual == decoded)
         case "conflicts":
             let query = try decoder.decode(ColophonSavedKit.ConflictsQuery.self, from: arguments)
             let actual = try await store.load(query)
@@ -204,6 +212,7 @@ enum SavedTestDispatch {
         case "answer": try roundTrip(DomainQueryResult<ColophonSavedKit.AnswerQuery.Value>.self)
         case "connections": try roundTrip(DomainQueryResult<ColophonSavedKit.ConnectionsQuery.Value>.self)
         case "subscriptions": try roundTrip(DomainQueryResult<ColophonSavedKit.SubscriptionsQuery.Value>.self)
+        case "queue": try roundTrip(DomainQueryResult<ColophonSavedKit.QueueQuery.Value>.self)
         case "conflicts": try roundTrip(DomainQueryResult<ColophonSavedKit.ConflictsQuery.Value>.self)
         case "invalid": try roundTrip(DomainQueryResult<ColophonSavedKit.InvalidQuery.Value>.self)
         case "getPosition", "position": try roundTrip(DomainQueryResult<ColophonSavedKit.PositionQuery.Value>.self)
