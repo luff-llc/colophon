@@ -1215,7 +1215,7 @@ import Observation
             syncState = .syncing
         }
         do {
-            let result: ExchangeResult
+            let result: SessionWorker.ExchangeResult
             do { result = try await worker.exchange(checkingUnused: check != nil) } catch {
                 await worker.keepKnownHistory()
                 throw error
