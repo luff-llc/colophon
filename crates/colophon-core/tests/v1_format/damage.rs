@@ -1,8 +1,8 @@
 //! The signed cases with something in them changed at random and signed again, each with the
 //! core's answer. `scripts/fuzz-format.sh` asks the second reader the same.
-use super::cases::everyone;
+use super::cases::{everyone, low, records::drawn};
 use super::kit::*;
-use super::{answer, envelopes, files, home};
+use super::{answer, envelopes, files, founds, home};
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::history::{verify_history, Objects, Persisted};
 use serde_json::{json, Value};
@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 
 /// xorshift64*: the same seed makes the same histories.
-struct Dice(u64);
+pub struct Dice(u64);
 impl Dice {
     fn roll(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
@@ -18,13 +18,13 @@ impl Dice {
         self.0 ^= self.0 >> 27;
         self.0.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 16
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub fn below(&mut self, n: usize) -> usize {
         usize::try_from(self.roll()).unwrap() % n
     }
-    fn one_in(&mut self, n: usize) -> bool {
+    pub fn one_in(&mut self, n: usize) -> bool {
         self.below(n) == 0
     }
-    fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
+    pub fn pick<'a, T>(&mut self, of: &'a [T]) -> &'a T {
         &of[self.below(of.len())]
     }
 }
@@ -129,9 +129,12 @@ impl Signers {
                 out[field] = x.clone();
             }
         }
-        for item in out.get_mut("cosignatures").and_then(Value::as_array_mut).into_iter().flatten() {
-            if let Some(k) = item["signer"].as_str().and_then(|id| self.0.get(id)) {
-                *item = k.sig_item(&raw, None, 0x05);
+        for list in ["cosignatures", "additions"] {
+            for item in out.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
+                if let Some(k) = item["signer"].as_str().and_then(|id| self.0.get(id)) {
+                    let origin = k.descriptor()["authorityOrigins"][0].as_str().map(str::to_owned);
+                    *item = k.sig_item(&raw, origin.as_deref(), 0x05);
+                }
             }
         }
         out
@@ -222,6 +225,19 @@ fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
         let old = body_json(env);
         let mut body = old.clone();
         rename(&mut body, &names);
+        // The receipt an enactment carries names the proposal, which may have changed.
+        if let Some(receipt) = body["receipt"].as_str() {
+            let env: Value = serde_json::from_slice(&unb64(receipt)).unwrap();
+            let said = body_json(&env);
+            let mut receipt = said.clone();
+            rename(&mut receipt, &names);
+            if i == target && dice.one_in(2) {
+                change(&mut receipt, &others, dice);
+            }
+            if receipt != said {
+                body["receipt"] = json!(emb(&low(&signers.seal(&env, &receipt))));
+            }
+        }
         if i == target {
             damage(&mut body, &library, signers, &others, dice);
         }
@@ -235,6 +251,8 @@ fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
         out.push(env);
     }
     let mut case = case.clone();
+    // Its records would all be of another library now. Records are drawn at random by themselves.
+    case.as_object_mut().unwrap().remove("records");
     case["entries"] = json!(out);
     for list in ["receipts", "heads"] {
         for env in case.get_mut(list).and_then(Value::as_array_mut).into_iter().flatten() {
@@ -253,6 +271,28 @@ fn damaged(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
     };
     case["expect"] = json!({"answers": (0..8).map(|_| ask(dice)).collect::<Vec<_>>()});
     Some(case)
+}
+
+/// The first entry of a case with something in it changed, and signed again by whoever signed it, or
+/// with something in what is around its body changed. Nothing if no reader takes it for a first entry.
+fn damaged_start(case: &Value, signers: &Signers, dice: &mut Dice) -> Option<Value> {
+    let first = &case["entries"][0];
+    let mut body = body_json(first);
+    let mut others = Vec::new();
+    places(&body, "", &mut others);
+    let others: Vec<Value> = others.iter().map(|at| body.pointer(at).unwrap().clone()).collect();
+    let mut entry = first.clone();
+    if dice.one_in(6) {
+        change(&mut entry, &others, dice);
+    } else {
+        change(&mut body, &others, dice);
+        if dice.one_in(4) {
+            change(&mut body["keyring"], &others, dice);
+        }
+        entry = signers.seal(first, &body);
+    }
+    let got = founds(&entry, parse_date(case["now"].as_str().unwrap()).unwrap());
+    (got != "nothing read").then(|| json!({"start": entry, "now": case["now"], "expect": got}))
 }
 
 /// The core's own words for what it refuses, for whoever looks into a difference.
@@ -279,6 +319,10 @@ fn damaged_histories_and_the_answers_of_the_core() {
     let mut out = std::io::BufWriter::new(std::fs::File::create(set("COLOPHON_FUZZ_OUT")).unwrap());
     for _ in 0..rounds {
         for (case, path) in cases.iter().zip(&paths) {
+            if let Some(mut start) = damaged_start(case, &signers, &mut dice) {
+                start["name"] = json!(path.file_stem().unwrap().to_str());
+                writeln!(out, "{}", serde_json::to_string(&start).unwrap()).unwrap();
+            }
             let Some(mut case) = damaged(case, &signers, &mut dice) else { continue };
             let Some(why) = why(&case) else { continue };
             let mut got = answer(&case);
@@ -292,6 +336,13 @@ fn damaged_histories_and_the_answers_of_the_core() {
             case["expect"] = got;
             case["name"] = json!(path.file_stem().unwrap().to_str());
             case["why"] = why;
+            writeln!(out, "{}", serde_json::to_string(&case).unwrap()).unwrap();
+        }
+        for _ in 0..20 {
+            let mut case = drawn(&mut dice);
+            let records = answer(&case)["records"].clone();
+            case["expect"]["records"] = records;
+            case["name"] = json!("records drawn at random");
             writeln!(out, "{}", serde_json::to_string(&case).unwrap()).unwrap();
         }
     }

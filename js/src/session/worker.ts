@@ -6,7 +6,7 @@ import { withExclusiveLock } from './locks.js';
 import type { MediumEntry, RecordMedium } from './medium.js';
 import { SavedStateCache, SessionJournal, type SavedUpdate } from './private.js';
 import type {
-  AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, Notices, Policy,
+  AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, LostChange, Notices, Policy,
   PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision, HttpRequest,
 } from './records.js';
 import { closeAll, withEntropy } from './secrets.js';
@@ -220,9 +220,10 @@ export class SessionWorker {
     return this.journal.heldOff.filter(h => h.head === head && h.until > now && h.until <= now + HomeLimits.holdOffMs);
   }
   /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
-  private toldHeldOff(engine: ColophonEngine): string | undefined {
+  private toldHeldOff(engine: ColophonEngine): string | undefined { return this.heldOffToTell(engine)[0]?.code; }
+  private heldOffToTell(engine: ColophonEngine): { what: string; code: string }[] {
     const settling = this.nowMs + HomeLimits.holdOffMs - HomeLimits.forkSettlesMs;
-    return this.heldOff(engine).find(h => h.code !== 'fork' || h.until <= settling)?.code;
+    return this.heldOff(engine).filter(h => h.code !== 'fork' || h.until <= settling);
   }
   private async holdOff(what: string, engine: ColophonEngine, { refusal: code }: ChangeRefused): Promise<void> {
     const head = engine.run(e => e.head_digest());
@@ -503,8 +504,8 @@ export class SessionWorker {
     const pending = raw.pending.map(p => ({ ...p, vetoable: ownerMayVeto && p.fullSet !== true && p.vetoDeadlineMs !== undefined && now <= p.vetoDeadlineMs }));
     const activations = raw.activations.filter(a => !this.journal.seenActivations.has(a.seq));
     const waiting = waitingChanges(engine);
-    const made = this.journal.refused.filter(r => engine.run(e => e.refused_stands(new glue.RefusedChange(r.seq, r.digest))));
-    return noticesFrom({ ...raw, pending, activations }, waiting, made.map(r => r.digest), this.toldHeldOff(engine));
+    const made = this.journal.refused.flatMap(r => plain<LostChange | undefined>(engine.run(e => e.refused_stands(new glue.RefusedChange(r.seq, r.digest)))) ?? []);
+    return noticesFrom({ ...raw, pending, activations }, waiting, made, this.toldHeldOff(engine));
   }
 
   /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -534,6 +535,22 @@ export class SessionWorker {
       await this.loadJournal();
       this.journal.shownTransitions = [...new Set([...this.journal.shownTransitions, ...changes])];
       this.journal.refused = this.journal.refused.filter(r => !changes.includes(r.digest));
+      await this.saveJournal();
+      return this.build();
+    });
+  }
+
+  /**
+   * The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. What the
+   * person isn't told of stays, such as a `fork` that the next sync settles. `undefined` where there is nothing to try.
+   */
+  retryHeldOff(): Promise<SessionSnapshot | undefined> {
+    return this.gated(async () => {
+      if (!this.engine) return undefined;
+      await this.loadJournal();
+      const told = new Set(this.heldOffToTell(this.engine).map(h => h.what));
+      if (told.size === 0) return undefined;
+      this.journal.heldOff = this.journal.heldOff.filter(h => !told.has(h.what));
       await this.saveJournal();
       return this.build();
     });
@@ -1401,7 +1418,7 @@ export class SessionWorker {
       // The shared catalog is never declared bare at genesis: `ensureCatalog` declares it with its kind documents.
       const params = new glue.CreateParams(this.configuration.memberLabel, withoutCatalog(this.libraryNamespaces).sort(),
         controllers.map(c => new glue.ControllerSpec(descriptorView(c.key), c.label, [...c.roles], c.key.form === glue.SignForm.Webauthn, undefined, [])),
-        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, undefined, false, JSON.stringify(policy), [ownerId], [ownerId],
+        slots.map(s => new glue.SlotPlan([s.id], s.label)), undefined, undefined, JSON.stringify(policy), [ownerId], [ownerId],
         expiresMs === undefined ? undefined : this.testLibrarySpec(this.homes[0]!, expiresMs));
       const identity: Identity = { kind: 'controller', id: ownerId };
       const { creation, created } = await runCreation(params, identity, custody, this.nowMs, waiting);

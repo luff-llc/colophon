@@ -782,9 +782,7 @@ record:ControllerSpec.label
 record:ControllerSpec.roles
 record:ControllerSpec.verification
 record:CreateParams
-record:CreateParams.add_threshold
 record:CreateParams.controllers
-record:CreateParams.count_by_holders
 record:CreateParams.expires
 record:CreateParams.label
 record:CreateParams.namespaces

@@ -133,8 +133,6 @@ fn account_with(windows: &[u64]) -> (Account, String) {
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: None,
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],

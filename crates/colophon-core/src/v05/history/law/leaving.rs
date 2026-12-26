@@ -5,14 +5,14 @@
 //! A later law that repeats the grant as it was keeps the `since`, so it stays ended.
 
 use super::{
-    carries_member, evidence, removed_members, Entry, Level, MemberRecord, Obj,
+    carries_member, evidence, removed_members, Brought, Entry, Level, MemberRecord, Obj, Scope,
     State,
 };
 use crate::v05::descriptor::Controller;
-use crate::v05::history::state::{HeadSet, HomeStatus, Outcome, Pending};
+use crate::v05::history::state::{HomeStatus, Outcome};
 use crate::v05::{bad_signature, malformed, require, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use super::ruling::{permitted, ruled_open};
+use super::ruling::{permitted, ruled_open, willing, Asked};
 use colophon_law::leaving::{Departure, JointStatement, LeaveStatement};
 use colophon_law::rules::ruled_leave;
 use colophon_law::modules::grant;
@@ -272,6 +272,15 @@ impl State {
         Some(keys)
     }
 
+    /// Whether these keys may give up a grant `holder` has: they are all who may ever hold it, so
+    /// that nobody loses it by another's word. Every rule is taken to say yes, so none keeps
+    /// anyone in.
+    pub(crate) fn may_give_up(&self, keys: &[String], holder: &Validator) -> bool {
+        let world = self.world();
+        self.speakers(holder).is_some_and(|all| all.iter().all(|key| keys.contains(key)))
+            && colophon_law::model::speaks(&world, &[keys, &willing(world.rules())].concat(), holder)
+    }
+
     /// The grants of the library and of the accounts it owns that only `gone` keys hold, one of
     /// them `going` now, as ended by entry `seq`.
     fn held_only_by(
@@ -365,15 +374,14 @@ impl State {
 
     /// What ends with one grant: the members, and the writing permissions continuing members
     /// lose, as [`State::writing_lost`] gives them.
-    #[allow(clippy::type_complexity)]
     pub(crate) fn ends_with(
         &self,
         s: &LeaveStatement,
         at_ms: i64,
-    ) -> Result<(Vec<String>, Vec<(String, String, bool)>)> {
+    ) -> Result<(Vec<String>, Vec<Scope>)> {
         let grant = (s.target.clone(), s.grant.clone(), s.since);
         let (next, ended) = self.without([grant], self.seq() + 1)?;
-        Ok((ended, self.writing_lost_in(&next, at_ms)))
+        Ok((ended, self.writing_lost_in(&next, Brought::default(), at_ms)))
     }
 
     /// End these grants, each named by its account, id and `since`, and with them the members
@@ -390,7 +398,7 @@ impl State {
         let seq = entry.seq;
         let (mut next, ended) = self.without(grants, seq)?;
         self.check_removed(removed, &ended)?;
-        for (index, change) in self.check_writing(&next, entry.issued, seq, seq, retained)? {
+        for (index, change) in self.check_writing(&next, Brought::default(), entry.issued, seq, seq, retained)? {
             next.members[index].writing.push(change);
         }
         Ok(next)
@@ -458,9 +466,7 @@ impl State {
         entry: &Entry,
         told: &Signable,
         mut fields: Obj,
-        pending: &Pending,
-        heads: &HeadSet,
-        now_ms: i64,
+        asked: Asked,
     ) -> std::result::Result<Self, Outcome> {
         require(self.is_v1(), "only a 1.0 library holds this statement")?;
         require(fields.array("keys")?.is_empty(), "this act brings in no keys")?;
@@ -496,8 +502,11 @@ impl State {
             Signable::Leave(s) => {
                 held_here(s.seen.iter().map(|(a, _)| a).chain([&s.target]).collect())?;
                 // The grants that ended are already out of `world`.
-                if !ruled_leave(&world, &[], evidence::DOMAIN, &keys, s) {
-                    return Err(bad_signature("only its holder ends a grant this way").into());
+                let given = world.law(&s.target).and_then(|law| grant(law, &s.grant));
+                if !ruled_leave(&world, &[], evidence::DOMAIN, &keys, s)
+                    || !given.is_some_and(|g| self.may_give_up(&keys, &g.holder))
+                {
+                    return Err(bad_signature("only all who hold a grant end it this way").into());
                 }
                 let grant = (s.target.clone(), s.grant.clone(), s.since);
                 let mut next = self.end_grants(entry, vec![grant], &removed, retained)?;
@@ -512,20 +521,15 @@ impl State {
                     s.seen.iter().map(|(a, _)| a).chain(s.parts.iter().map(|(a, _)| a)).collect(),
                 )?;
                 require(
-                    s.parts.iter().all(|(_, act)| act != "cancel"),
-                    "use the cancellation rule to cancel",
+                    s.parts.iter().all(|(_, act)| super::ordinary(act)),
+                    "use the operation of that name",
                 )?;
                 require(
                     s.parts.iter().all(|(account, act)| world.everyday(account, act))
                         || entry.env.value["revision"].as_u64() == Some(self.law_revision()),
                     "law revision does not match",
                 )?;
-                let received = self.act_time(entry, pending, heads, now_ms)?;
-                let refusal = "a part of the joint act is not permitted";
-                if keys.iter().any(|id| self.suspended(id, received)) {
-                    return Err(bad_signature(refusal).into());
-                }
-                permitted(self.answer_joint(&keys, s, received), refusal)?;
+                permitted(self.answer_joint(&keys, s, asked), "a part of the joint act is not permitted")?;
                 Ok(self.clone())
             }
             _ => Err(malformed("expected a joint act or a departure").into()),

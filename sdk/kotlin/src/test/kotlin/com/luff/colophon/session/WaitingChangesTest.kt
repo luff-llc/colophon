@@ -129,14 +129,55 @@ class WaitingChangesTest {
             repeat(3) { settle(owner, relay) }
             assertEquals(1, sent, "signed and sent once")
             assertEquals("malformed", owner.session.state.value.notices.heldOff)
+            owner.session.retryHeldOff()
+            assertEquals(null, owner.session.state.value.notices.heldOff)
+            repeat(2) { settle(owner, relay) }
+            assertEquals(2, sent, "the person asked for it now")
             now.addAndGet(86_500_000)
             repeat(2) { settle(owner, relay) }
-            assertEquals(2, sent, "and once more a day later")
+            assertEquals(3, sent, "and once more a day later")
             refusing = false
             now.addAndGet(86_500_000)
             repeat(2) { settle(owner, relay) }
             assertEquals(null, owner.session.state.value.notices.heldOff)
             assertEquals(listOf(), owner.session.state.value.notices.madeAfterAll)
+        } finally { devices.forEach { it.close() }; relay.stop() }
+    }
+
+    /** A due change that the home refuses is sent once, and again when the person asks. */
+    @Test fun aDueChangeTheHomeRefusesIsTriedWhenThePersonAsks() = runBlocking<Unit> {
+        val relay = RelayHome("https://waiting.test/v1/accounts/kotlin-due-refused", clockSource = clock)
+        val devices = ArrayList<Device>()
+        var refusing = false
+        var sent = 0
+        var requests = 0
+        try {
+            val transport = HomeTransport { r ->
+                requests++
+                if (!refusing || r.method != HttpMethod.POST || !r.url.endsWith("/authority")) relay.transport().send(r)
+                else { sent++; HttpAnswer(422u, listOf(), "{\"result\":\"malformed\"}".toByteArray()) }
+            }
+            val owner = Device(homes = listOf(home(relay, transport)), createWithoutHome = false, now = clock).also { devices.add(it) }
+            owner.session.create(); owner.session.stopSync()
+            settle(owner, relay)
+            waitAnHour(owner)
+            owner.session.addController(SoftwareKeys(), "Tablet", listOf(ControllerRole.APPROVE))
+            settle(owner, relay)
+            now.addAndGet(3_700_000)
+            refusing = true
+            repeat(3) { owner.session.worker.recordDue() }
+            assertEquals(1, sent, "signed and sent once")
+            owner.session.refresh()
+            assertEquals("malformed", owner.session.notices.heldOff)
+            refusing = false
+            assertEquals(1, owner.session.worker.recordDue().notices.waiting.size, "and not tried by itself")
+            owner.session.retryHeldOff()
+            assertEquals(null, owner.session.notices.heldOff)
+            assertEquals(0, owner.session.worker.recordDue().notices.waiting.size, "the person asked, so it is in force")
+            val before = requests
+            assertEquals(null, owner.session.worker.retryHeldOff(), "nothing is left to try")
+            repeat(3) { owner.session.retryHeldOff() }
+            assertEquals(before, requests, "so nothing is sent")
         } finally { devices.forEach { it.close() }; relay.stop() }
     }
 

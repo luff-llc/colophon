@@ -183,7 +183,14 @@ export function speaks(world, keys, rule) {
   return holds(rule);
 }
 
-export const levelOf = (law, act) => own(law.levels, act) ?? law.defaultLevel;
+/** What an act that the law does not name needs: a default for everyday acts is not meant for these. */
+export const UNNAMED = {
+  sensitive: ["endSessions", "keyring", "kind.update", "member.access", "member.add", "member.remove", "namespace.add", "rekey", "renew", "vault"],
+  laterKind: "kind:",
+};
+const unnamed = (law, act) => act.startsWith(UNNAMED.laterKind) ? "amend"
+  : law.defaultLevel === "use" && UNNAMED.sensitive.includes(act) ? "sensitive" : law.defaultLevel;
+export const levelOf = (law, act) => own(law.levels, act) ?? unnamed(law, act);
 const live = (now) => (x) => now === undefined || x.expires === undefined || now <= x.expires;
 
 /** May `keys` do `act` in `target` at `now` (seconds)? Nobody may do an act no law can name. */
@@ -212,7 +219,7 @@ export function install(old, next) {
 
 /** The statements a law entry holds: the fields of each shape, and the operations it is for. */
 export const STATEMENTS = {
-  act: { fields: ["domain", "target", "seen", "act"], operations: ["act", "admit", "cancel", "end"] },
+  act: { fields: ["domain", "target", "seen", "act"], operations: ["act", "admit", "cancel", "end", "settle"] },
   amend: { fields: ["domain", "target", "seen", "amend"], operations: ["amend", "propose", "proposeRecovery"] },
   joint: { fields: ["domain", "parts", "seen"], part: ["target", "act"], operations: ["act"] },
   leave: { fields: ["domain", "target", "seen", "leave"], leave: ["grant", "since"], operations: ["leave"] },

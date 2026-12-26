@@ -66,6 +66,7 @@ fn the_home_serializes_the_same_checkpoint_as_a_full_fold() {
             protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: verdict.branch.len() as u64 + 1,
             previous: verdict.branch.last().cloned(),
+            recorded: None,
             issued: format_date(now),
             by: f.d.clone(),
         })
@@ -130,6 +131,7 @@ fn home_append_matches_a_reopened_home_and_an_act_needs_its_receipt() {
             protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: seq + 1,
             previous: Some(previous),
+            recorded: None,
             issued: date.clone(),
             by: f.d.clone(),
         })

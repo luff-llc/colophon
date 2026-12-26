@@ -1,6 +1,6 @@
 //! Runs a rule: a small program an account installs and its law asks. This is the engine called
-//! `cedar/4` in a rule's document: the Cedar policy language, version 4, with its standard
-//! extensions, asked one question.
+//! `cedar/4` in a rule's document: a part of the Cedar policy language, version 4, asked one
+//! question.
 //!
 //! ```text
 //! principal  Account::"<the account the act is done on>"
@@ -10,14 +10,17 @@
 //! ```
 //!
 //! The answer is yes if the policies allow the request and none of them fails. It is no if they do
-//! not allow it, if one of them fails or has a slot to fill in, or if the source, the settings
-//! or a name in the question are past a limit. Cedar by
-//! itself passes over a policy that fails, which would drop a `forbid` unseen.
+//! not allow it, or if one of them fails. Cedar by itself passes over a policy that fails, which
+//! would drop a `forbid` unseen.
 //!
-//! A source that does not read has no answer: this engine cannot tell. A later Cedar 4 may know a
-//! function or a form this one does not, and reads it, so a no here could be a yes there. Cedar
-//! refuses what it does not know while reading, never later. `conformance/cedar-4.json` holds the
-//! answers that must stay as they are when the Cedar release this crate is pinned to changes.
+//! There is no answer, and this engine cannot tell, for a source that does not read, one that uses
+//! what is not in [`FUNCTIONS`] or a word of [`NOT_HERE`], one with another character outside its
+//! texts than those of ASCII ([`is_ours`]), and a source, settings or a name past a limit. A later version may read more, so a no here could be a yes there. Cedar refuses what it
+//! does not know while reading, never later. `conformance/cedar-4.json` holds the answers that must
+//! stay as they are when the Cedar release this crate is pinned to changes.
+//!
+//! The part is small so that another engine can be written: allowing and forbidding, `when` and
+//! `unless`, comparing and counting, sets, records, dates and lengths of time.
 //!
 //! Every engine must give the same answer, so nothing here depends on the machine. Cedar has no
 //! loops, no clock and no network, and its values cannot grow, so the limits on size bound its
@@ -42,6 +45,28 @@ pub const MAX_SETTINGS: usize = 4096;
 /// The most bytes of an act's name, and of an account's.
 pub const MAX_NAME: usize = 1024;
 
+/// Every function and method a rule may call.
+pub const FUNCTIONS: [&str; 14] = [
+    "contains",
+    "containsAll",
+    "containsAny",
+    "datetime",
+    "duration",
+    "durationSince",
+    "offset",
+    "toDate",
+    "toDays",
+    "toHours",
+    "toMilliseconds",
+    "toMinutes",
+    "toSeconds",
+    "toTime",
+];
+/// Words and signs of Cedar 4 that a rule may not have outside a text or a comment.
+pub const NOT_HERE: [&str; 4] = ["is", "like", "?", "@"];
+/// The words that are no function and may stand before a bracket.
+const BEFORE_BRACKET: [&str; 6] = ["permit", "forbid", "if", "then", "else", "in"];
+
 /// Enough for any source within the limits, in a debug build too.
 #[cfg(any(debug_assertions, not(target_arch = "wasm32")))]
 const STACK: usize = 32 * 1024 * 1024;
@@ -59,20 +84,40 @@ pub struct Question<'a> {
     pub at: u64,
 }
 
-/// Is this source within the limits? A run of ASCII letters, digits and `_` is one token, a text in
-/// quotes is one, and so is any other character that is not ASCII white space. Comments are not
-/// counted. ASCII, because which other characters are letters changes between releases of Unicode.
-fn within_limits(source: &str) -> Result<(), String> {
+/// Is this source within the limits, and of the part of Cedar a rule may use? A run of ASCII
+/// letters, digits and `_` is one token, and holds digits only if it starts with one; a text in quotes is one, and so is any other character
+/// that is not white space. Comments are not counted.
+///
+/// This reads the source beside Cedar, so the two must see the same tokens in it. Outside a text
+/// in quotes it holds the printable characters of ASCII and as white space a blank, a tab, `\n` and
+/// `\r`, nothing else: Cedar passes over every blank of Unicode, and which characters are letters
+/// changes between releases of Unicode. A comment ends with its line, at `\n` or `\r`.
+fn is_ours(source: &str) -> Result<(), String> {
     if source.len() > MAX_SOURCE {
         return Err(format!("a rule takes at most {MAX_SOURCE} bytes"));
     }
     let (mut tokens, mut depth) = (0, 0usize);
     let mut rest = source.chars().peekable();
+    // The word just before, if the last token was one.
+    let mut word = String::new();
     while let Some(c) = rest.next() {
+        let white = matches!(c, ' ' | '\t' | '\n' | '\r');
+        if !white && !c.is_ascii_graphic() {
+            return Err(format!("a rule has {c:?} only in a text"));
+        }
+        let before = if white || c == '/' && rest.peek() == Some(&'/') {
+            String::new()
+        } else {
+            std::mem::take(&mut word)
+        };
         match c {
-            c if c.is_ascii_whitespace() => continue,
+            _ if white => continue,
             '/' if rest.peek() == Some(&'/') => {
-                while rest.next_if(|c| *c != '\n').is_some() {}
+                while let Some(c) = rest.next_if(|c| !matches!(c, '\n' | '\r')) {
+                    if c != '\t' && c != ' ' && !c.is_ascii_graphic() {
+                        return Err(format!("a rule has {c:?} only in a text"));
+                    }
+                }
                 continue;
             }
             '"' => {
@@ -87,6 +132,10 @@ fn within_limits(source: &str) -> Result<(), String> {
                 }
             }
             '(' | '[' | '{' => {
+                let known = |list: &[&str]| list.contains(&before.as_str());
+                if c == '(' && !before.is_empty() && !known(&FUNCTIONS) && !known(&BEFORE_BRACKET) {
+                    return Err(format!("a rule has no `{before}()`"));
+                }
                 depth += 1;
                 if depth > MAX_DEPTH {
                     return Err(format!("a rule nests brackets at most {MAX_DEPTH} deep"));
@@ -94,10 +143,20 @@ fn within_limits(source: &str) -> Result<(), String> {
             }
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             c if c.is_ascii_alphanumeric() || c == '_' => {
-                while rest
-                    .next_if(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .is_some()
-                {}
+                word.push(c);
+                while let Some(c) = rest.next_if(|c| c.is_ascii_alphanumeric() || *c == '_') {
+                    word.push(c);
+                }
+                // Cedar ends a number where its digits end, so to it `1is` is two words.
+                if c.is_ascii_digit() && !word.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(format!("a rule has no `{word}`: a word starts with a letter or `_`"));
+                }
+                if NOT_HERE.contains(&word.as_str()) {
+                    return Err(format!("a rule has no `{word}`"));
+                }
+            }
+            c if NOT_HERE.iter().any(|sign| sign.starts_with(c) && sign.len() == 1) => {
+                return Err(format!("a rule has no `{c}`"));
             }
             _ => {}
         }
@@ -111,11 +170,8 @@ fn within_limits(source: &str) -> Result<(), String> {
 
 /// For whoever writes a rule: why this source could never say yes, if it could not.
 pub fn check(source: &str) -> Result<(), String> {
-    within_limits(source)?;
+    is_ours(source)?;
     let policies = on_enough_stack(|| read(source))?;
-    if policies.templates().next().is_some() {
-        return Err("a rule has no slots to fill in: use its settings".into());
-    }
     if policies.is_empty() {
         return Err("this rule says nothing, so it allows nothing".into());
     }
@@ -128,19 +184,12 @@ fn read(source: &str) -> Result<PolicySet, String> {
         .map_err(|e: cedar_policy::ParseErrors| format!("this rule does not read: {e}"))
 }
 
-/// Does the rule say yes to this question, under these settings? None if this engine cannot tell.
+/// Does the rule say yes to this question, under these settings? `None` if this engine cannot tell.
 pub fn allows(source: &str, settings: &Value, question: &Question<'_>) -> Option<bool> {
-    if within_limits(source).is_err() {
-        return Some(false);
-    }
+    is_ours(source).ok()?;
     on_enough_stack(|| {
         let policies = read(source).ok()?;
-        if policies.templates().next().is_some() {
-            return Some(false);
-        }
-        let Some(request) = request(settings, question) else {
-            return Some(false);
-        };
+        let request = request(settings, question)?;
         let answer = Authorizer::new().is_authorized(&request, &policies, &Entities::empty());
         let failed = answer.diagnostics().errors().next().is_some();
         Some(answer.decision() == Decision::Allow && !failed)

@@ -201,8 +201,10 @@ pub struct Synced {
     pub changed: Vec<String>,
     /// What the homes did that was not followed, in words.
     pub faults: Vec<String>,
-    /// Deferred authority uploads, which leave the rest of the pass available.
+    /// Deferred authority uploads, which leave the rest of the pass available, and what waits on an update.
     pub warnings: Vec<String>,
+    /// Whether a home left one of our uploads for a later sync.
+    pub deferred: bool,
     /// The local stop's update message, when this account cannot run an exchange.
     pub stopped: Option<String>,
     /// The first of those that means the sync did not do its work: a sync with one fails.
@@ -696,21 +698,30 @@ impl Session {
     /// Say it where a change that a home had refused to any key or device here stands after all: that home, or
     /// another, had it.
     fn refused_that_stand(&self, env: &mut Env) -> CliResult<()> {
-        let mut told = false;
+        let mut told: Vec<String> = Vec::new();
         for dir in crate::dir::list_members(&env.root)?.into_iter().filter(|dir| dir.account == self.dir.account) {
             let mut noted = state::refused_changes(&dir)?;
             let before = noted.len();
-            noted.retain(|c| !self.engine.refused_stands(c));
+            let mut made = Vec::new();
+            noted.retain(|c| match self.engine.refused_stands(c) {
+                Some(change) => {
+                    made.push(change.text);
+                    false
+                }
+                None => true,
+            });
             if noted.len() == before {
                 continue;
             }
-            if !told {
-                env.say(
-                    "A change of the library that its home had refused was made after all, so don't make it again. \
+            made.retain(|text| !told.contains(text));
+            if !made.is_empty() {
+                env.say(&format!(
+                    "A change of the library that its home had refused was made after all, so don't make it again: {} \
                      `colophon log` and `colophon members` show the library as it is now.",
-                );
+                    made.join(" ")
+                ));
             }
-            told = true;
+            told.extend(made);
             state::keep_refused_changes(&dir, &noted)?;
         }
         Ok(())
@@ -1067,10 +1078,28 @@ impl Session {
     /// Catch up with every current home of the account and publish what this member holds
     /// that the home does not. Honours a home's `Retry-After`. The key of the library that made its
     /// latest change then does what is due (`Account::begin_upkeep`) and publishes that too.
+    ///
+    /// A change made here that counts only once the home has recorded it is an error when that did
+    /// not happen, for nothing keeps it after this.
     pub fn sync(&mut self, env: &mut Env) -> CliResult<Synced> {
         for line in std::mem::take(&mut self.unsaid) {
             env.say(&line);
         }
+        let change = self.engine.awaits_recording();
+        let synced = self.sync_all(env);
+        if change.is_none_or(|change| self.engine.account().branch_digests().contains(&change)) {
+            return synced;
+        }
+        let why = match &synced {
+            Ok(synced) => synced.faults.first().map_or("", String::as_str),
+            Err(e) => e.detail(),
+        };
+        Err(CliError::refused("unavailable", &format!(
+            "Nothing changed. This change counts only once the library's home has recorded it, and it has not. {why}"
+        )))
+    }
+
+    fn sync_all(&mut self, env: &mut Env) -> CliResult<Synced> {
         let before = self.came_second();
         let caught_up = self.exchange(env);
         self.refused_that_stand(env)?;
@@ -1084,13 +1113,13 @@ impl Session {
             out.stopped = after.stopped;
             out.faults.extend(after.faults);
             out.warnings.extend(after.warnings);
+            out.deferred |= after.deferred;
         }
         if self.member.controller && self.engine.account().upkeep_waits_on_rule(&[self.id().to_owned()]) {
-            out.warnings.push(
-                "new keys or shares are due, and whether this key may make them turns on an installed rule this \
-                 version cannot run: update colophon, or sync another owner's device"
-                    .into(),
-            );
+            let update = "new keys or shares are due, and whether this key may make them turns on an installed rule this \
+                          version cannot run: update colophon, or sync another owner's device";
+            env.say(&format!("Warning: {update}"));
+            out.warnings.push(update.into());
         }
         // Said on the sync that took the other device's change. `colophon changes` tells it until it is seen.
         let second = self.came_second();
@@ -1418,6 +1447,7 @@ impl Session {
                     }
                     for f in &report.faults {
                         if let Fault::AuthorityDeferred { detail, .. } = f {
+                            out.deferred = true;
                             if !out.warnings.contains(detail) {
                                 out.warnings.push(detail.clone());
                             }

@@ -3573,32 +3573,19 @@ fn a_control_controller_added_by_a_transition_with_a_home_then_its_slot() {
 /// An account whose only controller is a device key (`approve`, `control`, `recover`) and which
 /// has no home: the shape a host creates for a folder-only library (`createWithoutHome`).
 fn create_one_controller_no_home() -> Fixture {
-    create_one_controller(false)
-}
-
-/// Its first key counts for a person where the library counts people and not keys.
-fn create_one_controller(count_by_holders: bool) -> Fixture {
     let mut host = Host::new();
     let d = host.identity(40);
     let p = host.passkey();
     let params = CreateParams {
         label: "Folder library".into(),
         namespaces: vec!["notes".into()],
-        controllers: vec![{
-            let mut c = host.raw_controller(&d, "Device", &["approve", "control", "recover"]);
-            if count_by_holders {
-                c["holder"] = json!("me");
-            }
-            c
-        }],
+        controllers: vec![host.raw_controller(&d, "Device", &["approve", "control", "recover"])],
         slots: vec![SlotPlan {
             controllers: vec![d.clone()],
             label: "Device".into(),
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -6162,6 +6149,7 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
             protocol: colophon_core::v05::write::AUTHORITY_PROTOCOL.into(),
             seq: seq + 1,
             previous: Some(previous),
+            recorded: None,
             issued: successor.at.clone(),
             by: host.left.d.clone(),
         })
@@ -6628,6 +6616,71 @@ fn a_record_dated_far_ahead_does_not_hold_up_less_access() {
     assert!(kept.contains("Plans") && !kept.contains("Tomorrow"));
 }
 
+/// Two devices of one owner change the law at the same place of a 1.0 library.
+#[test]
+fn a_fork_is_settled_by_a_change_of_law() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    delay_changes(&mut f, 3_600);
+    let now = f.account.now_ms();
+    let law = law_in_force(&f);
+    let (host, d) = (f.host, [f.d.clone()]);
+    let device = || {
+        let mut a = Account::open_with_modules(
+            f.account.objects().clone(), vec![], None, Identity::Controller(d[0].clone()), now, &data_modules::registry(),
+        )
+        .unwrap();
+        unlock_controller(&host, &mut a, &d[0]);
+        a
+    };
+    let signs = |a: &mut Account, evidence: LawEvidence| {
+        let votes = host.vote(&evidence);
+        let action = a.begin_law(evidence, votes).unwrap();
+        run(a, &host, action)
+    };
+    let (mut a1, mut a2) = (device(), device());
+    let place = a1.head().0 + 1;
+    let mut entries = Vec::new();
+    for (a, delay) in [(&mut a1, 60), (&mut a2, 120)] {
+        let mut law = law.clone();
+        law.amend_delay = delay as _;
+        let evidence = a.begin_law_evidence(LawChange::Propose(law), vec![], &d).unwrap();
+        entries.push(signs(a, evidence).entries[0].1.clone());
+    }
+    let both = Objects { entries: entries.clone(), ..Objects::default() };
+    for a in [&mut a1, &mut a2] {
+        a.merge(Incoming { objects: both.clone(), records: vec![] }, now).unwrap();
+        assert_eq!(a.status().code, "refused:fork", "{:?}", a.status());
+        assert_eq!(a.fork_candidates().len(), 2);
+    }
+    assert_order_independent(a1.objects(), &[], now, &host, &d[0], true);
+
+    // A transition is of older libraries, and a settle names one of the two entries.
+    let kept = (place, digest_of(&entries[0]));
+    assert!(a2.begin_resolve(kept.clone(), kept.clone(), &d, TransitionRule::Control).is_err());
+    let settle = |digest: &str| LawChange::Settle { seq: place, digest: digest.to_owned() };
+    assert!(a2.begin_law_evidence(settle(&"0".repeat(64)), vec![], &d).is_err());
+
+    // The device whose own entry is given up settles it. The other owner's device reads the same.
+    let evidence = a2.begin_law_evidence(settle(&kept.1), vec![], &d).unwrap();
+    assert!(a2.law_votes_suffice(evidence.change(), &d).unwrap());
+    assert!(!a2.law_votes_suffice(evidence.change(), std::slice::from_ref(&home)).unwrap());
+    let told = a2.law_change_json(&evidence).unwrap();
+    assert_eq!(a1.law_change_from(&told, &f.p).unwrap().change(), evidence.change());
+    signs(&mut a2, evidence);
+    assert_eq!(a2.status().code, "ok", "it takes effect at once: {:?}", a2.status());
+    assert_eq!(a2.head().0, place + 1);
+    let settled = Incoming { objects: a2.objects().clone(), records: vec![] };
+    a1.merge(settled, now).unwrap();
+    assert_eq!(a1.status(), a2.status());
+    assert_order_independent(a1.objects(), &[], now, &host, &d[0], true);
+    // The library goes on, and nothing of either side waits.
+    assert!(a1.begin_law_enact(&kept.1).is_err());
+    let evidence = a1.begin_law_evidence(LawChange::Propose(law), vec![], &d).unwrap();
+    signs(&mut a1, evidence);
+    assert_eq!(a1.status().code, "ok");
+}
+
 /// The home records the newest entry now.
 fn record_head(f: &mut Fixture, home: &str) -> String {
     let (proposal, now) = (f.account.head().1, f.account.now_ms());
@@ -6919,6 +6972,7 @@ fn several_acts_are_one_change_and_the_kit_can_make_them_after_the_recovery_dela
 #[test]
 fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
     let mut f = create(&["notes"]);
+    appoint_home(&mut f);
     let approver = f.host.identity(54);
     let ends = f.account.now_ms() / 1000 + 86_400;
     let key = f.host.raw_controller(&approver, "CI", &["approve"]);
@@ -6974,14 +7028,60 @@ fn stop_writing(f: &mut Fixture, member: &str) -> Value {
         .approve_final_sync(ends.as_array().unwrap())
         .unwrap();
     sign_law(f, evidence);
+    let kept = retained(f);
+    assert_eq!(kept.len(), 1);
+    kept[0][0].clone()
+}
+
+/// The rows of each entry that has any: what an entry keeps of the writing it closes.
+fn retained(f: &Fixture) -> Vec<Value> {
     let bodies = f.account.objects().entries.iter().map(|entry| {
         let entry: Value = serde_json::from_slice(entry).unwrap();
         let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
         serde_json::from_slice::<Value>(&body).unwrap()
     });
-    let kept: Vec<Value> = bodies.filter_map(|body| body.get("retained").cloned()).collect();
-    assert_eq!(kept.len(), 1);
-    kept[0][0].clone()
+    bodies.filter_map(|body| body.get("retained").cloned()).collect()
+}
+
+/// Taking out the key a device was linked by names what that device wrote as the owner's, unasked.
+#[test]
+fn a_replaced_owners_key_names_what_its_devices_wrote() {
+    let (mut f, writer) = with_writer();
+    let proof = f.account.begin_member_link_proof(f.account.id().as_str(), &writer, "https://home.example").unwrap();
+    let proof = run(&mut f.account, &f.host, proof).artifact.unwrap();
+    let proof: Value = serde_json::from_slice(&proof).unwrap();
+    assert!(!do_act(&mut f, "member.link", json!({"proof": proof})));
+    member_writes(&mut f, &writer, "b2", "Second");
+    let clock = |r: &&HeldRecord| OperationHeader::parse(&r.bytes).unwrap().0.clock;
+    let newest = digest_of(&f.account.records().iter().max_by_key(clock).unwrap().bytes);
+
+    let id = f.host.identity(61);
+    let descriptor = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": descriptor, "standing": "owner"})));
+    assert_eq!(retained(&f), [] as [Value; 0], "the key it was linked by is still an owner's");
+    let first = json!({"key": f.d});
+    assert!(!do_act(&mut f, "device.remove", first));
+    // The first was written before it was linked, so there is nothing of it to keep.
+    let row = json!({"member": writer, "namespace": "notes", "level": "owner", "digests": [newest], "heads": []});
+    assert_eq!(retained(&f), [json!([row])]);
+    // It stays a member and writes on, as one.
+    member_writes(&mut f, &writer, "b3", "Third");
+    f.account = member_session(&f, &writer);
+    assert_eq!(shown(&f), [true; 3]);
+}
+
+/// The next change of the rules, whatever it is about, closes a permission whose time ran out.
+#[test]
+fn a_change_after_a_time_limit_ran_out_names_what_was_written_in_time() {
+    let (mut f, writer) = with_writer_out_of_time();
+    let before = retained(&f).len();
+    let id = f.host.identity(61);
+    let key = f.host.raw_controller(&id, "Tablet", &["approve"]);
+    assert!(!do_act(&mut f, "device.add", json!({"key": key, "standing": "owner"})));
+    let rows = retained(&f);
+    assert_eq!(rows.len(), before + 1);
+    assert_eq!((&rows[before][0]["member"], &rows[before][0]["level"]), (&json!(writer), &json!("write")));
+    assert_eq!(shown(&f), [true, true, false]);
 }
 
 #[test]
@@ -7944,16 +8044,6 @@ fn a_key_that_acts_only_with_another_does_not_stand_in_the_vaults_way() {
     let (seed, entropy) = (f.host.fresh(), f.host.fresh());
     let rotate = f.account.begin_rotate_vault(&owner, seed, Some(vec![own]), entropy).unwrap();
     run(&mut f.account, &f.host, rotate);
-}
-
-#[test]
-fn a_recovery_key_becomes_an_owner_where_the_library_counts_people() {
-    let mut f = create_one_controller(true);
-    let (owner, key) = (f.d.clone(), f.host.identity(60));
-    let mut law = law_in_force(&f);
-    law.recovery = colophon_law::Validator::Key(key.clone());
-    changes(&mut f, LawChange::Amend(law), &[&key], &owner);
-    second_owner(&mut f, &key);
 }
 
 #[test]
@@ -9007,6 +9097,78 @@ fn a_suggestion_of_several_records_is_one_answer() {
     assert_eq!(k.answer(true, &again).unwrap_err().code(), "refused:outdated");
     k.answer(false, &again).unwrap();
     assert_eq!(k.values("event").len(), 1);
+    k.agree();
+}
+
+/// A section of version 1 kinds.
+fn cards() -> NamespaceDeclaration {
+    let text = json!({"type": "string", "max": 80});
+    let fields = json!({"title": text, "note": text, "data": {"type": "json"}});
+    NamespaceDeclaration {
+        namespace: "kitchen".into(),
+        kinds: vec![
+            json!({"name": "card", "version": 1, "merge": "fields", "maxBytes": 400, "required": [], "fields": fields}),
+            json!({"name": "line", "version": 1, "merge": "append", "maxBytes": 400, "required": ["what"], "fields": {"what": text}}),
+        ],
+        members: Vec::new(),
+    }
+}
+
+/// Before 1.0 an accepted suggestion of a version 1 kind stands where it was made, and a record may
+/// spell a number as `15.0`. The library made from it shows the same, by the rules of 1.0.
+#[test]
+fn a_version_1_kind_and_its_numbers_look_the_same_in_a_1_0_library() {
+    before_v1();
+    let mut k = Kitchen::with(cards());
+    k.write("card", json!({"id": "a", "title": "One", "data": {"at": 15.0, "far": 1e-7}}));
+    let suggest = |k: &mut Kitchen, kind: &str, payload: Value| {
+        let action = k.agent.begin_write("kitchen", kind, payload, Level::Propose, k.f.host.fresh()).unwrap().unwrap();
+        let made = run(&mut k.agent, &k.f.host, action).records;
+        Kitchen::tell(&mut k.phone, &made);
+        k.records.extend(made);
+        k.phone.proposals("kitchen").into_iter().find(|p| p.kind == kind).unwrap().id
+    };
+    let card = suggest(&mut k, "card", json!({"id": "a", "title": "Suggested", "note": "Suggested"}));
+    let line = suggest(&mut k, "line", json!({"what": "suggested"}));
+    k.write("card", json!({"id": "a", "title": "Written later"}));
+    k.write("line", json!({"what": "written later"}));
+    k.answer(true, &card).unwrap();
+    k.answer(true, &line).unwrap();
+    let shown = [json!({"title": "Written later", "note": "Suggested", "data": {"at": 15.0, "far": 1e-7}})];
+    assert_eq!(k.values("card"), shown);
+    assert_eq!(k.values("line"), [json!({"what": "suggested"}), json!({"what": "written later"})]);
+
+    since_v1();
+    let mut new = Kitchen::with(cards());
+    let importer = new.f.host.identity(32);
+    let entry = |n: &str| json!({"namespace": n, "access": "write"});
+    let asked = json!({"records": [entry("kitchen"), entry("reading.books")]});
+    let mut granted = asked.clone();
+    granted["import"] = json!(true);
+    granted["expires"] = json!(colophon_core::v05::write::format_date(T0 + HOUR));
+    admit(&mut new.f, &importer, "Importer", "device", asked, granted);
+    new.phone = member_session(&new.f, &importer);
+    let without: Vec<String> = vec!["notes".into()];
+    let plan = k.phone.upgrade_plan(&[&k.phone], &without).unwrap();
+    for (namespace, batch) in new.phone.upgrade_batches(&plan).unwrap() {
+        let made = write_as(&mut new.f, &mut new.phone, &namespace, colophon_core::imports::BATCH_KIND, json!(batch));
+        new.records.extend(made);
+    }
+    assert_eq!(new.values("card"), [json!({"title": "Written later", "note": "Suggested", "data": {"at": 15, "far": 1e-7}})]);
+    assert_eq!(new.values("line"), k.values("line"));
+    let check = k.phone.upgrade_check(&[&k.phone], &new.phone, &BTreeSet::new(), &without).unwrap();
+    assert!(check.same, "{:?}", serde_json::to_value(&check));
+    assert!(new.phone.upgrade_batches(&plan).unwrap().is_empty(), "all of it is there");
+}
+
+#[test]
+fn a_number_is_written_as_every_reader_spells_it_or_not_at_all() {
+    let mut k = Kitchen::with(cards());
+    k.write("card", json!({"id": "a", "data": {"at": 15.0, "far": 1e-7, "much": 9_007_199_254_740_992_u64}}));
+    assert_eq!(k.read()["card"][0]["value"]["data"].to_string(), r#"{"at":15,"far":1e-7,"much":9007199254740992}"#);
+    let refused = k.phone.begin_write("kitchen", "card", json!({"id": "a", "data": {"n": 9_007_199_254_740_993_u64}}),
+        Level::Write, k.f.host.fresh()).unwrap_err();
+    assert!(refused.detail().contains("9007199254740993") && refused.detail().contains("write it as text"), "{refused}");
     k.agree();
 }
 

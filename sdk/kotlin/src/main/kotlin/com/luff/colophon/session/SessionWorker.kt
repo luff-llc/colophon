@@ -260,9 +260,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return journal.heldOff.filter { it.head == head && it.until in now + 1..now + HomeLimits.HOLD_OFF_MS }
     }
     /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
-    private suspend fun toldHeldOff(engine: ColophonEngine): String? {
+    private suspend fun toldHeldOff(engine: ColophonEngine): String? = heldOffToTell(engine).firstOrNull()?.code
+    private suspend fun heldOffToTell(engine: ColophonEngine): List<SessionJournal.HeldOff> {
         val settling = nowMs + HomeLimits.HOLD_OFF_MS - HomeLimits.FORK_SETTLES_MS
-        return heldOff(engine).firstOrNull { it.code != "fork" || it.until <= settling }?.code
+        return heldOff(engine).filter { it.code != "fork" || it.until <= settling }
     }
     private suspend fun holdOff(what: String, engine: ColophonEngine, refused: SessionError.ChangeRefused) {
         val head = engine.run { it.headDigest() }
@@ -534,7 +535,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
         return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges),
-            engine.run { e -> journal.refused.filter(e::refusedStands) }.map { it.digest }, toldHeldOff(engine))
+            engine.run { e -> journal.refused.mapNotNull(e::refusedStands) }, toldHeldOff(engine))
     }
 
     /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -565,6 +566,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         loadJournal()
         journal.shownTransitions = (journal.shownTransitions + changes).distinct()
         journal.refused = journal.refused.filter { it.digest !in changes }
+        saveJournal()
+        build()
+    }
+
+    /**
+     * The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. What the
+     * person isn't told of stays, such as a `fork` that the next sync settles. `null` where there is nothing to try.
+     */
+    suspend fun retryHeldOff(): SessionSnapshot? = gated {
+        val engine = engine ?: return@gated null
+        loadJournal()
+        val told = heldOffToTell(engine).map { it.what }.toSet()
+        if (told.isEmpty()) return@gated null
+        journal.heldOff = journal.heldOff.filter { it.what !in told }
         saveJournal()
         build()
     }
@@ -1432,7 +1447,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
         // The shared catalog is never declared bare at genesis: [ensureCatalog] declares it with its kind documents.
-        val params = CreateParams(configuration.memberLabel, LibraryCatalog.without(configuration.libraryNamespaces).sorted(), controllers, slots, null, null, null, false,
+        val params = CreateParams(configuration.memberLabel, LibraryCatalog.without(configuration.libraryNamespaces).sorted(), controllers, slots, null, null,
             Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {

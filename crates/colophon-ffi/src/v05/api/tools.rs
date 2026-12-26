@@ -752,7 +752,7 @@ impl<F: FnMut(&str, &Value) -> Option<Value>> Host for Planner<F> {
         mut input: Value,
         request: Option<&str>,
     ) -> Result<CallResult, HostError> {
-        let kind = tool.rsplit("__").next().unwrap_or(tool);
+        let kind = tool.split_once("__").map_or(tool, |(_, kind)| kind);
         if request.is_none() {
             return match (self.read)(kind, &input) {
                 Some(value) => Ok(CallResult::Read { value }),

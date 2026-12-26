@@ -19,7 +19,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// One change that did not happen.
+/// One change of the library a host tells the person of: it did not happen, or it did although a home refused it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LostChange {
     /// Its entry digest.
@@ -88,9 +88,24 @@ impl HeldRecords {
     }
 }
 
-/// The histories that lost, by their last entry: `None` for one that does not verify. Entries never change.
+/// The histories that lost, by their last entry. Entries never change. One that does not verify is tried again once
+/// something else is held, or [`TRY_AGAIN_MS`] later: what it needs can come after it, and a clock can be put right.
 #[derive(Debug, Default)]
-pub(super) struct LostCache(Mutex<BTreeMap<String, Option<Arc<Lost>>>>);
+pub(super) struct LostCache(Mutex<BTreeMap<String, std::result::Result<Arc<Lost>, Tried>>>);
+
+/// How much was held when a history did not verify, and when that was.
+#[derive(Debug)]
+struct Tried {
+    held: (usize, usize),
+    at_ms: i64,
+}
+const TRY_AGAIN_MS: u64 = 60_000;
+
+impl Tried {
+    fn stands(&self, held: (usize, usize), now_ms: i64) -> bool {
+        self.held == held && now_ms.abs_diff(self.at_ms) < TRY_AGAIN_MS
+    }
+}
 
 impl Account {
     /// The entries held that are not on the branch that stands, by digest.
@@ -151,7 +166,13 @@ impl Account {
     fn lost_history(&self, chain: &[&Entry]) -> Option<Arc<Lost>> {
         let (tip, first) = (chain.first()?, chain.last()?);
         let mut cache = self.lost.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let found = cache.entry(tip.env.digest.clone()).or_insert_with(|| {
+        let held = (self.objects.entries.len(), self.objects.pending.len());
+        match cache.get(&tip.env.digest) {
+            Some(Ok(history)) => return Some(history.clone()),
+            Some(Err(tried)) if tried.stands(held, self.now_ms) => return None,
+            _ => {}
+        }
+        let verify = || {
             // The heads held speak for the history that stands.
             let objects = Objects { heads: Vec::new(), ..self.objects.clone() };
             let state = |digest: &String| {
@@ -168,8 +189,22 @@ impl Account {
                 ended: readers(&before, self.now_ms).into_iter().filter(|r| !after.contains(r)).collect(),
                 authority: RecordAuthority::from_objects(&branch_to(&objects, &tip.env.digest), self.now_ms).ok(),
             }))
-        });
-        found.clone()
+        };
+        let found = verify();
+        let kept = found.clone().ok_or(Tried { held, at_ms: self.now_ms });
+        cache.insert(tip.env.digest.clone(), kept);
+        found
+    }
+
+    /// The entry `digest` as the person is told of it.
+    pub(crate) fn change_told(&self, digest: &str) -> Option<LostChange> {
+        let mut held = self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok());
+        held.find(|e| e.env.digest == digest).map(|e| self.told(&e))
+    }
+
+    fn told(&self, e: &Entry) -> LostChange {
+        let (event, text) = self.entry_line(&e.env.value);
+        LostChange { id: e.env.digest.clone(), event: event.into(), text }
     }
 
     /// The person was shown the changes that came second with these IDs, and lets who they would have ended stay.
@@ -228,13 +263,7 @@ impl Account {
         changes.dedup_by(|a, b| a.env.digest == b.env.digest);
         let still_in = held_records(self.read_on(&histories)).still_in.into_iter().collect();
         let mut out = CameSecond { still_in, held: self.held_paths().len() as u64, ..CameSecond::default() };
-        out.changes = changes
-            .into_iter()
-            .map(|e| {
-                let (event, text) = self.entry_line(&e.env.value);
-                LostChange { id: e.env.digest.clone(), event: event.into(), text }
-            })
-            .collect();
+        out.changes = changes.into_iter().map(|e| self.told(e)).collect();
         let waiting = self.waiting_records(&histories, false);
         let (done, again) = self.to_write_again(&waiting, &histories);
         out.waiting = (waiting.len() - done) as u64;
@@ -277,7 +306,7 @@ impl Account {
     fn open_waiting(&self, w: &OperationHeader) -> Option<(Value, usize)> {
         let keys = [&self.d.keys].into_iter().chain(self.lost_keys.iter().map(|(_, keys)| keys)).enumerate();
         let mut keys = keys.filter_map(|(at, k)| Some((at, k.get(&w.account, &w.namespace, w.epoch)?)));
-        keys.find_map(|(at, k)| Some((k.open(w).ok()?, at)))
+        keys.find_map(|(at, k)| Some((k.open(w, self.d.auth.state().is_v1()).ok()?, at)))
     }
 
     /// Whether what `w` says was written again and refused: this member has it twice, and one is sealed with a key of
@@ -522,4 +551,17 @@ fn readers(state: &State, at_ms: i64) -> BTreeSet<(String, String)> {
         out.extend(ids.filter(|id| !state.suspended(id, at_ms)).map(|id| (id, ns.clone())));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Tried;
+
+    #[test]
+    fn a_history_that_did_not_verify_is_tried_again() {
+        let tried = Tried { held: (4, 1), at_ms: 1_000_000 };
+        assert!(tried.stands((4, 1), 1_000_000) && tried.stands((4, 1), 1_059_999));
+        assert!(!tried.stands((5, 1), 1_000_000) && !tried.stands((4, 2), 1_000_000));
+        assert!(!tried.stands((4, 1), 1_060_000) && !tried.stands((4, 1), 0));
+    }
 }

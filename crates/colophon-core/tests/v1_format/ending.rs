@@ -222,7 +222,7 @@ fn a_watcher_keeps_its_grants(out: &mut Out) {
     c.accept(p.clone());
     c.receipts.push(c.receipt(&home, &p, 90));
     goes(&mut c, &who.first, 120);
-    let env = c.enact(&p, 210);
+    let env = c.enact(&p, 190);
     c.installed(env, &wanted);
     c.answer(sg![who.first], "publish", 220, true);
     c.answer(sg![who.first], "member", 220, false);
@@ -239,7 +239,7 @@ fn a_watcher_keeps_its_grants(out: &mut Out) {
     c.accept(p.clone());
     c.receipts.push(c.receipt(&home, &p, 90));
     goes(&mut c, &who.first, 120);
-    let env = c.enact(&p, 210);
+    let env = c.enact(&p, 190);
     c.installed(env, &wanted);
     c.ended.push((c.id(), "hands".into(), 3));
     c.answer(sg![who.first], "publish", 220, false);
@@ -310,7 +310,7 @@ fn with_who_the_change_ends(out: &mut Out) {
     c.accept(p.clone());
     c.receipts.push(c.receipt(&home, &p, 90));
     goes(&mut c, &who.second, 120);
-    let env = c.enact(&p, 210);
+    let env = c.enact(&p, 190);
     c.installed(env, &wanted);
     c.ended.push((c.id(), "hands".into(), 2));
     c.members.retain(|id| *id == home.id);

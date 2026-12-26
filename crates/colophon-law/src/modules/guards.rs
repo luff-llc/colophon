@@ -24,7 +24,7 @@ pub fn level_set(law: &Law, act: &str, level: Level) -> Result<Law, Refused> {
         return refuse("only a change of law is at the amend level");
     }
     let mut next = law.clone();
-    if level == law.default_level {
+    if level == law.unnamed_level(act) {
         next.levels.remove(act);
     } else {
         next.levels.insert(act.to_owned(), level);

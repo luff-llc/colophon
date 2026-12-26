@@ -497,6 +497,13 @@ pub struct Account {
     lost_keys: Vec<(unlock::EpochAgreement, crate::v05::records::EpochKeys)>,
 }
 
+impl Account {
+    /// The home that records an entry made now, which some entries need to count.
+    pub(crate) fn recording_home(&self) -> Option<String> {
+        self.d.auth.state().recording_home(self.now_ms)
+    }
+}
+
 impl std::fmt::Debug for Account {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

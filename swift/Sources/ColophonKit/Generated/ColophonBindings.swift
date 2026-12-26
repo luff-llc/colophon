@@ -2028,9 +2028,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func offerChange(stores: [Store], known: [HomeHolds]) throws  -> ChangeOffer
     
     /**
-     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
-    func refusedStands(change: RefusedChange) throws  -> Bool
+    func refusedStands(change: RefusedChange) throws  -> LostChange?
     
     /**
      * Open a sealed seed on the new device with its transfer key and the confirmed pairing; the
@@ -4251,10 +4251,10 @@ open func offerChange(stores: [Store], known: [HomeHolds])throws  -> ChangeOffer
 }
     
     /**
-     * Whether a change that the homes refused (`OfferResult.dropped`) stands in the library after all.
+     * The change that the homes refused (`OfferResult.dropped`), where it stands in the library after all.
      */
-open func refusedStands(change: RefusedChange)throws  -> Bool  {
-    return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+open func refusedStands(change: RefusedChange)throws  -> LostChange?  {
+    return try  FfiConverterOptionTypeLostChange.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_refused_stands(
             self.uniffiCloneHandle(),
@@ -10639,8 +10639,6 @@ public struct CreateParams: Equatable, Hashable {
     public let slots: [SlotPlan]
     public let threshold: UInt64?
     public let recoverThreshold: UInt64?
-    public let addThreshold: UInt64?
-    public let countByHolders: Bool
     public let policyJson: String
     public let signers: [String]
     public let rekeySigners: [String]
@@ -10648,15 +10646,13 @@ public struct CreateParams: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(label: String, namespaces: [String], controllers: [ControllerSpec], slots: [SlotPlan], threshold: UInt64?, recoverThreshold: UInt64?, addThreshold: UInt64?, countByHolders: Bool, policyJson: String, signers: [String], rekeySigners: [String], expires: LibraryExpirySpec?) {
+    public init(label: String, namespaces: [String], controllers: [ControllerSpec], slots: [SlotPlan], threshold: UInt64?, recoverThreshold: UInt64?, policyJson: String, signers: [String], rekeySigners: [String], expires: LibraryExpirySpec?) {
         self.label = label
         self.namespaces = namespaces
         self.controllers = controllers
         self.slots = slots
         self.threshold = threshold
         self.recoverThreshold = recoverThreshold
-        self.addThreshold = addThreshold
-        self.countByHolders = countByHolders
         self.policyJson = policyJson
         self.signers = signers
         self.rekeySigners = rekeySigners
@@ -10685,8 +10681,6 @@ public struct FfiConverterTypeCreateParams: FfiConverterRustBuffer {
                 slots: FfiConverterSequenceTypeSlotPlan.read(from: &buf), 
                 threshold: FfiConverterOptionUInt64.read(from: &buf), 
                 recoverThreshold: FfiConverterOptionUInt64.read(from: &buf), 
-                addThreshold: FfiConverterOptionUInt64.read(from: &buf), 
-                countByHolders: FfiConverterBool.read(from: &buf), 
                 policyJson: FfiConverterString.read(from: &buf), 
                 signers: FfiConverterSequenceString.read(from: &buf), 
                 rekeySigners: FfiConverterSequenceString.read(from: &buf), 
@@ -10701,8 +10695,6 @@ public struct FfiConverterTypeCreateParams: FfiConverterRustBuffer {
         FfiConverterSequenceTypeSlotPlan.write(value.slots, into: &buf)
         FfiConverterOptionUInt64.write(value.threshold, into: &buf)
         FfiConverterOptionUInt64.write(value.recoverThreshold, into: &buf)
-        FfiConverterOptionUInt64.write(value.addThreshold, into: &buf)
-        FfiConverterBool.write(value.countByHolders, into: &buf)
         FfiConverterString.write(value.policyJson, into: &buf)
         FfiConverterSequenceString.write(value.signers, into: &buf)
         FfiConverterSequenceString.write(value.rekeySigners, into: &buf)
@@ -12820,7 +12812,7 @@ public func FfiConverterTypeLiveWritten_lower(_ value: LiveWritten) -> RustBuffe
 
 
 /**
- * One change of the library made here that did not happen.
+ * One change of the library made here that did not happen, or that did although the homes refused it.
  */
 public struct LostChange: Equatable, Hashable {
     public let id: String
@@ -22421,6 +22413,30 @@ fileprivate struct FfiConverterOptionTypeLibraryExpirySpec: FfiConverterRustBuff
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeLostChange: FfiConverterRustBuffer {
+    typealias SwiftType = LostChange?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeLostChange.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeLostChange.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypePairingReveal: FfiConverterRustBuffer {
     typealias SwiftType = PairingReveal?
 
@@ -25435,7 +25451,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_offer_change() != 25715) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() != 13674) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_refused_stands() != 63082) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_accept_seed_transfer() != 36683) {

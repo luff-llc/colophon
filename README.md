@@ -63,6 +63,7 @@ Rust 1.99.1, Bun, Node 24 with npm, wasm-bindgen CLI 0.2.130; Xcode for the Appl
 the Android SDK and NDK `30.0.16248370` for Android.
 
 ```sh
+bash scripts/test-all.sh                 # before a push: all that needs no Mac or Android device
 cargo test --workspace --locked          # Rust workspace (excludes ignored cases)
 bash scripts/test-cli.sh                 # all CLI tests, relay cases and Concordance journeys
 bash scripts/test-home.sh                # the home, with its kill loop

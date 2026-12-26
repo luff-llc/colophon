@@ -1,6 +1,7 @@
 //! The folded state (§17.2) and the rows of §8.7's state table.
 use super::envelope::{embedded_bytes, AuthEnvelope, SigItem};
 use super::keyring::Keyring;
+use super::law::Asked;
 use super::Entry;
 use crate::v05::descriptor::{Controller, Policy, Role};
 use crate::v05::encoding::{bounds, Obj};
@@ -16,10 +17,13 @@ use crate::v05::terms::{valid_namespace, Access, RecordsEntry, Terms};
 use crate::v05::{bad_signature, malformed, Failure, Result};
 use colophon_law::rules::Answer;
 use serde_json::{Map, Value};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 const SEC: i64 = 1_000;
+/// How far ahead of this clock an entry or its home's recording may be dated (`clockLeadSeconds`).
+pub(super) const LEAD: i64 = 60 * SEC;
 const DAY: i64 = 86_400 * SEC;
 pub(super) const RECEIPT_WINDOW: i64 = 300 * SEC;
 
@@ -42,7 +46,7 @@ pub(super) struct WriteChange {
     pub(super) seq: u64,
     pub(super) issued_ms: i64,
     pub(super) namespace: String,
-    pub(super) proposal: bool,
+    pub(super) level: super::law::Writing,
     pub(super) digests: Option<Vec<String>>,
     /// The newest approved headers of the member's chains here: each keeps itself and every
     /// header its chain reaches back to, so a long history is named by a few digests.
@@ -264,12 +268,27 @@ pub(super) struct CtrlMeta {
     /// The activation that added it, while not final.
     pub(super) provisional: Option<u64>,
 }
+/// The home's recordings held here of an entry that needs one, each as
+/// [`super::law::written_receipt`] writes it, the earliest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub(super) struct Recordings {
+    /// Those that allow it.
+    pub(super) by: Vec<String>,
+    /// Those that will, once this clock has passed them. A clock moves, so they are not kept.
+    #[serde(skip)]
+    pub(super) ahead: Vec<String>,
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct RateItem {
     issued: i64,
     charged: String,
     size: usize,
     account: bool,
+    /// A member's own `endSessions`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    own: bool,
 }
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Retiring {
@@ -302,7 +321,10 @@ impl CombinedLibrary {
         )
     }
 
-    pub(crate) fn check_label(label: Option<&str>) -> Result<()> {
+    pub(crate) fn check_label(label: Option<&str>, v1: bool) -> Result<()> {
+        if v1 {
+            return label.map_or(Ok(()), |label| crate::v05::names::check_shown(label, 200));
+        }
         crate::v05::require(
             label.is_none_or(|label| (1..=200).contains(&label.len())),
             "the kept library's label must be 1–200 bytes",
@@ -336,6 +358,12 @@ pub struct State {
     pub(super) combined_test_copy: Option<ClosedTestCopy>,
     pub(crate) digests: Vec<String>,
     pub(crate) issued: Vec<i64>,
+    /// The recordings by which the last entry is allowed. None where it is allowed without one ([`judged`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) recordings: Option<Recordings>,
+    /// Where several allow the last entry: the state it stands in, and the entry ([`State::built_on`]).
+    #[serde(skip)]
+    stood: Option<Arc<(State, Entry)>>,
     pub(crate) keyring: Keyring,
     #[serde(with = "keyring_history")]
     keyring_at: Vec<Arc<BTreeSet<String>>>,
@@ -468,6 +496,52 @@ pub(crate) struct AddedNamespace {
 pub(crate) const LAYOUT_5: u64 = 2;
 
 impl State {
+    /// The recording that the next entry carries: the earliest by which the last one is allowed.
+    pub fn recording(&self) -> Option<&str> {
+        self.recordings.as_ref()?.by.first().map(String::as_str)
+    }
+    /// Whether the last entry is allowed by this recording, as an entry carries it, and this state
+    /// is the one after it by an earlier one.
+    pub(super) fn also_recorded_by(&self, receipt: &str) -> bool {
+        self.recording() != Some(receipt) && self.recordings.iter().flat_map(|r| &r.by).any(|r| r == receipt)
+    }
+    /// This state as `e` finds it. Until an entry follows, the last entry is judged by the earliest
+    /// recording held here. From then on it is judged by the one that `e` carries and no other, for
+    /// when it was recorded can decide what it did, and not every reader holds the same ones.
+    pub(super) fn built_on(&self, e: &Entry, heads: &HeadSet, now_ms: i64) -> Step<Cow<'_, State>> {
+        match e.recorded.as_ref().filter(|named| self.also_recorded_by(named)) {
+            Some(named) => self.by_recording(named, heads, now_ms).map(Cow::Owned),
+            None => Ok(Cow::Borrowed(self)),
+        }
+    }
+    /// These recordings are held of `e`, the last entry, which stands in the state `before`.
+    pub(super) fn recorded_as(&mut self, recordings: Option<Recordings>, before: &State, e: &Entry) {
+        let several = recordings.as_ref().is_some_and(|r| r.by.len() > 1);
+        self.stood = several.then(|| Arc::new((State { stood: None, ..before.clone() }, e.clone())));
+        self.recordings = recordings;
+    }
+    /// The state after the last entry by this one of the recordings that allow it.
+    pub(super) fn by_recording(&self, named: &str, heads: &HeadSet, now_ms: i64) -> Step<State> {
+        let stood = self.stood.as_ref().ok_or_else(|| malformed("the state before the last entry is not held"))?;
+        let (before, last) = &**stood;
+        let receipt = crate::v05::encoding::decode_base64(named, bounds::RECEIPT_ENVELOPE)?;
+        let next = apply(before, last, &Pending::parse(&[receipt]), heads, now_ms)?;
+        let recordings = Some(Recordings { by: vec![named.to_owned()], ahead: Vec::new() });
+        Ok(State { recordings, stood: self.stood.clone(), ..next })
+    }
+    /// Whether this may be a recording of the last entry that is not held here: one that a home of
+    /// this library signed, now or before. It costs one signature.
+    pub(super) fn may_be_recorded_by(&self, receipt: &[u8]) -> bool {
+        let last = self.digests.last().filter(|_| self.recordings.is_some());
+        last.is_some_and(|last| {
+            let home = |by: &str| {
+                let mut homes = self.members.iter().filter(|m| m.home != HomeStatus::NotHome);
+                let home = homes.find(|m| m.request.member_id() == by);
+                home.map(|m| m.request.signing.clone()).ok_or_else(|| malformed("not from a home"))
+            };
+            check_receipt_with(self, receipt, last, self.last_issued(), home).is_ok()
+        })
+    }
     pub(crate) fn combined_frozen(&self) -> bool {
         self.combined_into.is_some() && self.frozen_law()
     }
@@ -495,14 +569,15 @@ impl State {
             .filter(|m| m.expires_ms.is_none_or(|end| now_ms <= end))
     }
 
-    pub(crate) fn check_combined_signers(&self, signers: &[String], issued: i64) -> Result<()> {
+    pub(crate) fn check_combined_signers(&self, signers: &[String], asked: impl Into<Asked>) -> Result<()> {
+        let asked = asked.into();
         if signers.is_empty()
             || signers.iter().any(|id| {
                 !self.signer_directory().contains_key(id)
                     || self.controller_provisional(id).is_some()
-                    || self.suspended(id, issued)
+                    || self.suspended(id, asked.ms())
             })
-            || !self.may_combine(signers, issued)?
+            || !self.may_combine(signers, asked)?
         {
             return Err(bad_signature(
                 "the left library's amend rule must sign the successor",
@@ -860,6 +935,15 @@ impl State {
         Ok(())
     }
 
+    /// Whether a member linked by this key, or by the one it has, is one of the owner's devices.
+    pub(super) fn links_an_owners(&self, member: &str, link: Option<(&AccountId, &str)>) -> bool {
+        let key = match link {
+            Some((person, key)) => (*person == self.account).then_some(key),
+            None => self.local_link_signers.get(member).map(String::as_str),
+        };
+        key.is_some_and(|key| self.controller_in_law(key))
+    }
+
     fn record_controller_member(&mut self, member: String, seq: u64, at: i64) {
         let active = self.local_link_signers.get(&member).is_some_and(|id| {
             self.current_principal(
@@ -1179,6 +1263,22 @@ pub(crate) struct Pending {
 impl Pending {
     pub fn parse(objs: &[Vec<u8>]) -> Self {
         let mut p = Self::default();
+        p.add(objs);
+        p
+    }
+    /// The receipts that entries carry for the entry before them count wherever they come from:
+    /// each is the word of its home, which signed it.
+    pub fn carried<'a>(&mut self, entries: impl IntoIterator<Item = &'a Entry>) {
+        for e in entries {
+            let Some(receipt) = e.carried() else { continue };
+            let object = RawEnvelope::parse_bounded(&receipt, bounds::RECEIPT_BODY, bounds::RECEIPT_ENVELOPE, true);
+            if object.is_ok_and(|r| r.value["object"].as_str() == e.previous.as_deref()) {
+                self.add(&[receipt]);
+            }
+        }
+    }
+    fn add(&mut self, objs: &[Vec<u8>]) {
+        let p = self;
         for o in objs {
             if let Ok(e) = AuthEnvelope::parse(
                 o,
@@ -1199,7 +1299,6 @@ impl Pending {
                 }
             }
         }
-        p
     }
 }
 /// A head as parsed (not yet verified against a key).
@@ -1211,18 +1310,24 @@ pub(crate) struct RawHead {
     pub seq: u64,
     pub digest: String,
     pub issued: i64,
+    pub account: String,
+    /// It has the fields of a head and no other.
+    pub closed: bool,
 }
 fn parse_head(bytes: &[u8], embedded: bool) -> Result<RawHead> {
     let env = RawEnvelope::parse(bytes, bounds::HEAD_BODY, embedded)?;
     let mut o = Obj::new(env.value.clone(), "head")?;
     crate::v05::require(o.string("protocol")? == "colophon/head/5", "not a head")?;
-    let _account = o.string("account")?;
+    let account = o.string("account")?;
     let mut a = o.obj("authority")?;
     let seq = a.uint("seq")?;
     let digest = a.digest("digest")?;
     let (_, issued) = o.date("issued")?;
     let by = o.key_id("by")?;
+    let closed = a.finish_closed().is_ok() && o.finish_closed().is_ok();
     Ok(RawHead {
+        account,
+        closed,
         raw: bytes.to_vec(),
         env,
         by,
@@ -1285,13 +1390,27 @@ fn units(k: &Keyring, ids: &[String], role: &Role) -> BTreeSet<String> {
 // ---------------------------------------------------------------------------------------------
 // Genesis.
 
+/// A library founded with a kind of key this version does not have is one of a later version,
+/// whatever else such a key holds: another algorithm has other points and other signatures.
+fn known_key_forms(genesis: &Value) -> Result<()> {
+    let keys = genesis["keyring"]["controllers"].as_array().into_iter().flatten();
+    let strange = keys.filter_map(|key| key["key"]["form"].as_str()).find(|form| !["raw", "webauthn"].contains(form));
+    strange.map_or(Ok(()), |form| Err(Failure::NewerFormat(format!("a key of the form {form:?}"))))
+}
+
 pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<State> {
     if e.seq != 1 || e.kind != "genesis" {
         return Err(malformed("seq 1 must be a genesis").into());
     }
+    // The law counts seconds from 1970, and before that no grant would ever end.
+    crate::v05::require(!e.is_v1() || e.issued >= 0, "a library is not founded before 1970")?;
     let v = &e.env.value;
+    if e.is_v1() {
+        known_key_forms(v)?;
+    }
     // Step 1 reads the keyring's controllers to bind the signer.
-    let keyring = Keyring::parse(v.get("keyring").cloned().unwrap_or(Value::Null), 1)?;
+    let keyring = v.get("keyring").cloned().unwrap_or(Value::Null);
+    let keyring = if e.is_v1() { Keyring::parse_founding(keyring)? } else { Keyring::parse(keyring, 1)? };
     let by = keyring
         .controllers
         .get(&e.by)
@@ -1349,7 +1468,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     if (control.len() as u64) < keyring.threshold
         || signers.iter().any(|s| {
             !keyring.controllers[s].has(&Role::Control)
-                && !keyring.controllers[s].has(&Role::Recover)
+                && (e.is_v1() || !keyring.controllers[s].has(&Role::Recover))
         })
     {
         return Err(bad_signature("genesis: control rule not met").into());
@@ -1361,7 +1480,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     {
         return Err(bad_signature("genesis: possession proof missing").into());
     }
-    if e.issued > now_ms.saturating_add(60 * SEC) {
+    if e.issued > now_ms.saturating_add(LEAD) {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     // Step 4: unknown content.
@@ -1378,6 +1497,9 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         (1..=200).contains(&label.len()),
         "label must be 1–200 bytes",
     )?;
+    if e.is_v1() {
+        crate::v05::names::check_shown(&label, 200)?;
+    }
     let ns = o.array("namespaces")?;
     let mut namespaces = Vec::new();
     for n in ns {
@@ -1385,7 +1507,10 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
             .as_str()
             .ok_or_else(|| malformed("namespace"))?
             .to_string();
-        crate::v05::require(crate::v05::terms::valid_namespace(&n), "invalid namespace")?;
+        crate::v05::require(
+            crate::v05::terms::valid_namespace(&n) && !(e.is_v1() && n.starts_with("colophon.")),
+            "invalid or reserved namespace",
+        )?;
         crate::v05::require(
             namespaces.last().is_none_or(|l: &String| l < &n),
             "namespaces sorted and distinct",
@@ -1454,6 +1579,8 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         combined_test_copy: None,
         digests: vec![e.env.digest.clone()],
         issued: vec![e.issued],
+        recordings: None,
+        stood: None,
         keyring,
         keyring_at: vec![Arc::new(ids)],
         delay_at: vec![delay],
@@ -1888,7 +2015,7 @@ pub(crate) fn check_transition(
         embedded,
     )?;
     crate::v05::require(
-        !s.is_v1() || only_resolves(&env.value),
+        !s.is_v1(),
         "transition: a 1.0 library does this by a change of law",
     )?;
     let mut o = Obj::new(env.value.clone(), "transition")?;
@@ -2807,6 +2934,12 @@ fn recorded_issued(prev: i64, at: i64) -> i64 {
     prev.max(at)
 }
 
+/// The act the law is asked about for an entry of this kind, which this version does not have. It
+/// is no name of an act of this version: one who may do that act could make every reader stop.
+fn later_act(s: &State, kind: &str) -> String {
+    if s.is_v1() { format!("{}{kind}", colophon_law::model::LATER_KIND) } else { kind.to_owned() }
+}
+
 /// Every kind of entry this version reads.
 const KINDS: [&str; 18] = [
     "genesis", "law", "grant", "renew", "widen", "revoke", "endSessions", "rekey", "namespace.add",
@@ -2829,11 +2962,15 @@ pub(super) fn needs_a_newer_reader(s: &State, e: &Entry) -> bool {
     let known = KINDS.contains(&e.kind.as_str());
     // More shares for a member are sent by whoever may do either.
     let acts: &[&str] = if e.kind == "renew" { &["renew", "rekey"] } else { &[&e.kind] };
-    let answers = || acts.iter().map(|act| s.answer_at(&e.env.signer_ids(), act, e.issued));
+    // An entry of an unknown kind is that only once its signers were found to be allowed it.
+    let turns = |act: &&str| match known {
+        true => s.answer_at(&e.env.signer_ids(), act, e.issued) == Answer::Unknown,
+        false => s.answer_at(&e.env.signer_ids(), &later_act(s, act), Asked::MightFrom(e.issued)) == Answer::Yes,
+    };
     e.kind != CombinedLibrary::KIND
         && e.env.primary.is_some()
         && e.env.primary.iter().chain(&e.env.cosignatures).all(signed)
-        && answers().any(|answer| answer == Answer::Unknown || (!known && answer == Answer::Yes))
+        && acts.iter().any(turns)
 }
 
 /// Whether a rejected body has an authenticated current signer. Used only to
@@ -2899,7 +3036,16 @@ fn check_entry_header(s: &State, e: &Entry) -> Step<()> {
         "the entry's version is not its library's",
     )?;
     if s.is_v1() {
+        // Its first sections have no key yet, so nothing else comes before their first epochs.
+        crate::v05::require(
+            e.seq != 2 || s.namespaces.is_empty() || e.kind == "rekey",
+            "seq 2 must introduce epochs",
+        )?;
         crate::v05::require(e.env.additions.is_empty(), "the entry proves no addition")?;
+        crate::v05::require(
+            e.recorded.is_some() == s.recordings.is_some(),
+            "an entry carries the home's recording of the entry before it where that one needs it, and only there",
+        )?;
         check_kept_in_v1(s, e)?;
     }
     Ok(())
@@ -2911,6 +3057,8 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
     let v = &e.env.value;
     let kept = match e.kind.as_str() {
         "grant" | "widen" | "revoke" | "member.link" | "namespace.add.v2" | "suspend" => false,
+        // A transition, with its wait and its witnesses. A fork is settled by a `settle` of the law.
+        "activate" | "vetoed" | "final" => false,
         // The shares form seals epochs a member lacks. A later end is an act of the law.
         "renew" => v.get("expires").is_none(),
         // A way into the vault. The keys and the policy are the law's.
@@ -2919,15 +3067,6 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
             let new = Keyring::parse_kept(v.get("keyring").cloned().unwrap_or(Value::Null), 0, true)?;
             new.controllers == old.controllers && new.raw.get("policy") == old.raw.get("policy")
         }
-        // A fork is settled by a transition that keeps one side of it, and by nothing else.
-        "activate" | "vetoed" => {
-            let bytes = embedded_bytes(
-                v.get("transition").unwrap_or(&Value::Null),
-                "transition",
-                bounds::TRANSITION_ENVELOPE,
-            )?;
-            resolves_only(&bytes)?
-        }
         _ => true,
     };
     crate::v05::require(
@@ -2935,24 +3074,6 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
         &format!("{}: a 1.0 library does this by a change of law", e.kind),
     )?;
     Ok(())
-}
-
-/// Whether a transition does nothing but settle a fork.
-fn resolves_only(transition: &[u8]) -> Result<bool> {
-    let t = AuthEnvelope::parse(
-        transition,
-        bounds::TRANSITION_ENVELOPE,
-        bounds::TRANSITION_ENVELOPE,
-        true,
-    )?;
-    Ok(only_resolves(&t.value))
-}
-
-fn only_resolves(transition: &Value) -> bool {
-    transition
-        .get("change")
-        .and_then(Value::as_object)
-        .is_some_and(|change| change.len() == 1 && change.contains_key("resolve"))
 }
 
 /// Whether the entry is of a kind, or a form of one, that 1.0 libraries do not have.
@@ -2970,10 +3091,118 @@ fn check_issued<T>(s: &State, e: &Entry, result: Step<T>, now_ms: i64) -> Step<T
         }
         Err(_) => false,
     };
-    if stands && e.issued > now_ms.saturating_add(60 * SEC) {
+    if stands && e.issued > now_ms.saturating_add(LEAD) {
         return Err(Outcome::Held("issued more than 60 s ahead".into()));
     }
     result
+}
+
+/// What `judge` makes of an entry, whose signers it asks the law about. In a 1.0 library what they
+/// may do by no grant that has an end, and without a rule, does not depend on when they do it.
+/// Anything else is judged at the time the ordering home recorded the entry: `issued` is the
+/// signer's own word, and could be from before the grant ended or the rule said no. A home that
+/// signed several recordings allows it by any of them, and the next entry says by which
+/// ([`State::built_on`]).
+pub(super) fn judged<T>(
+    s: &State,
+    e: &Entry,
+    pending: &Pending,
+    now_ms: i64,
+    judge: impl Fn(Asked) -> Step<T>,
+) -> Step<(T, Option<Recordings>)> {
+    // An enactment's time is no signer's choice.
+    if !s.is_v1() || e.is_enactment() {
+        return Ok((judge(Asked::At(e.issued))?, None));
+    }
+    // An act is always judged when it was recorded.
+    if !e.is_law_act() {
+        match judge(Asked::AtAnyTime(e.issued)) {
+            Err(Outcome::Fail(failure)) if !matches!(failure, Failure::NewerFormat(_)) => {}
+            judged => return Ok((judged?, None)),
+        }
+    }
+    // Nothing waits for the recording of what no time and no rule would allow.
+    match judge(Asked::MightFrom(e.issued)) {
+        Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_))) => {}
+        Err(refused) => return Err(refused),
+    }
+    if let Some((_, at)) = pending.recording.as_ref().filter(|(digest, _)| *digest == e.env.digest) {
+        return Ok((judge(Asked::At(*at))?, Some(Recordings::default())));
+    }
+    let recorded = s.recorded_at(e, s.law_recording_home().as_ref(), pending);
+    if recorded.is_empty() {
+        return Err(Outcome::Held("awaiting the home's signed recording".into()));
+    }
+    let (mut allowed, mut refused, mut recordings) = (None, None, Recordings::default());
+    for (at, receipt) in recorded {
+        match judge(Asked::At(at)) {
+            Ok(judged) if at <= now_ms.saturating_add(LEAD) => {
+                allowed.get_or_insert(judged);
+                recordings.by.push(receipt);
+            }
+            Ok(_) => {
+                refused.get_or_insert(Outcome::Held("the entry's recording is in the future".into()));
+                recordings.ahead.push(receipt);
+            }
+            Err(outcome) => {
+                refused.get_or_insert(outcome);
+            }
+        }
+    }
+    match (allowed, refused) {
+        (Some(allowed), _) => Ok((allowed, Some(recordings))),
+        (None, Some(refused)) => Err(refused),
+        (None, None) => Err(Outcome::Held("awaiting the home's signed recording".into())),
+    }
+}
+
+/// That the state is the one after the entry before it by the recording that `e` carries. One from
+/// over a minute ahead of this clock waits, as the entry it is of would.
+fn check_recorded(s: &State, e: &Entry) -> Step<()> {
+    let (Some(named), Some(held)) = (&e.recorded, &s.recordings) else {
+        return Ok(());
+    };
+    if s.recording() == Some(named) {
+        return Ok(());
+    }
+    if held.ahead.contains(named) {
+        return Err(Outcome::Held("the recording it carries is in the future".into()));
+    }
+    Err(malformed("the recording it carries does not allow the entry before it").into())
+}
+
+/// Whether the entry, right after `s`, is valid or not by the time its ordering home records it:
+/// an act, or one that [`judged`] judges then. It is an error if it is valid at no time.
+pub(super) fn turns_on_recording(s: &State, e: &Entry, now_ms: i64) -> Step<bool> {
+    let (pending, heads) = (Pending::default(), HeadSet::default());
+    if e.is_law_act() {
+        return Ok(true);
+    }
+    if !s.is_v1() || e.is_enactment() {
+        return Ok(false);
+    }
+    check_entry_header(s, e)?;
+    let judge = |asked| apply_asked(s, e, &pending, &heads, now_ms, asked);
+    if matches!(judge(Asked::AtAnyTime(e.issued)), Ok(_) | Err(Outcome::Fail(Failure::NewerFormat(_)))) {
+        return Ok(false);
+    }
+    judge(Asked::MightFrom(e.issued)).map(|_| true)
+}
+
+/// Whether one of these entries, which follow `s`, counts only once a home has recorded it. What is
+/// refused, or does not follow, is left to be found where the entries are taken in.
+pub(crate) fn awaits_recording(s: &State, entries: &[(u64, Vec<u8>)], now_ms: i64) -> bool {
+    let mut st = Cow::Borrowed(s);
+    for (_, bytes) in entries {
+        let Ok(e) = super::parse_entry(bytes) else { return false };
+        match turns_on_recording(&st, &e, now_ms) {
+            Ok(false) if entries.len() > 1 => {}
+            answer => return answer.unwrap_or(false),
+        }
+        let Ok(next) = apply(&st, &e, &Pending::default(), &HeadSet::default(), now_ms) else { return false };
+        st = Cow::Owned(next);
+    }
+    false
 }
 
 /// Apply entry `e` to state `s` (§8.7's table).
@@ -2984,16 +3213,39 @@ pub(crate) fn apply(
     heads: &HeadSet,
     now_ms: i64,
 ) -> Step<State> {
+    let s = &*s.built_on(e, heads, now_ms)?;
     check_entry_header(s, e)?;
-    let result: Step<State> = match e.kind.as_str() {
+    let result = judged(s, e, pending, now_ms, |asked| {
+        apply_asked(s, e, pending, heads, now_ms, asked)
+    });
+    let (mut n, recordings) = check_issued(s, e, result, now_ms)?;
+    check_recorded(s, e)?;
+    n.recorded_as(recordings, s, e);
+    finish_entry(s, &mut n, e)?;
+    Ok(n)
+}
+
+/// The state after `e`, by what the law says of its signers when `asked`.
+fn apply_asked(
+    s: &State,
+    e: &Entry,
+    pending: &Pending,
+    heads: &HeadSet,
+    now_ms: i64,
+    asked: Asked,
+) -> Step<State> {
+    match e.kind.as_str() {
         "law" if e.is_law() => {
             crate::v05::require(
                 e.seq != 2 || s.namespaces.is_empty(),
                 "seq 2 must introduce epochs",
             )?;
             let eighths = s.day_eighths(e);
-            s.apply_law(e, pending, heads, now_ms).and_then(|mut n| {
-                charge_rate(&mut n, e, Some(eighths))?;
+            s.apply_law(e, pending, heads, now_ms, asked).and_then(|mut n| {
+                // An enactment has one time, so it can't wait for a day with room.
+                if !(s.is_v1() && e.is_enactment()) {
+                    charge_rate(&mut n, e, Some(eighths))?;
+                }
                 Ok(n)
             })
         }
@@ -3001,9 +3253,9 @@ pub(crate) fn apply(
         "vetoed" => vetoed(s, e),
         "final" => final_entry(s, e),
         "suspend" => suspend(s, e),
-        "vault" => vault_entry(s, e),
-        "genesis" => return Err(malformed("a second genesis").into()),
-        _ => prepare_immediate(s, e).map(|plan| match plan {
+        "vault" => vault_entry(s, e, asked),
+        "genesis" => Err(malformed("a second genesis").into()),
+        _ => prepare_immediate(s, e, asked).map(|plan| match plan {
             Immediate::Update(change, rate) => {
                 let mut next = s.clone();
                 change.commit(&mut next, e.seq);
@@ -3012,10 +3264,7 @@ pub(crate) fn apply(
             }
             Immediate::Folded(next) => *next,
         }),
-    };
-    let mut n = check_issued(s, e, result, now_ms)?;
-    finish_entry(s, &mut n, e)?;
-    Ok(n)
+    }
 }
 
 /// Judge a lone candidate against the current state. Rejection leaves the folded state intact.
@@ -3029,7 +3278,10 @@ pub(super) fn apply_in_place(
     // Keep the copy path when the post-entry checks need a view of the candidate's
     // state, including possible revocations when an activation becomes final.
     // A library with a successor can freeze when its law changes, requiring a snapshot.
+    // With several recordings of one entry, the state before it is needed again.
     if !linear_immediate(&e.kind)
+        || s.stood.is_some()
+        || pending.receipts.get(&e.env.digest).is_some_and(|held| held.len() > 1)
         || s.combined_into.is_some()
         || !s.suspensions.is_empty()
         || s.activations.iter().any(|a| !a.final_)
@@ -3038,12 +3290,15 @@ pub(super) fn apply_in_place(
         return Ok(());
     }
     check_entry_header(s, e)?;
-    let plan = check_issued(s, e, prepare_immediate(s, e), now_ms)?;
+    let plan = judged(s, e, pending, now_ms, |asked| prepare_immediate(s, e, asked));
+    let (plan, recordings) = check_issued(s, e, plan, now_ms)?;
+    check_recorded(s, e)?;
     let Immediate::Update(change, rate) = plan else {
         unreachable!("linear immediate entry has a prepared update");
     };
     let law = s.law_after_immediate(change.added(), change.revoked(s), e.issued)?;
     change.commit(s, e.seq);
+    s.recordings = recordings;
     record_rate(s, rate);
     s.install_entry_law(law);
     record_entry(s, e);
@@ -3621,7 +3876,7 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
     Ok(n)
 }
 
-fn vault_entry(s: &State, e: &Entry) -> Step<State> {
+fn vault_entry(s: &State, e: &Entry, asked: Asked) -> Step<State> {
     let v = &e.env.value;
     crate::v05::require(!s.is_v1() || e.env.cosignatures.is_empty(), "vault: one signer")?;
     let by = s
@@ -3650,7 +3905,7 @@ fn vault_entry(s: &State, e: &Entry) -> Step<State> {
         },
         suspended_ok: false,
     };
-    let ok = (!s.adopted() || s.decides_at(std::slice::from_ref(&e.by), "vault", e.issued)?)
+    let ok = (!s.adopted() || s.decides_at(std::slice::from_ref(&e.by), "vault", asked)?)
         && s.current_principal(&e.by, claim, e.issued).is_ok()
         // In a 1.0 library the law alone says who may, however late the key came.
         && s.retiring
@@ -3715,6 +3970,23 @@ fn charge_rate(n: &mut State, e: &Entry, eighths: Option<u64>) -> Result<()> {
     Ok(())
 }
 
+/// The limit of what a member signs for itself, whatever the law lets it do. Every reader keeps
+/// such an entry for good, so in a 1.0 library it is a few a day, in a small part of the
+/// library's day.
+fn check_own_rate(s: &State, e: &Entry) -> Result<RateItem> {
+    if !s.is_v1() {
+        return check_rate(s, e, None);
+    }
+    let mut item = check_rate(s, e, Some(super::law::OWN_SESSIONS))?;
+    item.own = true;
+    let today = |r: &&RateItem| r.own && r.issued > e.issued.saturating_sub(DAY) && r.charged == item.charged;
+    crate::v05::require(
+        s.rate.iter().filter(today).count() < super::law::OWN_SESSIONS_A_DAY,
+        "rate: a member ends its own sessions twice a day",
+    )?;
+    Ok(item)
+}
+
 fn check_rate(s: &State, e: &Entry, eighths: Option<u64>) -> Result<RateItem> {
     let who = charged(s, &e.by);
     let from = e.issued.saturating_sub(DAY);
@@ -3755,6 +4027,7 @@ fn check_rate(s: &State, e: &Entry, eighths: Option<u64>) -> Result<RateItem> {
         charged: who,
         size: e.size,
         account: eighths.is_some(),
+        own: false,
     })
 }
 
@@ -3912,11 +4185,11 @@ impl ImmediateChange<'_> {
     }
 }
 
-fn prepare_immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
+fn prepare_immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
     let limited_rule = linear_immediate(&e.kind)
         && (s.immediate_signature_rule(&e.kind) == AuthorityRule::Single
             || (e.kind == "endSessions" && !s.controller_in_law(&e.by)));
-    let result = immediate(s, e);
+    let result = immediate(s, e, asked);
     if limited_rule {
         result.map_err(limited_rule_error)
     } else {
@@ -3925,7 +4198,7 @@ fn prepare_immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
 }
 
 /// Immediate entries (§8.4) and unknown kinds.
-fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
+fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
     let v = &e.env.value;
     let mut undecidable = false;
     if matches!(e.kind.as_str(), "rekey" | "revoke" | "namespace.add" | "namespace.add.v2") {
@@ -3963,7 +4236,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                 "member rule: endSessions names another member",
             )
             .map_err(Outcome::from)?;
-            let rate = check_rate(s, e, None)?;
+            let rate = check_own_rate(s, e)?;
             return Ok(Immediate::Update(
                 ImmediateChange::EndSessions(member),
                 rate,
@@ -4004,20 +4277,21 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
         }
     }
     if e.kind == CombinedLibrary::KIND {
-        s.check_combined_signers(&signers, e.issued)?;
+        s.check_combined_signers(&signers, asked)?;
     } else if e.kind != "keyring" || s.adopted() {
         let act = match e.kind.as_str() {
-            "renew" => s.renew_act(v.get("expires").is_some(), &signers, e.issued)?,
-            kind => kind,
+            "renew" => s.renew_act(v.get("expires").is_some(), &signers, asked)?,
+            kind if KINDS.contains(&kind) => kind,
+            kind => &later_act(s, kind),
         };
-        s.check_immediate_votes(act, &signers, e.issued)?;
+        s.check_immediate_votes(act, &signers, asked)?;
     }
     // Whoever makes an epoch knows its key, so one of its signers may read alone. Two who read
     // only together make none: the device that made the key would read without the other. A key
     // that alone changes the law counts, though a change of law may have to wait.
     if s.is_v1()
         && matches!(e.kind.as_str(), "rekey" | "namespace.add")
-        && !signers.iter().any(|id| s.controller_may_read(id, e.issued))
+        && !signers.iter().any(|id| s.controller_may_read(id, asked))
     {
         return Err(bad_signature("a key is made only by who may read with it").into());
     }
@@ -4085,10 +4359,10 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     crate::v05::require(seen.insert(key), "renew: one share per epoch")?;
                 }
             }
-            let act = s.renew_act(r.expires_ms.is_some(), &signers, e.issued)?;
+            let act = s.renew_act(r.expires_ms.is_some(), &signers, asked)?;
             // Shares are sealed by who has the key, to who may read with it.
             if act == "rekey" || (s.is_v1() && r.expires_ms.is_none()) {
-                let alone = |id: &String| s.permits_by_keys(std::slice::from_ref(id), "read", e.issued);
+                let alone = |id: &String| s.permits_by_keys(std::slice::from_ref(id), "read", asked);
                 if s.is_v1() && !signers.iter().any(alone) {
                     return Err(bad_signature(
                         "renew: an owner alone seals only what both may read",
@@ -4096,7 +4370,7 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
                     .into());
                 }
                 crate::v05::require(
-                    s.permits_by_keys(&signers, "read", e.issued)
+                    s.permits_by_keys(&signers, "read", asked)
                         && r.shares.iter().all(|share| {
                             s.law_allows_records_at(
                                 &r.member,
@@ -4216,9 +4490,16 @@ fn immediate<'a>(s: &State, e: &'a Entry) -> Step<Immediate<'a>> {
             if s.is_v1() {
                 let (_, mut fields) = AuthorityHeader::split(v.clone())?;
                 let mut unknown = crate::v05::Unknown::default();
-                parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
+                let made = parse_epochs(fields.array("epochs")?, "epochs", &mut unknown)?;
                 crate::v05::require(unknown.is_empty(), "rekey: unexpected field in epochs")?;
                 fields.finish_closed()?;
+                // As for a section that is added later: nobody else is in yet.
+                let vault = crate::v05::vault::VaultPublic::from_pair(&s.keyring.vault).id();
+                crate::v05::require(
+                    e.seq != 2
+                        || made.iter().all(|e| e.recipients.len() == 1 && e.recipients.contains(&vault)),
+                    "rekey: the first epochs are sealed to the vault alone",
+                )?;
             }
             let epochs = v
                 .get("epochs")
@@ -4304,7 +4585,7 @@ pub(super) fn other_immediate(s: &State, e: &Entry, signers: &[String], mut unde
             let label = fields.opt_string("label")?;
             fields.finish_closed()?;
             CombinedLibrary::check_address(&address)?;
-            CombinedLibrary::check_label(label.as_deref())?;
+            CombinedLibrary::check_label(label.as_deref(), s.is_v1())?;
             crate::v05::require(
                 &into != s.account(),
                 "the successor must be another library",
@@ -4682,7 +4963,7 @@ pub(crate) fn release_time(s: Option<&State>, e: &Entry) -> i64 {
     if e.is_enactment() {
         return e.issued;
     }
-    let ahead = e.issued.saturating_sub(60 * SEC);
+    let ahead = e.issued.saturating_sub(LEAD);
     match (s, e.kind.as_str()) {
         (Some(s), "activate") => ahead.min(due_and_object(s, e).0),
         _ => ahead,
@@ -4697,7 +4978,7 @@ fn kind_rank(k: &str) -> u8 {
     }
 }
 /// Digests of entries reachable from `from` by `previous` links (its descendants and itself).
-pub(super) fn descendants(all: &[&Entry], from: &str) -> BTreeSet<String> {
+pub(crate) fn descendants(all: &[&Entry], from: &str) -> BTreeSet<String> {
     let mut set: BTreeSet<String> = [from.to_string()].into();
     loop {
         let before = set.len();
@@ -4712,11 +4993,16 @@ pub(super) fn descendants(all: &[&Entry], from: &str) -> BTreeSet<String> {
     }
 }
 /// What a conflict needs besides the candidates: the held objects and the clock.
-struct Ctx<'a> {
-    heads: &'a HeadSet,
-    all: &'a [&'a Entry],
-    pending: &'a Pending,
-    now_ms: i64,
+pub(crate) struct Ctx<'a> {
+    /// The state before each candidate, as that one finds it ([`State::built_on`]).
+    pub from: &'a [Cow<'a, State>],
+    pub heads: &'a HeadSet,
+    pub all: &'a [&'a Entry],
+    pub pending: &'a Pending,
+    pub now_ms: i64,
+    /// Of each candidate, whether it is one that gives way: an enactment, or signed by someone for
+    /// itself alone ([`for_itself`]), with nothing after it that the law's keys signed.
+    pub loose: &'a [bool],
 }
 /// Whether a `final` covers the activate `act`, whose state after it is `after` (§8.6 rule 1,
 /// §8.7 "Final"): the activation is final, in any of the ways §8.7 gives, in `after` or in the
@@ -4781,6 +5067,10 @@ pub(super) fn covered_by_home_head(
     heads.heads.iter().any(|h| {
         h.by == home
             && h.seq >= y.seq
+            && (!s.is_v1()
+                || (h.closed
+                    && h.account == s.account().as_str()
+                    && all.iter().any(|e| e.seq == h.seq && e.env.digest == h.digest)))
             && m.expires_ms.is_none_or(|e| h.issued <= e)
             && branch.contains(&h.digest)
             && s.prepared
@@ -4804,15 +5094,19 @@ fn home_current_at(
     pending: &Pending,
     heads: &HeadSet,
 ) -> bool {
-    let by_digest: BTreeMap<&str, &Entry> =
-        all.iter().map(|e| (e.env.digest.as_str(), *e)).collect();
-    let mut path: Vec<&Entry> = Vec::new();
+    // Every envelope over a body: one that does not verify stands in for none that does.
+    let mut by_digest: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
+    for e in all {
+        by_digest.entry(e.env.digest.as_str()).or_default().push(e);
+    }
+    let mut path: Vec<&Vec<&Entry>> = Vec::new();
     let mut d = head;
     loop {
-        let Some(e) = by_digest.get(d) else {
+        let Some(envelopes) = by_digest.get(d) else {
             return false;
         };
-        path.push(e);
+        path.push(envelopes);
+        let e = envelopes[0];
         if e.env.digest == y.env.digest {
             break;
         }
@@ -4824,15 +5118,15 @@ fn home_current_at(
     let mut st = s.clone();
     let empty_pending = Pending::default();
     let empty_heads = HeadSet::default();
-    for e in path.into_iter().rev() {
-        let (pending, heads) = if e.is_law() {
+    for envelopes in path.into_iter().rev() {
+        let (pending, heads) = if envelopes[0].is_law() || s.is_v1() {
             (pending, heads)
         } else {
             (&empty_pending, &empty_heads)
         };
-        match apply(&st, e, pending, heads, i64::MAX) {
-            Ok(n) => st = n,
-            Err(_) => return false,
+        match envelopes.iter().find_map(|e| apply(&st, e, pending, heads, i64::MAX).ok()) {
+            Some(n) => st = n,
+            None => return false,
         }
     }
     st.current_homes()
@@ -4840,28 +5134,38 @@ fn home_current_at(
         .any(|m| m.request.member_id() == home)
 }
 
+/// How many homes' heads cover the entry, and whether they are the law's `headQuorum`.
+pub(super) fn covering(s: &State, e: &Entry, heads: &HeadSet, all: &[&Entry], pending: &Pending) -> (usize, bool) {
+    let homes = s.current_homes();
+    let covered = |m: &&&MemberRecord| covered_by_home_head(s, heads, all, e, &m.request.member_id(), pending);
+    let count = homes.iter().filter(covered).count();
+    (count, !homes.is_empty() && count >= s.keyring.policy.head_quorum() as usize)
+}
+
+/// Whether an entry is one its signer makes for itself alone, whatever the law lets it do: a member
+/// that ends its own sessions, or a holder that gives up its grant.
+pub(super) fn for_itself(s: &State, e: &Entry) -> bool {
+    (e.kind == "endSessions" && !s.controller_in_law(&e.by))
+        || (e.is_law() && e.env.value["operation"] == "leave")
+}
+
 /// Decide a conflict among valid candidates at one seq (§8.6). `None` is a fork.
-pub(crate) fn resolve_conflict(
-    s: &State,
-    valid: &[(&Entry, State)],
-    heads: &HeadSet,
-    all: &[&Entry],
-    pending: &Pending,
-    now_ms: i64,
-) -> Option<usize> {
-    let ctx = Ctx {
-        heads,
-        all,
-        pending,
-        now_ms,
-    };
+pub(crate) fn resolve_conflict(s: &State, valid: &[(&Entry, State)], ctx: &Ctx) -> Option<usize> {
     // The pairwise rules need not be transitive. A fold can return a loser in a
     // cycle, or stop at an unresolved pair before reaching a candidate that beats both.
     // Stand only a candidate that wins against every other valid candidate (§8.6).
     (0..valid.len())
-        .find(|&i| (0..valid.len()).all(|j| i == j || pair(s, valid, i, j, &ctx) == Some(i)))
+        .find(|&i| (0..valid.len()).all(|j| i == j || pair(s, valid, i, j, ctx) == Some(i)))
 }
-fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> Option<usize> {
+/// Which of two enactments, or of two entries signed for oneself alone, stands: one that something
+/// signed under the law follows, then the earlier, then the one with the lower digest.
+fn of_two(valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> usize {
+    let rank = |k: usize| (ctx.loose[k], valid[k].0.issued, &valid[k].0.env.digest);
+    if rank(i) < rank(j) { i } else { j }
+}
+
+/// Which of two candidates stands before the other, if either does.
+pub(super) fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> Option<usize> {
     let (heads, all) = (ctx.heads, ctx.all);
     let (x, y) = (valid[i].0, valid[j].0);
     let xr = RECORDING.contains(&x.kind.as_str());
@@ -4918,35 +5222,42 @@ fn pair(s: &State, valid: &[(&Entry, State)], i: usize, j: usize, ctx: &Ctx) -> 
             let ky = (dy, oy, kind_rank(&y.kind), y.env.digest.clone());
             Some(if kx <= ky { i } else { j })
         }
+        // One change has one enactment here, unless its home signed two receipts for it with
+        // different times. Then the same one stands for every reader, whatever heads it holds.
+        (false, false)
+            if s.is_v1()
+                && x.is_enactment()
+                && y.is_enactment()
+                && x.env.value["proposal"] == y.env.value["proposal"] =>
+        {
+            Some(of_two(valid, i, j, ctx))
+        }
         (false, false) => {
-            let homes: Vec<String> = s
-                .current_homes()
-                .iter()
-                .map(|m| m.request.member_id())
-                .collect();
-            let quorum = s.keyring.policy.head_quorum() as usize;
-            let cov = |e: &Entry| {
-                homes
-                    .iter()
-                    .filter(|h| covered_by_home_head(s, heads, all, e, h, ctx.pending))
-                    .count()
-            };
-            let (cx, cy) = (cov(x), cov(y));
-            if !homes.is_empty() && cx >= quorum && cy == 0 {
+            let (cx, x_stands) = covering(&ctx.from[i], x, heads, all, ctx.pending);
+            let (cy, y_stands) = covering(&ctx.from[j], y, heads, all, ctx.pending);
+            if x_stands && cy == 0 {
                 Some(i)
-            } else if !homes.is_empty() && cy >= quorum && cx == 0 {
+            } else if y_stands && cx == 0 {
                 Some(j)
             } else if s.is_v1() {
-                // Nobody signs an enactment, so none can stop the library by standing beside
-                // another entry. Against a signed one it counts only where a home covers it, and
-                // of two the earlier stands.
+                // Nobody signs an enactment, so of two the one that stood when the law's keys signed
+                // something after it stands: nobody puts another in its place later.
+                if x.is_enactment() && y.is_enactment() {
+                    return Some(of_two(valid, i, j, ctx));
+                }
+                // What someone signs for itself alone stops nobody: it gives way to an entry
+                // judged by the law, and the earlier of two such stands.
+                match (ctx.loose[i] && !x.is_enactment(), ctx.loose[j] && !y.is_enactment()) {
+                    (true, false) => return Some(j),
+                    (false, true) => return Some(i),
+                    (true, true) => return Some(of_two(valid, i, j, ctx)),
+                    (false, false) => {}
+                }
+                // For the same reason none can stop the library by standing beside a signed
+                // entry: it counts there only where a home covers it.
                 match (x.is_enactment(), y.is_enactment()) {
                     (true, false) if cx == 0 => Some(j),
                     (false, true) if cy == 0 => Some(i),
-                    (true, true) => {
-                        let earlier = (x.issued, &x.env.digest) < (y.issued, &y.env.digest);
-                        Some(if earlier { i } else { j })
-                    }
                     _ => None,
                 }
             } else {

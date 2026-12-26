@@ -423,9 +423,9 @@ fn a_seal_opens_for_its_recipient_and_only_to_its_account_namespace_and_epoch() 
     assert!(other.get(auth.account(), "notes", 2).is_none());
     let rec = w.write(&wr, "notes", Level::Write, "addNote", json!({"text": "x"}));
     let (hdr, _) = colophon_core::v05::records::OperationHeader::parse(&rec.bytes).unwrap();
-    key.open(&hdr).unwrap();
+    key.open(&hdr, false).unwrap();
     let wrong_ns = EpochKey::clone(&w.keys.get(auth.account(), "journal", 1).unwrap().clone());
-    let r = wrong_ns.open(&hdr);
+    let r = wrong_ns.open(&hdr, false);
     assert!(
         matches!(r, Err(Failure::Malformed(m)) if m.contains("another account, namespace or epoch"))
     );
@@ -1932,7 +1932,7 @@ fn hand_header(
     let created = "2026-11-11T09:00:00Z";
     let mut plain = json!({"id": "", "kind": "addNote", "v": 1, "clock": clock,
                            "authority": authority, "created": created, "payload": {"text": text}});
-    let id = operation_id("journal", &who.sign.id, 1, &nonce, &plain).unwrap();
+    let id = operation_id(false, "journal", &who.sign.id, 1, &nonce, &plain).unwrap();
     plain["id"] = json!(id);
     let aad = canonical(
         &json!({"account": account, "author": who.sign.id, "authority": authority,

@@ -567,7 +567,7 @@ record! {
     }
 }
 record! {
-    /// One change of the library made here that did not happen.
+    /// One change of the library made here that did not happen, or that did although the homes refused it.
     pub struct LostChange {
         pub id: String,
         /// What it was, as the library's story names it (`revoked`, `granted`, `law`).
@@ -832,8 +832,6 @@ record! {
         pub slots: Vec<SlotPlan>,
         pub threshold: Option<u64>,
         pub recover_threshold: Option<u64>,
-        pub add_threshold: Option<u64>,
-        pub count_by_holders: bool,
         pub policy_json: String,
         pub signers: Vec<String>,
         pub rekey_signers: Vec<String>,

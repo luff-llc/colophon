@@ -223,6 +223,9 @@ fn amend_touches_only_target() {
     assert_eq!(checkpoint(&beta), original);
 }
 
+/// The key that holds the grant a link narrows.
+const READER: &str = "7ead7ead7ead7ead7ead7ead7ead7ead";
+
 fn linked() -> (Chain, Key, Link) {
     let owner = key(1);
     let mut chain = account("links", &owner);
@@ -230,7 +233,7 @@ fn linked() -> (Chain, Key, Link) {
     law.levels.insert("adopt".into(), Level::Amend);
     law.grants.push(Grant {
         id: "library-card".into(),
-        holder: Validator::Key("reader".into()),
+        holder: Validator::Key(READER.into()),
         acts: vec!["read".into(), "borrow".into(), "adopt".into()],
         pass_on: true,
         expires: None,
@@ -243,7 +246,7 @@ fn linked() -> (Chain, Key, Link) {
     let link = Link {
         target: chain.account(),
         grant: "library-card".into(),
-        issuer: vec!["reader".into()],
+        issuer: vec![READER.into()],
         to: "session".into(),
         acts: vec!["read".into(), "erase".into(), "adopt".into()],
         pass_on: false,
@@ -456,7 +459,8 @@ fn a_grant_cannot_be_stamped_after_its_law_revision() {
 #[test]
 fn lean_lawcheck_vectors_through_the_fold() {
     let owner = key(1);
-    let genesis = account("vectors", &owner);
+    // The cases name keys `a` and `k10` and count to 0, which only a library from before 1.0 takes.
+    let genesis = account_before_v1("vectors", &owner);
     let mut counts = [0; 2];
     let corpus = std::fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../colophon-law/conformance/vectors.jsonl"),
@@ -628,7 +632,7 @@ fn every_home_tells_of_a_waiting_change_until_the_time_its_first_recording_gives
     let caught_up = catch_up(after);
     assert_eq!(told(&home_b, &caught_up, after), vec![]);
     chain.objects.entries.push(proposal.clone());
-    let enact = envelope(&authority::enact_body(&chain.state(), &id, due).unwrap(), None, &[], &[])
+    let enact = envelope(&authority::enact_body(&chain.state(), &[], &id, due).unwrap(), None, &[], &[])
         .unwrap();
     let covering = head(
         current.account().as_str(), &a, chain.seq() + 1, &body_digest_of_env(&enact), due + SEC);
@@ -709,7 +713,7 @@ fn check_recorded_law_delay(recovery: bool) {
     assert_eq!(waiting.law_in_force(), current.law_in_force());
     let enact = |at| {
         envelope(
-            &authority::enact_body(&waiting, &id, at).unwrap(),
+            &authority::enact_body(&waiting, &[], &id, at).unwrap(),
             None,
             &[],
             &[],
@@ -807,7 +811,7 @@ fn check_recorded_law_delay(recovery: bool) {
     let mut expected = current.law_in_force().clone();
     expected.revision += 1;
     assert_eq!(cancelled.law_in_force(), &expected);
-    assert!(authority::enact_body(&cancelled, &id, due).is_err());
+    assert!(authority::enact_body(&cancelled, &[], &id, due).is_err());
     // Even a recording built at the cancelled revision cannot enact the vetoed proposal.
     assert!(home::admit(&vetoed.state, &ready, &format_date(due))
         .result
@@ -839,7 +843,7 @@ fn a_signed_act_uses_the_law_and_clock_at_the_home() {
         holder: Validator::Key(f.b.id.clone()),
         acts: vec!["everyday".into()],
         pass_on: false,
-        expires: Some(((old.last_issued_ms() + SEC) / SEC) as u64),
+        expires: Some(((old.last_issued_ms() + 90 * SEC) / SEC) as u64),
         since: 0,
         reach: Level::Use,
         cap: None,
@@ -858,7 +862,7 @@ fn a_signed_act_uses_the_law_and_clock_at_the_home() {
     let sensitive = statement("sensitive");
     adopt(&mut chain, &allowed, &[], &[&f.a]);
     let current = chain.state();
-    let at = current.last_issued_ms() + SEC;
+    let at = current.last_issued_ms() + 90 * SEC;
     let home = home::HomeState::new(h.id.clone(), &chain.objects, vec![], at).unwrap();
     let act = |st: &State, statement| vote(st, authority::Change::Act, statement, &[], &f.b);
     let admit = |home: &home::HomeState, st, statement| {
@@ -874,6 +878,14 @@ fn a_signed_act_uses_the_law_and_clock_at_the_home() {
         committed.verified_history(at).unwrap().1.branch.last(),
         Some(&object)
     );
+    // A device may be a minute behind the home that recorded the act.
+    let mut held = chain.objects.clone();
+    held.entries.push(act(&current, &everyday));
+    held.pending.push(receipt.clone());
+    for (behind, counts) in [(60 * SEC, true), (60 * SEC + 1, false)] {
+        let read = verify_history(&held, &Persisted::default(), at - behind);
+        assert_eq!(read.branch.last() == Some(&object), counts, "{behind} ms behind: {:?}", read.stop);
+    }
     assert!(admit(&home, &current, &sensitive).result.is_err());
     assert!(
         home::admit(&home, &act(&current, &everyday), &format_date(at + SEC))
@@ -1798,6 +1810,13 @@ fn admission_at(st: &State, act: &str, carried: &authority::Carried, by: &Key, a
 }
 
 /// The owner lets `approver` hand out staging deploys for at most an hour, for a day.
+/// The law with its approvers' grants lasting: what one that ends allows takes a home to record it,
+/// and these libraries have none.
+fn lasting(mut law: Law) -> Law {
+    law.grants.iter_mut().filter(|g| g.id.starts_with("approver:")).for_each(|g| g.expires = None);
+    law
+}
+
 fn with_approver() -> (Chain, Host, Key, Key) {
     use colophon_law::modules::named;
     let (owner, approver) = (key(1), key(41));
@@ -1815,7 +1834,7 @@ fn with_approver() -> (Chain, Host, Key, Key) {
     )
     .unwrap();
     let descriptor = raw_controller(&approver, &key(42), "CI approver", &["approve"]);
-    adopt(&mut chain, &change.law, &[descriptor], &[&owner]);
+    adopt(&mut chain, &lasting(change.law), &[descriptor], &[&owner]);
     (chain, host, owner, approver)
 }
 
@@ -1844,7 +1863,6 @@ fn an_approver_hands_out_only_what_its_grant_lists_and_only_for_a_while() {
         (PRODUCTION, Some(within.clone()), "does not cover"),
         (STAGING, None, "needs an end"),
         (STAGING, Some(format_date(at + 3_601 * SEC)), "longer than"),
-        (STAGING, Some(format_date(at + 2 * 86_400 * SEC)), "outlast"),
     ] {
         let asked = agent(&account, 21, deploy_terms(audience, expires.as_deref()));
         let entry = admission(&chain.state(), "member.add", &asked, &approver);
@@ -1997,7 +2015,7 @@ fn owned_together() -> (Chain, Host, [Key; 4], EpochKeys) {
             vec![&one, &two],
         ),
     ] {
-        let law = law_act(&chain.state(), act, &args);
+        let law = lasting(law_act(&chain.state(), act, &args));
         adopt(&mut chain, &law, &[who], &signers);
     }
     let terms = json!({
@@ -2168,8 +2186,14 @@ fn an_owner_who_left_neither_recovers_nor_calls_off() {
     // Nobody signs an enactment. One that a stranger dates a year ahead keeps no owner from
     // calling the recovery off, nor from writing anything else.
     let id = body_digest_of_env(waiting.objects.entries.last().unwrap());
-    let body = authority::enact_body(&waiting.state(), &id, chain.now + 365 * 86_400 * SEC).unwrap();
-    let forged = with(&waiting, serde_json::to_vec(&json!({"body": STANDARD.encode(&body)})).unwrap());
+    let theirs = receipt(st.account().as_str(), &key(63), &id, st.last_issued_ms());
+    let body = canonical(&json!({
+        "protocol": AUTHORITY_PROTOCOL, "kind": "law", "operation": "enact", "proposal": id,
+        "receipt": b64(&theirs), "seq": waiting.seq() + 1, "previous": id, "by": spare.id,
+        "revision": st.law_revision(), "issued": format_date(chain.now + 365 * 86_400 * SEC),
+    }))
+    .unwrap();
+    let forged = with(&waiting, canonical(&json!({"body": b64(&body)})).unwrap());
     assert!(takes(&forged, cancel(&waiting.state(), &two)));
     let ids = [one.id.clone()];
     prepare_rekey(&forged.objects, chain.now, &ids, chain.now, &["notes".into()], [8; 32]).unwrap();

@@ -177,6 +177,12 @@ pub fn verify_raw(signing: &[u8], body: &[u8], signature: &[u8]) -> Result<(), S
     key.verify(body, &sig).map_err(|_| SigFailure::Verify)
 }
 
+/// A raw signature in the lower of its two forms, `(r, s)` and `(r, n - s)`.
+pub(crate) fn low_s(signature: &[u8]) -> super::Result<Vec<u8>> {
+    let sig = Signature::from_slice(signature).map_err(|_| super::bad_signature("not a signature"))?;
+    Ok(sig.normalize_s().unwrap_or(sig).to_bytes().to_vec())
+}
+
 /// Parse a DER ECDSA signature under exactly §4.3 step 5's grammar:
 /// `0x30 ‖ len ‖ 0x02 ‖ rlen ‖ r ‖ 0x02 ‖ slen ‖ s`, nothing after; every length one byte
 /// below 0x80; `len = rlen + slen + 4`; `r` and `s` 1–33 bytes, first byte at most 0x7F, a

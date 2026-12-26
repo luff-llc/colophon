@@ -1,10 +1,10 @@
 // A change of the library goes to its home before the device keeps it (spec §17.5 "Homes first"): one the home refuses is not
 // kept, one whose answer is lost is, and one the home had after all is told when it comes back.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { ChangeRefused, HomeTransportError, init, MemoryMedium } from '../src/session/index.js';
+import { ChangeRefused, HomeTransportError, init, MemoryMedium, WebCryptoKeyProvider } from '../src/session/index.js';
 import { BunRelayHost } from './relay-bun.ts';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
-import { approveByScan, assert, Device, equal, RelayHome } from './support.ts';
+import { admitted, approveByScan, assert, Device, equal, note, RelayHome } from './support.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
@@ -37,7 +37,7 @@ test('a change the home refuses is not kept', async () => {
     throw new Error(`did not settle: ${device.describe()}`);
   };
   const history = (): string[] => (device.medium as MemoryMedium).listing().map(e => e.path).filter(p => p.startsWith('authority/')).sort();
-  const add = (name: string) => session.performAct('agent.add', { name, holder: { key: `k-${name}` }, scope: { notes: 'read' }, expires: 4102444800, sessions: false });
+  const add = (name: string) => session.performAct('agent.add', { name, holder: { key: [...new TextEncoder().encode(name)].map(b => b.toString(16)).join('').padEnd(32, '0') }, scope: { notes: 'read' }, expires: 4102444800, sessions: false });
   const refused = async (name: string): Promise<void> => {
     const error = await add(name).then(() => undefined, (e: unknown) => e);
     expect(error).toBeInstanceOf(ChangeRefused);
@@ -76,13 +76,70 @@ test('a change the home refuses is not kept', async () => {
     await settled();
     const told = session.notices.madeAfterAll;
     equal(told.length, 1, 'the change that was made after all is told');
-    await session.answerCameSecond(told);
+    expect(told[0]!.text).toContain("changed the library's rules");
+    await session.answerCameSecond(told.map(c => c.id));
     const listed = (device.medium as MemoryMedium).listing().length;
     await session.writeAgain();
     equal((device.medium as MemoryMedium).listing().length, listed, 'nothing waits, so nothing is written again');
     expect(session.notices.madeAfterAll).toEqual([]);
   } finally { device.close(); }
 }, 60_000);
+
+test('a change that came second is told, and what was written since waits for the answer', async () => {
+  const relay = await RelayHome.make(host, `https://home.test/v1/accounts/second-${crypto.randomUUID().slice(0, 8)}`);
+  let cut = false;
+  const real = relay.transport();
+  const transport: typeof real = { send: async (request, signal) => {
+    if (cut && request.method === 'POST') throw new HomeTransportError('offline', 'connection lost');
+    return real.send(request, signal);
+  } };
+  const devices: Device[] = [];
+  const device = async (more: Parameters<typeof Device.make>[0]): Promise<Device> => {
+    const made = await Device.make(more);
+    devices.push(made);
+    return made;
+  };
+  const settled = async (d: Device): Promise<void> => assert(await settle(d), () => d.describe());
+  try {
+    const secondOwner = await WebCryptoKeyProvider.generate();
+    const first = await device({ additional: [{ provider: secondOwner, label: 'Second owner key' }], homes: [{ endpoint: `${relay.base}/`, transport,
+      request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await first.session.create();
+    first.session.stopSync();
+    await settled(first);
+    const join = async (owner?: WebCryptoKeyProvider): Promise<Device> => {
+      const joined = await device({ ...(owner ? { owner } : {}), medium: authorityOnly(first.medium as MemoryMedium), homes: [{ endpoint: `${relay.base}/`, transport: real }] });
+      await joined.session.restore();
+      joined.session.stopSync();
+      await approveByScan(joined.session, first.session);
+      await settled(first);
+      await untilApproved(joined);
+      await settled(joined);
+      return joined;
+    };
+    const second = await join(secondOwner), third = await join(), fourth = await join();
+    await settled(second);
+    const one = third.session.memberId!;
+
+    cut = true;
+    await first.session.revoke(one);
+    await note(first.session, 'under the first key');
+    await second.session.revoke(fourth.session.memberId!);
+    await settled(second);
+    cut = false;
+    await settled(first);
+    const told = first.session.notices.cameSecond!;
+    equal(told.changes.length, 1, 'the change that did not happen');
+    equal(Number(told.waiting), 1, 'what was written since waits');
+    expect(told.stillIn).toEqual([one]);
+    await first.session.answerCameSecond(told.changes.map(c => c.id));
+    equal(first.session.notices.cameSecond!.changes.length, 0, 'answered');
+    await first.session.writeAgain();
+    equal(first.session.notices.cameSecond, undefined, 'and written again');
+    await settled(first); await settled(second);
+    for (const d of [first, second]) equal(await admitted(d.session), 1, 'both read it');
+  } finally { for (const d of devices) d.close(); }
+}, 120_000);
 
 test('a home shuts out a removed device as soon as its owner removes it', async () => {
   const relay = await RelayHome.make(host, `https://home.test/v1/accounts/first-${crypto.randomUUID().slice(0, 8)}`);
