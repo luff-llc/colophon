@@ -692,7 +692,7 @@ import os
             // An empty engine scope reads every collection this source key can open, including
             // the ones the destination will list under items it cannot bring in.
             var config = SessionConfiguration(memberLabel: originalApp.deviceLabel, namespaces: [], access: [.read],
-                location: originalApp.records, privateContainer: folder, keys: credentials?.keys ?? originalApp.keychain.keys,
+                location: originalApp.records, privateContainer: folder, keys: try credentials?.keys ?? originalApp.keychain.keys(of: id),
                 ownerController: NoOwnerHere(), homes: configured.map { [$0] } ?? [],
                 deviceSecrets: credentials?.deviceSecrets ?? originalApp.keychain.secrets, now: settings.now)
             config.combineSourceOnly = true
@@ -1592,7 +1592,7 @@ import os
         let (source, kept) = try await openedPair(pair)
         let current = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: broughtInNamespaces)
         guard current.canCloseSource, current.review == reviewed.review else { throw SessionError.destinationChanged }
-        var keys: [any AsyncKeyProvider] = [originalApp.keychain.keys]
+        var keys: [any AsyncKeyProvider] = [try originalApp.keychain.keys(of: pair.source)]
         if try originalApp.keychain.hasOwnerKey() { keys.append(originalApp.keychain.ownerKeys) }
         if let old = adoptedEarlier?.session {
             let owner = old.worker.configuration.ownerController
@@ -2154,12 +2154,13 @@ import os
         } else {
             let hasOwner = try keychain.hasOwnerKey()
             let owner: any AsyncKeyProvider = hasOwner ? keychain.ownerKeys : NoOwnerHere()
-            let member = try await KeyCustody.keyID(of: keychain.keys)
+            let keys = try keychain.keys(of: pair.source)
+            let member = try await KeyCustody.keyID(of: keys)
             func open(_ address: URL?) async throws -> ColophonSession {
                 let configured = address.map {
                     HomeConfiguration(endpoint: $0, label: note?.homeLabel ?? ($0.host() ?? ""), transport: originalApp.homeTransport)
                 }
-                let opened = ColophonSession(configuration: originalApp.configuration(home: configured, owner: owner),
+                let opened = ColophonSession(configuration: originalApp.configuration(home: configured, owner: owner, keys: keys),
                                              expectedAccount: pair.source)
                 await opened.restore()
                 do { try Self.checkEarlier(opened, pair, member: member) } catch { opened.stopSync(); throw error }
@@ -4283,7 +4284,7 @@ import os
                 throw SessionError.destinationChanged
             }
             try app.keychain.deselect(removed.account, revision: removed.revision)
-            try app.keychain.replaceMemberKey()
+            try await app.keychain.replaceMemberKey(removed.member)
             removedSelection = nil
             return true
         } catch {
@@ -4370,6 +4371,8 @@ import os
                 }
             }
             if let leaving { await dropApproval(in: leaving) }
+            // A key that was removed is never let in again, so this device goes on with a new one.
+            let removedMember = removed?.member ?? (leaving?.removedAtHome == true ? leaving?.memberID : nil)
             let push = await leaving?.forgetPush()
             await leaving?.lock()
             // A library this device selected but never received holds nothing to keep aside.
@@ -4392,6 +4395,10 @@ import os
                 await leaving?.unlock()
                 if let leaving, let push { Task { _ = await leaving.setPush(push) } }
                 throw error
+            }
+            if let removedMember {
+                // The library is left either way.
+                do { try await keychain.replaceMemberKey(removedMember) } catch { recordFailure(error) }
             }
             session = nil
             removedSelection = nil

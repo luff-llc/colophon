@@ -717,8 +717,9 @@ class DeviceLibraryFlow(
                 if (session == null) { _state.value = LibraryFlowState.Unavailable; return }
                 opened(session)
             }
-            DeviceMachine.State.FoundRecords -> _state.value = LibraryFlowState.FoundRecords(
-                runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
+            // Records of the library this app asks for are the ones it kept when it left: it goes on waiting.
+            DeviceMachine.State.FoundRecords -> _state.value = app.notes.read()?.let { askedFor(it.account) }
+                ?: LibraryFlowState.FoundRecords(runCatching { DeviceAuthority.localLibrary(app.medium, app.now()) }.getOrNull())
             is DeviceMachine.State.OtherLibrary -> {
                 if (app.notes.read()?.account != state.kept) _state.value = LibraryFlowState.Unavailable
                 else journeys.arrive(LibraryPair(state.earlier, state.kept))
@@ -978,6 +979,7 @@ class DeviceLibraryFlow(
         val home = note.home ?: throw SessionError.NoHome()
         removed.session.shutdown()
         ColophonDevice.leave(app)
+        app.replaceMemberKey()
         descriptorFile.delete()
         ask(LibraryAddress(note.account, home))
     }
@@ -1128,6 +1130,7 @@ class DeviceLibraryFlow(
             journeys.choose(PairDecisions.Choice.SEPARATE, LibrarySide.KEPT)
             return
         }
+        val removed = state.value is LibraryFlowState.Removed || session?.state?.value?.removedAtHome == true
         session?.shutdown()
         keyWatch?.cancel()
         waitingKeyFile.delete()
@@ -1136,6 +1139,7 @@ class DeviceLibraryFlow(
         else {
             ColophonDevice.leave(app)
             descriptorFile.delete()
+            if (removed) app.replaceMemberKey()
         }
         pendingApproval = null
         requests.clear()
@@ -1927,7 +1931,8 @@ class DeviceLibraryFlow(
         }
         // With one key a lost home could never be removed.
         if (keys(session.state.value).count { it.changesKeys && !it.isWaiting } < 2) { _notice.value = LibraryFlowNotice.HomeNeedsSecondKey; return@act }
-        val origin = "https://${uri.host}${if (uri.port > 0) ":${uri.port}" else ""}"
+        // An address has one spelling: a lowercase host, and no port where https already says it.
+        val origin = "https://${uri.host.lowercase()}${if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""}"
         val endpoint = "$origin/v1/libraries/$account"
         if (homes(session.state.value).any { it.address.trimEnd('/') == endpoint }) return@act
         val transport = app.homeTransport ?: HttpHomeTransport()

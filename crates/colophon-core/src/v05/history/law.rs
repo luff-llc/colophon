@@ -2676,11 +2676,13 @@ impl State {
     }
 }
 
-/// The signed request a member's item (`members[]`) carries.
+/// The signed request a member's item (`members[]`) of a change nobody signed yet carries.
 fn embedded_request(item: &Value) -> Result<crate::v05::members::Request> {
-    let mut item = Obj::new(item.clone(), "members[]")?;
-    let bytes = item.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)?;
-    crate::v05::members::Request::parse(&bytes, true)
+    crate::v05::members::Request::parse(&request_bytes(item)?, true)
+}
+
+fn request_bytes(item: &Value) -> Result<Vec<u8>> {
+    Obj::new(item.clone(), "members[]")?.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)
 }
 
 /// What the waiting changes bring in and give, which no admission may take first.
@@ -2830,7 +2832,8 @@ impl State {
                 points.extend(c.key().agreement().map(<[u8]>::to_vec));
             }
             for item in items("members") {
-                let request = embedded_request(&item)?;
+                // The proposal is in the history, so it is read as the history is.
+                let request = self.recorded_request(&item)?;
                 points.extend([request.signing, request.agreement]);
             }
             for change in access_changes(value.get("access").cloned(), true)? {
@@ -2838,6 +2841,10 @@ impl State {
             }
         }
         Ok(WaitingMembers { points, given })
+    }
+
+    fn recorded_request(&self, item: &Value) -> Result<crate::v05::members::Request> {
+        crate::v05::members::Request::parse_recorded(&request_bytes(item)?, true, self.is_v1())
     }
 
     /// Each member a change lets in is one by its grant in the same law, and a home has its place.
@@ -2986,7 +2993,7 @@ impl State {
                 epochs: admits.then_some(&self.epochs),
                 complete: false,
             };
-            let g = crate::v05::members::Grant::parse(Obj::new(item, "members[]")?, ctx)?;
+            let g = crate::v05::members::Grant::parse_recorded(Obj::new(item, "members[]")?, ctx, self.is_v1())?;
             if self.is_v1() {
                 g.request.check_names()?;
             }

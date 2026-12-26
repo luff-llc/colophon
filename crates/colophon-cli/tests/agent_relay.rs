@@ -873,6 +873,13 @@ struct Known {
     tools: Vec<String>,
     /// Answers that went out while the library was at work.
     heard: Vec<colophon_cli::through::Answered>,
+    /// When the last answer went out, which may be while the library still is.
+    last: Instant,
+}
+impl Known {
+    fn new(looks: u32, tools: Vec<String>) -> Self {
+        Self { looks, tools, heard: Vec::new(), last: Instant::now() }
+    }
 }
 impl colophon_cli::through::Door for Known {
     fn live(&mut self, _: &str) -> bool {
@@ -883,6 +890,9 @@ impl colophon_cli::through::Door for Known {
         self.tools.clone()
     }
     fn meanwhile(&mut self, ready: Vec<colophon_cli::through::Answered>) -> Vec<(GatewayCall, Instant)> {
+        if !ready.is_empty() {
+            self.last = Instant::now();
+        }
         self.heard.extend(ready);
         Vec::new()
     }
@@ -933,7 +943,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let all: Vec<String> = ["look", "water", "who", "ask", "die", "sleep", "noise", "deaf", "gone"].iter().map(|n| format!("shed__{n}")).collect();
     let take = |app: &mut Through, n: u64, who: &str, propose: bool, body: &Value| {
         let from = Paired { id: who.into(), name: format!("Chat {who}"), allowed: Allowed { propose, save: vec!["garden".into()] } };
-        app.take(GatewayCall { call: n, from, body: body.to_string().into_bytes() }, Instant::now(), &mut Known { looks: STANDS, tools: all[..usize::from(who != "none")].to_vec(), heard: Vec::new() })
+        app.take(GatewayCall { call: n, from, body: body.to_string().into_bytes() }, Instant::now(), &mut Known::new(STANDS, all[..usize::from(who != "none")].to_vec()))
     };
     // Looks until so many answers came. No look waits for the program.
     let pump = |app: &mut Through, library: &Library, door: &mut Known, want: usize| {
@@ -941,7 +951,11 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         let until = Instant::now() + Duration::from_secs(20);
         while out.len() < want {
             assert!(Instant::now() < until, "{} of {want} answers", out.len());
-            out.extend(app.step(library, None, door).unwrap());
+            let ready = app.step(library, None, door).unwrap();
+            if !ready.is_empty() {
+                door.last = Instant::now();
+            }
+            out.extend(ready);
             out.append(&mut door.heard);
             std::thread::sleep(Duration::from_millis(3));
         }
@@ -951,7 +965,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         if let Some((_, answer)) = take(app, 1, who, propose, &body) {
             return answer;
         }
-        pump(app, library, &mut Known { looks, tools: all.clone(), heard: Vec::new() }, 1).remove(0).1
+        pump(app, library, &mut Known::new(looks, all.clone()), 1).remove(0).1
     };
     let tool = |name: &str, input: Value| {
         json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": format!("shed__{name}"), "arguments": input}})
@@ -1002,7 +1016,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     assert_eq!(send(&mut app, &library, "b", false, STANDS, odd).unwrap()["error"]["code"], -32602);
 
     // A tool the person hasn't said yes to is neither listed nor called.
-    let mut few = Known { looks: STANDS, tools: vec!["shed__look".into(), "notes__add".into()], heard: Vec::new() };
+    let mut few = Known::new(STANDS, vec!["shed__look".into(), "notes__add".into()]);
     for body in [&list, &tool("who", json!({})), &json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "notes__add"}})] {
         assert!(take(&mut app, 1, "c", true, body).is_none());
     }
@@ -1022,7 +1036,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         if let Some((_, answer)) = take(app, 1, "a", true, &body) {
             return answer.unwrap();
         }
-        let mut door = Known { looks: STANDS, tools: tools.iter().map(|t| format!("shed__{t}")).collect(), heard: Vec::new() };
+        let mut door = Known::new(STANDS, tools.iter().map(|t| format!("shed__{t}")).collect());
         pump(app, &library, &mut door, 1).remove(0).1.unwrap()
     };
     let html = "text/html;profile=mcp-app";
@@ -1065,7 +1079,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     // A page has its time and its place in line like everything else.
     get(&mut shows, &["who"], tool("who", json!({"page": "ui://shed/deaf"})));
     get(&mut shows, &["look"], list.clone());
-    let mut door = Known { looks: STANDS, tools: all.clone(), heard: Vec::new() };
+    let mut door = Known::new(STANDS, all.clone());
     assert!(take(&mut shows, 1, "a", true, &read("ui://shed/deaf")).is_none() && take(&mut shows, 2, "b", false, &read("ui://shed/big")).is_none());
     let late = pump(&mut shows, &library, &mut door, 2);
     let said = |n: usize| late[n].1.as_ref().unwrap()["error"]["message"].as_str().unwrap().to_string();
@@ -1073,7 +1087,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let who = get(&mut shows, &["who"], tool("who", json!({})))["result"]["structuredContent"].clone();
     assert_eq!(who["told"].as_array().unwrap().last().unwrap()["method"], "notifications/cancelled");
     assert!(take(&mut shows, 1, "a", true, &read("ui://shed/big")).is_none());
-    let mut ended = Known { looks: 2, tools: all.clone(), heard: Vec::new() };
+    let mut ended = Known::new(2, all.clone());
     assert_eq!(pump(&mut shows, &library, &mut ended, 1)[0].1.as_ref().unwrap()["error"]["message"], "this chat app's access has ended");
     drop(shows);
 
@@ -1211,14 +1225,15 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     }
 
     // A slow answer is given up, its late words go nowhere, and what waited behind it is never passed on.
-    let mut door = Known { looks: STANDS, tools: all.clone(), heard: Vec::new() };
+    let mut door = Known::new(STANDS, all.clone());
     let mut quick = Through::waiting(&program, Duration::from_millis(1_500));
     assert_eq!(got(send(&mut quick, &library, "a", true, STANDS, tool("noise", json!({}))).unwrap())["ok"], true);
     assert!(take(&mut quick, 1, "a", true, &tool("sleep", json!({"ms": 1_700}))).is_none());
     assert!(take(&mut quick, 2, "b", false, &tool("who", json!({"never": true}))).is_none());
     let started = Instant::now();
     let r = pump(&mut quick, &library, &mut door, 2);
-    assert!(started.elapsed() < Duration::from_millis(2_000), "both by their own time: {:?}", started.elapsed());
+    let heard = door.last - started;
+    assert!(heard < Duration::from_millis(2_000), "both by their own time: {heard:?}");
     let reasons: Vec<_> = r.iter().map(|(n, a)| (*n, a.as_ref().unwrap()["result"]["structuredContent"]["reason"].as_str().unwrap().to_string())).collect();
     assert_eq!(reasons, [(2, "busy".to_string()), (1, "timedOut".to_string())]);
     std::thread::sleep(Duration::from_millis(400));
@@ -1270,7 +1285,8 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
         assert!(take(&mut quick, 2, "b", false, &tool("who", json!({}))).is_none());
         let started = Instant::now();
         let r = pump(&mut quick, &library, &mut door, 2);
-        assert!(started.elapsed() < Duration::from_millis(1_800), "{:?}", started.elapsed());
+        let heard = door.last - started;
+        assert!(heard < Duration::from_millis(1_800), "{heard:?}");
         assert_eq!((r[0].0, reason(r[0].1.clone())), (2, json!("busy")), "the one in line first: {r:?}");
         let (_, asked) = &r[1];
         settled += u32::from(got(asked.clone().unwrap())["detail"].as_str().unwrap().contains("didn't answer in time"));
