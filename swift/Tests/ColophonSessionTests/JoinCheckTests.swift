@@ -91,7 +91,7 @@ import Testing
         let library: String
         let own: String
 
-        init() async throws {
+        init(joinerItems: MemoryKeychainItems = MemoryKeychainItems()) async throws {
             fixture = try Fixture()
             place = Meetings(home)
             var app = fixture.app("Owner", transport: place)
@@ -102,7 +102,7 @@ import Testing
             await owner.start()
             _ = try await fixture.publishedAddress(of: owner)
             library = try #require(owner.session?.libraryID)
-            app = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: place)
+            app = fixture.app("Joiner", folder: true, items: joinerItems, transport: place)
             app.deviceLabel = "iPhone"
             joinerApp = app
             joiner = fixture.flow(app, named: "Joiner")
@@ -111,6 +111,15 @@ import Testing
             own = try #require(session.libraryID)
             _ = try await session.perform(try .saveLink(url: try #require(URL(string: "https://example.org/mine")), title: "Mine"),
                                           observed: session.observedRevision)
+        }
+
+        /// Another app on the joining device: the same keychain, records of its own.
+        func sibling() -> DeviceLibraryFlow {
+            var app = joinerApp
+            let folder = fixture.root.appendingPathComponent("Sibling")
+            app.records = .folder(folder.appendingPathComponent("records"))
+            app.privateContainer = folder.appendingPathComponent("private")
+            return fixture.flow(app, named: "Sibling")
         }
 
         /// The joining device shows a short code and the other types it: what each then shows.
@@ -165,9 +174,242 @@ import Testing
 
         await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
         #expect(world.owner.notice == nil && world.owner.devices.contains { $0.id == asking.id })
+        // Let in, but the person hasn't said so here: nothing of the library is kept or opened, whatever its home answers.
         await world.joiner.checkAgain()
+        let shown = try Self.waiting(world.joiner)
+        #expect(shown.wasLetIn && shown.comparesCheck && shown.check == asking.check && world.joiner.session == nil)
+        #expect(try world.joiner.keptApp(world.library).records.resolve().listing(prefix: "authority/").isEmpty)
+        await world.joiner.joiningCheckMatches(shown)
         // It opened, and offers to bring in what this device had.
         #expect(world.joiner.journey?.pair == LibraryPair(source: world.own, kept: world.library), "\(world.joiner.state)")
+        await world.lock()
+    }
+
+    /// Answered before the other device lets it in: it opens as soon as it is.
+    @Test func theyMatchCountsBeforeBeingLetIn() async throws {
+        let world = try await World()
+        let (asking, waiting) = try await world.meet()
+        #expect(waiting.comparesCheck && !waiting.wasLetIn)
+        await world.joiner.joiningCheckMatches(waiting)
+        #expect(try !Self.waiting(world.joiner).comparesCheck)
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        await world.joiner.checkAgain()
+        #expect(world.joiner.journey?.pair.kept == world.library, "\(world.joiner.state)")
+        await world.lock()
+    }
+
+    /// They Don't Match on the joining device, also after it was let in: its own library is back, and the next try asks anew.
+    @Test(arguments: [true, false]) func theyDontMatchHereOpensNothing(letIn: Bool) async throws {
+        let world = try await World()
+        let (asking, first) = try await world.meet()
+        if letIn {
+            await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+            await world.joiner.checkAgain()
+        }
+        await world.joiner.joiningCheckDiffers(try Self.waiting(world.joiner))
+        #expect(world.joiner.session?.libraryID == world.own, "\(world.joiner.state)")
+        #expect(world.joiner.notice?.kind == .joiningCheckDiffered(restored: true))
+        #expect(try world.joinerApp.keychain.savedLibrary(world.library) == nil)
+        #expect(try world.joiner.keptApp(world.library).records.resolve().listing().isEmpty)
+        // An answer to the screen that is gone changes nothing.
+        await world.joiner.joiningCheckMatches(first)
+        #expect(world.joiner.session?.libraryID == world.own)
+        await world.lock()
+    }
+
+    /// The question outlives the app, also while that home doesn't answer, and Stop Asking still works then.
+    @Test(arguments: [true, false]) func theQuestionStaysAfterARelaunch(offline: Bool) async throws {
+        let world = try await World()
+        let (_, waiting) = try await world.meet()
+        world.place.offline = offline
+        let again = world.fixture.flow(world.joinerApp, named: "Joiner")
+        await again.start()
+        let shown = try Self.waiting(again)
+        #expect(shown.comparesCheck && shown.code == waiting.code && shown.putsBackLibrary && shown.cannotReachHome == offline)
+        await again.stopWaiting()
+        #expect(again.session?.libraryID == world.own, "\(again.state)")
+        // The first one follows, and doesn't take the library away again.
+        await world.joiner.stopWaiting()
+        #expect(world.joiner.session?.libraryID == world.own, "\(world.joiner.state)")
+        await again.session?.lock()
+        await world.lock()
+    }
+
+    /// Every app on the joining device shows the one request, and an answer in any of them counts for all.
+    @Test(arguments: [true, false]) func theAppsOnTheDeviceShareTheRequest(match: Bool) async throws {
+        let world = try await World()
+        let (asking, waiting) = try await world.meet()
+        let sibling = world.sibling()
+        await sibling.start()
+        #expect(try Self.waiting(sibling).code == waiting.code)
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        await sibling.checkAgain()
+        let shown = try Self.waiting(sibling)
+        #expect(shown.wasLetIn && shown.comparesCheck && shown.check == asking.check)
+        if match {
+            await sibling.joiningCheckMatches(shown)
+            #expect(sibling.session?.libraryID == world.library, "\(sibling.state)")
+            await world.joiner.checkAgain()
+            #expect(world.joiner.journey?.pair.kept == world.library, "\(world.joiner.state)")
+        } else {
+            await sibling.joiningCheckDiffers(shown)
+            await world.joiner.checkAgain()
+            #expect(world.joiner.session?.libraryID == world.own, "\(world.joiner.state)")
+        }
+        await sibling.session?.lock()
+        await world.lock()
+    }
+
+    /// The device's note, as an app with an earlier version reads it: only the libraries and which one is selected.
+    private static var noteItem: KeychainItem {
+        KeychainItem(service: "works.luff.colophon.device", account: "account", accessGroup: "test.library-flow")
+    }
+
+    /// An app here with an earlier version doesn't know the question. It finds no selected library, so it can't open the
+    /// one asked for; and when it writes the note without the question, nothing opens that library either.
+    @Test func anEarlierVersionCannotOpenTheLibraryAskedFor() async throws {
+        let items = MemoryKeychainItems()
+        let world = try await World(joinerItems: items)
+        let (asking, waiting) = try await world.meet()
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        #expect(try world.joinerApp.keychain.account() == nil && world.joinerApp.keychain.selected()?.account == world.library)
+
+        let item = Self.noteItem
+        let stored = try #require(try items.read(item)).withUnsafeBytes { Data($0) }
+        var note = try #require(try JSONSerialization.jsonObject(with: stored) as? [String: Any])
+        #expect(note["current"] == nil)
+        let known = try #require(note["accounts"] as? [[String: Any]])
+        #expect(!known.contains { $0["account"] as? String == world.library })
+
+        note["asked"] = nil
+        try items.remove(item)
+        let revision = Data(try #require(note["revision"] as? String).utf8)
+        #expect(items.add(item, secret: SecretBytes(copying: try JSONSerialization.data(withJSONObject: note)), tag: revision) == errSecSuccess)
+        await world.joiner.joiningCheckMatches(waiting)
+        #expect(world.joiner.session?.libraryID != world.library, "\(world.joiner.state)")
+        #expect(try world.joinerApp.keychain.selected()?.account != world.library)
+        #expect(try world.joiner.keptApp(world.library).records.resolve().listing(prefix: "authority/").isEmpty)
+        await world.lock()
+    }
+
+    /// One app says They Match and opens the library; another still shows the question. Its Stop Asking or They Don't Match
+    /// then takes nothing away: that app opens the library too.
+    @Test(arguments: [true, false]) func aStaleScreenStopsNothing(stop: Bool) async throws {
+        let world = try await World()
+        let (asking, _) = try await world.meet()
+        let sibling = world.sibling()
+        await sibling.start()
+        let stale = try Self.waiting(sibling)
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        await world.joiner.checkAgain()
+        await world.joiner.joiningCheckMatches(try Self.waiting(world.joiner))
+        #expect(world.joiner.journey?.pair.kept == world.library, "\(world.joiner.state)")
+        if stop { await sibling.stopWaiting() } else { await sibling.joiningCheckDiffers(stale) }
+        #expect(try world.joinerApp.keychain.account()?.account == world.library)
+        #expect(sibling.session?.libraryID == world.library, "\(sibling.state)")
+        await sibling.session?.lock()
+        await world.lock()
+    }
+
+    /// The request was declined, asked again and let in on one app. Another app here that still shows the declined one
+    /// asks for nothing: the library stays open, and nobody is asked about a check no device shows.
+    @Test func askingAgainOnAStaleScreenKeepsTheOpenLibrary() async throws {
+        let world = try await World()
+        let (asking, first) = try await world.meet()
+        await world.owner.checkDoesNotMatch(of: asking)
+        let sibling = world.sibling()
+        await sibling.start()
+        await sibling.checkAgain()
+        #expect(try Self.waiting(sibling).declined != nil)
+        try await Task.sleep(for: .milliseconds(1100)) // a request's time is in whole seconds
+        await world.joiner.checkAgain()
+        await world.joiner.askAgain()
+        let second = try Self.waiting(world.joiner)
+        #expect(second.code != first.code)
+        await world.joiner.joiningCheckMatches(second)
+        let again = try #require(await world.owner.read(code: second.code, from: .relayed), "\(String(describing: world.owner.letInProblem))")
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: again)))
+        await world.joiner.checkAgain()
+        #expect(world.joiner.journey?.pair.kept == world.library, "\(world.joiner.state)")
+        let opened = try #require(try world.joinerApp.keychain.account())
+        #expect(opened.joiningRequest == nil && opened.comparedCheck == nil)
+
+        await sibling.askAgain()
+        let after = try #require(try world.joinerApp.keychain.account(), "still the library this device is in")
+        #expect(after.account == world.library && after.joiningRequest == nil && after.comparesCheck != true)
+        #expect(sibling.session?.libraryID == world.library, "\(sibling.state)")
+        await sibling.session?.lock()
+        await world.lock()
+    }
+
+    /// Any app here answers for all of them until the library opens: Stop Asking counts after an early They Match too, and
+    /// an answer to a request that isn't asked any more counts for nothing.
+    @Test func anyAppStopsAskingUntilTheLibraryOpens() async throws {
+        let world = try await World()
+        let (asking, waiting) = try await world.meet()
+        let sibling = world.sibling()
+        await sibling.start()
+        await world.joiner.joiningCheckMatches(waiting)
+        #expect(try world.joinerApp.keychain.account()?.account == world.library)
+        await sibling.stopWaiting()
+        #expect(try world.joinerApp.keychain.account()?.account == world.own)
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        await world.joiner.checkAgain()
+        #expect(world.joiner.session?.libraryID == world.own, "\(world.joiner.state)")
+        await sibling.session?.lock()
+        await world.lock()
+    }
+
+    /// Let in, and the app is closed before the person compared: the question is still there, and nothing was kept.
+    @Test func letInBeforeComparingStillAsksAfterARelaunch() async throws {
+        let world = try await World()
+        let (asking, _) = try await world.meet()
+        await world.owner.allow(try #require(await world.owner.confirmCheck(of: asking)))
+        let again = world.fixture.flow(world.joinerApp, named: "Joiner")
+        await again.start()
+        let shown = try Self.waiting(again)
+        #expect(shown.wasLetIn && shown.comparesCheck && shown.check == asking.check && again.session == nil)
+        #expect(try again.keptApp(world.library).records.resolve().listing(prefix: "authority/").isEmpty)
+        await again.joiningCheckMatches(shown)
+        #expect(again.journey?.pair.kept == world.library, "\(again.state)")
+        await again.session?.lock()
+        await world.lock()
+    }
+
+    /// They Match before the other device declined: the request made after that has another check, so it is asked about.
+    @Test func askingAgainAfterAnEarlyAnswerAsksAgain() async throws {
+        let world = try await World()
+        let (asking, first) = try await world.meet()
+        await world.joiner.joiningCheckMatches(first)
+        #expect(try !Self.waiting(world.joiner).comparesCheck)
+        await world.owner.checkDoesNotMatch(of: asking)
+        await world.joiner.checkAgain()
+        #expect(try Self.waiting(world.joiner).declined != nil)
+        try await Task.sleep(for: .milliseconds(1100)) // a request's time is in whole seconds
+        await world.joiner.askAgain()
+        let second = try Self.waiting(world.joiner)
+        #expect(second.comparesCheck && second.code != first.code)
+        #expect(try world.joinerApp.keychain.account() == nil)
+        await world.lock()
+    }
+
+    /// Ask Again makes another request, with another check: the person is asked about that one, and an answer to the
+    /// earlier screen doesn't count for it.
+    @Test func askingAgainAsksThePersonAgain() async throws {
+        let world = try await World()
+        let (asking, first) = try await world.meet()
+        await world.owner.checkDoesNotMatch(of: asking)
+        await world.joiner.checkAgain()
+        let declined = try Self.waiting(world.joiner)
+        #expect(declined.declined != nil && !declined.comparesCheck)
+        try await Task.sleep(for: .milliseconds(1100)) // a request's time is in whole seconds
+        await world.joiner.askAgain()
+        let second = try Self.waiting(world.joiner)
+        #expect(second.comparesCheck && second.declined == nil && second.check != first.check)
+        await world.joiner.joiningCheckMatches(first)
+        #expect(try Self.waiting(world.joiner).comparesCheck)
+        await world.joiner.joiningCheckDiffers(first)
+        #expect(try Self.waiting(world.joiner).code == second.code)
         await world.lock()
     }
 
@@ -338,7 +580,7 @@ import Testing
         await world.owner.checkDoesNotMatch(of: relayed)
         #expect(world.place.declined == [relayed.id] && world.owner.waitingRequests.isEmpty)
         let scanned = try #require(await world.owner.read(code: waiting.code, from: .camera))
-        #expect(!scanned.comparesCheck && scanned.check == nil)
+        #expect(!scanned.comparesCheck && scanned.check == waiting.check, "shown for the other device to compare, not asked here")
         await world.owner.allow(scanned)
         #expect(world.owner.notice == nil && world.owner.devices.contains { $0.id == scanned.id })
         await world.lock()
@@ -423,7 +665,7 @@ import Testing
         await world.joiner.useLibrary(address: try #require(world.owner.libraryAddress))
         let code = try Self.waiting(world.joiner).code
         _ = try #require(await world.owner.read(code: code, from: .relayed))
-        await world.owner.switchLibrary(to: (account: world.own, home: try #require(URL(string: "https://elsewhere.example"))))
+        await world.owner.switchLibrary(to: (account: world.own, home: try #require(URL(string: "https://elsewhere.example"))), comparesCheck: false)
         #expect(world.owner.pendingApproval == nil)
         if case .waiting = world.owner.state { await world.owner.stopWaiting() }
         #expect(world.owner.session?.libraryID == world.library, "\(world.owner.state)")

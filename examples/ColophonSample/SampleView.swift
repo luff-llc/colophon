@@ -62,6 +62,11 @@ struct SampleView: View {
                         Text(check).font(.title3.monospaced()).textSelection(.enabled)
                         Text("If the owner’s device shows a check for this request, it must be this one.")
                     }
+                    if request.comparesCheck {
+                        Text(LibraryFlowWords.Check.title)
+                        Button(LibraryFlowWords.Check.match) { Task { await flow.joiningCheckMatches(request) } }
+                        Button(LibraryFlowWords.Check.differ) { Task { await flow.joiningCheckDiffers(request) } }
+                    }
                     ShareLink("Share Request", item: request.code)
                     ScrollView { Text(request.code).font(.caption.monospaced()).textSelection(.enabled) }
                     Button("Check Again") { Task { await flow.checkAgain() } }

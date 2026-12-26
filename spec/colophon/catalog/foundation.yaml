@@ -64,6 +64,9 @@
   interactions:
   - trigger: A write while the library is still opening or the phone is locked
     result: It is kept and applied once the library can take it
+  - trigger: Several episodes finish before the library can take any of them
+    result: Each finish follows this device's own earlier changes as they go in, so all are saved; a newer place or state from
+      another device still refuses the finish it concerns, and no other
   - trigger: The library's rules refuse an entry
     result: The person sees the reason and the way on; nothing is dropped silently
   states:
@@ -94,8 +97,9 @@
       tests: []
     swift:
       status: partial
-      source: [swift/Sources/ColophonSession/LibraryOutbox.swift, swift/Sources/ColophonHosts/Library.swift#write]
-      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#notNowOpensAnUpgradedEarlierLibraryWithItsOwnKey]
+      source: [swift/Sources/ColophonSession/LibraryOutbox.swift, swift/Sources/ColophonSession/OutboxRule.swift, swift/Sources/ColophonListeningKit/PlaybackCompletionRule.swift, swift/Sources/ColophonHosts/Library.swift#write]
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#notNowOpensAnUpgradedEarlierLibraryWithItsOwnKey, swift/Tests/ColophonDomainKitTests/PlaybackCompletionOutboxTests.swift#everyWaitingFinishIsSavedAndLeavesUpNext,
+        swift/Tests/ColophonDomainKitTests/PlaybackCompletionOutboxTests.swift#aNewerPlaceFromAnotherDeviceWinsOnlyForItsEpisode]
     kotlin:
       status: implemented
       source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryOutbox.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#write]

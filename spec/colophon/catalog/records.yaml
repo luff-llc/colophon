@@ -38,6 +38,7 @@
       - {name: query, label: Query, type: string}
       - {name: payload, label: JSON input, type: string}
     argv: [--json, --dir, {input: actor}, read, {input: namespace}, {input: query}, {input: payload}]
+    refusal: {exit: [2, 3]}
   states: [ready, completed, refused]
   settings: []
   data: {reads: [records], writes: []}

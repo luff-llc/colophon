@@ -26,10 +26,11 @@ import ColophonSavedKit
         #expect(opened.openingListing == nil)
         let clock = ContinuousClock(), deadline = clock.now + .seconds(10)
         // A read the recheck lands in answers `staleRevision`: read again.
-        while (try? await opened.view(namespace: "reading.saved"))?.range(of: Data("After".utf8)) == nil, clock.now < deadline {
+        var view = Data()
+        while view.range(of: Data("After".utf8)) == nil, clock.now < deadline {
+            view = (try? await opened.view(namespace: "reading.saved")) ?? view
             try await Task.sleep(for: .milliseconds(20))
         }
-        let view = try await opened.view(namespace: "reading.saved")
         #expect(view.range(of: Data("Before".utf8)) != nil)
         #expect(view.range(of: Data("After".utf8)) != nil)
         await opened.lock()
@@ -78,7 +79,9 @@ import ColophonSavedKit
             if total != 4 { try await Task.sleep(for: .milliseconds(20)) }
         }
         #expect(total == 4, "the three listed as files and the one written since, all read from the pack")
-        #expect(opened.phase == .ready && opened.lastError == nil)
+        // The look at the folder behind the open may still run, and a read it refused leaves its message until it ends.
+        await opened.flushExternalChanges()
+        #expect(opened.phase == .ready && opened.lastError == nil, "\(opened.phase) \(opened.lastError ?? "")")
         await opened.lock()
         await first.lock()
     }

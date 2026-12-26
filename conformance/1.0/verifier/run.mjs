@@ -216,12 +216,13 @@ expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RAT
 console.log(`founding: ${founding.cases.length} first entries`);
 
 // ---- the check of a request that someone carried -----------------------------------------------
-const { label, alphabet, bits, values } = json("../format.json").requestCheck;
-for (const { library, signing, check } of values) {
-  const digest = sha(Buffer.concat([Buffer.from(label + library), Buffer.from(signing, "base64")]));
+const { label, alphabet, bits, groups: sizes, values } = json("../format.json").requestCheck;
+expectSame("the checks of requests", values.length, 4);
+for (const { why, request, check } of values) {
+  const digest = sha(Buffer.concat([Buffer.from(label), Buffer.from(request, "base64")]));
   const letters = BigInt(`0x${digest}`).toString(2).padStart(256, "0").slice(0, bits).match(/.{5}/g)
     .map((five) => alphabet[parseInt(five, 2)]);
-  expectSame(`the check of ${signing}`, letters.join("").match(/.{4}/g).join(" "), check);
+  expectSame(`the check of ${why}`, sizes.map((size) => letters.splice(0, size).join("")).join(" "), check);
 }
 
 // ---- records and the rules of their kind --------------------------------------------------------
