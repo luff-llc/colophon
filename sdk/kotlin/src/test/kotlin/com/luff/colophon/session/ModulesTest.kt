@@ -80,7 +80,9 @@ class ModulesTest {
             agent.session.restore(); agent.session.stopSync()
             approveByCode(agent.session, owner.session, """{"records":[{"access":"write","namespace":"notes"}]}""")
             settle(owner, relay); settle(agent, relay); settle(agent, relay)
-            settle(owner, relay) // It hears from its home which version the agent runs.
+            // It hears from its home which version the agent runs: it asks again a minute after somebody new came in.
+            now.addAndGet(60_000)
+            settle(owner, relay)
 
             val id = agent.session.memberId!!
             val modules = owner.session.modules
