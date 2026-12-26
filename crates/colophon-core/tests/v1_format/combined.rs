@@ -7,7 +7,7 @@ const NAMES: &str = "Whoever may change the law may name one other library that 
 const ENDS: &str = "A library that named another one ends with the law under which nobody may do anything. Nothing follows that entry.";
 const CLOSES: &str = "Once a library has named the one that keeps its records, no change of its law may make later changes wait, whoever makes the change and whenever it was signed: nobody could hold off the end that others already rely on. A recovery may still have to wait, because the amend level can end the library meanwhile.";
 const OPEN: &str = "Until its law ends, a library that named another one goes on as before: its members get keys and shares, and its law can change.";
-const TEXT: &str = "The address of a home is an audience that begins with https://, because its signed calls name it: 1 to 512 printable ASCII bytes, a host in lowercase letters, digits, dots and hyphens with no user, a port from 1 to 65535 with no leading zero that is written only where it is not 443, and a path without a question mark, a number sign, an at sign or a backslash. People are shown it as the place that keeps their records, and it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form.";
+const TEXT: &str = "The address of a home is an audience that begins with https://, because its signed calls name it: 1 to 512 printable ASCII bytes, a host in lowercase letters, digits, dots and hyphens with no user, a port from 1 to 65535 with no leading zero that is written only where it is not 443, and a path of segments of letters, digits, hyphens, dots, underscores and tildes, none of them empty, one dot or two, with a last slash or none. People are shown it as the place that keeps their records, and it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form.";
 
 /// Two owners, of whom two together change the law.
 fn library(title: &'static str, rule: &'static str) -> Case {
@@ -145,7 +145,9 @@ pub fn cases(out: &mut Out) {
 fn addresses_of_homes(out: &mut Out) {
     let good = [
         ("other-letters-in-ascii", "https://xn--bcher-kva.example/kept"), ("no-path", "https://home.example"),
-        ("port", "https://home.example:8443/kept"), ("highest-port", "https://home.example:65535"),
+        ("port", "https://home.example:8443/kept"), ("lowest-port", "https://home.example:1"),
+        ("port-80", "https://home.example:80/"), ("port-444", "https://home.example:444"), ("port-4430", "https://home.example:4430"),
+        ("only-a-last-slash", "https://home.example/"), ("highest-port", "https://home.example:65535"),
         ("last-slash", "https://home.example/kept/"), ("every-sign-in-the-path", "https://home.example/Kept_1/~a.b-c/..."),
     ];
     for (name, address) in good {
@@ -176,7 +178,16 @@ fn addresses_of_homes(out: &mut Out) {
         "https://home.example:80:80/kept", "https://:8443/kept", "https://home.example/@kept", "https://../kept",
         "https://home%2e.example/kept", "https://home.example./kept", "https://-home.example/kept", &long,
     ];
-    let refused = [("address-refused", &bad[..24]), ("address-refused-host", &bad[24..])];
+    // Numbers that a reader could cut down to 443 or 8443, or read in another way.
+    let ports = [
+        "https://home.example:65979", "https://home.example:4294967739", "https://home.example:4294975739", "https://home.example:99999999999",
+        "https://home.example:18446744073709551616", "https://home.example:0443", "https://home.example:00", "https://home.example:000080",
+        "https://home.example:\u{664}\u{664}\u{663}", "https://home.example:\u{ff18}\u{ff14}", "https://home.example: 80",
+        "https://home.example:80 ", "https://home.example:-1", "https://home.example:0x50", "https://home.example:1e3",
+        "https://home.example:80.0", "https://home.example:8_0", "https://a:80@home.example", "https://[::1]:8443",
+        "https://home.example:80?x", "https://home.example:80#x", "https://home.example:80\n",
+    ];
+    let refused = [("address-refused", &bad[..24]), ("address-refused-host", &bad[24..]), ("address-refused-port", &ports[..])];
     for (name, bad) in refused {
         refuses_addresses(out, name, bad, &long[..512]);
     }

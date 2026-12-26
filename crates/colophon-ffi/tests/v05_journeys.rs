@@ -65,16 +65,6 @@ fn request(
     req.finish(host.sign_one(&step.body, member, false))
         .unwrap()
 }
-/// The request of a home, with another address in it.
-fn asks_from(raw: &[u8], address: &str) -> String {
-    use colophon_core::v05::encoding::{decode_base64, encode_base64};
-    let mut request: Value = serde_json::from_slice(raw).unwrap();
-    let mut body: Value =
-        serde_json::from_slice(&decode_base64(request["body"].as_str().unwrap(), 1 << 20).unwrap()).unwrap();
-    body["service"]["endpoints"] = json!([address]);
-    request["body"] = json!(encode_base64(&serde_json::to_vec(&body).unwrap()));
-    encode_base64(&serde_json::to_vec(&request).unwrap())
-}
 fn open_engine(src: &MemSource, identity: &str, account: &str) -> Arc<AccountEngine> {
     AccountEngine::open(
         Box::new(src.clone()),
@@ -1255,18 +1245,6 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         json!({"serves": ["home"]}),
         vec!["https://home.example:8443/".into()],
     );
-    // A home that asks from an address no library can name is refused before a key signs.
-    assert_eq!(asks_from(&home_req.raw, "https://home.example:8443/"), colophon_core::v05::encoding::encode_base64(&home_req.raw));
-    for bad in ["https://home.example:443/", "https://home.example:0/", "https://HOME.example/", "https://home.example/%2e"] {
-        let raw = asks_from(&home_req.raw, bad);
-        let args = json!({"request": raw, "terms": {"serves": ["home"]}});
-        let change = json!({"operation": "do", "acts": [{"act": "home.add", "args": args}]}).to_string();
-        let statement = ctl.law_statement(change.clone(), vec![], vec![d.clone()]);
-        assert_eq!(statement.err().unwrap().code(), "malformed", "{bad}");
-        let begun = ctl.begin_law_with_homes(change, vec![bad.into()], vec![], vec![d.clone()], vec![], host.fresh(32));
-        assert_eq!(begun.err().unwrap().code(), "malformed", "{bad}");
-        assert_eq!(ctl.homes().unwrap().len(), 0);
-    }
     let args = json!({"request": colophon_core::v05::encoding::encode_base64(&home_req.raw), "terms": {"serves": ["home"]}});
     let a = act(&ctl, &mut host, "home.add", args, &[&d]).unwrap();
     auth.store(&finish(&ctl, &host, a).stores);
@@ -2218,4 +2196,95 @@ fn a_close_that_lost_its_home_does_not_close_over_a_later_record() {
     close(Lost::Nothing).unwrap();
     sync(&phone, &phone_src);
     assert!(closed(&phone));
+}
+
+/// Every place where an app gives an address refuses one that no reader takes, before any key is asked to sign: a
+/// home's own request, letting that home in, the address the home was asked at, a service in what a member asks for
+/// and in what it is given, and the home in a member link. Each has a control: the same call with a good address, on
+/// a port too, goes through.
+#[test]
+fn an_address_no_reader_takes_is_refused_before_a_key_signs() {
+    const BAD: [&str; 12] = [
+        "https://home.example:443", "https://home.example:0", "https://home.example:08443", "https://home.example:65536",
+        "https://home.example:65979", "https://home.example:", "https://HOME.example", "https://home.example/%2e",
+        "https://home.example/a//b", "https://a:80@home.example", "https://[::1]:8443", "http://home.example",
+    ];
+    const GOOD: [&str; 3] = ["https://home.example", "https://home.example:8443", "https://home.example:4430/kept"];
+    let mut host = Host::new();
+    let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    let (src, sim, _, d) = library(&mut host, 100, "https://first.example", &terms, &[110]);
+    let account = sim.account.clone();
+    let ctl = open_engine(&src, &format!("controller:{d}"), &account);
+    unlock_slot(&ctl, &host, &d);
+    let (home, agent, own) = (host.identity(150), host.identity(151), host.identity(110));
+    let serves = json!({"serves": ["home"]});
+    let calls = |audience: &str| json!({"services": [{"audience": audience, "purposes": ["task.read"]}]});
+    let spec = |member: &str, kind: AccountMemberKind, terms: &Value, endpoints: Vec<String>| {
+        let p = host.keys[member].public();
+        RequestSpec {
+            account: account.clone(), signing: p.signing, agreement: p.agreement, label: "New".into(), kind,
+            terms_json: terms.to_string(), created: account_format_date(NOW - 2 * HOUR).unwrap(), custody: None, operator: None, endpoints,
+        }
+    };
+    // What another build could have signed: the same request with one part changed, under its own key.
+    let signed = |raw: &[u8], member: &str, change: &dyn Fn(&mut Value)| -> Vec<u8> {
+        use colophon_core::v05::encoding::{canonical, decode_base64, encode_base64};
+        let mut request: Value = serde_json::from_slice(raw).unwrap();
+        let body = decode_base64(request["body"].as_str().unwrap(), 1 << 20).unwrap();
+        let mut body: Value = serde_json::from_slice(&body).unwrap();
+        change(&mut body);
+        let body = canonical(&body).unwrap();
+        request["body"] = json!(encode_base64(&body));
+        request["signature"] = json!(encode_base64(&host.sign_one(&body, member, false).signature));
+        serde_json::to_vec(&request).unwrap()
+    };
+    let add = |raw: &[u8]| {
+        let raw = colophon_core::v05::encoding::encode_base64(raw);
+        json!({"operation": "do", "acts": [{"act": "home.add", "args": {"request": raw, "terms": serves}}]}).to_string()
+    };
+    let code = |refused: Option<AccountError>| refused.map(|e| e.code().to_owned());
+    let malformed = Some("malformed".to_owned());
+    let by = || vec![d.clone()];
+    let first = request(&host, &account, &home, "New", AccountMemberKind::Server, serves.clone(), vec![GOOD[0].into()]);
+    let asks = request(&host, &account, &agent, "New", AccountMemberKind::Agent, calls(GOOD[0]), vec![]);
+    let own = own.as_str();
+    // The answers of every place to one address: `None` where it goes on to ask for a signature.
+    let answers = |address: &str| -> Vec<(&str, Option<String>)> {
+        let at_home = signed(&first.raw, &home, &|body| body["service"]["endpoints"] = json!([address]));
+        let service = signed(&asks.raw, &agent, &|body| body["terms"] = calls(address));
+        let vote = |statement: &[u8]| vec![host.sign_one(statement, &d, false)];
+        let statement = ctl.law_statement(add(&at_home), vec![], by());
+        let homes = vec![address.to_owned()];
+        let begun = match &statement {
+            Ok(s) => ctl.begin_law_with_homes(add(&at_home), homes, vec![], by(), vote(s), vec![7; 32]).err(),
+            Err(_) => ctl.begin_law_with_homes(add(&at_home), homes, vec![], by(), vec![], vec![7; 32]).err(),
+        };
+        vec![
+            ("a home asks", code(AccountRequest::prepare(spec(&home, AccountMemberKind::Server, &serves, vec![address.into()])).err())),
+            ("a member asks", code(AccountRequest::prepare(spec(&agent, AccountMemberKind::Agent, &calls(address), vec![])).err())),
+            ("the home comes in: what is voted on", code(statement.err())),
+            ("the home comes in", code(begun)),
+            ("the member comes in", code(ctl.approve_statement(service, calls(address).to_string(), by()).err())),
+            ("the member is given", code(ctl.approve_statement(asks.raw.clone(), calls(address).to_string(), by()).err())),
+            ("a link", code(ctl.begin_member_link_proof("b".repeat(64), own.into(), address.into(), vec![]).err())),
+        ]
+    };
+    for address in GOOD {
+        for (place, refused) in answers(address) {
+            // What a member is given lies within what it asked for: only the one address it named.
+            let wider = place == "the member is given" && address != GOOD[0];
+            assert_eq!(refused.is_some(), wider, "{place}: {address}: {refused:?}");
+        }
+    }
+    for address in BAD {
+        for (place, refused) in answers(address) {
+            assert_eq!(refused, malformed, "{place}: {address}");
+        }
+        // A good request, from a home that was asked at another text.
+        let homes = vec![address.to_owned()];
+        let statement = ctl.law_statement(add(&first.raw), vec![], by()).unwrap();
+        let vote = vec![host.sign_one(&statement, &d, false)];
+        let begun = ctl.begin_law_with_homes(add(&first.raw), homes, vec![], by(), vote, vec![7; 32]);
+        assert_eq!(code(begun.err()), malformed, "asked at {address}");
+    }
 }

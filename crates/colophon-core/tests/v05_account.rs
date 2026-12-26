@@ -6275,11 +6275,17 @@ fn releasing_a_test_copy_requires_its_amend_key_and_the_exact_generation() {
     assert!(calls::verify_home_request(&call, &view, &config, &mut replay, &checked).is_err());
 
     let successor = create_v(&["notes"], 1);
+    // The address of the library that keeps the records is checked before a key signs.
+    for bad in ["https://other.example:443/library", "https://other.example:0", "https://OTHER.example", "https://other.example/%2e"] {
+        let into = successor.account.id().clone();
+        let refused = copy.account.begin_library_combined(into, bad.into(), None, std::slice::from_ref(&copy.d));
+        assert!(matches!(refused, Err(Failure::Malformed(_))), "{bad}");
+    }
     let action = copy
         .account
         .begin_library_combined(
             successor.account.id().clone(),
-            "https://other.example/library".into(),
+            "https://other.example:8443/library".into(),
             None,
             std::slice::from_ref(&copy.d),
         )

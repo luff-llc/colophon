@@ -121,8 +121,12 @@ impl CallingHome {
         body: &[u8],
         now_ms: i64,
     ) -> Result<(), String> {
+        self.judge_at(BASE, host, call, method, path, body, now_ms)
+    }
+    /// The same for a home whose place is `base`.
+    fn judge_at(&self, base: &str, host: &Host, call: &[u8], method: &str, path: &str, body: &[u8], now_ms: i64) -> Result<(), String> {
         let view = self.view(host, now_ms);
-        let audiences = [BASE.to_string()];
+        let audiences = [base.to_string()];
         let origins = Default::default();
         let cfg = CallConfig {
             now_ms,
@@ -995,6 +999,9 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
 
 /// A call signed by the controller `id` (whose key the host holds) over what `f.account` holds.
 fn controller_call(f: &Fixture, id: &str, purpose: &str, method: &str, path: &str) -> Vec<u8> {
+    controller_call_at(BASE, f, id, purpose, method, path)
+}
+fn controller_call_at(audience: &str, f: &Fixture, id: &str, purpose: &str, method: &str, path: &str) -> Vec<u8> {
     use base64::engine::general_purpose::STANDARD;
     let me = &f.host.ids[id];
     let (seq, digest) = f.account.head();
@@ -1004,7 +1011,7 @@ fn controller_call(f: &Fixture, id: &str, purpose: &str, method: &str, path: &st
         "asOf": {"seq": seq, "digest": digest},
         "signer": {"controller": id},
         "key": STANDARD.encode(me.public().signing),
-        "audience": BASE,
+        "audience": audience,
         "purpose": purpose,
         "args": {"method": method, "path": path, "body": hex(&Sha256::digest(b""))},
         "requestId": URL_SAFE_NO_PAD.encode([path.len() as u8 ^ purpose.len() as u8; 32]),
@@ -1050,6 +1057,32 @@ fn history_read_reads_the_history_and_not_the_records() {
     ] {
         assert_eq!(judge(&f.k, "colophon.history.read", path), Ok(()), "{path}");
         assert_eq!(judge(&f.d, "colophon.home.read", path), Ok(()), "{path}");
+    }
+}
+
+/// A call is for one address, letter for letter: the home on another port of the same host, or on none, refuses it.
+/// A text no reader takes is refused everywhere, by a home that has it as its place too.
+#[test]
+fn a_call_for_one_port_is_no_call_for_another() {
+    let mut f = fixture("members");
+    let home = appoint_home(&mut f);
+    let home_w = CallingHome::new(SimHome::new(&f, &home, BASE, NOW), false);
+    let places = ["https://home.example", "https://home.example:8443", "https://home.example:9000", "https://home.example:8443/kept"];
+    let judge = |to: &str, at: &str| {
+        let call = controller_call_at(to, &f, &f.d, "colophon.home.read", "GET", "/pending");
+        home_w.judge_at(at, &f.host, &call, "GET", "/pending", b"", NOW)
+    };
+    for to in places {
+        for at in places {
+            let wanted = if to == at { Ok(()) } else { Err("refused:audience".to_string()) };
+            assert_eq!(judge(to, at), wanted, "for {to}, at {at}");
+        }
+        for bad in ["https://home.example:443", "https://home.example:08443", "https://HOME.example"] {
+            assert_eq!(judge(bad, to), Err("malformed".into()), "for {bad}, at {to}");
+        }
+    }
+    for bad in ["https://home.example:443", "https://HOME.example"] {
+        assert_eq!(judge(bad, bad), Err("malformed".into()), "{bad}");
     }
 }
 

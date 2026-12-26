@@ -1370,7 +1370,8 @@ class DeviceLibraryFlow(
         }
         // With one key a lost home could never be removed.
         if (keys(session.state.value).count { it.changesKeys && !it.isWaiting } < 2) { _notice.value = LibraryFlowNotice.HomeNeedsSecondKey; return@act }
-        val origin = "https://${uri.host}${if (uri.port > 0) ":${uri.port}" else ""}"
+        // An address has one spelling: a lowercase host, and no port where https already says it.
+        val origin = "https://${uri.host.lowercase()}${if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""}"
         val endpoint = "$origin/v1/libraries/$account"
         if (homes(session.state.value).any { it.address.trimEnd('/') == endpoint }) return@act
         val transport = app.homeTransport ?: HttpHomeTransport()

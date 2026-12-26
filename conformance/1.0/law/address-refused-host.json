@@ -570,6 +570,6 @@
     "waiting": []
   },
   "now": "2026-11-12T08:00:00Z",
-  "rule": "The address of a home is an audience that begins with https://, because its signed calls name it: 1 to 512 printable ASCII bytes, a host in lowercase letters, digits, dots and hyphens with no user, a port from 1 to 65535 with no leading zero that is written only where it is not 443, and a path without a question mark, a number sign, an at sign or a backslash. People are shown it as the place that keeps their records, and it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form.",
+  "rule": "The address of a home is an audience that begins with https://, because its signed calls name it: 1 to 512 printable ASCII bytes, a host in lowercase letters, digits, dots and hyphens with no user, a port from 1 to 65535 with no leading zero that is written only where it is not 443, and a path of segments of letters, digits, hyphens, dots, underscores and tildes, none of them empty, one dot or two, with a last slash or none. People are shown it as the place that keeps their records, and it holds nothing they cannot see or could take for another letter; a host in other letters is written in its ASCII form.",
   "title": "What is no address of a home"
 }
