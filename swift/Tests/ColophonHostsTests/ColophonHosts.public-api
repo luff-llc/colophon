@@ -112,7 +112,7 @@ swift.init HomeStreamHost.init(account:home:transport:socket:clock:configure:cur
 swift.init HostTimer.init(cancel:): init(cancel: @escaping @Sendable () -> Void)
 swift.init KeptInput.init(rawValue:): init?(rawValue: String)
 swift.init LeaveOutcome.init(rawValue:): init?(rawValue: String)
-swift.init Library.init(app:settings:ceremonies:): @MainActor init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies())
+swift.init Library.init(app:settings:ceremonies:outboxRules:): @MainActor init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(), outboxRules: [any OutboxRule] = [])
 swift.init MemoryClaimStore.init(_:): init(_ initial: StoredClaim? = nil)
 swift.init OpenItem.init(id:title:from:place:progress:text:): init(id: String, title: String, from: String? = nil, place: String? = nil, progress: Double? = nil, text: String? = nil)
 swift.init OpenItemPublisher.init(library:part:label:): @MainActor init(library: Library, part: String, label: String)

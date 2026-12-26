@@ -6,6 +6,7 @@
 - **`NowPlayingPublisher`** (Swift): an app says what its player plays with one call, over the stream its `Library` already keeps (`Library.onHomeStream`). **`OpenItemPublisher`** does the same for an article, a book or a note that is open (sessions §S13).
 - **Letting an app or agent in never looks done when it isn't.** `LibraryFlow.allow(_:)` says whether the access was saved. While the library was busy or closed it saved nothing and reported nothing, and the sheet said the app could open the library.
 - **Let Agents Follow Along** (`LibraryFlow.followAlong`, `setFollowAlong(_:)`): one switch per device for every app, off by default. Neither publisher says anything until the person turns it on.
+- **Several finishes wait together (Swift).** An `OutboxRule` keeps the heads a waiting change names in step with the changes this device made before it. `PlaybackCompletionRule` does so for `completePlayback`, so episodes that finish while the library is closed are all saved; pass it to `Library(app:settings:ceremonies:outboxRules:)`. A newer place or state from another device still refuses a finish.
 
 ## 0.7.0 (10 December 2026)
 
