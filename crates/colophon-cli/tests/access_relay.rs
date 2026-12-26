@@ -339,3 +339,80 @@ fn another_device_asks_to_become_a_key() {
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Access given a later end comes back to a member that was past its old one: renewed after the
+/// end, and renewed before it while the member's computer was off.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn access_renewed_after_its_end_comes_back() {
+    let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-access-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let owner = tmp.join("owner");
+    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+    let made = run(&owner, p, &["create", "--home", ORIGIN]);
+    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
+    let made = made.unwrap();
+    let address = [made["account"].as_str().unwrap()];
+    let home = format!("{ORIGIN}/v1/libraries/{}", address[0]);
+    let article = |id: &str| format!(r#"{{"id":"{id}","url":"https://example.com/{id}","title":"{id}"}}"#);
+
+    // Long enough to set all of them up on a slow machine; the test waits for the end itself.
+    let end = std::time::SystemTime::now() + std::time::Duration::from_secs(75);
+    let left = || end.duration_since(std::time::SystemTime::now()).expect("set up before the end");
+    let agents: Vec<_> = ["Late", "Off", "Gone", "Short"].iter().map(|name| {
+        let dir = tmp.join(name);
+        let line = run(&dir, p, &["request", "--account", address[0], "--home", &home, "--label", name, "--write", "reading.saved"]).unwrap();
+        let line = line["request"].as_str().unwrap_or_else(|| panic!("{line}")).to_string();
+        let until = if *name == "Short" { "1d".to_string() } else { format!("{}s", left().as_secs()) };
+        let member = run(&owner, p, &["approve", &line, "--expires", &until, "--yes"]).unwrap()["approved"].as_str().unwrap().to_string();
+        if *name == "Short" {
+            // An end earlier than its terms give is the library's rule.
+            run(&owner, p, &["access", &member, "--until", &format!("{}s", left().as_secs()), "--yes"]).unwrap();
+        }
+        run(&dir, p, &["sync"]).unwrap();
+        run(&dir, p, &["write", "reading.saved", "capture", &article(name)]).unwrap();
+        (dir, member)
+    }).collect();
+    let [late, off, gone, short] = agents.as_slice() else { unreachable!() };
+    // In time, while its computer is off.
+    run(&owner, p, &["access", &off.1, "--until", "90d", "--yes"]).unwrap();
+    std::thread::sleep(left() + std::time::Duration::from_secs(2));
+    // Removed after its end, which only its home knows.
+    run(&owner, p, &["revoke", &gone.1]).unwrap();
+    // Their home knows more than they do (the other one's renewal), but nothing of a later end for them.
+    let told = |dir: &Path, command: &[&str]| match run(dir, p, command) {
+        Err(e) => (e.reason().to_string(), e.detail().to_string()),
+        Ok(v) => (v["reason"].as_str().unwrap_or_default().to_string(), v["detail"].as_str().unwrap_or_default().to_string()),
+    };
+    for dir in [&late.0, &short.0] {
+        for command in [&["sync"][..], &["read", "reading.saved"], &["write", "reading.saved", "capture", &article("no")]] {
+            let (reason, detail) = told(dir, command);
+            assert_eq!(reason, "expired", "{command:?}: {detail}");
+            assert!(detail.contains("--until 30d") && detail.contains("colophon sync"), "{command:?}: {detail}");
+        }
+    }
+    let (reason, detail) = told(&gone.0, &["sync"]);
+    assert_eq!(reason, "revoked", "{detail}");
+    // Asking again is not the way back in, and the owner is told what is.
+    let again = run(&late.0, p, &["request", "--account", address[0], "--home", &home, "--label", "Late", "--write", "reading.saved"]).unwrap();
+    let refused = run(&owner, p, &["approve", again["request"].as_str().unwrap(), "--yes"]).unwrap_err();
+    assert_eq!(refused.reason(), "conflict", "{refused}");
+    assert!(refused.detail().contains(&format!("colophon access {} --until 30d", &late.1[..16])), "{refused}");
+
+    for (_, member) in [late, short] {
+        let given = run(&owner, p, &["access", member, "--until", "90d", "--yes"]).unwrap();
+        assert_eq!(given["changed"], true, "{given}");
+    }
+    for (dir, _) in [late, off, short] {
+        assert_eq!(run(dir, p, &["sync"]).unwrap()["ok"], true);
+        let wrote = run(dir, p, &["write", "reading.saved", "capture", &article("after")]).unwrap();
+        assert_eq!(wrote["ok"], true, "{wrote}");
+        let read = run(dir, p, &["read", "reading.saved"]).unwrap().to_string();
+        assert!(read.contains("https://example.com/after"), "{read}");
+    }
+
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}

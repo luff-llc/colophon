@@ -1622,9 +1622,10 @@ pub fn verify_home_request_parsed(
 /// [`verify_home_request`] with a fresh replay store, except where the signer cannot know what
 /// the home knows because it is behind the home's fresh head (it has not fetched the history the
 /// call is for): S is then judged at the signer's held history, and a signer that does not find
-/// itself there may still read with its own key (an approval it has not fetched yet). Everything
+/// itself there may still read with its own key (an approval it has not fetched yet), and one past
+/// its end may still ask for the history (a renewal it has not fetched yet). Everything
 /// the signer does know is judged by the verifier's own code: a signer that holds its own
-/// revocation, expiry or ended session, or a call for another request, is refused.
+/// revocation or ended session, or a call for another request, is refused.
 pub fn check_home_call_as_signer(
     envelope: &[u8],
     view: &AccountView,
@@ -1982,9 +1983,9 @@ fn verify_parsed(
     let mut undecidable = false;
     let mut law_unknown = false;
     let mut member: Option<&ViewMember> = None;
-    // A signer behind a home that does not find itself in what it holds cannot know its own
-    // standing (an approval it has not fetched yet): it may still ask a home it is behind to read
-    // with its own key, and the home, which holds the history, decides (§12.3 step 5 there).
+    // A signer behind a home that does not find itself in what it holds, or whose time ran out there, cannot
+    // know its own standing (an approval or a renewal it has not fetched yet): it may still ask that home, with
+    // its own key, and the home, which holds the history, decides (§12.3 step 5 there).
     let mut standing_unknown = false;
     // A controller acts with its own key, so a call whose controller ID is not its key's ID can
     // never pass. It is refused as an absent controller is, before the ID is looked up: a caller
@@ -2127,6 +2128,23 @@ fn verify_parsed(
                     && call.purpose != HOME_WRITE
                     && !v.members.iter().any(|m| &m.id == id) =>
             {
+                standing_unknown = true;
+            }
+            Err(e) if mode.signer => {
+                // Its time ran out in the history it holds, by its terms or by the law. Behind the home it may have
+                // been given a later end, so it may ask for the history, and only that.
+                let ran_out = matches!(e, Failure::Refused(Reason::Expired))
+                    || view
+                        .state
+                        .as_ref()
+                        .is_some_and(|st| st.member_ran_out(id, cfg.now_ms));
+                let own_key = v.members.iter().any(|m| &m.id == id && m.signing == call.key);
+                if !ran_out {
+                    return Err(e);
+                }
+                if !(behind && at_home && mode.history_read && call.links.is_empty() && own_key) {
+                    return Err(refused(Reason::Expired));
+                }
                 standing_unknown = true;
             }
             Err(e) => return Err(e),

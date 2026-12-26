@@ -446,6 +446,9 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     };
     let expired = current();
     assert_eq!(expired["readable"], json!([]));
+    // Nothing newer than its end is at the home: the agent is told that its access ended.
+    let synced = |who: &str| rig.agent(&["sync", "--as", who]);
+    assert_eq!(synced("helper").unwrap_err().reason(), "expired");
     rig.diag.borrow_mut().clear();
     let dry = rig.owner_ok(&["access", helper, "--until", "30d", "--dry-run"]);
     let preview = rig.diag.borrow().join("\n");
@@ -465,6 +468,16 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(restored["readable"], json!(["reading.books", "reading.saved"]));
     assert_eq!(restored["writable"], json!([]));
     assert_eq!(renewed["expires"], format_date(restored["expires_ms"].as_i64().unwrap()));
+    // The agent asked only after its old end. It finds the renewal and goes on; one that wasn't renewed doesn't.
+    rig.agent_ok(&["sync", "--as", "helper"]);
+    let books = rig.agent_ok(&["query", "reading.books__books", "--as", "helper"]);
+    assert!(books.to_string().contains("Dune"), "{books}");
+    assert_eq!(synced("suggester").unwrap_err().reason(), "expired");
+    // Its end was set by `access --until`, so by the library's rules. Asked to let it in again, the owner is told that
+    // it ended, and what brings it back.
+    let again = rig.owner(&["approve", &request, "--yes"]).unwrap_err();
+    assert_eq!(again.reason(), "conflict");
+    assert!(again.detail().contains("its access ended") && again.detail().contains("colophon access "), "{again}");
 
     // An end in the library's rules counts in whole seconds; renewing that, or with no end, is confirmed all the same.
     rig.clock.set(rig.clock.get() + 700);

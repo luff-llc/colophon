@@ -224,4 +224,49 @@ class ProvisionGrantTest {
             relay.stop()
         }
     }
+
+    /** Access given a later end comes back to a member that is past the end it knows of (spec §12.3 "The signer's own check"). */
+    @Test fun aMemberRenewedAfterItsEndOrWhileAwayWorksAgainAfterASync() = runBlocking<Unit> {
+        for (late in listOf(true, false)) {
+            now.set(t0)
+            val clock = { now.get() }
+            val relay = RelayHome("https://home.test/v1/accounts/renewed-kotlin-$late", clockSource = clock)
+            val devices = ArrayList<Device>()
+            try {
+                val owner = Device(homes = listOf(HomeConfiguration("${relay.base}/", request = { account ->
+                    relay.start(account); relay.memberRequest(account)
+                }, transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+                owner.session.create()
+                owner.session.stopSync()
+                settle(owner, relay)
+                val app = Device(medium = authorityOnly(owner.medium), homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())),
+                    createWithoutHome = false, now = clock).also { devices.add(it) }
+                app.session.restore()
+                app.session.stopSync()
+                val end = t0 + 600_000
+                val scanned = owner.session.scanRequest(app.session.exportRequest())
+                owner.session.approve(scanned.request, scanned.pairing, ServiceGrant(expires = iso(end)))
+                settle(owner, relay)
+                untilApproved(app, relay)
+
+                val member = assertNotNull(app.session.memberId)
+                if (!late) { owner.session.renewAccess(member, t0 + 90 * 86_400_000L); settle(owner, relay) }
+                now.set(end + 10_000)
+                if (late) {
+                    app.session.syncNow()
+                    assertEquals(SessionPhase.Denied, app.session.phase, app.describe())
+                    owner.session.renewAccess(member, t0 + 90 * 86_400_000L)
+                    settle(owner, relay)
+                }
+                untilApproved(app, relay)
+                note(app.session, "back")
+                settle(app, relay)
+                settle(owner, relay)
+                assertEquals(1, admitted(owner.session), "what it writes from then on arrives")
+            } finally {
+                devices.forEach { it.close() }
+                relay.stop()
+            }
+        }
+    }
 }

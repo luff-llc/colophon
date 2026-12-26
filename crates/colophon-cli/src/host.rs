@@ -1455,7 +1455,12 @@ impl Session {
                         }
                         out.faults.push(describe(f));
                         if matches!(out.failure, None | Some(CliError::HeadAhead)) {
-                            out.failure = failure_of(f).or(out.failure.take());
+                            // Asked because the home knows more than this member, whose time ran out: it wasn't renewed.
+                            let ended = matches!(f, Fault::Unauthorized { .. })
+                                .then(|| self.why_out(refusal.as_deref()))
+                                .flatten()
+                                .and_then(|code| Some(CliError::standing(code, crate::words::reason(code)?)));
+                            out.failure = ended.or_else(|| failure_of(f)).or(out.failure.take());
                         }
                     }
                     if let Some(secs) = wait {
@@ -1474,6 +1479,19 @@ impl Session {
             return Ok(PassEnd::StepLimit);
         }
         Err(CliError::local("an exchange pass did not end."))
+    }
+
+    /// Why a home that refused this member did, when its time ran out in the history held here: `expired`, or
+    /// `revoked` when the home says it was removed since. A home also says `refused:revoked` of an end that the
+    /// library's law set, so that one stays `expired`.
+    fn why_out(&self, refusal: Option<&str>) -> Option<&'static str> {
+        let account = self.engine.account();
+        let me = self.identity.id();
+        if !account.member_ran_out(&me) {
+            return None;
+        }
+        let by_law = account.member_law_end_ms(&me).is_some_and(|end| end < account.now_ms());
+        Some(if refusal == Some("refused:revoked") && !by_law { "revoked" } else { "expired" })
     }
 
     fn advance_exchange_clock(&mut self, now: i64) -> CliResult<()> {

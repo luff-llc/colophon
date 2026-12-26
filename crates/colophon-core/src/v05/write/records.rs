@@ -316,7 +316,7 @@ pub fn admitted_member(
     req.unknown.check()?;
     require(
         auth.member(&req.member_id()).is_none(),
-        "the member key is already in the account",
+        "the member key is already in the account: change its access or its end there, without a new request",
     )?;
     let parsed = Terms::parse(terms.clone(), TermsKind::Member)?;
     parsed.unknown().check()?;
@@ -372,7 +372,7 @@ pub fn prepare_grant(
     req.unknown.check()?;
     require(
         auth.member(&req.member_id()).is_none(),
-        "the member key is already in the account",
+        "the member key is already in the account: change its access or its end there, without a new request",
     )?;
     let parsed = Terms::parse(terms.clone(), TermsKind::Member)?;
     parsed.unknown().check()?;
