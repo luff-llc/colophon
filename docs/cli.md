@@ -337,7 +337,11 @@ library changed elsewhere:
 - It holds the member only for a sync, never while it waits. A command started during that sync
   waits for it, up to 10 seconds, where it is refused beside any other command.
 - It goes on when the home or the network is away, and ends with exit 3 when the key's access
-  ends. Its last line then says why (`"ok":false`). What it says to a person goes to standard error.
+  ends, once the library's home has said so: a member that is offline when its end passes may have
+  been given more time. Its last line then says why (`"ok":false`). It also ends, with exit 2,
+  when the library needs a newer `colophon`. What it says to a person goes to standard error.
+- A signal ends it at once and leaves nothing behind: what a sync has fetched is kept, and the
+  system lets go of the member. It ends too when nobody reads its lines any more.
 - The stream goes straight to the home and not through a proxy from `HTTPS_PROXY`. Where only a
   proxy gets out, it asks on the timer.
 

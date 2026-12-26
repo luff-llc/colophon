@@ -3,6 +3,9 @@
 //! A home's stream is a hint and nothing more (`docs/colophon-0.6-sync-stream.md`): when one wakes us, or the timer does
 //! while a stream is down, this makes the ordinary sync, and that decides what there is. The member's lock is held for
 //! that sync and for signing a stream's ticket, never while waiting, so other commands run beside it.
+//!
+//! It ends by itself only when the library says that this member's access is over (exit 3), when this version can't read
+//! the library any more, or when nobody reads its lines. Whatever else stops a sync is tried again, more and more seldom.
 use crate::dir::{is_in_use, select_member, MemberDir};
 use crate::commands::{ok, Reply};
 use crate::error::{usage, CliError, CliResult};
@@ -22,6 +25,9 @@ const SELDOM_MS: i64 = 600_000;
 const SAFETY_MS: i64 = 5 * 60_000;
 /// How soon to try again when another command holds the member.
 const BUSY_MS: i64 = 250;
+/// The least time from one sync to the next, however often a home speaks, and after a home ended a stream for good.
+const LEAST_MS: i64 = 1_000;
+const LEAST_BLOCKED_MS: i64 = 5_000;
 /// How long a stream's ticket waits for another command to finish.
 const TICKET_WAIT_MS: i64 = 20_000;
 
@@ -42,6 +48,10 @@ struct Watch {
     failed: u32,
     /// The last sync that went through.
     last: i64,
+    /// When the last sync began, whatever came of it.
+    began: i64,
+    /// What stopped the last one.
+    why: String,
     /// Whether the person was told last that the homes speak by themselves.
     told: Option<bool>,
 }
@@ -58,7 +68,7 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     let dir = select_member(&env.root, wanted)?;
     let now = env.now();
     let seen = crate::state::load(&dir)?.arrived;
-    let mut watch = Watch { dir, every: every * 1_000, lines: Vec::new(), seen, wanted: now, failed: 0, last: now, told: None };
+    let mut watch = Watch { dir, every: every * 1_000, lines: Vec::new(), seen, wanted: now, failed: 0, last: now, began: 0, why: String::new(), told: None };
     loop {
         if env.now() >= watch.due() && !watch.sync(env)? {
             // Whoever read the lines is gone.
@@ -93,17 +103,26 @@ impl Watch {
             self.wanted = env.now() + BUSY_MS;
             return Ok(true);
         };
-        let synced = s.sync_active(env);
+        self.began = env.now();
+        let synced = s.sync(env);
+        let mut whole = false;
         let now = env.now();
         let arrived = s.state.arrived.clone();
         match synced {
             Ok(synced) => {
-                synced.faults.iter().for_each(|f| env.say(f));
+                if let Some(stopped) = &synced.stopped {
+                    return Err(CliError::refused("newerFormat", stopped));
+                }
+                // A home that answers with something else than it should leaves a fault, and the sync goes through without it.
+                whole = synced.faults.is_empty();
                 self.failed = 0;
+                self.told_why(env, synced.faults.join(" "));
                 self.last = now;
                 self.wanted = i64::MAX;
             }
-            Err(e) if passes(&e) => {
+            // The library's own answer, and not that of something between: its home shows this library now.
+            Err(e @ CliError::Standing { .. }) if self.reached(env, &s) => return Err(e),
+            Err(e) => {
                 self.failed += 1;
                 let wait = self.every.saturating_mul(1 << (self.failed - 1).min(16)).min(SELDOM_MS.max(self.every));
                 let asked = match &e {
@@ -111,26 +130,37 @@ impl Watch {
                     _ => 0,
                 };
                 self.wanted = now + wait.max(asked);
-                if self.failed == 1 {
-                    env.say(&format!("colophon sync: {}", e.detail()));
-                }
+                self.told_why(env, e.detail().to_string());
             }
-            Err(e) => return Err(e),
         }
-        ended(&s, now)?;
-        if self.failed == 0 {
+        // Only a whole sync can tell that the access is over: until then the end may have been moved.
+        let over = if whole { ended(&s, now) } else { Ok(()) };
+        if self.failed == 0 && over.is_ok() {
             self.follow(&s)?;
         }
         // Others need not wait for the reader.
         drop(s);
         let changed: Vec<&String> = arrived.iter().filter(|(ns, n)| self.seen.get(*ns) != Some(n)).map(|(ns, _)| ns).collect();
-        if changed.is_empty() {
-            return Ok(true);
-        }
         let line = json!({"at": colophon_core::v05::write::format_date(now), "changed": changed, "stream": self.live()});
+        let news = !changed.is_empty();
         self.seen = arrived;
         let mut out = std::io::stdout().lock();
-        Ok(writeln!(out, "{line}").and_then(|()| out.flush()).is_ok())
+        // What came with the end is said before it.
+        let read = !news || writeln!(out, "{line}").and_then(|()| out.flush()).is_ok();
+        over.map(|()| read)
+    }
+
+    /// Says what stops the syncs, once for each new reason.
+    fn told_why(&mut self, env: &mut Env, why: String) {
+        if !why.is_empty() && why != self.why {
+            env.say(&format!("colophon sync: {why} Trying again."));
+        }
+        self.why = why;
+    }
+
+    /// Whether the member's home answers with this very library right now.
+    fn reached(&self, env: &mut Env, s: &Session) -> bool {
+        crate::join::fetch_head(env, &s.member.home).is_ok_and(|(account, ..)| account == s.member.account)
     }
 
     /// One stream for each of the library's homes as they are now.
@@ -159,7 +189,7 @@ impl Watch {
                 let events = match line.stream.next(now) {
                     StreamStep::Wake => {
                         // While a home has asked for a pause, the sync itself keeps to it.
-                        self.wanted = now;
+                        self.wanted = now.max(self.began + LEAST_MS);
                         Vec::new()
                     }
                     StreamStep::NeedTicketCall => self.ticket(env, &mut line.stream),
@@ -233,7 +263,9 @@ impl Watch {
         for event in events {
             match event {
                 // The sync says what became of the access, in the home's words.
-                StreamEvent::Blocked(Blocked::AccessEnded | Blocked::Refused(_) | Blocked::Released) => self.wanted = env.now(),
+                StreamEvent::Blocked(Blocked::AccessEnded | Blocked::Refused(_) | Blocked::Released) => {
+                    self.wanted = env.now().max(self.began + LEAST_BLOCKED_MS);
+                }
                 StreamEvent::Down { .. } | StreamEvent::Blocked(Blocked::Unsupported) if self.told != Some(false) => {
                     self.told = Some(false);
                     env.say(&format!("colophon sync: the library's home can't say when something changes just now; asking every {} s", self.every / 1_000));
@@ -260,12 +292,7 @@ impl Watch {
     }
 }
 
-/// Whether what stopped a sync passes by itself.
-fn passes(e: &CliError) -> bool {
-    matches!(e, CliError::Transport { .. } | CliError::HeadAhead) || e.reason() == "unavailable"
-}
-
-/// Refuses once this member's access is over: the last sync may have brought that very news.
+/// Refuses once the library's history has this member's access over.
 fn ended(s: &Session, now: i64) -> CliResult<()> {
     use colophon_core::v05::account::Standing;
     let Standing::Member(mut me) = s.engine.me() else { return Ok(()) };
