@@ -210,7 +210,7 @@ colophon query <tool> [args]    # sugar for read tools; pages with --cursor/--li
 colophon sync                   # catch up once and exit
 colophon watch [<namespace>…] [--kinds <kind>,…]   # one JSON line per change, until interrupted
 colophon blob get <ref> [-o <file>]   # read a blob the grant covers
-colophon proposals [--mine]     # proposals and how each was resolved
+colophon proposals              # proposals this key can read, its own included, and how each was resolved
 colophon log [--mine]           # what this member wrote
 colophon leave                  # drop the key and replica; ask a device to revoke
 colophon mcp                    # serve the same tools over stdio (tools/list, tools/call)

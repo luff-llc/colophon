@@ -412,6 +412,9 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
         "p-1",
     ]);
     assert_eq!(proposed["result"]["effect"], "proposed", "{proposed}");
+    // Whoever suggested it sees it wait, without the library's key.
+    let own = rig.agent_ok(&["--as", "suggester", "proposals"]);
+    assert!(own["proposals"].as_array().unwrap().iter().any(|p| p["kind"] == "addBook" && p["state"] == "pending"), "{own}");
     let listed = rig.owner_ok(&["proposals", "--namespace", "reading.books"]);
     let pending: Vec<&Value> = listed["proposals"]
         .as_array()

@@ -987,7 +987,7 @@ Beside those, `colophon mcp` on standard input offers seven reads about the libr
 `library_status` (what this key may do and until when, changes left, last catch-up, whether
 the library keeps purchases and this key reads them), `library_changes` (what waits to change
 and when, as `colophon changes`), `library_homes` (which is main, and a change that waits),
-`library_proposals` (suggestions and how each was answered), `library_requests` (as
+`library_proposals` (suggestions and how each was answered, as `colophon proposals`), `library_requests` (as
 `colophon requests`), `library_purchases` (as `colophon purchases`, with no receipts) and
 `library_conflicts` (as `colophon conflicts`). No
 MCP tool lets a key in or changes keys. Once a key's access has ended, only `library_status` answers. A key that is still waiting to be let in, has ended or was removed still

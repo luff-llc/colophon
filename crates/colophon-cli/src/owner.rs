@@ -5048,7 +5048,14 @@ pub(crate) fn readable_proposals(s: &Session, spaces: &[String]) -> Vec<colophon
 fn proposals(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     let o = Opts::parse(rest, &["--namespace"], &[])?;
     no_more(&o.positionals)?;
-    let mut s = open_device(env, wanted)?;
+    // Where no library's key is kept, the key here lists what it can read, its own suggestions included.
+    let mut s = match dirs(env, wanted) {
+        Ok((_, device)) => Session::open(env, device)?,
+        Err(e) if e.reason() == "noOwnerController" => {
+            crate::join::open(env, crate::dir::select_member(&env.root, wanted)?)?
+        }
+        Err(e) => return Err(e),
+    };
     s.sync(env)?;
     let spaces = match o.get("--namespace") {
         Some(n) => vec![n.to_string()],
