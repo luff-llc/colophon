@@ -302,5 +302,111 @@
         "then": "Only the blank cover and catalogue key of the first book are written; the second is listed as needing a look and the third as doubtful"
       }
     ]
+  },
+  {
+    "id": "books.suggested",
+    "title": "A book suggested by an episode or a saved article",
+    "summary": "An agent or app adds a book to reading.books as a candidate with `suggestedBy` {ref {namespace, kind, id}, label, url?}: the episode in listening.podcasts or the item in reading.saved that mentioned it, a short label (show and episode title, or article title) and its address. The book's plan stays unplanned until the person keeps it (setPlan wantToRead, `suggestedBy` stays as where it came from) or dismisses it (deleteBook). A field on the book rather than a new plan status, so readings, conflicts and apps at older pins are unchanged. Owner's gap list, 24 Dec 2026.",
+    "surfaces": [
+      "books"
+    ],
+    "interactions": [
+      {
+        "trigger": "Run colophon books suggest --title T --author A --from listening.podcasts:<episode> --label L",
+        "result": "An unplanned book with suggestedBy; the same suggestion again adds nothing"
+      },
+      {
+        "trigger": "Keep a suggestion in a books app",
+        "result": "setPlan wantToRead; the book still says what suggested it"
+      },
+      {
+        "trigger": "Dismiss a suggestion in a books app",
+        "result": "deleteBook"
+      }
+    ],
+    "states": [
+      "candidate (unplanned with suggestedBy)",
+      "kept",
+      "dismissed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "reading.books books (rows carry suggestedBy)",
+        "reading.books book"
+      ],
+      "writes": [
+        "reading.books addBook (suggestedBy)",
+        "reading.books editBook (suggestedBy, null clears)",
+        "reading.books setPlan wantToRead",
+        "reading.books deleteBook"
+      ]
+    },
+    "copy": [
+      "Suggested by <label>"
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [],
+    "impact": "medium",
+    "platforms": {
+      "core": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-books/src/specs.rs",
+          "crates/colophon-books/src/lib.rs",
+          "crates/colophon-books/src/query.rs"
+        ],
+        "tests": [
+          "crates/colophon-books/tests/domain_books.rs#a_suggested_book_carries_its_source_until_kept_or_dismissed"
+        ]
+      },
+      "swift": {
+        "status": "partial",
+        "source": [
+          "swift/Sources/ColophonBooksKit/SuggestedBy.swift",
+          "swift/Sources/ColophonSession/BookSuggestion.swift"
+        ],
+        "tests": []
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "implemented",
+        "source": [
+          "crates/colophon-cli/src/owner.rs"
+        ],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An episode in listening.podcasts mentions a book",
+        "when": "An agent runs books suggest with that episode and a label",
+        "then": "reading.books has the book unplanned with suggestedBy naming the episode and the label"
+      },
+      {
+        "given": "A suggested book",
+        "when": "The person keeps it",
+        "then": "Its plan is want to read and it still shows what suggested it"
+      },
+      {
+        "given": "A suggestedBy with no ref, a blank label or a non-http address",
+        "when": "It is written",
+        "then": "The write is refused as an invalid payload"
+      }
+    ]
   }
 ]

@@ -488,6 +488,7 @@ impl ReadingBooks {
                     "cover",
                     "publicationYear",
                     "catalogKey",
+                    "suggestedBy",
                 ],
             );
             extensions(&mut value, op);
@@ -545,6 +546,7 @@ impl ReadingBooks {
                         "cover",
                         "publicationYear",
                         "catalogKey",
+                        "suggestedBy",
                     ],
                 ),
                 "deleteBook" => book.deleted = true,
