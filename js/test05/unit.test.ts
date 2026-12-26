@@ -1294,7 +1294,7 @@ describe('approval and pairing', () => {
   class FlakyStore extends MemoryPrivateStore {
     failLedger = false;
     override async write(name: string, bytes: Uint8Array): Promise<void> {
-      if (this.failLedger && name === 'pairing-ledger.bin') throw new Error('disk full');
+      if (this.failLedger && name.startsWith('pairing-ledger-')) throw new Error('disk full');
       return super.write(name, bytes);
     }
   }
@@ -1307,6 +1307,7 @@ describe('approval and pairing', () => {
     await second.session.restore();
     return { first, second, store, secrets, member, owner };
   }
+  const ledger = (device: Device, part: string) => `pairing-ledger-${device.session.libraryId!}.${part}`;
   const commitment = async (s: Device) => (await s.session.beginJoinPairing()).commitment();
 
   test('a second commitment while one ceremony is live is refused and yields no nonce', async () => {
@@ -1353,6 +1354,73 @@ describe('approval and pairing', () => {
     first.close(); second.close();
   });
 
+  test('each library has its own count, also in one private store', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    for (let i = 0; i < 5; i++) await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
+    const kept = (await store.read('session.json'))!;
+    await store.remove('session.json');
+    const next = await Device.make({ privateStore: store, secrets, member, owner });
+    await next.session.create();
+    expect(next.session.libraryId).not.toBe(first.session.libraryId);
+    await next.session.abandonApproval((await next.session.beginApproval(await commitment(second))).pairing);
+    await store.write('session.json', kept);
+    const back = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await back.session.restore();
+    await expect(back.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+    back.close(); next.close(); first.close(); second.close();
+  });
+
+  test('a lost ledger closes one hour: later looks and relaunches do not start it again', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
+    await store.remove(ledger(first, 'bin'));
+    let ahead = 0;
+    const look = async (minutes: number): Promise<Device> => {
+      ahead += minutes * 60_000;
+      const device = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner, now: () => Date.now() + ahead });
+      await device.session.restore();
+      return device;
+    };
+    for (const minutes of [0, 30, 25]) {
+      const again = await look(minutes);
+      await expect(again.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+      again.close();
+    }
+    const later = await look(10);
+    await later.session.abandonApproval((await later.session.beginApproval(await commitment(second))).pairing);
+    later.close(); first.close(); second.close();
+  });
+
+  test('a lost ledger first seen by a clock that ran ahead opens an hour after the clock is corrected', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
+    await store.remove(ledger(first, 'bin'));
+    const at = async (minutes: number): Promise<Device> => {
+      const device = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner, now: () => Date.now() + minutes * 60_000 });
+      await device.session.restore();
+      return device;
+    };
+    for (const minutes of [24 * 60, 0, 55]) {
+      const again = await at(minutes);
+      await expect(again.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+      again.close();
+    }
+    const later = await at(65);
+    await later.session.abandonApproval((await later.session.beginApproval(await commitment(second))).pairing);
+    later.close(); first.close(); second.close();
+  });
+
+  test('the one ledger an earlier version kept for every library is not looked at, and the count then holds', async () => {
+    const { first, second, store, secrets, member, owner } = await ledgerWorld();
+    await store.write('pairing-ledger.bin', new TextEncoder().encode("an earlier version's ledger"));
+    await store.write('pairing-ledger.generation', new TextEncoder().encode('5'));
+    const updated = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
+    await updated.session.restore();
+    for (let i = 0; i < 5; i++) await updated.session.abandonApproval((await updated.session.beginApproval(await commitment(second))).pairing);
+    await expect(updated.session.beginApproval(await commitment(second))).rejects.toMatchObject({ code: 'pairing:limit' });
+    updated.close(); first.close(); second.close();
+  });
+
   test('when the ledger cannot be persisted, no nonce is produced', async () => {
     const { first, second, store } = await ledgerWorld();
     store.failLedger = true;
@@ -1363,14 +1431,14 @@ describe('approval and pairing', () => {
   test('the ledger alone rolled back (its recorded generation kept), or deleted, does not restore the budget after a relaunch', async () => {
     const { first, second, store, secrets, member, owner } = await ledgerWorld();
     await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    const early = (await store.read('pairing-ledger.bin'))!;
+    const early = (await store.read(ledger(first, 'bin')))!;
     for (let i = 0; i < 4; i++) await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    await store.write('pairing-ledger.bin', early);
+    await store.write(ledger(first, 'bin'), early);
     const relaunched = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
     await relaunched.session.restore();
     await expect(relaunched.session.beginApproval(await commitment(second))).rejects.toThrow();
     relaunched.close();
-    await store.remove('pairing-ledger.bin');
+    await store.remove(ledger(first, 'bin'));
     const again = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
     await again.session.restore();
     await expect(again.session.beginApproval(await commitment(second))).rejects.toThrow();
@@ -1392,11 +1460,11 @@ describe('approval and pairing', () => {
   test('the residual limit: a wholesale restore of the ledger and its generation restores the budget', async () => {
     const { first, second, store, secrets, member, owner } = await ledgerWorld();
     await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    const early = (await store.read('pairing-ledger.bin'))!;
-    const earlyFloor = (await store.read('pairing-ledger.generation'))!;
+    const early = (await store.read(ledger(first, 'bin')))!;
+    const earlyFloor = (await store.read(ledger(first, 'generation')))!;
     for (let i = 0; i < 4; i++) await first.session.abandonApproval((await first.session.beginApproval(await commitment(second))).pairing);
-    await store.write('pairing-ledger.bin', early);
-    await store.write('pairing-ledger.generation', earlyFloor);
+    await store.write(ledger(first, 'bin'), early);
+    await store.write(ledger(first, 'generation'), earlyFloor);
     const relaunched = await Device.make({ medium: first.medium, privateStore: store, secrets, member, owner });
     await relaunched.session.restore();
     await relaunched.session.beginApproval(await commitment(second));

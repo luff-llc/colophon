@@ -693,10 +693,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Pairing before approval (§7.3, §9.1)
 
     /**
-     * The pairing ledger of this device (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
-     * core. Kept sealed under the device key in the private directory (`pairing-ledger.bin`), its generation recorded beside
-     * it (`pairing-ledger.generation`): a missing, edited or older ledger opens as a spent budget. It records sessions only,
-     * never a request.
+     * The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
+     * core. Kept sealed under the device key in the private directory (`pairing-ledger-<library>.bin`), its generation
+     * recorded beside it (`.generation`). Each library has its own, so the count of one this device left never closes the next.
+     * A missing, edited or older ledger opens as a spent budget, for one hour from the first look at it. It records sessions
+     * only, never a request.
      *
      * Every change happens under [withLedger]: a lock on `pairing-ledger.lock` in the private directory, taken by every
      * process ([java.nio.channels.FileChannel.lock]) and every session in this process (a JVM-wide monitor per file, since
@@ -705,22 +706,21 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * another instance started is seen live (`pairing:busy`), and a change is sealed and written before the lock goes.
      */
     private var ledger: Triple<String, PairingFailureLimiter, ULong>? = null
-    private val ledgerFile = File(configuration.privateDirectory, "pairing-ledger.bin")
-    private val ledgerFloorFile = File(configuration.privateDirectory, "pairing-ledger.generation")
+    private fun ledgerFile(account: String, part: String) = File(configuration.privateDirectory, "pairing-ledger-$account.$part")
     private val ledgerLockFile = File(configuration.privateDirectory, "pairing-ledger.lock")
-    private fun storedGeneration(): ULong = AtomicFile.read(ledgerFloorFile, 64)?.toString(Charsets.UTF_8)?.trim()?.toULongOrNull() ?: 0uL
+    private fun storedGeneration(account: String): ULong = AtomicFile.read(ledgerFile(account, "generation"), 64)?.toString(Charsets.UTF_8)?.trim()?.toULongOrNull() ?: 0uL
     private fun loadLedger(account: String): PairingFailureLimiter {
-        val sealed = AtomicFile.read(ledgerFile, 1 shl 20) ?: ByteArray(0)
-        val opened = configuration.deviceSecrets.key(account).use { key -> key.lend { PairingFailureLimiter.open(sealed, it, account, storedGeneration(), nowMs) } }
+        val sealed = AtomicFile.read(ledgerFile(account, "bin"), 1 shl 20) ?: ByteArray(0)
+        val opened = configuration.deviceSecrets.key(account).use { key -> key.lend { PairingFailureLimiter.open(sealed, it, account, storedGeneration(account), nowMs) } }
         ledger = Triple(account, opened, opened.generation())
         return opened
     }
     /** Persists the sealed ledger, then its generation (the lock is held). Throws when either cannot be written: a start is then never answered with a nonce (fail closed). */
     private fun keepLedger(account: String, limiter: PairingFailureLimiter) {
         val sealed = configuration.deviceSecrets.key(account).use { key -> key.lend { k -> withEntropy(32) { limiter.seal(k, account, it) } } }
-        AtomicFile.write(ledgerFile, sealed)
+        AtomicFile.write(ledgerFile(account, "bin"), sealed)
         val generation = limiter.generation()
-        AtomicFile.write(ledgerFloorFile, generation.toString().toByteArray(Charsets.UTF_8))
+        AtomicFile.write(ledgerFile(account, "generation"), generation.toString().toByteArray(Charsets.UTF_8))
         ledger = Triple(account, limiter, generation)
     }
     /** Runs [body] on the ledger under the cross-instance lock; a change it made is persisted before the lock is released, also when it throws. */
@@ -733,14 +733,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     // The held ledger is current when the store still has the generation it was loaded or persisted at;
                     // its own later changes (a confirmed pairing's release) are then kept. Otherwise another instance wrote.
                     val held = ledger
-                    val limiter = if (held != null && held.first == account && held.third == storedGeneration()) held.second else loadLedger(account)
-                    val base = ledger?.third ?: 0uL
+                    val before = storedGeneration(account)
+                    val limiter = if (held != null && held.first == account && held.third == before) held.second else loadLedger(account)
+                    // Compared with what is stored: a ledger that opened as spent is kept too, so its hour runs from now, not
+                    // from every later look.
                     try {
                         val out = body(limiter)
-                        if (limiter.generation() != base) keepLedger(account, limiter)
+                        if (limiter.generation() != before) keepLedger(account, limiter)
                         return out
                     } catch (e: Exception) {
-                        if (runCatching { limiter.generation() }.getOrNull() != base) runCatching { keepLedger(account, limiter) }
+                        if (runCatching { limiter.generation() }.getOrNull() != before) runCatching { keepLedger(account, limiter) }
                         throw e
                     }
                 }
