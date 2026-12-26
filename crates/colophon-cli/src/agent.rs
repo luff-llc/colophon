@@ -52,7 +52,7 @@ const MEMORY: &str = "agent.json";
 /// What this agent decided and has not finished doing, by request, in the member's own folder.
 const DECIDED: &str = "agent-decided.json";
 
-const HELP: &str = "agent run | mcp | leave | kinds | ask | show | take | decline | undo | allow | area | play | replay | rule (see colophon help)";
+const HELP: &str = "agent run | mcp | leave | kinds | module | brief | ask | show | take | decline | undo | allow | area | play | replay | rule (see colophon help)";
 
 /// `colophon agent <verb>`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
@@ -60,6 +60,15 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     if verb == "kinds" && rest.is_empty() {
         let v = Value::Array(kinds());
         return Ok(ok(v.clone(), format!("{v:#}")));
+    }
+    if verb == "module" {
+        return module(rest);
+    }
+    if verb == "brief" {
+        let o = Opts::parse(rest, &["--into"], &[])?;
+        let [path] = o.positionals.as_slice() else { return Err(usage("agent brief <module.json> [--into <part>]")) };
+        let brief = crate::module::brief_in(path, o.get("--into"))?;
+        return Ok(ok(brief.clone(), format!("{brief:#}")));
     }
     if verb == "mcp" {
         // `--brief` is ours; the rest is what `mcp` takes.
@@ -123,6 +132,41 @@ pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
         ("allow", []) => allow(env, wanted, &brief, &o),
         _ => Err(usage(HELP)),
     }
+}
+
+/// A module that puts this agent into any part of a library: its kinds, what it asks to do there and, from a brief,
+/// what it is told. The brief leaves the part open, as the rest of the module does.
+fn module(rest: &[String]) -> CliResult<Reply> {
+    let o = Opts::parse(rest, &["--brief", "--name"], &[])?;
+    if !o.positionals.is_empty() {
+        return Err(usage("agent module [--brief <file>] [--name <name>]"));
+    }
+    let mut out = json!({
+        "format": colophon_law::modules::installed::MODULE_FORMAT,
+        "name": "agent",
+        "about": "Lets people ask an agent for changes here, and lets the agent answer",
+        "kinds": {"@": kinds()},
+        "asks": [{"id": "work", "acts": ["@.read", "@.write"]}],
+    });
+    if let Some(path) = o.get("--brief") {
+        let known = brief(Some(path))?;
+        let mut told = read_file(path)?;
+        told["namespace"] = json!("@");
+        out["name"] = json!(plain(&known.name));
+        out["about"] = json!(known.about);
+        out["agent"] = told;
+    }
+    if let Some(name) = o.get("--name") {
+        out["name"] = json!(name);
+    }
+    crate::module::check(&out, None).map_err(|e| usage(format!("{e}. Give it a name with --name")))?;
+    Ok(ok(out.clone(), format!("{out:#}")))
+}
+
+/// A name for people as one for a module: `Garden helper` is `garden-helper`.
+fn plain(name: &str) -> String {
+    let words = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty());
+    words.collect::<Vec<_>>().join("-").to_ascii_lowercase()
 }
 
 fn read_file(path: &str) -> CliResult<Value> {

@@ -89,6 +89,11 @@ impl Garden {
 }
 
 fn garden() -> Garden {
+    garden_with(colophon_agent::kinds())
+}
+
+/// A garden whose app has `more` kinds beside its own.
+fn garden_with(more: Vec<Value>) -> Garden {
     static TOKEN_SET: Once = Once::new();
     TOKEN_SET.call_once(|| std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN));
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
@@ -99,7 +104,7 @@ fn garden() -> Garden {
     // One document brings the app's kinds and the agent's.
     // An app adds the agent's kinds to its own.
     let mut kinds: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file("app.kinds.json")).unwrap()).unwrap();
-    kinds.extend(colophon_agent::kinds());
+    kinds.extend(more);
     kinds.sort_by_key(|k| k["name"].as_str().map(str::to_string));
     let kinds = g.private("kinds.json", &json!(kinds).to_string());
     g.run(&g.owner, &["namespace", "add", "garden", "--kinds", &kinds]);
@@ -115,6 +120,43 @@ fn garden() -> Garden {
 
 fn program() -> String {
     format!("bun {}", file("program.js"))
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn an_agent_goes_into_a_part_as_a_module_and_out_again() {
+    let g = garden_with(vec![]);
+    let run = |brief: &str| g.try_run(&g.agent, &["agent", "run", "--brief", brief, "--once", "--command", &program()]);
+    let refused = run(&file("brief.json")).unwrap_err();
+    assert!(refused.detail().contains("garden has no kind"), "{refused:?}");
+
+    // The brief goes in and comes out as it was, whatever part it names.
+    let made = g.run(&g.owner, &["agent", "module", "--brief", &file("brief.json")]);
+    assert_eq!((&made["name"], &made["agent"]["namespace"]), (&json!("garden-helper"), &json!("@")));
+    let module = g.private("garden-helper.json", &made.to_string());
+    let back = g.run(&g.owner, &["agent", "brief", &module, "--into", "garden"]);
+    assert_eq!(back, serde_json::from_str::<Value>(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap());
+    assert!(g.try_run(&g.owner, &["agent", "brief", &module]).is_err(), "in which part?");
+    let read = g.run(&g.owner, &["module", "read", &module, "--into", "garden"]);
+    assert_eq!(read["notChecked"], json!(["its agent needs plant, chore in garden, which the module does not bring"]));
+
+    let put = |more: &[&str]| g.run(&g.owner, &[&["module", "install", &module, "--into", "garden", "--for", "Garden helper"], more].concat());
+    let plan = put(&["--dry-run"]);
+    assert_eq!(plan["kinds"].as_array().unwrap().len(), 4, "{plan}");
+    assert!(run(&file("brief.json")).is_err(), "a dry run adds nothing");
+    assert_eq!(put(&["--yes"])["changed"], true);
+    let listed = g.run(&g.owner, &["module", "list"]);
+    assert_eq!((&listed["modules"][0]["name"], &listed["modules"][0]["keys"][0]["label"]), (&json!("garden-helper@garden"), &json!("Garden helper")));
+
+    let id = g.ask("I watered the fern. The basil looks cramped.");
+    run(&g.private("here.json", &back.to_string())).unwrap();
+    check_answer(&g, &id);
+
+    // Out again: the agent is out with it, and what was asked and answered stays.
+    let other = g.ask("And the basil?");
+    g.run(&g.owner, &["module", "remove", "garden-helper@garden", "--yes"]);
+    assert!(run(&file("brief.json")).is_err());
+    assert_eq!((&g.request(&other)["status"], &g.request(&id)["status"]), (&json!("new"), &json!("done")));
 }
 
 /// The four changes of the stand-in's answer came out as the rules say.

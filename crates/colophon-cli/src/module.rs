@@ -7,6 +7,7 @@ use crate::commands::{ok, publish_write, Reply};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
 use crate::owners::{catch_up, OwnersDevice, Waits};
+use colophon_agent::{Brief, BRIEF_FORMAT, OWN_KINDS};
 use colophon_core::catalog::TRANSLATIONS;
 use colophon_core::v05::account::Account;
 use colophon_core::v05::kinds::{Kind, Kinds};
@@ -81,14 +82,55 @@ pub fn check(document: &Value, into: Option<&str>) -> Result<Checked, String> {
             _ => unknown.push(format!("rule {name} is for an engine this version lacks")),
         }
     }
-    if module.agent.is_some() {
-        unknown.push("its agent is checked by what runs it".into());
+    match told(&module) {
+        None => {}
+        Some(Ok(None)) => unknown.push("its agent is checked by what runs it".into()),
+        Some(Ok(Some((_, brief)))) => {
+            let brought = |kind: &str| kinds.get(brief.namespace.as_str()).is_some_and(|k| k.get(kind).is_some());
+            let lacks: Vec<&str> =
+                brief.see.iter().map(String::as_str).chain(OWN_KINDS).filter(|k| !brought(k)).collect();
+            if !lacks.is_empty() {
+                unknown.push(format!("its agent needs {} in {}, which the module does not bring", lacks.join(", "), brief.namespace));
+            }
+        }
+        Some(Err(e)) => wrong.push(format!("its agent: {e}")),
     }
     Ok(Checked {
         module,
         wrong,
         unknown,
     })
+}
+
+/// What a module's agent is told, in the section the module was put into, when that is a brief for
+/// `colophon agent`. `Ok(None)` for another program's agent.
+fn told(module: &Module) -> Option<Result<Option<(Value, Brief)>, String>> {
+    let mut told = Value::Object(module.agent.clone()?);
+    if told["format"] != BRIEF_FORMAT {
+        return Some(Ok(None));
+    }
+    // `@` is the section here too.
+    let open = told["namespace"].as_str().and_then(|ns| ns.strip_prefix('@')).map(str::to_owned);
+    if let (Some(rest), Some(section)) = (open, &module.section) {
+        told["namespace"] = json!(format!("{section}{rest}"));
+    }
+    Some(Brief::read(&told).and_then(|brief| match valid_namespace(&brief.namespace) {
+        true => Ok(Some((told, brief))),
+        false => Err(format!("{:?} is not a namespace", brief.namespace)),
+    }))
+}
+
+/// The brief a module brings, for `agent run --brief`, in the section it works in.
+pub(crate) fn brief_in(path: &str, into: Option<&str>) -> CliResult<Value> {
+    let module = checked(path, &document(path)?, into)?.module;
+    if into.is_none() && module.section.is_some() {
+        return Err(usage(format!("{} fits any part of the library: say which one it is in with --into", module.name)));
+    }
+    match told(&module) {
+        Some(Ok(Some((brief, _)))) => Ok(brief),
+        Some(Err(e)) => Err(CliError::local(format!("{path}: its agent: {e}"))),
+        None | Some(Ok(None)) => Err(CliError::local(format!("{path} brings no brief for `colophon agent`"))),
+    }
 }
 
 const DOING: &str = "change translations";
@@ -450,6 +492,25 @@ mod tests {
             let refused = check(&m, into).err().unwrap();
             assert!(refused.contains("names no section"), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_modules_agent_is_read_with_it() {
+        let mut m = module();
+        let read = |m: &Value| check(m, Some("stock")).unwrap();
+        m["agent"] = json!({"format": "another/1"});
+        assert_eq!(read(&m).unknown, ["its agent is checked by what runs it"]);
+        m["agent"] = json!({"format": "colophon/agent/1", "name": "Helper", "about": "Helps", "namespace": "@.tidy",
+            "instructions": "Tidy.", "see": ["ask"], "touch": {"ask": ["title"]}});
+        let checked = read(&m);
+        assert_eq!(told(&checked.module).unwrap().unwrap().unwrap().1.namespace, "stock.tidy");
+        assert_eq!(checked.unknown, ["its agent needs agent, allow, request in stock.tidy, which the module does not bring"]);
+        // The section's name goes on with a dot, or not at all.
+        m["agent"]["namespace"] = "@/x".into();
+        assert!(read(&m).wrong[0].contains("is not a namespace"));
+        m["agent"]["namespace"] = "@".into();
+        m["agent"]["model"] = "any".into();
+        assert!(read(&m).wrong[0].contains("a brief has no \"model\""));
     }
 
     #[test]

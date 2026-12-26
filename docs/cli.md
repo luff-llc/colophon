@@ -1045,6 +1045,21 @@ takes a field away again when nothing was there before. A library that has `requ
 can't take these: use a new section.
 A change in a request that this agent did not decide itself is never made, whoever put it there.
 
+An agent can go into a part of a library as a [module](#modules). The part keeps the app's kinds already:
+
+```sh
+colophon agent module --brief brief.json > garden-helper.json
+colophon --dir .owner module install garden-helper.json --into garden --for 'Garden helper'
+colophon agent brief garden-helper.json --into garden > here.json     # for whoever got only the module
+colophon --dir .garden-agent agent run --brief here.json --claude
+```
+
+The module adds the agent's four kinds and lets that one key read and write the part. The brief travels with it and leaves
+the part open, so the same file fits any part with the kinds it names. Installing runs nothing, and the
+library doesn't hold the agent to its brief: `agent run` and `agent mcp` do that, so whoever has the key is trusted with
+the whole part. Without `--brief` it carries the kinds and the ask alone. In a part with a different kind called `request`,
+`answer`, `agent` or `allow`, the install is refused, or `agent run` is. `module remove garden-helper@garden` takes the key out of the library; requests and answers stay.
+
 One thing may write several records, such as a grocery that leaves the shopping list for the kitchen.
 The answer then gives each further change `with`, the place of the first, and the person sees one
 change with one Undo. A change they asked for under a condition ("if there's a sale") is offered with

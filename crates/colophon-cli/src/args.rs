@@ -303,6 +303,11 @@ commands:
   agent leave --brief <file>
                       this agent is switched off for good: requests stop waiting for it
   agent kinds         the record kinds an app adds for its agent
+  agent module [--brief <file>] [--name <name>]
+                      the same kinds as a module, with what the agent asks to do and is told:
+                      for `module install --into <part> --for <agent>`
+  agent brief <module.json> [--into <part>]
+                      the brief a module brings, for --brief
   agent ask --brief <file> <text> | show | take <change> | decline <change> | undo <change>
                       the person's side, as an app does it
   agent allow --brief <file> --kind <kind> --fields a,b [--make] [--until 30d] [--off]
