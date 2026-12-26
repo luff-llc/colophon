@@ -165,7 +165,7 @@ fn an_agent_goes_into_a_part_as_a_module_and_out_again() {
     // Out again: the agent is out with it, and what was asked and answered stays.
     let other = g.ask("And the basil?");
     g.run(&g.owner, &["module", "remove", "garden-helper@garden", "--yes"]);
-    assert_eq!(refused(run(&file("brief.json"))), "notGranted");
+    assert_eq!(refused(run(&file("brief.json"))), "revoked");
     assert_eq!((&g.request(&other)["status"], &g.request(&id)["status"]), (&json!("new"), &json!("done")));
 }
 
