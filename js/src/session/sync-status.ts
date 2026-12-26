@@ -15,14 +15,18 @@ export type LibraryRefusal = 'homeFull' | 'notPaidFor' | 'accessEnded' | 'other'
 export type LibrarySyncStatus =
   /** No home keeps the library. */
   | { kind: 'deviceOnly' }
-  /** `lastMs`: absent before the first sync of this session. */
-  | { kind: 'synced'; lastMs?: number }
+  /** No exchange with a home has finished yet since the library was opened. */
+  | { kind: 'notYet' }
+  /** The last exchange finished, and no home refused, failed or left anything. */
+  | { kind: 'synced'; lastMs: number }
   /** No answer. */
   | { kind: 'offline'; lastMs?: number }
   /** The home answered that it can't serve now (5xx, busy). */
   | { kind: 'homeUnavailable'; lastMs?: number }
   | { kind: 'refused'; refusal: LibraryRefusal; lastMs?: number }
-  /** The library has a change that this version can't read, so nothing is sent. */
+  /** An exchange ended before everything was through. It goes on by itself. */
+  | { kind: 'unfinished'; lastMs?: number }
+  /** The library has a change that this version can't read, so nothing is sent; or it was moved to a newer format. */
   | { kind: 'updateNeeded'; lastMs?: number }
   /** The home, or the library's own rules, no longer take this device's changes. */
   | { kind: 'notAccepted'; lastMs?: number };
@@ -49,8 +53,8 @@ function isUnavailable({ homeIssues, homeFaults }: Exchange): boolean {
 /** The library's own rules, as this device holds them, refused its call: its access ended. */
 const isCallRefused = ({ homeIssues }: Exchange): boolean => homeIssues.some(({ problem }) => problem.kind === 'callRefused');
 
-/** Whether a home refused or failed something in this exchange: then it is no sync, and the last one stays when it was. @internal */
-export const fellShort = (exchange: Exchange): boolean => refusalOf(exchange) !== undefined || isUnavailable(exchange) || isCallRefused(exchange);
+/** Whether anything went wrong or was left in this exchange: then it is no sync, and the last one stays when it was. @internal */
+export const fellShort = ({ homeIssues, homeFaults }: Exchange): boolean => homeIssues.length > 0 || homeFaults.length > 0;
 
 export function librarySyncStatus(state: SessionState, homesConfigured: boolean): LibrarySyncStatus {
   if (!homesConfigured) return { kind: 'deviceOnly' };
@@ -61,6 +65,9 @@ export function librarySyncStatus(state: SessionState, homesConfigured: boolean)
   if (unavailable) return { kind: 'homeUnavailable', ...last };
   const refusal = refusalOf(state);
   if (refusal) return { kind: 'refused', refusal, ...last };
-  if (homeFaults.some(({ fault }) => cannotReadHistory(fault))) return { kind: 'updateNeeded', ...last };
-  return { kind: settled.kind === 'unauthorized' || settled.kind === 'error' || isCallRefused(state) ? 'notAccepted' : 'synced', ...last };
+  // A stopped library exchanges nothing: only a later version goes on with it.
+  if (settled.kind === 'disabled' || homeFaults.some(({ fault }) => cannotReadHistory(fault))) return { kind: 'updateNeeded', ...last };
+  if (settled.kind === 'unauthorized' || settled.kind === 'error' || isCallRefused(state)) return { kind: 'notAccepted', ...last };
+  if (fellShort(state) || settled.kind !== 'idle') return { kind: 'unfinished', ...last };
+  return state.lastSyncedMs === undefined ? { kind: 'notYet' } : { kind: 'synced', lastMs: state.lastSyncedMs };
 }

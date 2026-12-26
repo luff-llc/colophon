@@ -238,9 +238,11 @@ opens offline before the engine is loaded (30 s, doubling to 5 min, at once when
 home no longer has the library only if that home answered for it before; otherwise the address may be wrong. Leaving in a
 browser deletes what it keeps, and asks first while changes wait.
 
-**The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `synced`,
-`offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `updateNeeded` or `notAccepted`,
-with `lastMs`, when one last worked. `state.lastSyncedMs` moves only when no home refused or failed anything. A home that
+**The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `notYet`,
+`synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `unfinished`, `updateNeeded`
+or `notAccepted`, with `lastMs`, when one last worked. It is `synced` only after an exchange that finished with no issue and no
+fault at any home, and only then does `state.lastSyncedMs` move; before the first it is `notYet`, and a stopped library is
+`updateNeeded`. A home that
 answers 5xx or "busy" is `homeUnavailable`, not `offline`; one that names why it refused, as a full one does with 507, is
 `refused`. While an exchange is under way the status stays what the one before it came to. `flow.words.rowStatus` and
 `flow.words.syncLine` have the words, and `mountWebLibrary` shows the line over the content while something is wrong.

@@ -1,7 +1,9 @@
 // What the last sync came to, over the real relay: a refused write is no sync, a full home says that it is full, a home that
 // answers but can't serve isn't "offline", and each line says since when.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type HomeAnswer, type HomeRequest, HomeTransportError, init, LibraryFlow } from '../src/session/index.js';
+import { glue, type HomeAnswer, type HomeRequest, HomeTransportError, init, LibraryFlow, type SessionState } from '../src/session/index.js';
+import type { ExchangeFault } from '../src/session/records.js';
+import { librarySyncStatus } from '../src/session/sync-status.js';
 import { flowLibrary } from './flow-library.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { Device } from './support.ts';
@@ -65,6 +67,25 @@ test('the sync status names what is wrong, and the last sync keeps its time unti
   await settle(owner);
   expect(await sync()).toEqual([{ kind: 'synced' }, true]);
   await flow.close(); owner.close();
+});
+
+test('it is synced only after an exchange that finished with nothing left', async () => {
+  const { owner, homes, flowOf } = await flowLibrary(host);
+  const { session } = owner, flow = await flowOf(owner), lastMs = Date.now(), real = session.state, home = 'home';
+  const at = (change: Partial<SessionState>) => librarySyncStatus({ ...real, homeIssues: [], homeFaults: [], settledSyncState: { kind: 'idle' }, lastSyncedMs: lastMs, ...change }, true);
+  expect(at({})).toEqual({ kind: 'synced', lastMs });
+  // Opened, and its home hasn't answered yet.
+  const reopened = await Device.make({ medium: owner.medium, member: owner.member, homes: [{ endpoint: homes[0]!.endpoint, transport: { send: () => new Promise<HomeAnswer>(() => {}) } }] });
+  await reopened.session.restore();
+  const there = new LibraryFlow(reopened.session, { appName: 'Notes' });
+  expect(there.syncStatus).toEqual({ kind: 'notYet' });
+  expect(at({ lastSyncedMs: undefined })).toEqual({ kind: 'notYet' });
+  expect([flow.words.rowStatus({ kind: 'notYet' }, 'home.test'), flow.words.syncLine({ kind: 'notYet' })]).toEqual(['Kept at home.test', undefined]);
+  expect(at({ settledSyncState: { kind: 'disabled' } })).toEqual({ kind: 'updateNeeded', lastMs });
+  expect(at({ homeIssues: [{ home, problem: { kind: 'stillWaiting' } }] })).toEqual({ kind: 'unfinished', lastMs });
+  expect(at({ homeFaults: [{ home, fault: { kind: glue.ExchangeFaultKind.Malformed } as ExchangeFault }] })).toEqual({ kind: 'unfinished', lastMs });
+  expect(flow.words.syncLine({ kind: 'unfinished', lastMs })).toContain('The last sync didn’t finish');
+  await flow.close(); await there.close(); owner.close(); reopened.close();
 });
 
 test('a library with no home is on this browser only, whatever its last sync state', async () => {

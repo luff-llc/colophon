@@ -130,20 +130,21 @@ export class LibraryFlowWords {
   /** The Library row: where the library is kept, or what stops it syncing. */
   rowStatus(status: LibrarySyncStatus, homeName: string | undefined): string {
     switch (status.kind) {
-      case 'synced': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
+      case 'synced': case 'notYet': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
       case 'refused': if (status.refusal === 'homeFull') return 'Home full'; if (status.refusal === 'accessEnded') return 'Read-only at your home'; return 'Not syncing';
       default: return 'Not syncing';
     }
   }
   /** One line under the Library page's header, and over the content when something is wrong: when it last synced and what to do. */
   syncLine(status: LibrarySyncStatus, nowMs: number = Date.now()): string | undefined {
-    if (status.kind === 'deviceOnly') return undefined;
+    if (status.kind === 'deviceOnly' || status.kind === 'notYet') return undefined;
     const last = status.lastMs, here = this.thisDevice, app = this.appName;
-    if (status.kind === 'synced') return last === undefined ? undefined : nowMs - last < 60_000 ? 'Synced just now' : `Synced ${when(last, nowMs)}`;
+    if (status.kind === 'synced') return nowMs - status.lastMs < 60_000 ? 'Synced just now' : `Synced ${when(status.lastMs, nowMs)}`;
     const line = (): string => {
       switch (status.kind) {
         case 'offline': return `Changes stay on ${here} until your home answers; ${app} tries again by itself.`;
         case 'homeUnavailable': return `Your home isn’t working right now. Changes stay on ${here}; ${app} tries again by itself.`;
+        case 'unfinished': return `The last sync didn’t finish, so changes may still be only on ${here}; ${app} tries again by itself.`;
         case 'notAccepted': return `Your home stopped accepting changes from ${here}. They stay here. Open Settings > Library to check your keys and homes.`;
         case 'updateNeeded': return `This version of ${app} can’t read your library’s latest changes. Yours stay on ${here} until you update ${app}.`;
         case 'refused': switch (status.refusal) {

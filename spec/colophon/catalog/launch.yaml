@@ -145,7 +145,7 @@
     js:
       status: implemented
       source: [js/src/session/sync-status.ts#librarySyncStatus, js/src/session/library-flow.ts#syncStatus, js/src/session/library-words.ts#syncLine]
-      tests: ["js/test05/sync-status.test.ts#the sync status names what is wrong, and the last sync keeps its time until one works again", "js/test05/unit.test.ts#a sync that stops at history it cannot take is no sync, and only an entry of a later version asks for an update"]
+      tests: ["js/test05/sync-status.test.ts#the sync status names what is wrong, and the last sync keeps its time until one works again", "js/test05/sync-status.test.ts#it is synced only after an exchange that finished with nothing left", "js/test05/unit.test.ts#a sync that stops at history it cannot take is no sync, and only an entry of a later version asks for an update"]
   acceptance:
     - given: A home that answers 507 refused:overQuota
       when: The device syncs
