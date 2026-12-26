@@ -1,8 +1,9 @@
 //! `items` with `query.search`, `query.source` or `query.availability`: a scan of the shelf the rest of the
 //! query names, in its order, over each item's details and its saved text on this device.
 //!
-//! A page stops at its `limit` or after [`SCAN_BYTES`] of text, and `next` goes on from there, so paging
-//! through every match reads each article once whatever the library's size.
+//! A page stops at its `limit`, before it would read more than [`SCAN_BYTES`] of saved text, or after
+//! [`SCAN_ITEMS`] items, and `next` goes on from there, so paging through every match reads each article once
+//! whatever the library's size. A page can have no match and still have a `next`.
 use crate::host::{answered, copy, decoded, encoded, manifest, refused, Article, NoText, NAMESPACE};
 use crate::strv;
 use colophon_core::model::Outcome;
@@ -12,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use unicode_normalization::char::{compose, decompose_compatible};
 
-/// Saved text one page reads at most.
-const SCAN_BYTES: usize = 128 * 1024 * 1024;
+/// Saved text one page reads at most: as much as the largest one article's text may be.
+const SCAN_BYTES: u64 = 16 * 1024 * 1024;
+/// Items one page looks at, at most.
+const SCAN_ITEMS: u32 = 2_000;
 /// Words one search may have.
 const MAX_WORDS: usize = 32;
 /// Characters of the page a snippet shows around the match.
@@ -34,6 +37,29 @@ struct Scan {
     text: u64,
     away: u64,
     unreadable: u64,
+}
+
+/// What one page may still look at.
+struct Budget {
+    bytes: u64,
+    items: u32,
+}
+
+impl Budget {
+    fn page() -> Self {
+        Self { bytes: SCAN_BYTES, items: SCAN_ITEMS }
+    }
+
+    /// Whether one more item fits, with `size` bytes of text to read. The first item of a page always does, so
+    /// every page goes on.
+    fn takes(&mut self, size: u64) -> bool {
+        if self.items < SCAN_ITEMS && (self.items == 0 || size > self.bytes) {
+            return false;
+        }
+        self.items -= 1;
+        self.bytes = self.bytes.saturating_sub(size);
+        true
+    }
 }
 
 pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result<Outcome<Value>> {
@@ -64,7 +90,7 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
     }
     let limit = args["limit"].as_u64().unwrap_or(50) as usize;
     let mut rows = Vec::new();
-    let mut read = 0;
+    let mut budget = Budget::page();
     let more = 'scan: loop {
         let page = answered!(engine.query(NAMESPACE, "items", json!({"query": rest, "limit": 100, "offset": scan.at}))?);
         if scan.revision.is_empty() {
@@ -75,17 +101,23 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
         }
         let page = &page["value"];
         for row in page["rows"].as_array().into_iter().flatten() {
-            if rows.len() == limit || read >= SCAN_BYTES {
+            if rows.len() == limit {
+                break 'scan true;
+            }
+            let detail = answered!(engine.query(NAMESPACE, "item", json!({"id": row["id"], "includeDeleted": true}))?);
+            let detail = &detail["value"];
+            let source = match detail["selectedSource"].as_str() {
+                None => None,
+                Some(source) => Some(answered!(manifest(engine, strv(row, "id"), source)?)),
+            };
+            if !budget.takes(source.as_ref().map_or(0, |m| m["metadata"]["size"].as_u64().unwrap_or(0))) {
                 break 'scan true;
             }
             scan.at += 1;
-            let detail = answered!(engine.query(NAMESPACE, "item", json!({"id": row["id"], "includeDeleted": true}))?);
-            let detail = &detail["value"];
-            let bytes = match detail["selectedSource"].as_str() {
+            let bytes = match &source {
                 None => Err(NoText::NotSaved),
-                Some(source) => copy(engine, &answered!(manifest(engine, strv(row, "id"), source)?))?,
+                Some(source) => copy(engine, source)?,
             };
-            read += bytes.as_ref().map_or(0, Vec::len);
             let article = bytes.as_ref().map_err(|why| *why).and_then(|b| Article::read(b).ok_or(NoText::Unreadable));
             match &article {
                 Ok(_) => scan.text += 1,
@@ -292,6 +324,19 @@ mod tests {
         let folded = fold(text);
         let words = words(search);
         !words.is_empty() && words.iter().all(|w| w.find(&folded).is_some())
+    }
+
+    #[test]
+    fn a_page_looks_at_so_much_and_always_goes_on() {
+        let mut page = Budget::page();
+        assert!(page.takes(SCAN_BYTES - 10) && page.takes(10) && page.takes(0));
+        assert!(!page.takes(1));
+        // One larger than a page's worth is still read, alone.
+        let mut page = Budget::page();
+        assert!(page.takes(SCAN_BYTES + 1));
+        assert!(!page.takes(1));
+        let mut page = Budget::page();
+        assert_eq!((0..SCAN_ITEMS + 5).filter(|_| page.takes(0)).count(), SCAN_ITEMS as usize);
     }
 
     #[test]

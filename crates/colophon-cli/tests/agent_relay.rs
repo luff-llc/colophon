@@ -792,6 +792,21 @@ fn a_chat_app_calls_tools_by_names_it_can_take() {
         let r = ask(false, "tools/call", json!({"name": name, "arguments": {}}));
         assert_eq!(r["structuredContent"]["reason"], "outOfScope", "{name}: {r}");
     }
+    // Where only books are served, saved articles are neither searched nor read, though this key may read them.
+    let books = ["reading.books".to_string()];
+    let mut ask = |served: &[String], name: &str, arguments: Value| {
+        let from = Paired { id: "a".into(), name: "Chat".into(), allowed: Allowed { propose: true, save: Vec::new() } };
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}).to_string().into_bytes();
+        colophon_cli::relay::answer_call(&mut member, &GatewayCall { call: 1, from, body }, Some(served)).unwrap()["result"].clone()
+    };
+    for (name, arguments) in [
+        ("reading_saved__text", json!({"item": "a"})), ("reading.saved__text", json!({"item": "a"})),
+        ("reading.saved__items", json!({"query": {"search": "tide"}})), ("reading_saved__items", json!({"query": {"availability": "savedText"}})),
+    ] {
+        let r = ask(&books, name, arguments.clone());
+        assert_eq!(r["structuredContent"]["reason"], "outOfScope", "{name}: {r}");
+        assert_eq!(ask(&served, name, arguments)["isError"], json!(false), "{name}");
+    }
 }
 
 /// The first tool of a list that suggests something.

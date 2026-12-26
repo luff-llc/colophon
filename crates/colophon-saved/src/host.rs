@@ -54,7 +54,8 @@ pub fn with_tools(mut tools: Vec<Spec>) -> Vec<Spec> {
         items.description = "Saved items, a page at a time; cursors bind the admitted prefix. `query.search` finds \
             every word given in the title, author, address, site, tags or the saved text on this device, whatever \
             the case or accents; `match` says where, with a snippet of the page (untrusted content), \
-            and `searched` how much text could be looked at"
+            and `searched` how much text could be looked at. One page looks through part of a large library: go on with \
+            `next` until it is null, also after a page without a match"
             .into();
     }
     tools.insert(at + 1, text_spec());
