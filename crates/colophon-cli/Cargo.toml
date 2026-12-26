@@ -39,6 +39,9 @@ getrandom = { version = "=0.4.3", default-features = false }
 # Descriptor-relative, symlink-refusing file access for the member directory (safe wrappers
 # over openat and friends; already in the workspace's lock).
 rustix = { version = "=1.1.6", features = ["fs", "process"] }
+# A signal ends `follow` with an empty snapshot (`src/main.rs`, the program's only unsafe code; already in the
+# workspace's lock through rustix).
+libc = "0.2"
 # A small blocking HTTP client; TLS through the platform's stack (native-tls), no rustls.
 ureq = { version = "=3.5.2", default-features = false, features = ["native-tls-no-default"] }
 # `mcp --relay`: Ligature's device tunnel is a WebSocket (blocking client, TLS through

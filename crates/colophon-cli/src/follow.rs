@@ -9,11 +9,11 @@
 //!
 //! What it may see is what its key was let in to read, no more. When that access ends, it empties
 //! the file and stops.
-use crate::commands::Reply;
+use crate::commands::{ok, Reply};
 use crate::dir::{select_member, Dir};
 use crate::error::{CliError, CliResult};
 use crate::host::{fresh, Env, Session};
-use crate::now::{one_line, Note, Open, Playing, Recent, Snapshot, HEARD_MS, REFRESH_MS};
+use crate::now::{one_line, Note, Open, Playing, Recent, Snapshot, HEARD_MS, NOT_RUNNING, REFRESH_MS};
 use crate::relay::Socket;
 use crate::transport::HttpRequest;
 use colophon_core::model::{OperationView, Outcome};
@@ -29,6 +29,7 @@ use colophon_core::v06::session::{Command, Event, Persisted, Policy};
 use colophon_listening::now_playing::{self, Anchor, ClockOffset};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const PODCASTS: &str = now_playing::NAMESPACE;
@@ -49,6 +50,8 @@ const PING_MS: u64 = 30_000;
 /// A session key is delegated for a day; it is replaced an hour before.
 const DELEGATION_MS: i64 = 86_400_000;
 const RENEW_MS: i64 = DELEGATION_MS - 3_600_000;
+/// How often the clock is held against this key's access: a part can end by time alone.
+const ACCESS_MS: i64 = 5_000;
 /// The longest wait for a frame, so a due timer is never far off.
 const WAIT_MS: i64 = 1_000;
 /// Opening the socket, and each read of its handshake.
@@ -112,6 +115,15 @@ struct Transcript {
     words: Vec<(i64, String)>,
 }
 
+/// The person or the computer asked the program to stop.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// Ask a running `follow` to stop and leave nothing of the library behind, within a moment. Safe in a signal handler.
+/// Whether it was asked before.
+pub fn stop() -> bool {
+    STOP.swap(true, Ordering::Relaxed)
+}
+
 /// Everything `follow` holds while it runs.
 struct Follow {
     session: Session,
@@ -135,6 +147,8 @@ struct Follow {
     /// What each app told it has open, by part and device, with when that was last heard.
     open: BTreeMap<(String, String), (Open, i64)>,
     polled: i64,
+    /// When this key's access was last held against the clock.
+    checked: i64,
     /// Wall clock less monotonic: it jumps when the computer slept.
     drift: i64,
 }
@@ -198,20 +212,20 @@ pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         recent: Vec::new(),
         open: BTreeMap::new(),
         polled: 0,
+        checked: 0,
     };
     let Err(e) = f.follow(env);
+    if STOP.load(Ordering::Relaxed) {
+        Snapshot::ended(env.now(), NOT_RUNNING).write(&f.dir)?;
+        return Ok(ok(json!({"ok": true, "stopped": true}), "Stopped.".into()));
+    }
     end(&f.dir, env.now(), &e)?;
     Err(e)
 }
 
 /// Whatever ended it, nothing of the library stays behind in the file.
 fn end(dir: &Dir, now: i64, why: &CliError) -> CliResult<()> {
-    Snapshot {
-        written_ms: now,
-        ended: Some(why.detail().to_string()),
-        ..Default::default()
-    }
-    .write(dir)
+    Snapshot::ended(now, why.detail()).write(dir)
 }
 
 impl Follow {
@@ -220,6 +234,9 @@ impl Follow {
         self.read_library(env);
         self.sit_all(env)?;
         loop {
+            if STOP.load(Ordering::Relaxed) {
+                return Err(CliError::refused("stopped", "Stopped."));
+            }
             self.awake(env)?;
             self.drive(env)?;
             self.listen(env)?;
@@ -239,6 +256,8 @@ impl Follow {
             .session_account(now)
             .access(self.session.id(), namespace, now)
             .is_some()
+            // The library's law can end one part earlier than the key's own terms do.
+            && self.session.engine.account().may_read(namespace)
     }
 
     /// The parts this key may read and a person would call activity (not the library's own
@@ -254,9 +273,12 @@ impl Follow {
             .collect()
     }
 
-    /// Stop once the person removed this key or its time ran out.
-    fn check_access(&mut self, env: &Env) -> CliResult<()> {
-        self.parts = self.parts_now(env);
+    /// Stop once the person removed this key or its time ran out. Whether the parts it may read are others now: then
+    /// what was read of them is read again (`read_library`, `sit_all`).
+    fn check_access(&mut self, env: &Env) -> CliResult<bool> {
+        self.checked = self.clocks.mono();
+        let parts = self.parts_now(env);
+        let was = std::mem::replace(&mut self.parts, parts);
         let now = env.now();
         let account = self.session.engine.account();
         let ended = match account.me() {
@@ -274,8 +296,21 @@ impl Follow {
         };
         match ended {
             Some(code) => Err(over(code)),
-            None => Ok(()),
+            None => Ok(was != self.parts),
         }
+    }
+
+    /// Access ends by time without a word from the home: hold it against the clock.
+    fn check_time(&mut self, env: &mut Env) -> CliResult<()> {
+        if self.clocks.mono() - self.checked < ACCESS_MS {
+            return Ok(());
+        }
+        self.session.engine.advance(env.now())?;
+        if self.check_access(env)? {
+            self.read_library(env);
+            self.sit_all(env)?;
+        }
+        Ok(())
     }
 
     /// After the computer slept, the connection is dead and other members' clocks have moved on
@@ -354,11 +389,11 @@ impl Follow {
         };
         let head = self.session.engine.account().head();
         self.stream.on_history(head.0);
-        self.check_access(env)?;
-        if changed || head != before {
+        let moved = self.check_access(env)?;
+        if changed || moved || head != before {
             self.read_library(env);
         }
-        if head != before {
+        if moved || head != before {
             self.sit_all(env)?;
         }
         Ok(())
@@ -553,6 +588,7 @@ impl Follow {
         if !self.parts.iter().any(|p| p == PODCASTS) {
             self.live = None;
             self.saved = None;
+            self.transcript = Transcript::default();
         }
         for part in self.parts.clone() {
             self.sit(env, &part)?;
@@ -650,6 +686,7 @@ impl Follow {
     }
 
     fn tick(&mut self, env: &mut Env) -> CliResult<()> {
+        self.check_time(env)?;
         let clock = self.clocks.both(env);
         let head = self.session.engine.account().head();
         for part in self.seats.keys().cloned().collect::<Vec<_>>() {
@@ -737,7 +774,20 @@ impl Follow {
         Ok(())
     }
 
+    /// Whether `member` is a device or an app: only those have something playing or open in front of a person, so an
+    /// agent's word for it isn't taken.
+    fn is_persons(&self, member: &str) -> bool {
+        use colophon_core::model::MemberKind;
+        self.session.engine.account().members().iter()
+            .any(|m| m.member.id == member && matches!(m.member.kind, MemberKind::Device | MemberKind::App))
+    }
+
     fn told(&mut self, env: &mut Env, event: Event, clock: Clock) -> CliResult<()> {
+        let event = match event {
+            Event::HolderChanged { claim } => Event::HolderChanged { claim: claim.filter(|c| self.is_persons(&c.holder)) },
+            Event::Snapshot { claim, .. } | Event::Message { claim, .. } if !self.is_persons(&claim.holder) => return Ok(()),
+            event => event,
+        };
         let Some(seat) = self.seats.get_mut(PODCASTS) else {
             return Ok(());
         };
@@ -851,13 +901,8 @@ impl Follow {
     // --- What is open -----------------------------------------------------------------------
 
     /// A device said what it has open in `part`, or nothing any more.
-    /// Only a device or an app has something open in front of a person: an agent's word for it isn't taken.
     fn opened(&mut self, part: &str, member: String, told: Option<&[u8]>, now: i64) {
-        use colophon_core::model::MemberKind;
-        let told = told.filter(|_| {
-            self.session.engine.account().members().iter()
-                .any(|m| m.member.id == member && matches!(m.member.kind, MemberKind::Device | MemberKind::App))
-        });
+        let told = told.filter(|_| self.is_persons(&member));
         let slot = (part.to_string(), member);
         match told.and_then(|t| Open::told(part, t, now)) {
             Some(mut new) => {
@@ -966,7 +1011,8 @@ impl Follow {
         Some(Recent {
             at_ms,
             part: crate::words::part(part),
-            by: by(o),
+            by: one_line(&o.author_label, 60),
+            agent: o.origin == "ai",
             what: what.to_string(),
             about,
         })
@@ -1179,16 +1225,6 @@ impl Follow {
 /// This key's access is over, in the words of its reason.
 fn over(code: &str) -> CliError {
     CliError::refused(code, crate::words::reason(code).unwrap_or(code))
-}
-
-/// Who made a record, as a person knows them.
-fn by(o: &OperationView) -> String {
-    let label = one_line(&o.author_label, 60);
-    if o.origin == "ai" {
-        format!("{label} (an agent)")
-    } else {
-        label
-    }
 }
 
 fn millis(seconds: f64) -> i64 {

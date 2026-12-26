@@ -53,6 +53,8 @@ pub fn modules() -> colophon_core::domain::ModuleRegistry {
         .with(&colophon_books::ReadingBooks)
 }
 
+pub use follow::stop as stop_following;
+
 /// Whether a tool exists, regardless of what a member may call: a domain's, or one this host answers.
 pub(crate) fn has_tool(tool: &str) -> bool {
     tool == colophon_saved::host::TEXT_TOOL || colophon_core::v05::account::Account::has_tool(&modules(), tool)

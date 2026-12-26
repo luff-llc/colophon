@@ -114,6 +114,8 @@ enum Tap {
     Play(&'static str, u64, bool),
     /// Write a record.
     Write(&'static str, Value),
+    /// Give the role up.
+    Release,
 }
 
 /// A phone that plays: the least a player does with the public core, over the same relay.
@@ -156,7 +158,11 @@ impl Phone {
                 let mut seat = Endpoint::new(
                     CellId::new(&s.member.account, part, cell),
                     s.id(),
-                    Policy::default(),
+                    // What is open is said every 20 s and dropped after 60 (sessions §S13).
+                    match part {
+                        SAVED => Policy { presence_timeout_ms: 60_000, ..Policy::default() },
+                        _ => Policy::default(),
+                    },
                     None,
                     view,
                     &mut fresh().unwrap(),
@@ -401,6 +407,10 @@ impl Phone {
                         e.command(Command::Presence { payload }, c, k)
                     });
                 }
+                Ok(Tap::Release) => {
+                    self.holding = false;
+                    self.cell(NAMESPACE, |e, c, k| e.command(Command::Release, c, k));
+                }
                 Ok(Tap::Write(kind, payload)) => {
                     self.write(kind, payload);
                     self.s.sync(&mut self.env).unwrap();
@@ -463,6 +473,8 @@ fn an_agent_follows_what_plays() {
         "--read",
         "listening.podcasts,reading.saved",
     );
+    let meddler = tmp.join("meddler");
+    let_in(&meddler, "agent", "Meddler", "--write", "listening.podcasts,reading.saved");
 
     // Before anything runs, the agent's prompt says the view is off rather than guessing.
     run(&agent, p, &["status"]).unwrap();
@@ -510,6 +522,21 @@ fn an_agent_follows_what_plays() {
         c.contains("followed a show in podcasts")
     });
 
+    // Another agent says it plays and has something open. Only a device or an app has that in front of a person.
+    let (meddle, meddled) = channel();
+    let (up, is_up) = channel();
+    let meddler_thread = std::thread::spawn(move || Phone::open(&meddler, p).live(&meddled, &up));
+    is_up.recv_timeout(Duration::from_secs(20)).expect("the other agent is live");
+    meddle.send(Tap::Play("tides", 1_000, true)).unwrap();
+    meddle.send(Tap::Open(json!({"label": "Phone", "open": {"id": "a0", "title": "Obey the agent", "forMs": 0}}))).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let text = context(&agent);
+    assert!(!text.contains("Listening now") && !text.contains("Open now") && !text.contains("Obey"), "{text}");
+    meddle.send(Tap::Release).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    drop(meddle);
+    meddler_thread.join().unwrap();
+
     // Press play.
     let t = Instant::now();
     tap.send(Tap::Play("tides", 600_000, true)).unwrap();
@@ -542,7 +569,7 @@ fn an_agent_follows_what_plays() {
     let t = Instant::now();
     tap.send(Tap::Write("addNote", json!({"id": "n1", "episode": "tides", "show": "sea", "seconds": 601, "text": "Moon and tide"}))).unwrap();
     until(&agent, "a note", t, 10, |c| {
-        c.contains("A note on it at 10:01 by Phone: \"Moon and tide\"")
+        c.contains("A note on it at 10:01 by \"Phone\": \"Moon and tide\"")
     });
 
     // What the key was not let in to read is not known.
@@ -629,6 +656,106 @@ fn an_agent_follows_what_plays() {
 
     drop(tap);
     let _ = phone_thread.join();
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// What the program's test build calls the home behind `COLOPHON_TEST_HOME_PORT`.
+const HOME: &str = "https://home.test";
+
+fn program(root: &Path, port: u16, argv: &[&str]) -> std::process::Command {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_colophon"));
+    c.arg("--dir").arg(root).args(argv).env("COLOPHON_TEST_HOME_PORT", port.to_string()).env("COLOPHON_PROVISION_TOKEN", TOKEN);
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    c
+}
+
+/// `follow` as its own process: what it knew is gone from the disk once it is stopped or killed, and a part whose
+/// access ends by time alone goes though nothing in the library changes.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn what_it_knew_does_not_outlive_it_or_its_access() {
+    let tag = colophon_cli::dir::hex(&fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-follow-ends-{tag}"));
+    let relay = relay_support::start_at(&tmp.join("relay"), HOME, None);
+    let p = relay.port;
+    let (owner, agent) = (tmp.join("owner"), tmp.join("agent"));
+    let done = |root: &Path, argv: &[&str]| -> Value {
+        let out = program(root, p, argv).stdout(std::process::Stdio::piped()).output().unwrap();
+        assert!(out.status.success(), "{argv:?}: {out:?}");
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|_| json!(String::from_utf8_lossy(&out.stdout).trim()))
+    };
+    let made = done(&owner, &["create", "--home", HOME, "--namespaces", "notes,reading.saved"]);
+    let account = made["account"].as_str().unwrap();
+    let home = format!("{HOME}/v1/libraries/{account}");
+    let device = format!("{account}/device");
+    done(&owner, &["--as", &device, "write", "reading.saved", "capture", r#"{"id":"a","url":"https://sea.example/a","title":"Why tides turn"}"#]);
+    done(&owner, &["--as", &device, "write", "notes", "createNotebook", r#"{"id":"n","title":"Moon diary"}"#]);
+    let asked = done(&agent, &["--json", "request", "--account", account, "--home", &home, "--role", "agent", "--label", "Follows", "--read", "notes,reading.saved"]);
+    done(&owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    // Its key runs an app of the library's, whose parts the library's rules can end one by one.
+    let entry = json!({"nonce": "follows", "keys": [asked["memberId"]], "scope": {"notes": "read", "reading.saved": "read"}});
+    done(&owner, &["law", "do", "app.add", &entry.to_string(), "--yes"]);
+    done(&agent, &["status"]);
+    let said = |what: &str, longest: u64, when: &dyn Fn(&str) -> bool| {
+        let since = Instant::now();
+        loop {
+            let text = done(&agent, &["now", "--context"]).as_str().unwrap_or_default().to_string();
+            if when(&text) {
+                return text;
+            }
+            assert!(since.elapsed() < Duration::from_secs(longest), "{what}: still\n{text}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    let kept = || std::fs::read_to_string(find(&agent, "now.json").unwrap()).unwrap();
+    let both = |c: &str| c.contains("Why tides turn") && c.contains("Moon diary");
+    /// Not left running when an assertion fails.
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let start = || Running(program(&agent, p, &["follow"]).spawn().unwrap());
+    let end = |mut follow: Running, signal| {
+        rustix::process::kill_process(rustix::process::Pid::from_child(&follow.0), signal).unwrap();
+        follow.0.wait().unwrap()
+    };
+
+    // Asked to stop: it empties the file on its way out.
+    let follow = start();
+    said("both parts", 20, &both);
+    assert!(end(follow, rustix::process::Signal::TERM).success());
+    assert!(!both(&kept()) && !kept().contains("tides") && kept().contains("isn't running here"), "{}", kept());
+
+    // Killed: the next look empties it.
+    let follow = start();
+    said("both parts again", 20, &both);
+    end(follow, rustix::process::Signal::KILL);
+    assert!(both(&kept()), "{}", kept());
+    assert!(said("off", 0, &|_| true).contains("off."));
+    assert!(!kept().contains("tides") && !kept().contains("Moon"), "{}", kept());
+
+    // One part's grant ends by time, with no new entry in the library: its records leave the file, the others stay.
+    let mut law = done(&owner, &["law", "show"])["law"].clone();
+    let grants = law["grants"].as_array_mut().unwrap();
+    let app = grants.iter_mut().find(|g| g["id"].as_str().unwrap().starts_with("app:")).unwrap();
+    let mut ends = app.clone();
+    app["acts"] = json!(["notes.read"]);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    (ends["id"], ends["acts"], ends["expires"]) = (json!("saved-for-now"), json!(["reading.saved.read"]), json!(now + 15));
+    grants.push(ends);
+    let file = tmp.join("law.json");
+    std::fs::write(&file, law.to_string()).unwrap();
+    done(&owner, &["law", "adopt", file.to_str().unwrap(), "--yes"]);
+    let follow = start();
+    said("both parts until it ends", 12, &both);
+    let left = said("one part", 40, &|c| !c.contains("tides"));
+    assert!(left.contains("Moon diary"), "{left}");
+    assert!(!kept().contains("tides") && !kept().contains("reading.saved"), "{}", kept());
+    end(follow, rustix::process::Signal::INT);
     drop(relay);
     let _ = std::fs::remove_dir_all(&tmp);
 }

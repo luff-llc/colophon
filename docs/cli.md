@@ -397,7 +397,9 @@ that whether it still plays isn't known. A home without live connections is look
 minutes instead, and tells only what was saved.
 
 `now` alone prints the same for a person, and `--json now` for a program. When `follow` isn't
-running, `now` exits 3 (`notFollowing`), and `now --context` says in one line that the view is off
+running, `now` exits 3 (`notFollowing`) and empties what an earlier `follow` that was killed left. One
+that is stopped (Ctrl-C, or a service manager's stop) empties it itself, and a part whose access ends
+by time goes within seconds. Names, titles and words from the library are always in quotes. When it isn't running, `now --context` says in one line that the view is off
 and exits 0, because a hook that fails can hold back the person's message.
 
 ## Watching and the call allowance
