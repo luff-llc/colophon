@@ -51,7 +51,7 @@ private func activation() -> SeenActivation {
                               vetoDeadlineMs: nil, fullSet: false, components: ["keyring"], removes: ["old"], adds: ["new"],
                               vetoes: [], vetoable: false)
         let notices = SessionNotices(notices: Notices(pending: [earlier], activations: [], owed: [], controllersWithoutSlot: [],
-                                                      vaultRetiring: false, noHome: false), waiting: [change()])
+                                                      vaultRetiring: false, noHome: false, cameSecond: nil), waiting: [change()])
         #expect(notices.addsKeyDue(["new", "other"]) == 500)
         #expect(notices.dropsKeyDue("old") == 500)
         #expect(notices.addsKeyDue(["55555555555555555555555555555555"]) == 260_000_000)
