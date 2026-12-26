@@ -353,6 +353,8 @@ export interface LibraryRenewal {
   /** The operations each part can be opened for to an agent. */
   readonly agentOptions: readonly RenewalRecord[];
 }
+/** A part of the library to give a member, at a level it doesn't have there. */
+export interface AddedRecord { readonly namespace: string; readonly access: 'read' | 'propose' | 'write'; readonly kinds?: readonly string[] }
 export interface RenewalRecord { readonly namespace: string; readonly access: 'Read' | 'Propose' | 'Write'; readonly kinds?: readonly string[] | null }
 /** What the worker hands the facade after each operation. */
 export interface SessionSnapshot {

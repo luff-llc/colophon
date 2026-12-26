@@ -97,6 +97,7 @@ export const KeysWords = {
 /** The fixed words of what a device, app or agent may do. */
 export const AccessWords = {
   title: 'Access', button: 'Edit Access', giveAgain: 'Give Access Again', remove: 'Remove', none: 'No other apps or agents can use your library.',
+  reads: 'Reads', suggests: 'Suggests changes', changes: 'Changes',
   endTitle: 'Ends', endNever: 'Until you remove it', endMonth: 'In 30 days', endYear: 'In a year', save: 'Save',
   footer: 'You can give more here. To give less, remove it and let it in again with less.',
 } as const;
@@ -157,6 +158,8 @@ export class LibraryFlowWords {
       case 'accessWaiting':
         return notice.dueMs === undefined || notice.dueMs <= nowMs ? `More access for “${notice.name}” is proposed and takes effect after your library’s waiting period. ${KeysWords.waitingChanges} shows it until then.`
           : `More access for “${notice.name}” is proposed. It can take effect ${when(notice.dueMs, nowMs)}: finish it in ${KeysWords.waitingChanges} then.`;
+      case 'accessHasLimits': return `“${notice.name}” may use part of your library only within limits, which ${this.thisDevice} can’t keep while giving it more. Nothing changed. Remove it and let it in again with what it needs.`;
+      case 'notForAgents': return `“${notice.name}” can’t be given that for ${partWords(notice.part)} here. Nothing changed.`;
       case 'accessLimited': return `Your library’s own rules end access for “${notice.name}” ${day(notice.untilMs, nowMs)} at the latest. Nothing changed. Choose an earlier end.`;
       case 'keyRemovalWaiting':
         return notice.dueMs <= nowMs ? `Removing ${this.quotedKey(notice.key)} waits your library’s waiting period. It shows as being removed in Keys until then.`

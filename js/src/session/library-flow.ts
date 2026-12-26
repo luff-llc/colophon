@@ -81,6 +81,10 @@ export type LibraryFlowNotice =
   | { kind: 'changeNeedsProposal'; delayMs: number }
   /** More access waits the library's delay. `dueMs`: absent while no home has recorded the change. */
   | { kind: 'accessWaiting'; name: string; dueMs?: number }
+  /** It may use a part of the library only in certain ways, and giving more would drop that limit. */
+  | { kind: 'accessHasLimits'; name: string }
+  /** The library has no operations there that an agent may be given, or the agent has a limit of its own there. */
+  | { kind: 'notForAgents'; name: string; part: string }
   /** The library's rules end this access at `untilMs` at the latest. */
   | { kind: 'accessLimited'; name: string; untilMs: number }
   | { kind: 'keyRemovalWaiting'; key: LibraryKey; dueMs: number }

@@ -564,15 +564,16 @@
       },
       "js": {
         "status": "partial",
-        "gap": "Gives a new end; giving more of the library is not built yet.",
+        "gap": "A device, app or agent whose access ran out signs no call to a home until it knows its new end (the core answers refused:expired), so it doesn't learn of access given again by itself.",
         "source": [
-          "js/src/session/library-access.ts#giveAgain",
           "js/src/session/library-access.ts#change",
+          "js/src/session/library-access.ts#giveAgain",
           "js/src/session/library-access.ts#rows"
         ],
         "tests": [
           "js/test05/library-access.test.ts#access that ended is given again as it was shown, services too, and not once it changed since",
-          "js/test05/library-access.test.ts#access that must wait says until when, and is there once the change is finished"
+          "js/test05/library-access.test.ts#access that must wait says until when, and is there once the change is finished",
+          "js/test05/library-access.test.ts#an agent gets only the operations agents may have, one kind of change at a time, and a limit is never dropped"
         ]
       },
       "cli": {

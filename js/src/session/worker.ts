@@ -15,7 +15,7 @@ import { closeAll, withEntropy } from './secrets.js';
 import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProblem, type HomeRequest, type HomeTransport } from './transport.js';
 import {
   ConfiguredHome, emptyNotices, noDuties, noticesFrom, phaseUsable, samePhase, SessionRefusal,
-  type AccessRequest, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type LibraryRenewal, type RemovalCard, type RouteState, type Suggestion,
+  type AccessRequest, type AddedRecord, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type LibraryRenewal, type RemovalCard, type RouteState, type Suggestion,
   type LinkedPerson, type SessionConfiguration, type SessionNotices, type RelayedRequest, type ScannedRequest, type SessionPhase, type SessionSnapshot, type WriteReceipt,
   type ServiceGrant, type ServiceTerms, waitingChange, type WaitingChange, type WaitingRow,
 } from './types.js';
@@ -1372,14 +1372,14 @@ export class SessionWorker {
     return JSON.parse(scope) as LibraryRenewal;
   }
   /**
-   * Gives a member a later end (`member.access`), signed only while its grant is exactly the one that was `reviewed`: the
+   * Gives a member more parts, a later end, or both in one change of law (`member.access`), signed only while its grant is exactly the one that was `reviewed`: the
    * key that signs reads it again, whatever this device showed.
    */
-  changeAccess(reviewed: LibraryRenewal, { expiresMs }: { expiresMs?: number }, signal?: AbortSignal): Promise<SessionSnapshot> {
+  changeAccess(reviewed: LibraryRenewal, { records = [], expiresMs }: { records?: readonly AddedRecord[]; expiresMs?: number }, signal?: AbortSignal): Promise<SessionSnapshot> {
     return this.ownerOperation(signal, async (owner, custody, ownerId, waiting) => {
       if (JSON.stringify(this.grantOf(owner, reviewed.member)) !== JSON.stringify(reviewed)) throw new SessionError('staleRevision');
       if (expiresMs !== undefined && (expiresMs <= this.nowMs || reviewed.expires === null || expiresMs <= reviewed.expires || reviewed.limit !== null && expiresMs > reviewed.limit)) throw new SessionError('staleRevision');
-      const args = { member: reviewed.member, ...(expiresMs === undefined ? {} : { expires: glue.account_format_date(BigInt(expiresMs)) }) };
+      const args = { member: reviewed.member, ...(records.length === 0 ? {} : { records }), ...(expiresMs === undefined ? {} : { expires: glue.account_format_date(BigInt(expiresMs)) }) };
       await this.byLaw(owner, custody, ownerId, JSON.stringify({ operation: 'do', act: 'member.access', args }), waiting);
     });
   }

@@ -432,7 +432,10 @@ and the notice `deviceMayHoldKey` says to look in Keys.
 Every other change begins with `const review = await flow.access.review(row)`, for a row here or in `flow.devices.rows`: the
 whole grant. Show `flow.words.grant(review, ends)`, because a new end gives all of it back, what it signs for too. Then
 `access.giveAgain(review, ends)` gives access that ended until `ends` (milliseconds, or `null` until someone removes it), and
-`access.change(review, { ends })` gives a later end to access that still runs. Pass the very review that was shown: if the
+`access.change(review, { reads, suggests, changes, ends })` gives more of the library, a later end, or both, to access that
+still runs. Offer `flow.access.parts`; a part it has already is left as it is, and nothing is ever taken away here. An agent
+gets parts or an end, not both at once, and only the operations the library allows agents by default (`review.agentOptions`).
+Someone whose access to a part has limits of its own isn't given more of that part, because the limit would go. Pass the very review that was shown: if the
 grant changed since, nothing is signed and the answer is `reviewAgain`. The key that signs reads the grant again itself.
 `review` gives `undefined` for a row that isn't current, and for a grant with conditions that can't be shown here. Where the
 library's rules make it wait, the answer is `waiting`, and it is finished in the changes that wait.

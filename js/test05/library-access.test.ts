@@ -5,7 +5,7 @@ import { glue, init, type MemoryMedium } from '../src/session/index.js';
 import { DAY, flowLibrary, HOUR } from './flow-library.ts';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
-import { Device, note } from './support.ts';
+import { admitted, Device, note } from './support.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
@@ -94,4 +94,69 @@ test('access that must wait says until when, and is there once the change is fin
   expect(flow.state.notice).toBeUndefined();
   expect(row().hasEnded).toBe(false);
   owner.close(); reader.close();
+}, 120_000);
+
+test('a device is given another part: it reads what was there and writes, never more than was asked, and loses it when removed', async () => {
+  const { owner, clock, homes, settle, join, flowOf } = await flowLibrary(host);
+  const flow = await flowOf(owner);
+  await note(owner.session, 'before');
+  const tablet = await join('Tablet', { asks: ['tasks'] });
+  await flow.devices.refresh();
+  const row = () => flow.devices.rows.find(d => d.name === 'Tablet')!;
+  expect(flow.access.parts).toEqual(['notes', 'tasks']);
+  const review = (await flow.access.review(row()))!;
+  // What it has already is never lowered, and asking for it again signs nothing.
+  const head = owner.session.state.namespaceRevisions['colophon.authority'];
+  await flow.access.change(review, { reads: ['tasks'] });
+  expect(flow.state.notice).toBeUndefined();
+  expect(owner.session.state.namespaceRevisions['colophon.authority']).toBe(head!);
+
+  await flow.access.change(review, { reads: ['notes'] });
+  expect(row()).toMatchObject({ reads: ['notes', 'tasks'], changes: ['tasks'] });
+  // The review is spent: the grant isn't the one that was shown any more.
+  await flow.access.change(review, { changes: ['notes'] });
+  expect(flow.state.notice).toEqual({ kind: 'couldNotFinish', cause: 'changedMeanwhile' });
+  expect(row().changes).toEqual(['tasks']);
+  await flow.access.change((await flow.access.review(row()))!, { changes: ['notes'] });
+  expect(row().changes).toEqual(['notes', 'tasks']);
+
+  await tablet.session.syncNow(); await tablet.session.refresh();
+  expect(await admitted(tablet.session, 'notes')).toBe(1);
+  // It writes there from its next start, as an app that opens that part.
+  const again = await Device.make({ now: clock, homes, label: 'Tablet', memberKind: glue.AccountMemberKind.Device, namespaces: ['notes', 'tasks'], member: tablet.member, medium: tablet.medium });
+  await again.session.restore(); again.session.stopSync();
+  await note(again.session, 'after');
+  await again.session.syncNow();
+  await settle(owner);
+  expect(await admitted(owner.session, 'notes')).toBe(2);
+
+  await flow.devices.remove(row());
+  await note(owner.session, 'later');
+  await settle(owner);
+  await again.session.syncNow(); await again.session.refresh();
+  // What is written after that never reaches it.
+  expect(await admitted(owner.session, 'notes')).toBe(3);
+  expect(await admitted(again.session, 'notes')).toBe(2);
+  owner.close(); tablet.close(); again.close();
+}, 120_000);
+
+test('an agent gets only the operations agents may have, one kind of change at a time, and a limit is never dropped', async () => {
+  const { owner, clock, join, flowOf } = await flowLibrary(host, ['notes', 'reading.saved']);
+  const flow = await flowOf(owner), end = clock() + DAY;
+  const helper = await join('Helper', { memberKind: Agent, terms: { expires: date(end) } });
+  const row = (name: string) => flow.access.rows.find(r => r.name === name)!;
+  const review = (await flow.access.review(row('Helper')))!;
+  const allowed = review.agentOptions.find(o => o.namespace === 'reading.saved' && o.access === 'Write')!.kinds;
+  expect(allowed!.length).toBeGreaterThan(0);
+  await flow.access.change(review, { changes: ['reading.saved'], ends: end + DAY });
+  expect(row('Helper')).toMatchObject({ changes: ['notes'], endsMs: end });
+  await flow.access.change(review, { changes: ['reading.saved'] });
+  expect(flow.state.notice).toBeUndefined();
+  expect((await flow.access.review(row('Helper')))!.records.find(r => r.namespace === 'reading.saved')).toEqual({ namespace: 'reading.saved', access: 'Write', kinds: allowed! });
+
+  const limited = await join('Player', { terms: { records: [{ namespace: 'notes', access: 'propose', kinds: ['note'] }] }, memberKind: App });
+  await flow.access.change((await flow.access.review(row('Player')))!, { changes: ['notes'] });
+  expect(flow.state.notice).toEqual({ kind: 'accessHasLimits', name: 'Player' });
+  expect(row('Player')).toMatchObject({ changes: [], suggests: ['notes'] });
+  owner.close(); helper.close(); limited.close();
 }, 120_000);

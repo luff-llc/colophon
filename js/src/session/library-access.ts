@@ -4,11 +4,12 @@
  * and let it in again. Every change begins with `review`, and is signed only while the grant is still the one that was
  * reviewed: a new end gives back everything in it, what it signs for too, so the person has to have seen all of that.
  */
+import { deviceNamespace } from './decisions.js';
 import { HomeTransportError, SessionError } from './errors.js';
 import { NO_END_MS, type MemberAccess } from './library-devices.js';
 import type { LibraryFlow } from './library-flow.js';
 import type { AccountMember } from './records.js';
-import type { LibraryRenewal } from './types.js';
+import type { AddedRecord, LibraryRenewal } from './types.js';
 import { glue } from './wasm.js';
 
 export interface LibraryAppAccess extends MemberAccess {
@@ -17,6 +18,12 @@ export interface LibraryAppAccess extends MemberAccess {
   readonly isThisDevice: boolean;
   /** Its access is over. It stays listed, so that the person sees when it ended and can give it again. */
   readonly hasEnded: boolean;
+}
+/** More of the library for someone who is in it, each part at the highest level asked for, and a later end. */
+export interface MoreAccess {
+  readonly reads?: readonly string[]; readonly suggests?: readonly string[]; readonly changes?: readonly string[];
+  /** Left out: the end it has now. */
+  readonly ends?: AccessEnd;
 }
 /** A new end, in milliseconds. `null`: until someone removes it. */
 export type AccessEnd = number | null;
@@ -75,17 +82,35 @@ export class LibraryAccess {
     return outcome;
   }
 
-  /** Gives access that hasn't ended a later end. */
-  async change(review: LibraryRenewal, { ends }: { ends?: AccessEnd }): Promise<void> {
+  /**
+   * The parts this app can give access to: those it opens itself. Offer no part that isn't one of them.
+   */
+  get parts(): string[] { return this.session.worker.configuration.namespaces.filter(n => n !== deviceNamespace); }
+
+  /**
+   * Gives someone whose access hasn't ended more of the library, a later end, or both. Never less: a part it has already is
+   * left as it is. An agent gets one of the two at a time, and only the operations the library allows agents by default.
+   */
+  async change(review: LibraryRenewal, more: MoreAccess): Promise<void> {
     await this.flow.step(async () => {
       const { flow, session } = this;
       await this.ready(review);
       if (review.expires !== null && review.expires < flow.now) throw new SessionError('staleRevision');
-      const keepsEnd = ends === undefined || (ends ?? undefined) === endOf(review.expires);
-      if (keepsEnd) return;
-      const expiresMs = this.newEnd(review, ends);
-      if (expiresMs === undefined) return;
-      await session.changeAccess(review, { expiresMs });
+      const { ends } = more, keepsEnd = ends === undefined || (ends ?? undefined) === endOf(review.expires);
+      const isAgent = this.member(review.member)!.kind === glue.AccountMemberKind.Agent, records = added(review, more, isAgent);
+      if (!keepsEnd && isAgent && records.length > 0) throw new SessionError('invalidCommand');
+      // An agent never gets a part without a list of what it may do there.
+      const none = records.find(r => r.kinds?.length === 0);
+      if (none) return flow.set({ notice: { kind: 'notForAgents', name: nameOf(review), part: none.namespace } });
+      if (records.some(r => review.records.some(had => had.namespace === r.namespace && had.kinds) && !isAgent)) {
+        // The new terms of a part replace the old ones whole, so its limit would go without anyone having been told.
+        return flow.set({ notice: { kind: 'accessHasLimits', name: nameOf(review) } });
+      }
+      if (keepsEnd && records.length === 0) return;
+      const expiresMs = keepsEnd ? undefined : this.newEnd(review, ends);
+      if (!keepsEnd && expiresMs === undefined) return;
+      // One change of law: where changes wait, a second one would be judged without the first.
+      await session.changeAccess(review, { records, ...(expiresMs === undefined ? {} : { expiresMs }) });
       await flow.send();
       this.sayWaiting(review);
     });
@@ -123,6 +148,19 @@ export class LibraryAccess {
     if (change) this.flow.set({ notice: { kind: 'accessWaiting', name: nameOf(review), ...(change.recorded ? { dueMs: Number(change.dueMs) } : {}) } });
     return change !== undefined;
   }
+}
+const LEVELS = ['Read', 'Propose', 'Write'] as const;
+/** What `more` adds to the grant. An agent's writes and suggestions carry the operations it may be given (`agentOptions`). */
+function added(review: LibraryRenewal, { reads = [], suggests = [], changes = [] }: MoreAccess, isAgent: boolean): AddedRecord[] {
+  const has = (namespace: string): number => Math.max(-1, ...review.records.filter(r => r.namespace === namespace).map(r => LEVELS.indexOf(r.access)));
+  return [...new Set([...reads, ...suggests, ...changes])].sort().flatMap((namespace): AddedRecord[] => {
+    const access = changes.includes(namespace) ? 'Write' : suggests.includes(namespace) ? 'Propose' : 'Read';
+    if (has(namespace) >= LEVELS.indexOf(access)) return [];
+    const record = { namespace, access: access.toLowerCase() as AddedRecord['access'] };
+    if (!isAgent || access === 'Read') return [record];
+    const kinds = review.agentOptions.find(o => o.namespace === namespace && o.access === access)?.kinds;
+    return [{ ...record, kinds: [...kinds ?? []] }];
+  });
 }
 const nameOf = (review: LibraryRenewal): string => (review.name ? glue.account_shown_name(review.name) : undefined) ?? 'a device, app or agent without a name';
 const endOf = (ms: number | null): number | undefined => ms === null || ms >= NO_END_MS ? undefined : ms;
