@@ -264,7 +264,7 @@ class ProvisionGrantTest {
                     assertEquals("refused:expired", (refused.singleOrNull() as? HomeProblem.RemoteCallRefused)?.code, app.describe())
                     assertFalse(app.session.state.value.removedAtHome, app.describe())
                     owner.session.performAct("member.limit", """{"member":"$member","scope":{"notes":"write"}}""")
-                    owner.session.renewAccess(member, t0 + 90 * 86_400_000L)
+                    owner.session.renewAccess(member, t0 + 90 * 86_400_000L, assertNotNull(owner.session.worker.renewalReview(member)))
                     settle(owner, relay)
                 }
                 untilApproved(app, relay)
