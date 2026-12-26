@@ -401,6 +401,48 @@ async function main(): Promise<void> {
     } finally { globalThis.fetch = real; Library.shared?.close(); localStorage.removeItem(`${prefix}.library`); }
   });
 
+  await run('a home that no longer has the library says so, with Leave This Library, and one that never answered for it is an address to check', async () => {
+    const prefix = `gone-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], real = globalThis.fetch;
+    const account = 'cd'.repeat(32), home = `${location.origin}/nobody/v1/libraries/${account}`;
+    let status = 404;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
+      String(input instanceof Request ? input.url : input).startsWith(home) ? new Response(status === 403 ? '{"result":"refused:revoked"}' : '', { status }) : real(input, init), { preconnect: () => {} });
+    try {
+      await mountWebLibrary(document.createElement('main'), {
+        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+        renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+        content: () => { throw new Error('nothing was let in'); },
+      });
+      const until = async (what: string, is: (view: WebLibraryScreen) => boolean): Promise<WebLibraryScreen> => {
+        for (let n = 0; n < 200 && !is(views.at(-1)!); n++) await sleep(25);
+        assert(is(views.at(-1)!), () => `${what}: ${views.at(-1)!.id} ${views.at(-1)!.notice.textContent}`);
+        return views.at(-1)!;
+      };
+      views.at(-1)!.address!.onSubmit(`${account} ${home}`);
+      const asked = await until('a wrong address keeps the request', v => v.id === 'join.waiting' && v.notice.textContent!.includes('copied the whole line'));
+      status = 403;
+      asked.actions.find(a => a.id === 'join.check')!.run();
+      await until('the home answered', v => v.notice.textContent!.includes('Not let in yet'));
+      status = 404;
+      asked.actions.find(a => a.id === 'join.check')!.run();
+      const gone = await until('the home lost it', v => v.id === 'library.homeGone');
+      equal(gone.title, 'Your library’s home no longer has it', 'the title');
+      equal(gone.actions.map(a => a.id).join(), 'library.retry,library.problem.leave', 'the ways on');
+      status = 403;
+      gone.actions[0]!.run();
+      await until('it has it again', v => v.id === 'join.waiting');
+    } finally { globalThis.fetch = real; Library.shared?.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a page that opens offline says that it can’t reach the library, and opens by itself once online', async () => {
+    const frame = document.createElement('iframe');
+    const told = new Promise<string>(resolve => { window.addEventListener('message', event => { if (event.source === frame.contentWindow) resolve(String(event.data)); }); });
+    frame.src = `/?role=${OFFLINE_LAUNCH}`;
+    document.body.append(frame);
+    try { equal(await Promise.race([told, sleep(20_000).then(() => 'nothing')]), 'library.unreachable library.retry Can’t reach your library yet, then join.landing', 'the screens in order'); }
+    finally { frame.remove(); }
+  });
+
   await run('a browser with no address shows a short code, and the device that types it lets it in after the check', async () => {
     const port = await host.freePort();
     const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
@@ -568,8 +610,27 @@ async function main(): Promise<void> {
   await host.stopAll();
 }
 
+/** The page in a frame, whose first request for the engine gets no answer. */
+const OFFLINE_LAUNCH = 'offline-launch';
+async function offlineLaunch(): Promise<void> {
+  const views: WebLibraryScreen[] = [], real = globalThis.fetch;
+  globalThis.fetch = Object.assign(async () => { throw new TypeError('Failed to fetch'); }, { preconnect: () => {} });
+  const mounted = mountWebLibrary(document.createElement('main'), {
+    appName: 'Sepia', storagePrefix: `launch-${crypto.randomUUID().slice(0, 8)}`, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+    renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+    content: () => { throw new Error('nothing was let in'); },
+  });
+  for (let n = 0; n < 100 && views.length === 0; n++) await sleep(25);
+  const [first] = views;
+  globalThis.fetch = real;
+  window.dispatchEvent(new Event('online'));
+  await mounted;
+  parent.postMessage(`${first?.id} ${first?.actions.map(a => a.id).join()} ${first?.title}, then ${views.at(-1)?.id}`, location.origin);
+}
+
 // The same page opened as a second tab by the now-playing case runs only that tab's part.
 const role = new URLSearchParams(location.search).get('role') ?? '';
 if (role.startsWith(`${NOW_PLAYING_TAB}.`)) void nowPlayingSecondTab(role.slice(NOW_PLAYING_TAB.length + 1));
 else if (role.startsWith(`${LIBRARY_TAB}.`)) void libraryTab(role.slice(LIBRARY_TAB.length + 1));
+else if (role === OFFLINE_LAUNCH) offlineLaunch().catch(error => { parent.postMessage(String(error), location.origin); });
 else main().catch(error => { failures.push('main'); log(`FAIL main: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }).finally(() => { report.done = true; });

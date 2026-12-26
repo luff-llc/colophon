@@ -86,7 +86,9 @@ export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<Se
     case 'creating': return screen('library.creating', 'Starting your library', '', [], true);
     case 'locked': return screen('library.locked', 'Your library is locked', 'Open it again to see your library on this device.', ['unlock']);
     case 'waitingForDownload': return screen('library.downloading', 'Updating your library', 'Your library is on its way to this device.', ['retry'], true);
-    case 'retry': return screen('library.retry', 'Can’t reach your library’s home', 'Check that this device is online, then try again. Nothing here is lost.', ['retry']);
+    case 'retry': return phase.full
+      ? screen('library.retry', 'This device is full', 'Free up space on this device, then try again. Nothing here is lost.', ['retry'])
+      : screen('library.retry', 'Couldn’t open your library', 'This device’s storage didn’t answer. Try again. Nothing here is lost.', ['retry']);
     case 'stopped': return screen('library.stopped', StoppedWords.title, StoppedWords.message);
     case 'updateRequired': return screen('library.updateRequired', 'Update required', 'Your library was written by a newer version. Nothing is lost and nothing was changed. Update this app to open it.');
     case 'waitingForApproval': return screen('library.waiting', WaitingWords.title, WaitingWords.message, ['checkAgain', 'cancelPairing']);

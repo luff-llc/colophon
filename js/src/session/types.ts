@@ -28,7 +28,8 @@ export type SessionPhase =
   | { kind: 'ready' }
   /** A refresh is in flight; previously verified content is still usable. */
   | { kind: 'refreshing' }
-  | { kind: 'retry' }
+  /** The store on this device didn't answer; `full`: because it has no room. */
+  | { kind: 'retry'; full?: true }
   /** `lock` ran: content is hidden and no secret is held. */
   | { kind: 'locked' }
   | { kind: 'failed'; failure: SessionFailure };
@@ -330,6 +331,8 @@ export interface SessionState {
   syncState: HomeSyncState;
   /** Time of the last sync with the homes. A bounded sync can update it while a follow-up is still possible. */
   lastSyncedMs?: number;
+  /** `syncState`, but while an exchange is under way what the one before it came to. */
+  settledSyncState: HomeSyncState;
   homeFaults: HomeFault[];
   homeIssues: HomeIssue[];
   /** This device created the account and its first setup was interrupted: `retry()` finishes it. */

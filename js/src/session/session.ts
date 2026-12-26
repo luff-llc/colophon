@@ -116,7 +116,7 @@ export class ColophonSession {
     this.loadJob = this.scheduler.register('load', ['foreground'], async () => { await this.finishLoad(); return undefined; });
     this.current = Object.freeze<SessionState>({
       phase: { kind: 'opening' }, revision: 0, namespaceRevisions: {}, members: [], libraryKeys: [], libraryOwnerSlots: [], requests: [], context: crypto.randomUUID(), notices: emptyNotices,
-      homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, homeFaults: [], homeIssues: [], setupPending: false,
+      homes: [], duties: noDuties, syncState: this.homesConfigured ? { kind: 'idle' } : { kind: 'disabled' }, settledSyncState: { kind: 'idle' }, homeFaults: [], homeIssues: [], setupPending: false,
     });
   }
 
@@ -149,7 +149,8 @@ export class ColophonSession {
   get context(): string { return this.current.context; }
 
   private set(change: Partial<SessionState>): void {
-    this.current = Object.freeze({ ...this.current, ...change });
+    const settled = change.syncState && change.syncState.kind !== 'syncing' ? { settledSyncState: change.syncState } : {};
+    this.current = Object.freeze({ ...this.current, ...settled, ...change });
     for (const listener of [...this.listeners]) { try { listener(this.current); } catch { /* a listener's failure is its own */ } }
   }
 
@@ -816,7 +817,7 @@ export class ColophonSession {
       return { ok, more };
     } catch (error) {
       ended(reasonFor(error));
-      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' } }); return { ok: false, more }; }
+      if (error instanceof SessionError && error.code === 'cancelled') { this.set({ syncState: { kind: 'idle' }, settledSyncState: this.current.settledSyncState }); return { ok: false, more }; }
       if (error instanceof HomeTransportError) { this.set({ syncState: { kind: 'offline', reason: error.message } }); return { ok: false, more }; }
       this.set({ syncState: { kind: 'error', reason: describe(error) } });
       if (isAccountFault(error) && (error.kind === 'NewerFormat' || error.kind === 'Locked')) this.fail(error);
@@ -947,7 +948,8 @@ export class ColophonSession {
       if (error.outcome === 'cancelled') return;
       phase = { kind: 'failed', failure: { kind: 'keysUnavailable', detail: error.message } };
     } else if (error instanceof StorageError) {
-      this.set({ phase: error.reason === 'unavailable' && error.message.includes('download pending') ? { kind: 'waitingForDownload' } : { kind: 'retry' } }); return;
+      this.set({ phase: error.reason === 'unavailable' && error.message.includes('download pending') ? { kind: 'waitingForDownload' }
+        : { kind: 'retry', ...(error.reason === 'limitExceeded' ? { full: true as const } : {}) } }); return;
     } else if (error instanceof SessionError && error.code === 'cancelled') {
       return;
     } else phase = { kind: 'failed', failure: { kind: 'other', detail: describe(error) } };

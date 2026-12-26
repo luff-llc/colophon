@@ -82,6 +82,14 @@ export class ProvisionRefusal extends Error {
   }
 }
 
+/** What a home answered in place of what was asked for. */
+export interface HomeStatus { status: number; retryAfterSeconds?: number }
+const answered = new WeakMap<object, HomeStatus>();
+/** Notes what the home answered beside the fault it became. @internal */
+export function withHomeStatus<E extends object>(error: E, status: HomeStatus): E { answered.set(error, status); return error; }
+/** @internal */
+export const homeStatusOf = (error: unknown): HomeStatus | undefined => typeof error === 'object' && error !== null ? answered.get(error) : undefined;
+
 export type KeyOutcome = 'cancelled' | 'presenceFailed' | 'unsupportedHere' | 'credentialMissing' | 'hardwareUnavailable' | 'noKey' | 'missingChallenge';
 /** A host key failure, classified at its origin. Protocol verification errors still come from the core. */
 export class KeyCustodyError extends Error {

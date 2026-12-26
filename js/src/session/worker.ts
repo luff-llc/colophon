@@ -1,4 +1,4 @@
-import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE, WouldTakeBack } from './errors.js';
+import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE, WouldTakeBack, withHomeStatus } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
 import type { ExchangeFault } from './records.js';
 import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
@@ -765,7 +765,8 @@ export class SessionWorker {
     };
     const check = (answer: HomeAnswer): Uint8Array => {
       if (answer.status !== 200) {
-        throw makeFault('Refused', homeRefusal(answer)?.code ?? 'unavailable', `Home history returned HTTP ${answer.status}.`);
+        const { code = 'unavailable', retryAfterSeconds } = homeRefusal(answer) ?? {};
+        throw withHomeStatus(makeFault('Refused', code, `Home history returned HTTP ${answer.status}.`), { status: answer.status, retryAfterSeconds });
       }
       return answer.body;
     };

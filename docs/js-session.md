@@ -228,6 +228,16 @@ Phases: `opening`, `noLibrary`, `creating`, `waitingForApproval` (with its code)
 usable)` maps a phase to the library or to a screen with its actions; content is shown only while the session says it
 is usable.
 
+**A library that can't be opened says why** (`library-problem.ts`). `libraryProblem(session.state)` while
+`!session.hasUsableContent`, or `problemFor(error)` for what `start` or `join` threw, is `unreachable`, `homeBusy`,
+`updateRequired`, `keysUnavailable`, `deviceFull`, `homeGone`, `testLibraryEnded` or `other`; undefined is a phase with a
+screen of its own (`gateContent`). `LibraryFlowWords.cannotOpen` has the words. Only `unreachable` and `homeBusy` try again by
+themselves (`triesAgain`); leaving is offered only where waiting can't help (`canLeave`). `homeGone` comes only from the read
+of the library's history: a 404 in an exchange doesn't say what was missing. `mountWebLibrary` shows them, also when the page
+opens offline before the engine is loaded (30 s, doubling to 5 min, at once when online or shown again). It says that the
+home no longer has the library only if that home answered for it before; otherwise the address may be wrong. Leaving in a
+browser deletes what it keeps, and asks first while changes wait.
+
 **A namespace this member was never granted.** A session is `denied` only when its own member has lost access it was
 granted, never because the library declares namespaces this member was never granted (`libraryNamespaces` wider than
 `namespaces`). The member itself is judged first, as the core judges a member current (spec §10.1): a member that is

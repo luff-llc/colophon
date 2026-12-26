@@ -44,6 +44,7 @@ export { mountWebLibrary, requestCheck, requestText, webLibraryWords, type WebBu
 export { findHostedLibrary, locateLibrary, type HostedLookup, type LocatedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 export { LibraryOutbox, type OutboxChange, type OutboxFate, type OutboxItem, type OutboxOptions, type OutboxTicket } from './outbox.js';
 export { closedReason, faultFor, faultReason, homeRefusalOf, reasonFor, reasonInfo, reasonWords, removedAtHome, type LibraryFault, type LibraryHomeRefusal, type LibraryReason, type LibraryReasonInfo, type LibraryReasonWords, type LibraryWayOn } from './reasons.js';
+export { canLeave, libraryProblem, problemFor, triesAgain, type LibraryProblem } from './library-problem.js';
 export { attachPageEvents, LibraryJob, libraryBudgetMs, LibraryScheduler, type JobNext, type JobRun, type JobTrigger, type LibraryMode, type PageEventsOptions } from './scheduler.js';
 export { Library, LibraryUnavailable, type LibraryHandle, type LibraryOptions, type LibraryWriteOptions } from './library.js';
 export { LibraryJourney, type ApprovalRoute, type BringInPlan, type JourneyOptions, type JourneyState, type JourneyStep, type TakeOutPlan } from './journey.js';

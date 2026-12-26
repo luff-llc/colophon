@@ -7,14 +7,14 @@
  * home's inbox of requests; the address is `parseAddress`.
  */
 import { libraryAddress, parseAddress } from './address.js';
-import { HomeTransportError, KeyCustodyError } from './errors.js';
 import { dayWords, gateContent, GateActionWords, momentWords, ownAccessEnd, performGateAction, TestLibraryWords, type GateAction } from './gate.js';
 import { IndexedDBMedium, IndexedDBPrivateStore, WebCryptoDeviceSecrets, WebCryptoKeyStore } from './indexeddb.js';
 import { HomeInboxError } from './home-inbox.js';
 import { JoinWait, type JoinWaitState } from './join-wait.js';
 import { base64url, WebCryptoKeyProvider } from './keys.js';
 import { Library, type LibraryWriteOptions } from './library.js';
-import { LetInWords } from './library-words.js';
+import { canLeave, libraryProblem, problemFor, triesAgain, type LibraryProblem } from './library-problem.js';
+import { LetInWords, LibraryFlowWords } from './library-words.js';
 import { findHostedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 import { LibraryOutbox, type OutboxItem, type OutboxTicket } from './outbox.js';
 import { reasonWords } from './reasons.js';
@@ -136,7 +136,11 @@ interface Locator {
   byCode?: true;
   /** The check the person said both devices show. */
   compared?: string;
+  /** The home answered for this library before, so a 404 from it now means that it no longer has it. */
+  reached?: true;
 }
+/** How long the first screen waits before it tries again by itself, doubling up to the last. */
+const FIRST_RETRY_MS = 30_000, LAST_RETRY_MS = 5 * 60_000;
 const stores = ['records', 'private', 'keys', 'device'] as const;
 
 /** Every sentence these screens show, for one app. */
@@ -206,12 +210,10 @@ export function webLibraryWords(appName: string, items: string) {
     notAtAddress: 'Your library’s home didn’t answer for this address. Check that you copied the whole line, or start over with the address again.',
     accessUntil: (ms: bigint) => `This browser can use your library until ${dayWords(ms)}.`,
     refreshFailed: `${appName} couldn’t show ${items}. Try again in a moment.`,
-    failedTitle: `${appName} couldn’t open your library`,
-    failedMessage: 'Nothing is lost. Try again, or start over with your library’s address.',
+    leaveThis: 'Leave This Library',
+    reload: `Reload ${appName}`,
     otherLibraryTitle: 'This browser holds a different library',
     otherLibraryMessage: 'Start over to use the library at this address. What this browser held for the other library is deleted.',
-    keyUnavailableTitle: 'This browser’s key is unavailable',
-    keyUnavailableMessage: `Allow this site to keep data, or leave private browsing, then try again. ${appName} needs its key to open your library.`,
     savingFailed: `${appName} couldn’t keep the request in this browser. Allow this site to keep data, then try again.`,
     copyFailed: 'This browser didn’t allow copying. Select the request and copy it.',
     tryAgain: GateActionWords.retry,
@@ -287,6 +289,7 @@ function gateTone(id: string): WebLibraryTone {
 export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOptions): Promise<void> {
   const { renderer } = options;
   const words = webLibraryWords(options.appName, options.itemsWords);
+  const flowWords = new LibraryFlowWords(options.appName, 'browser');
   const locatorKey = `${options.storagePrefix}.library`;
   /** What the first screen says once after a reload. */
   const saidKey = `${options.storagePrefix}.said`;
@@ -310,7 +313,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       if (value && typeof value.id === 'string' && typeof value.account === 'string' && typeof value.home === 'string' && !discardedAttempts().includes(value.id)) {
         return { id: value.id, account: value.account, home: value.home, asked: typeof value.asked === 'number' ? value.asked : undefined,
           ...(typeof value.from === 'string' ? { from: value.from } : {}), ...(typeof value.meeting === 'string' ? { meeting: value.meeting } : {}),
-          ...(value.delivered === true ? { delivered: true as const } : {}), ...(value.byCode === true ? { byCode: true as const } : {}), ...(typeof value.compared === 'string' ? { compared: value.compared } : {}) };
+          ...(value.delivered === true ? { delivered: true as const } : {}), ...(value.byCode === true ? { byCode: true as const } : {}), ...(typeof value.compared === 'string' ? { compared: value.compared } : {}), ...(value.reached === true ? { reached: true as const } : {}) };
       }
     } catch { /* An unreadable entry is the same as none. */ }
     return undefined;
@@ -394,6 +397,17 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   const startOver = (locator: Locator, back: () => void, stop?: () => void) =>
     action(words.startOver, () => { void discardAsking(locator, back, stop); }, 'plain', 'join.startOver');
 
+  /** The way on where waiting can't help. */
+  const leaveThis = (locator: Locator, back: () => void, stop?: () => void) =>
+    action(words.leaveThis, () => { void discardAsking(locator, back, stop); }, 'plain', 'library.problem.leave');
+  /** What the person can do about `problem`, `again` being Try Again. */
+  const problemActions = (problem: LibraryProblem, again: WebLibraryAction, locator: Locator, back: () => void, stop?: () => void): WebLibraryAction[] =>
+    problem.kind === 'updateRequired' ? [action(words.reload, () => location.reload(), 'prominent', 'library.reload')]
+      : problem.kind === 'testLibraryEnded' ? [leaveThis(locator, back, stop)]
+      // A key that this browser no longer has never comes back.
+      : problem.kind === 'keysUnavailable' ? [again, startOver(locator, back, stop)]
+      : canLeave(problem) ? [again, leaveThis(locator, back, stop)] : [again];
+
   /** Asks the same library again with a new key and request: the old one stays declined, or ended. */
   const askAgain = (locator: Locator, back: () => void, stop: () => void) =>
     action(words.askAgain, () => {
@@ -452,6 +466,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     let failing = false;
     // The home as the session reaches it.
     const [home] = session.worker.configuration.homes ?? [];
+    let gone = false;
     const wait = new JoinWait({
       home: locator.home, request: signed, transport: home ? new ConfiguredHome(home).transport : new FetchHomeTransport(),
       join: async () => !compares() ? await session.join(locator.account)
@@ -471,6 +486,13 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       let error: unknown;
       try { await wait.check(); } catch (cause) { error = cause ?? new Error('unknown'); }
       if (stopped || admitted) return;
+      if (error === undefined && !locator.reached) {
+        try { locator = note(locator, { reached: true }) ?? locator; } catch { /* noted at the next check */ }
+      }
+      const was = gone;
+      gone = error !== undefined && locator.reached === true && problemFor(error).kind === 'homeGone';
+      if (gone) return draw();
+      if (was) draw();
       const waits = wait.state.kind === 'waiting';
       // Once the wait is over nothing keeps checking, so the words don't say so.
       if (error !== undefined) notice.textContent = waits || isAccountFault(error) ? failureWords(words, error) : words.offline;
@@ -551,6 +573,10 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     const draw = (): void => {
       const { state } = wait;
       if (answering) return;
+      if (gone && state.kind !== 'admitted') {
+        return screen({ id: 'library.homeGone', tone: 'problem', ...flowWords.cannotOpen({ kind: 'homeGone' }),
+          actions: problemActions({ kind: 'homeGone' }, action(words.tryAgain, () => { void check(true); }, 'prominent', 'library.retry'), locator, draw, stop) });
+      }
       switch (state.kind) {
         case 'admitted': return;
         case 'declined':
@@ -694,6 +720,14 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         content?.dispose();
         content = undefined;
         status = undefined;
+        const problem = libraryProblem(session.state);
+        if (problem) {
+          const again = action(words.tryAgain, () => { void performGateAction(session, 'retry').then(() => session.requestSync()); }, 'prominent', 'library.retry');
+          screen({ id: triesAgain(problem) ? 'library.unreachable' : gate.id, tone: gateTone(gate.id), ...flowWords.cannotOpen(problem), busy: false,
+            actions: problemActions(problem, again, locator, render).map(way => way.id === 'library.problem.leave' || way.id === 'join.startOver' ? { ...way, run: act('rejoin')! } : way),
+            ...(gate.detail ? { detail: gate.detail } : {}) });
+          return;
+        }
         screen({ id: gate.id, tone: gateTone(gate.id), title: gate.title, lines: [gate.message], busy: gate.busy,
           actions: actions(gate.actions), ...(gate.detail ? { detail: gate.detail } : {}) });
         return;
@@ -818,18 +852,54 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     if (cause === 'otherLibrary') {
       return screen({ id: 'join.failed', tone: 'problem', title: words.otherLibraryTitle, lines: [words.otherLibraryMessage], actions: [way] });
     }
-    const keys = cause instanceof KeyCustodyError;
-    const why = keys ? words.keyUnavailableMessage
-      : isAccountFault(cause) ? words.notAtAddress
-      : cause instanceof HomeTransportError || cause instanceof TypeError ? `${words.offline} ${words.failedMessage}` : words.failedMessage;
-    screen({ id: 'join.failed', tone: 'problem', title: keys ? words.keyUnavailableTitle : words.failedTitle, lines: [why],
-      actions: [action(words.tryAgain, () => location.reload(), 'prominent', 'join.retry'), way] });
+    const problem = problemFor(cause);
+    if (triesAgain(problem)) return void unreachable(problem, () => open(locator)).catch(error => failed(locator, error));
+    screen({ id: 'join.failed', tone: 'problem', ...flowWords.cannotOpen(problem),
+      actions: problemActions(problem, action(words.tryAgain, () => location.reload(), 'prominent', 'join.retry'), locator, () => failed(locator, cause)) });
   }
 
-  await init(options.wasm);
-  await removeDiscarded();
-  const locator = savedLocator();
-  if (locator) return void await open(locator).catch(error => failed(locator, error));
-  landing();
-  try { notice.textContent = sessionStorage.getItem(saidKey) ?? ''; sessionStorage.removeItem(saidKey); } catch { /* nothing was said */ }
+  /**
+   * No answer: said as what it is, and tried again by itself, at once when the page is shown or online again. Settles when
+   * `again` works, or fails for another reason.
+   */
+  function unreachable(problem: LibraryProblem, again: () => Promise<void>): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const scheduler = new LibraryScheduler(), page = attachPageEvents(scheduler);
+      const end = () => { page.detach(); scheduler.stop(); };
+      let wait = FIRST_RETRY_MS;
+      const draw = () => screen({ id: 'library.unreachable', tone: 'problem', ...flowWords.cannotOpen(problem),
+        actions: [action(words.tryAgain, () => scheduler.run(job, 'foreground'), 'prominent', 'library.retry')] });
+      const job = scheduler.register('launch', ['foreground', 'networkChange'], async () => {
+        try { await again(); } catch (error) {
+          problem = problemFor(error);
+          if (!triesAgain(problem)) { end(); reject(error); return undefined; }
+          draw();
+          wait = Math.min(wait * 2, LAST_RETRY_MS);
+          return { afterMs: wait };
+        }
+        end(); resolve();
+        return undefined;
+      });
+      draw();
+      scheduler.wake(job, wait);
+    });
+  }
+
+  const launch = async (): Promise<void> => {
+    await init(options.wasm);
+    await removeDiscarded();
+    const locator = savedLocator();
+    if (locator) await open(locator).catch(error => failed(locator, error));
+    else {
+      let said = '';
+      try { said = sessionStorage.getItem(saidKey) ?? ''; sessionStorage.removeItem(saidKey); } catch { /* nothing was said */ }
+      landing(said);
+    }
+  };
+  try { await launch(); } catch (error) {
+    // The engine's own file didn't come: this browser is offline, whatever the library is.
+    const problem = problemFor(error);
+    if (!triesAgain(problem)) throw error;
+    await unreachable(problem, launch);
+  }
 }

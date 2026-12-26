@@ -10,6 +10,8 @@ import type { AccessEnd, LibraryAppAccess } from './library-access.js';
 import type { LibraryDevice } from './library-devices.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
 import type { LibrarySuggestion, SuggestionAnswer } from './library-suggestions.js';
+import { dayWords } from './gate.js';
+import type { LibraryProblem } from './library-problem.js';
 import type { LibraryRenewal, RenewalRecord, ServiceTerms } from './types.js';
 import { glue } from './wasm.js';
 
@@ -123,6 +125,27 @@ export class LibraryFlowWords {
   /** "this browser". */
   readonly thisDevice: string;
   constructor(readonly appName: string, device: string) { this.thisDevice = `this ${device}`; }
+
+  /** The screen in place of the library while it can't be opened (`libraryProblem`, `problemFor`). */
+  cannotOpen(problem: LibraryProblem, nowMs: number = Date.now()): { title: string; lines: string[] } {
+    const here = this.thisDevice, app = this.appName;
+    switch (problem.kind) {
+      case 'unreachable': return { title: 'Can’t reach your library yet', lines: [`Check that ${here} is online. ${app} tries again by itself, and nothing here is lost.`] };
+      case 'homeBusy': return { title: 'Your library’s home is busy',
+        lines: [`${app} tries again by itself${problem.retryAtMs === undefined ? '' : ` ${when(problem.retryAtMs, nowMs)}`}, and nothing here is lost.`] };
+      case 'updateRequired': return { title: `Update ${app} to open your library`,
+        lines: ['Your library was changed by a newer version of a LUFF app. Nothing is lost and nothing was changed.', `Reload ${app} to update it.`] };
+      case 'keysUnavailable': return { title: `${app} can’t use ${here}’s keys right now`,
+        lines: ['Unlock your device, allow this site to keep data or leave private browsing, then try again. Nothing here was changed.'] };
+      case 'deviceFull': return { title: `${sentenceCase(here)} is full`,
+        lines: [`${app} needs a little space to open your library. Free up space, then try again. Nothing in your library is lost.`] };
+      case 'homeGone': return { title: 'Your library’s home no longer has it',
+        lines: [`Your devices can’t sync through it any more. Leave this library to use another one here. What ${here} keeps of it is deleted then.`] };
+      case 'testLibraryEnded': return { title: `This test library ended on ${dayWords(problem.endedMs)}`,
+        lines: [`It no longer syncs, and nothing more can be added to it. Leave it to use another library here. What ${here} keeps of it is deleted then.`] };
+      case 'other': return { title: `${app} couldn’t open your library`, lines: [`Nothing here was changed. Try again, or leave this library to start over. What ${here} keeps of it is deleted then.`] };
+    }
+  }
 
   cause(cause: LibraryFlowCause): string {
     switch (cause) {
