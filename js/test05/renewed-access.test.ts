@@ -1,0 +1,75 @@
+// Access given a later end comes back to a member that is past the end it knows of, through the session against the real
+// relay: renewed after its end, and renewed before it while the member's app was closed. The core decides what such a
+// member may ask (`a_member_past_its_end_learns_of_its_renewal_through_the_home`); this is that a session gets there.
+import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { init, type MemoryMedium, removedAtHome } from '../src/session/index.js';
+import { authorityOnly } from './journey.ts';
+import { BunRelayHost } from './relay-bun.ts';
+import { admitted, Device, equal, note, RelayHome } from './support.ts';
+
+const host = new BunRelayHost();
+beforeAll(async () => { await init(); });
+afterAll(async () => { await host.stopAll(); });
+
+const T0 = Date.parse('2026-11-20T09:00:00Z');
+const iso = (ms: number): string => new Date(ms).toISOString().replace('.000Z', 'Z');
+
+for (const late of [true, false]) {
+  test(`a member renewed ${late ? 'after its end' : 'in time while it was away'} works again after a sync`, async () => {
+    let now = T0;
+    const clock = (): number => now;
+    const relay = await RelayHome.make(host, `https://home.test/v1/accounts/renewed-${crypto.randomUUID().slice(0, 8)}`, clock);
+    const devices: Device[] = [];
+    const sync = async (device: Device, until: () => boolean): Promise<void> => {
+      for (let n = 0; n < 6; n++) {
+        now += 1000;
+        await device.session.syncNow();
+        await relay.tick();
+        if (until()) return;
+      }
+      throw new Error(`did not settle: ${device.describe()}`);
+    };
+    const clean = (d: Device) => () => d.session.state.syncState.kind === 'idle' && d.session.homeIssues.length === 0 && d.session.homeFaults.length === 0;
+    try {
+      const owner = await Device.make({ now: clock, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+        request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+      devices.push(owner);
+      await owner.session.create();
+      owner.session.stopSync();
+      await sync(owner, clean(owner));
+      const app = await Device.make({ now: clock, medium: authorityOnly(owner.medium as MemoryMedium), homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+      devices.push(app);
+      await app.session.restore();
+      app.session.stopSync();
+      const { request, pairing } = await owner.session.scanRequest(await app.session.exportRequest());
+      const end = T0 + 600_000;
+      await owner.session.approve(request, pairing, { expires: iso(end) });
+      await sync(owner, clean(owner));
+      await sync(app, () => app.session.phase.kind === 'ready');
+
+      const renew = async (): Promise<void> => {
+        await owner.session.performAct('member.access', { member: app.session.memberId, records: [], expires: iso(T0 + 90 * 86_400_000) });
+        await sync(owner, clean(owner));
+      };
+      if (!late) await renew();
+      now = end + 10_000;
+      if (late) {
+        await app.session.syncNow();
+        equal(app.session.phase.kind, 'denied', app.describe());
+        // Its home knows more than it does, but nothing of a later end: its access ended, and nobody removed it.
+        await owner.session.performAct('member.limit', { member: app.session.memberId, scope: { notes: 'write' }, expires: end / 1000 });
+        await sync(owner, clean(owner));
+        await app.session.syncNow();
+        expect(app.session.state.homeIssues.map(i => i.problem)).toEqual([{ kind: 'remoteCallRefused', code: 'refused:expired' }]);
+        equal(removedAtHome(app.session.state), false, app.describe());
+        await owner.session.performAct('member.limit', { member: app.session.memberId, scope: { notes: 'write' } });
+        await renew();
+      }
+      await sync(app, () => app.session.phase.kind === 'ready' && clean(app)());
+      await note(app.session, 'back');
+      await sync(app, clean(app));
+      await sync(owner, clean(owner));
+      expect(await admitted(owner.session)).toBe(1);
+    } finally { for (const d of devices) d.close(); }
+  }, 60_000);
+}

@@ -309,7 +309,8 @@ export class SessionWorker {
     if (this.lockedFlag) return this.snapshot({ kind: 'locked' });
     const entries = this.storage.listing();
     if (!entries.some(e => e.path.startsWith('authority/'))) {
-      if (this.journal.account !== undefined) throw StorageError.unavailable('Selected library is unavailable');
+      // Stopped before the library itself was written: there is none, and the next create starts afresh.
+      if (this.journal.account !== undefined && !this.journal.setupPending) throw StorageError.unavailable('Selected library is unavailable');
       return this.snapshot({ kind: 'noLibrary' });
     }
     try {
@@ -428,7 +429,7 @@ export class SessionWorker {
     this.lastPhase = phase; this.lastRevisions = revisions;
     return { phase, revision: this.revision, namespaceRevisions: revisions, libraryId: this.accountId, memberId: this.memberId,
       members: more.members ?? [], libraryKeys: more.libraryKeys ?? [], libraryOwnerSlots: more.libraryOwnerSlots ?? [], requests: more.requests ?? [], notices: more.notices ?? emptyNotices, homes: more.homes ?? [], duties: more.duties ?? noDuties,
-      setupPending: this.journal.setupPending, testLibraryEndsMs: more.testLibraryEndsMs };
+      setupPending: this.journal.setupPending && phase.kind !== 'noLibrary', testLibraryEndsMs: more.testLibraryEndsMs };
   }
 
   /** The signed end of a test library in the history `engine` verified (core `test_copy_expiry`), if it has one. */
@@ -1449,13 +1450,14 @@ export class SessionWorker {
       if (this.homes.length === 0 && !this.configuration.createWithoutHome) throw new SessionError('noHome');
       if (!this.homes.every(h => h.isAllowed)) throw new SessionError('insecureHome');
       const waiting = this.waiting(signal);
-      if (this.journal.setupPending && this.journal.account !== undefined) {
+      const made = this.storage.listing().some(e => e.path.startsWith('authority/'));
+      if (made && this.journal.setupPending && this.journal.account !== undefined) {
         // Resume: the owner unlocks its slot as for any owner operation, and the remaining steps run.
         this.accountId = this.journal.account;
         await this.withOwner(signal, (owner, custody, ownerId) => this.finishSetup(owner, this.journal.account!, ownerId, custody, waiting));
         return this.reconcile(signal);
       }
-      if (this.engine || this.journal.account !== undefined || this.storage.listing().some(e => e.path.startsWith('authority/'))) throw new SessionError('destinationChanged');
+      if (this.engine || made || (this.journal.account !== undefined && !this.journal.setupPending)) throw new SessionError('destinationChanged');
       this.journal.left = false;
       let custody = await this.ownerCustody(controller);
       const ownerKey = await keyDescriptorOf(controller);
@@ -1486,9 +1488,10 @@ export class SessionWorker {
       const identity: Identity = { kind: 'controller', id: ownerId };
       const { creation, created } = await runCreation(params, identity, custody, this.nowMs, waiting);
       try {
-        await this.storage.write(created.stores.map(s => ({ path: s.path, bytes: s.bytes })));
+        // Marked before the library is written, so a set-up that stops anywhere after this is found and finished.
         this.journal.account = created.account; this.journal.setupPending = true; this.accountId = created.account;
         await this.saveJournal();
+        await this.storage.write(created.stores.map(s => ({ path: s.path, bytes: s.bytes })));
         // The creation's own engine: unlocked as the creation left it, so the owner is asked once at first run.
         const deviceKey = await this.configuration.deviceSecrets.key(created.account);
         let owner: ColophonEngine;
@@ -1992,7 +1995,13 @@ export class SessionWorker {
     const homes = plain<Home[]>(engine.run(e => e.exchange_homes()));
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
-    try { awaitingApproval = plain<Standing>(engine.run(e => e.me())).kind === glue.StandingKind.Unknown; } catch { /* not known */ }
+    // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
+    let ranOut = false;
+    try {
+      const me = plain<Standing>(engine.run(e => e.me()));
+      awaitingApproval = me.kind === glue.StandingKind.Unknown;
+      ranOut = me.member?.revokedAt === undefined && me.member?.lastMs !== undefined && BigInt(this.nowMs) > me.member.lastMs;
+    } catch { /* not known */ }
     for (const home of homes) {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
@@ -2105,7 +2114,7 @@ export class SessionWorker {
               (answer.status === 403 || answer.status === 422);
             const wait = refusal?.retryAfterSeconds;
             if (refusal && (!authorityReply || wait !== undefined)) {
-              const { code } = refusal;
+              const code = refusal.code === 'refused:revoked' && ranOut ? 'refused:expired' : refusal.code;
               const retry = wait === undefined ? {} : { retryAfterSeconds: wait };
               let problem: HomeProblem | undefined;
               if (code !== undefined && code.startsWith('refused:')) {
