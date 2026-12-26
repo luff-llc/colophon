@@ -1195,7 +1195,7 @@ import Observation
             let result = try await worker.exchange(checkingUnused: check != nil)
             check?.freed = result.freed
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
-            let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
+            let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable } || result.faults.contains { $0.fault.isUnavailable }
             if result.unauthorized || result.failed || offline {
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
@@ -1209,8 +1209,11 @@ import Observation
             else if offline { syncState = .offline(reason: HomeWords.unavailable) }
             else {
                 syncState = .idle
-                // A home that refused this device's changes did not sync them: the last sync stays when it was.
+                // A home that refused something did not sync it: the last sync stays when it was. It is the library's last
+                // sync, so with two homes it is the last one in which neither did that. The pass itself finished: what the
+                // home has was read, and asking again won't change its answer.
                 let refused = result.issues.contains { if case .remoteCallRefused(_, nil) = $0.problem { true } else { false } }
+                    || result.faults.contains { $0.fault.isRefusal }
                 if !refused { lastSynced = .now; onSynced?() }
             }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.

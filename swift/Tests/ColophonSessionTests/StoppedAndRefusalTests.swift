@@ -310,6 +310,36 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(await device.session.syncNow(), "it recovers when the home is back")
     }
 
+    enum NotSynced: Sendable { case homeFull, refused, offline, notAccepted }
+    /// A home without room said no, whether it says why or not; one that fails will answer later; and an answer that can't
+    /// be read, or a bare 403, is neither. None synced anything. Only a no leaves nothing to try again.
+    @Test(arguments: [(507, "refused:historyQuota", .homeFull), (507, nil, .refused), (402, nil, .refused), (500, nil, .offline), (429, nil, .offline),
+                      (403, nil, .notAccepted), (200, "not an answer", .notAccepted)] as [(UInt32, String?, NotSynced)])
+    func aHomeThatTakesNothingDidNotSync(status: UInt32, result: String?, expected: NotSynced) async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        let last = try #require(device.session.lastSynced)
+        let body = status == 200 ? Data("no".utf8) : result.map(refusalBody) ?? Data()
+        home.answer = { _ in HttpAnswer(status: status, headers: [], body: body) }
+        #expect(await device.session.syncNow() == (expected == .homeFull || expected == .refused), "\(device.session.syncState) \(device.session.homeFaults)")
+        #expect(device.session.lastSynced == last)
+        let shown = DeviceLibraryFlow.syncStatus(of: device.session)
+        let words: LibrarySyncStatus = switch expected {
+        case .homeFull: .refused(.homeFull, lastSynced: last)
+        case .refused: .refused(.other, lastSynced: last)
+        case .offline: .offline(lastSynced: last)
+        case .notAccepted: .notAccepted(lastSynced: last)
+        }
+        #expect(shown == words, "\(shown)")
+        home.answer = nil
+        #expect(await device.session.syncNow())
+        #expect(try #require(device.session.lastSynced) > last)
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
+    }
+
     /// A device that asked to join and holds no grant for itself is waiting for approval, not revoked, when a home answers
     /// `refused:revoked` (the 0.5 result for a member no grant names). A member the account does name is shown the home's
     /// refusal as received.
