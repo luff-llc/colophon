@@ -540,7 +540,8 @@
     "row": ["member", "namespace", "level", "digests", "heads"],
     "levels": ["write", "propose", "owner"],
     "heads": 16,
-    "digests": 15405
+    "digests": 15405,
+    "stays": "In a change of law, retained may also have a row for a permission that stays and that the new law gives only where a rule says yes. It closes nothing: what it names stays, and the rest is asked about under the rules in force."
   },
   "import": {
     "output": "colophon/import-output/1",

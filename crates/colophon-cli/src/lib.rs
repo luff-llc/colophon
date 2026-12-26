@@ -36,8 +36,10 @@ pub mod sessions;
 pub mod state;
 pub mod through;
 mod tiers;
+pub mod touch;
 pub mod transport;
 mod upgrade;
+mod watch;
 pub mod words;
 
 /// Data modules shipped with the Colophon CLI.

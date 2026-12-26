@@ -40,7 +40,8 @@ impl From<Failure> for Outcome {
 }
 type Step<T> = std::result::Result<T, Outcome>;
 
-/// A law closed this writing permission with a signed list, or opened it again (None).
+/// A law closed this writing permission with a signed list, changed the rules it is used under
+/// with one, or opened it again (None).
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct WriteChange {
     pub(super) seq: u64,
@@ -54,6 +55,20 @@ pub(super) struct WriteChange {
     /// The permission had run out by itself, at this time, before the change.
     #[serde(default)]
     pub(super) until_ms: Option<i64>,
+    /// The permission stayed: under other rules, with what is named here kept.
+    #[serde(default)]
+    pub(super) stays: bool,
+}
+impl WriteChange {
+    /// Whether it closed the permission.
+    pub(super) fn closes(&self) -> bool {
+        !self.stays && self.digests.is_some()
+    }
+    /// Whether it lists this record itself.
+    pub(super) fn names(&self, digest: &str) -> bool {
+        let digests = self.digests.as_deref().unwrap_or_default();
+        digests.binary_search_by(|d| d.as_str().cmp(digest)).is_ok()
+    }
 }
 
 /// A member (§9) and, for a home, its status.

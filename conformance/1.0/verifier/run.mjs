@@ -118,7 +118,7 @@ function judge(file, c, unread) {
       waiting: [...s.proposals.keys()].sort(),
       owned: s.owned,
       newerKinds: newerKinds(s),
-      records: c.records && readRecords(s, c),
+      records: c.records && readRecords(s, v.world, c),
       epochs: Object.values(s.epochs).some((made) => made.length > 0) ? s.epochs : undefined,
       readers: c.expect.readers?.map((q) => ({ ...q, opens: openEpoch(s, q) !== undefined })),
       members: [...s.members.keys()].filter((id) => memberGranted(s, v.world, id, s.issued)).sort(),
@@ -184,7 +184,7 @@ expectSame("the operations listed", Object.keys(OPERATIONS).sort(), Object.keys(
 expectSame("what settles a fork", FORK, (({ act, kept }) => ({ act, kept }))(json("../format.json").fork));
 expectSame("what is said of rules", RULE, json("../format.json").rule);
 expectSame("the fields of a kind listed", KIND, json("../format.json").kind);
-expectSame("what an entry says of writing it closes", RETAINED, json("../format.json").retained);
+expectSame("what an entry says of writing it closes", RETAINED, (({ stays: _, ...row }) => row)(json("../format.json").retained));
 expectSame("what a suggestion may hold", SUGGESTION, json("../format.json").suggestion);
 expectSame("how an import is read", IMPORT, json("../format.json").import);
 expectSame("the fields of a record listed", RECORD, json("../format.json").record);

@@ -322,6 +322,9 @@ pub struct StateFile {
     /// The changes that came second the person has answered (`Account::answer_came_second`).
     #[serde(default)]
     pub answered_second: std::collections::BTreeSet<String>,
+    /// How many times a home brought changes of each part, whichever command fetched them (`colophon sync --watch`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub arrived: std::collections::BTreeMap<String, u64>,
 }
 
 /// Refused changes a key or device remembers, the newest.

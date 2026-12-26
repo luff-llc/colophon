@@ -63,6 +63,11 @@ keeping a library (in its own --dir):
                       to let others in. Prints the line for `keys add`
   keys request <address> --label <name> --security-key
                       what to do in an app to make a security key a key of the library
+  keys request <address> --label <name> --touch <touch-id | security-key>
+                      a key here that only signs calls, and each time by a touch: this Mac's
+                      Touch ID, or a USB security key. Prints the line for `keys add`
+  keys add <request> --signs production.deploy[,b] --expires 365d [--yes] [--dry-run]
+                      what that key may sign for, and until when. It does nothing else
   cosign [<line> | -] [--yes | --dry-run | --call-off]
   cosign <answer> [--drop-late-writes]
                       where owners decide together, a change prints a line for another owner.
@@ -143,15 +148,20 @@ keeping a library (in its own --dir):
   sign --audience <https URL or urn:> --purpose <p> [--args <json>]
                       a signed call for a service this key was given (request and approve take
                       --service <https URL or urn:> --purposes a,b for it)
+  sign --touch --audience <a> --purpose <p> [--args <json>]
+                      says what is being signed, waits for a person to touch a key that may
+                      sign for it (keys add --signs), and prints the call
   session start --service <audience> --purposes a,b --out <file> [--for 1h]
                       a throwaway key for one service, for a helper this key starts; it can do
                       no more than this key and ends by itself (request --sessions asks for it)
   session end         end every session this key started
   sign --session <file> --audience <a> --purpose <p> [--args <json>]
                       a signed call with a session's key, on any computer
-  check <call> --audience <a> --purpose <p>
+  check <call> --audience <a> --purpose <p> [--touch [--key <id>[,<id>]]]
                       for a service or a script before it acts: whether the library lets this
-                      signed call do that, now; each call is accepted once
+                      signed call do that, now; each call is accepted once.
+                      --touch refuses one nobody touched a key for, and
+                      --key one by any other key than these
   copy --from <key> [--expires 7d] [--dry-run] | --resume <copy> | --delete <library> | --gc
                       copy what <key> reads into a test library on COLOPHON_STAGING_PREFIX or a
                       local home; --resume continues a copy; --gc removes ended test libraries
@@ -212,6 +222,11 @@ commands:
   query <tool> [--input ...] [--no-sync]
                       call a read tool
   sync                catch up with the library's home once
+  sync --watch [--every <time>]
+                      stay running and print one JSON line each time parts of the library
+                      changed elsewhere, with when and which (`changed`). It hears from
+                      the home at once; while it can't, it asks every 30 s and `stream` is false.
+                      Other commands run beside it. Exit 3 when this key's access ends
   log [--mine] [--namespace <part>] [--limit <n>]
                       what this key wrote
   leave [--yes]       delete this computer's key and copy of the library (the library's
@@ -592,6 +607,10 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
             no_more(&mut c)?;
             Command::Tools
         }
+        "sync" if c.items.len() > c.at => Command::Ext {
+            name: name.clone(),
+            rest: c.items[c.at..].to_vec(),
+        },
         "sync" => {
             no_more(&mut c)?;
             Command::Sync

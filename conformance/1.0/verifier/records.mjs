@@ -4,7 +4,7 @@
 // What is not read here is in `NOT_READ` (history.mjs).
 import { createDecipheriv } from "node:crypto";
 import { openEpoch, isNamespace } from "./epochs.mjs";
-import { NotRead, bytes, mayUseRecords, memberGranted, outputID, ownersAt, readBody, readBatch, readFile, sha, signed } from "./history.mjs";
+import { NotRead, bytes, memberGranted, outputID, ownersAt, readBody, readBatch, readFile, sha, signed, mayWrite } from "./history.mjs";
 import { KIND, SUGGESTION, foldGroups, hasShape, kindAt, kindsNow, readSuggestion } from "./kinds.mjs";
 import { Refused, canonical, closed, isObject, isShallow, need, own } from "./law.mjs";
 import { ACCESS, date } from "./terms.mjs";
@@ -130,11 +130,25 @@ function afterIt({ id, kept, heads }, { digest }, held) {
 }
 
 /** What a later entry said of a record: "kept", "lost", "unavailable" while a header between a
- *  head and it may be missing, "in time" where the permission only ran out; undefined for nothing. */
-function closedSince(s, { h, digest, member }, held) {
+ *  head and it may be missing, "in time" where the permission only ran out; undefined for nothing.
+ *  "maybe kept": such a header is missing, and the permission stayed, so today's law may say yes. */
+function closedSince(s, op, held) {
+  const seen = { maybe: false };
+  const said = boundary(s, op, held, seen);
+  if (!seen.maybe || op.h.live) return said;
+  return said === undefined ? "maybe kept" : said === "lost" ? "unavailable" : said;
+}
+function boundary(s, { h, digest, member }, held, seen) {
   const created = date(h.created);
   let [closed, inTime] = [false, false];
   for (const c of s.closed.filter((c) => c.member === h.author && c.namespace === h.namespace && c.level === h.level)) {
+    if (c.stays) {
+      if (c.seq <= h.authority || closed || member.seq > h.authority || created > c.at) continue;
+      const { kept, missing } = keptBy(c, held);
+      if (kept.has(digest)) return "kept";
+      seen.maybe ||= missing;
+      continue;
+    }
     if (c.seq > h.authority) {
       if (c.opens && c.until !== undefined && !closed && created <= c.until) inTime = true;
       if (c.opens && inTime) continue;
@@ -200,7 +214,8 @@ const place = ({ h, digest }) => [h.clock, h.author, h.id, digest];
 export const RESULTS = ["admitted", "malformed", "badSignature", "newerFormat", ...["notGranted", "expired", "revoked", "wrongEpoch", "clockJump",
   "invalidPayload", "duplicateID"].map((why) => `refused:${why}`), ...["unavailable", "authorityBehind", "revokedBackdated"].map((why) => `held:${why}`)];
 
-export function readRecords(s, { records, reader }) {
+/** `world`: the laws as they stand, without the grants that ended. */
+export function readRecords(s, world, { records, reader }) {
   const verdicts = records.map(() => undefined);
   const say = (at, verdict) => {
     if (!RESULTS.includes(verdict)) throw new Error(`${verdict} is no result of a record`);
@@ -223,15 +238,14 @@ export function readRecords(s, { records, reader }) {
   read.sort((a, b) => inOrder(place(a), place(b)));
   const held = new Map(read.map((op) => [op.digest, op]));
   const sections = [...new Set(read.map((op) => op.h.namespace))].sort();
-  const out = Object.fromEntries(sections.map((name) => [name, readSection(s, name, read.filter((op) => op.h.namespace === name), held, reader, say)]));
+  const out = Object.fromEntries(sections.map((name) => [name, readSection(s, world, name, read.filter((op) => op.h.namespace === name), held, reader, say)]));
   return { verdicts, sections: out };
 }
 
-function readSection(s, name, read, held, reader, say) {
+function readSection(s, world, name, read, held, reader, say) {
   const documents = own(s.kinds, name);
   if (!documents) throw new NotRead("sectionsWithoutKinds");
   const keys = s.epochs[name].map((_, i) => openEpoch(s, { ...reader, namespace: name, epoch: i + 1 }));
-  const world = { [s.library]: s.law, ...s.owned };
   const seen = new Set();
   let highest = 0;
   const ops = [];
@@ -243,10 +257,15 @@ function readSection(s, name, read, held, reader, say) {
       say(op.at, "held:unavailable");
       continue;
     }
-    const allowed = since !== "lost" && (since !== undefined || member.out !== undefined ||
-      (memberGranted(s, world, member.id, created) && mayUseRecords(s, world, member.id, name, h.level, created)));
+    const settled = since !== undefined && since !== "maybe kept";
+    const says = since === "lost" ? "no" : settled || member.out !== undefined ? "yes"
+      : memberGranted(s, world, member.id, created) ? mayWrite(s, world, member.id, name, h.level, created) : "no";
+    if (says !== "yes" && (since === "maybe kept" || says === "unknown")) {
+      say(op.at, since === "maybe kept" ? "held:unavailable" : "newerFormat");
+      continue;
+    }
     const access = member.reads.find((r) => r.namespace === name)?.access;
-    if (!allowed || member.seq > h.authority || ACCESS.indexOf(access) < ACCESS.indexOf(h.level)) {
+    if (says !== "yes" || member.seq > h.authority || ACCESS.indexOf(access) < ACCESS.indexOf(h.level)) {
       say(op.at, "refused:notGranted");
       continue;
     }
