@@ -28,6 +28,24 @@ extension DeviceLibraryFlow {
         return scope
     }
 
+    /// The scope that keeps an app's existing entry in step with its key's access, or nil when the entry already covers
+    /// it. Each namespace keeps the wider of the two levels, so the result only ever grows the entry: a namespace the key
+    /// lost stays listed (the key's own terms still hold it back), and narrowing an app is a person's change.
+    nonisolated static func everydayAccessScope(entry: [String: String], key: [String: String]) -> [String: String]? {
+        let rank = ["read": 0, "propose": 1, "write": 2]
+        var merged = entry
+        for (namespace, level) in key where (rank[level] ?? -1) > (rank[entry[namespace] ?? ""] ?? -1) {
+            merged[namespace] = level
+        }
+        return merged == entry ? nil : merged
+    }
+
+    /// `app.access`'s arguments: the app's account and the scope it holds from now on.
+    nonisolated static func everydayAccessArguments(account: String, scope: [String: String]) throws -> Data {
+        let object: [String: Any] = ["account": account, "scope": scope]
+        return try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    }
+
     /// What a preview says the act would end: anything at all means it isn't everyday use.
     private struct EverydayPreview: Decodable {
         let endsMembership: Bool?
@@ -36,7 +54,28 @@ extension DeviceLibraryFlow {
         var takesNothing: Bool { endsMembership != true && (endsReading ?? []).isEmpty && (endsWriting ?? []).isEmpty }
     }
 
-    /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once.
+    /// Widens this app's existing entry to `scope` (the key's whole access) with `app.access`, only growing it and only
+    /// when a preview says the change ends nothing. Nil when the app has no entry on this key yet (`app.add` is next);
+    /// true when the entry is in step afterwards, false when it was left as it is.
+    func keepEverydayEntryInStep(_ session: ColophonSession, app: String, scope: [String: String]) async throws -> Bool? {
+        guard let entry = try await session.worker.lawApp(nonce: app.lowercased()) else { return nil }
+        guard let wider = Self.everydayAccessScope(entry: entry.scope, key: scope) else { return true }
+        let access = try Self.everydayAccessArguments(account: entry.account, scope: wider)
+        let check = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.access", arguments: access))
+        guard check.takesNothing else {
+            Self.log.notice("everyday use not widened: it would end some access")
+            everydayUseWhyNot = "it would end some access"
+            return false
+        }
+        guard self.session === session else { return false }
+        try await session.performAct("app.access", arguments: access)
+        Self.log.notice("everyday use widened to \(wider.count, privacy: .public) collections")
+        everydayUseWhyNot = nil
+        return true
+    }
+
+    /// Writes the app's everyday use once per library and key, when it's missing and this device can sign it at once, and
+    /// widens an existing entry to the key's access when the key was given more since (`app.access`).
     /// Called from the key watch, so it runs at open, after a join or a bring-in, and when this device becomes a key.
     func keepEverydayUse(_ session: ColophonSession) async {
         guard allowsDeviceLibraryActions, let library = session.libraryID, let member = session.memberID,
@@ -45,8 +84,18 @@ extension DeviceLibraryFlow {
         // them keeps them in memory, and that never holds back the app's everyday use.
         let namespaces = session.worker.configuration.namespaces.filter { $0 != ColophonSession.deviceNamespace }
         guard !namespaces.isEmpty else { return }
-        let attempt = "\(library) \(member)"
-        // One attempt per library and key in this process: a second caller waits for the first.
+        // One attempt at a time per library and key: a second caller waits for any attempt already running (the open's
+        // starts before the catalog grows the key's access), then reads the access again.
+        let base = "\(library) \(member) "
+        var waited: Set<String> = []
+        while let earlier = everydayUseTried.first(where: { $0.key.hasPrefix(base) && !waited.contains($0.key) }) {
+            waited.insert(earlier.key)
+            _ = await earlier.value.value
+        }
+        // One attempt per library, key and access in this process. Access the key is given while the app runs is a new
+        // attempt, so the app's entry follows it without a relaunch.
+        let known = session.members.first(where: { $0.id == member && $0.revokedAt == nil })?.grant.map(Self.everydayScope) ?? [:]
+        let attempt = base + known.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
         if let running = everydayUseTried[attempt] { _ = await running.value; return }
         let app = settings.appName
         let task = Task { @MainActor [weak self] () -> Bool in
@@ -72,6 +121,9 @@ extension DeviceLibraryFlow {
                     self?.everydayUseWhyNot = "this device doesn't write all of the app's collections"
                     return false
                 }
+                // The app already has an entry on this key: a second `app.add` is refused, so the entry follows the key's
+                // access through `app.access` (a section the key was given after the entry was written), and only grows.
+                if let kept = try await self?.keepEverydayEntryInStep(session, app: app, scope: scope) { return kept }
                 let arguments = try Self.everydayUseArguments(member: member, app: app, scope: scope)
                 // Only an act that takes nothing away from anyone is written without a person.
                 let preview = try JSONDecoder().decode(EverydayPreview.self, from: try await session.previewAct("app.add", arguments: arguments))
