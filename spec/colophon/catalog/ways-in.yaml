@@ -1067,16 +1067,20 @@
         "tests": []
       },
       "js": {
-        "status": "partial",
+        "status": "implemented",
         "source": [
           "js/src/session/home-inbox.ts#postRequest",
           "js/src/session/home-inbox.ts#requestStatus",
-          "js/src/session/join-wait.ts#JoinWait"
+          "js/src/session/home-inbox.ts#listRequests",
+          "js/src/session/home-inbox.ts#declineRequest",
+          "js/src/session/join-wait.ts#JoinWait",
+          "js/src/session/join-requests.ts#JoinRequestList"
         ],
         "tests": [
-          "js/test05/join-wait.test.ts#a browser waiting to be let in"
-        ],
-        "gap": "A browser's own request waits at the home and hears Don't Allow; a browser does not list or answer the others' requests. Swift and the CLI leave an app's request (a browser asks as one) out of their lists."
+          "js/test05/join-wait.test.ts#a browser waiting to be let in",
+          "js/test05/join-requests.test.ts#Don’t Allow, They Don’t Match and Allow each reach the browser that asked",
+          "js/test05/join-requests.test.ts#the home’s word is checked again, a failed read is not an empty list, and Don’t Allow ends a review under way"
+        ]
       },
       "cli": {
         "status": "implemented",

@@ -1,8 +1,9 @@
 /**
- * A library home's inbox of devices and apps asking to join, from the asking side (Swift's `HomeInbox`; the reference
- * home's README, "Devices asking to join"). A browser posts its own signed request (`postRequest`) and reads its
- * answer (`requestStatus`): waiting, or declined with the date. Both are open; the envelope proves itself. Only bytes
- * move here: the home decides who may list and decline, and every bound.
+ * A library home's inbox of devices and apps asking to join (Swift's `HomeInbox`; the reference home's README, "Devices
+ * asking to join"). A browser posts its own signed request (`postRequest`) and reads its answer (`requestStatus`):
+ * waiting, or declined with the date. Both are open; the envelope proves itself. A device of the library lists what waits
+ * (`listRequests`) and declines (`declineRequest`), each with a call signed for exactly that. Only bytes move here: the
+ * home decides who may list and decline, and every bound.
  */
 import type { HomeAnswer, HomeTransport } from './transport.js';
 
@@ -30,9 +31,11 @@ export class HomeInboxError extends Error {
 
 /** The most bytes of an inbox answer that are read as one. */
 const ANSWER_BYTES = 64 * 1024;
+/** The same for a list: 32 requests of 16 KiB in base64, and room. */
+const LIST_BYTES = 1024 * 1024;
 
-function fields(answer: HomeAnswer): Record<string, unknown> {
-  if (answer.body.length > ANSWER_BYTES) return {};
+function fields(answer: HomeAnswer, most = ANSWER_BYTES): Record<string, unknown> {
+  if (answer.body.length > most) return {};
   try {
     const value: unknown = JSON.parse(new TextDecoder().decode(answer.body));
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -70,6 +73,30 @@ export async function postRequest(home: string, request: Uint8Array, transport: 
 /** The home's answer to the request kept under `id`. `notFound` when it holds none (it ended, or it keeps no inbox). */
 export async function requestStatus(home: string, id: string, transport: HomeTransport, signal?: AbortSignal): Promise<HomeInboxStatus> {
   return statusOf(await transport.send({ method: 'GET', url: at(home, `/requests/${id}`), headers: [], body: new Uint8Array() }, signal), [200]);
+}
+
+/** A call signed for one inbox action (`ColophonSession.inboxCall`): whom it goes to, how, and its `Authorization`. */
+export interface InboxCall { home: string; transport: HomeTransport; authorization: string }
+/** The signed requests that wait at the home, with the IDs it gives them. What they say is checked by who reads them. */
+export async function listRequests(call: InboxCall, signal?: AbortSignal): Promise<{ id: string; request: Uint8Array }[]> {
+  const answer = await call.transport.send({
+    method: 'GET', url: at(call.home, '/requests'), headers: [{ name: 'Authorization', value: call.authorization }], body: new Uint8Array(),
+  }, signal);
+  const { requests } = fields(answer, LIST_BYTES);
+  // Anything but a list is a failed read, never an empty one.
+  if (answer.status !== 200 || !Array.isArray(requests)) throw failure(answer);
+  return requests.flatMap((row: unknown) => {
+    const { id, request } = (row ?? {}) as { id?: unknown; request?: unknown };
+    if (typeof id !== 'string' || typeof request !== 'string') return [];
+    try { return [{ id, request: Uint8Array.from(atob(request), c => c.charCodeAt(0)) }]; } catch { return []; }
+  });
+}
+/** "Don't Allow" for the request kept under `id`: the asking device or app reads it there. */
+export async function declineRequest(call: InboxCall, id: string, signal?: AbortSignal): Promise<HomeInboxStatus> {
+  return statusOf(await call.transport.send({
+    method: 'POST', url: at(call.home, `/requests/${id}/decline`),
+    headers: [{ name: 'Content-Type', value: 'application/json' }, { name: 'Authorization', value: call.authorization }], body: new Uint8Array(),
+  }, signal), [200]);
 }
 
 /** When a request made here ends: its signed `created` plus `REQUEST_LIFETIME_MS`. Undefined for bytes that are no request. */

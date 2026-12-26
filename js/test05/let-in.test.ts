@@ -93,7 +93,7 @@ test('a carried request is let in only after the person said that both devices s
   const compared = (await letIn.confirm(asking))!;
   expect(compared.comparesCheck).toBe(false);
   expect(await letIn.allow(compared)).toBe(true);
-  expect(flow.state).toEqual({ working: false });
+  expect(flow.state.notice).toBeUndefined();
   expect(members()).toContain(idOf(raw));
   owner.close();
 });

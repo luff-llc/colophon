@@ -2170,6 +2170,29 @@ export class SessionWorker {
   }
 
   /**
+   * The `colophon.home.read` call for this library's inbox at its first home, by this device's member key and bound to one
+   * request (`method`, `path`, no body), with the home it goes to. The home takes it from a device of the library only.
+   */
+  inboxCall(method: 'GET' | 'POST', path: string, signal?: AbortSignal): Promise<{ call: Uint8Array; home: ConfiguredHome }> {
+    return this.gated(async () => {
+      if (!this.engine) await this.reconcile(signal);
+      const engine = this.engine; const custody = this.memberCustody; const id = this.memberId; const [home] = this.homes;
+      if (!engine || !custody || id === undefined || !home) throw new SessionError('notReady');
+      if (path !== '/requests' && !/^\/requests\/[0-9a-f]{32}\/decline$/.test(path)) throw new SessionError('invalidCommand');
+      if (!home.isAllowed) throw new SessionError('insecureHome');
+      const audience = base(home.endpoint);
+      const signing = (await custody.provider(id).publicKeys()).signing;
+      plain(engine.run(e => e.advance(BigInt(this.nowMs))));
+      // The SHA-256 of no bytes: the home binds the call to the body it got.
+      const args = canonicalJson({ method, path, body: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' });
+      const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_call(signing, [], audience, 'colophon.home.read', args,
+        new glue.CallTarget([audience], [], [], [audience]), entropy)), undefined, this.waiting(signal));
+      if (!written.artifact) throw makeFault('Internal', 'internal', 'a call returned no envelope');
+      return { call: written.artifact, home };
+    });
+  }
+
+  /**
    * The `colophon.home.stream` call that mints a stream ticket at `home` (0.6 stream §1.1), signed by this device's
    * member key and judged by the core with the home's own rule, as the envelope's bytes (`HomeStream.ticket_request`
    * takes them). Before the first pass with the home the core refuses it (`Unavailable`: no fresh head).

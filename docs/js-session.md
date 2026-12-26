@@ -30,9 +30,9 @@ the engine's; the session only chooses what to show and what to call next.
 | `gate.ts` | `gateContent` (what a library screen shows for each phase), `GateActionWords` (each action's button), `attachPageLifecycle` (lock when the page is hidden). A screen's `message` is always the SDK's words; the engine's own text is only in `detail`. |
 | `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
 | `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it, when it was asked and when it ends, waiting, Not let in and an ended request with Ask Again, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
-| `home-inbox.ts` | `postRequest`, `requestStatus`: a home's inbox of requests from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
+| `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
-| `library-flow.ts`, `let-in.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in; `LibraryFlowWords` has the sentences. |
+| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, and `flow.requests` lists who waits at the home; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -346,6 +346,12 @@ its place, so `allow` refuses it until `confirm`. What was read decides, never y
 `allowedServices` (none until you set them) and an `endsMs` no later than was asked for. A review lasts ten minutes, and
 five read and not confirmed within an hour are the limit. `flow.state` has `working`, the `notice` of the last step
 (`flow.words.notice`) and `letInProblem`; `session.libraryKeys` changes `flow.letIn.allowed`, so follow both `subscribe`s.
+
+`flow.requests` lists the devices and apps that wait at the library's home: `watch()` while the screen shows, `refresh()`
+once, `state.joinRequests` for the rows and how the last read went (a failed one keeps the rows and says `failed`). Each
+row was checked again here. Allow is `letIn.read(row.code, 'relayed')` and its check; Don't Allow is
+`requests.dontAllow(row)`, which the asking device reads at the home. The home shows the list to a device of the library
+only, so the session needs `memberKind: Device`; an app's session gets `notAllowed`.
 
 ## Services and calls: provisioning a test rig by grant
 

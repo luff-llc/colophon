@@ -9,6 +9,7 @@ import {
   type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
+import type { InboxCall } from './home-inbox.js';
 import { Modules } from './modules.js';
 import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
@@ -371,6 +372,13 @@ export class ColophonSession {
     await this.restore();
     const argsJson = typeof args === 'string' ? args : canonicalJson(args);
     return base64url(await this.worker.signCall(audience, purpose, argsJson, this.life.signal));
+  }
+
+  /** A signed call for this library's inbox at its first home (`listRequests`, `declineRequest`). @internal */
+  async inboxCall(method: 'GET' | 'POST', path: string): Promise<InboxCall> {
+    await this.restore();
+    const { call, home } = await this.worker.inboxCall(method, path, this.life.signal);
+    return { home: home.endpoint, transport: home.transport, authorization: `Colophon ${base64url(call)}` };
   }
 
   /**

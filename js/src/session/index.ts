@@ -28,6 +28,7 @@ export { attachPageLifecycle, dayWords, gateContent, GateActionWords, momentWord
 export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';
+export { type JoinRequest, type JoinRequestList, type JoinRequests } from './join-requests.js';
 export { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFETIME_MS, type HomeInboxStatus } from './home-inbox.js';
 export { LibraryFlow, type LibraryFlowCause, type LibraryFlowNotice, type LibraryFlowOptions, type LibraryFlowState } from './library-flow.js';
 export { LibraryFlowWords, LetInWords, partWords } from './library-words.js';

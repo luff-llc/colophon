@@ -6,6 +6,7 @@
  */
 import { SessionError } from './errors.js';
 import { REQUEST_LIFETIME_MS } from './home-inbox.js';
+import { base64url } from './keys.js';
 import type { LibraryFlow } from './library-flow.js';
 import type { RequestInfo } from './records.js';
 import type { AccessRequest, ServiceTerms } from './types.js';
@@ -195,6 +196,8 @@ export class LetIn {
       this.review = undefined;
       // The answer stands even when it can't be written down: nothing approves this request any more.
       await this.flow.session.rejectPairing(review.pairing).catch(() => {});
+      // Told at the home too, when it waits there. When that fails its row stays, for Don't Allow.
+      await this.tellHome(review);
       this.flow.set({ notice: { kind: 'checkDiffered', name: review.asking.name, asking: review.asking.kind } });
     });
   }
@@ -204,7 +207,11 @@ export class LetIn {
     this.turnAway(asking);
     await this.flow.step(async () => {
       // Allowed or given up while this waited: there is nothing left to refuse.
-      if (this.review?.asking.reviewId === asking.reviewId) await this.drop();
+      const { review } = this;
+      if (review?.asking.reviewId !== asking.reviewId) return;
+      await this.drop();
+      // One that waits at the home is declined there, so the asking device hears the answer.
+      await this.tellHome(review);
     });
   }
 
@@ -230,6 +237,7 @@ export class LetIn {
       if (this.isTurnedAway(asking)) return false;
       this.review = undefined;
       await session.approve(review.request, review.pairing, terms);
+      flow.requests.answered(review.asking.id);
       // The other device reads its admission from the home: until the change is there, it keeps waiting.
       const sent = !session.homesConfigured || await session.syncNow() && session.homeFaults.length === 0;
       if (asksForMore || servicesLeftOut({ services, allowedServices }).length > 0) flow.set({ notice: { kind: 'letInWithLess', name, sent } });
@@ -241,8 +249,16 @@ export class LetIn {
   /** Gives up the review under way, so that it doesn't keep another waiting. @internal */
   async end(): Promise<void> { await this.flow.step(() => this.drop()); }
 
-  /** Whether this device can let one in now; a notice says why not. */
-  private async mayLetIn(): Promise<boolean> {
+  /** Don't Allow in the home's list, for whoever is under review here. @internal */
+  turnAwayFrom(id: string): void { if (this.review?.asking.id === id) this.turnAway(this.review.asking); }
+  /** @internal */
+  async dropFrom(id: string): Promise<void> { if (this.review?.asking.id === id) await this.drop(); }
+  private async tellHome({ asking, request }: Review): Promise<void> {
+    try { await this.flow.requests.declineIfHeld(asking.id, base64url(request.record)); } catch { /* the review is over all the same */ }
+  }
+
+  /** Whether this device can let one in now; a notice says why not. @internal */
+  async mayLetIn(): Promise<boolean> {
     const own = await this.flow.ownKey();
     const { libraryKeys, notices } = this.flow.session.state;
     // Its own key, still being added after the library's wait: until then it signs as a key it isn't yet.
@@ -285,7 +301,8 @@ export function requestEnvelope(code: string): Uint8Array | undefined {
 }
 
 /** What a code says of itself, before anything in it is checked: enough to tell a person which code they picked up. */
-function saidBy(raw: Uint8Array): { keyRequest: boolean; account?: string; endsMs?: number } {
+/** @internal */
+export function saidBy(raw: Uint8Array): { keyRequest: boolean; account?: string; endsMs?: number } {
   try {
     const outer = JSON.parse(new TextDecoder().decode(raw)) as { keyRequest?: unknown; body?: unknown };
     if (outer.keyRequest !== undefined) return { keyRequest: true };
@@ -295,7 +312,8 @@ function saidBy(raw: Uint8Array): { keyRequest: boolean; account?: string; endsM
   } catch { return { keyRequest: false }; }
 }
 
-function askingKind(kind: glue.AccountMemberKind): DeviceAsking['kind'] | undefined {
+/** @internal */
+export function askingKind(kind: glue.AccountMemberKind): DeviceAsking['kind'] | undefined {
   switch (kind) {
     case glue.AccountMemberKind.Device: return 'device';
     case glue.AccountMemberKind.App: return 'app';

@@ -2,6 +2,7 @@
  * Every sentence `LibraryFlow` has for its screens, the same as Swift's `LibraryFlowWords` where a browser does the same
  * thing. A name in a sentence is always in quotation marks: it is what the other side calls itself.
  */
+import type { JoinRequest } from './join-requests.js';
 import type { AskedOperations, DeviceAsking, LetInProblem } from './let-in.js';
 import { servicesLeftOut } from './let-in.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
@@ -70,6 +71,10 @@ export const LetInWords = {
   endMonth: 'For 30 days',
   endNever: 'Until you remove it',
   endAsked: 'Until the time it asked for',
+  /** Over the devices and apps waiting at the library's home. */
+  waitingTitle: 'Asking to join',
+  cannotAnswer: 'Only a device that can change your library’s keys can let a device in. You can see who is asking here.',
+  show: 'Show',
   onlyKeys: 'Only a device that can change your library’s keys, or one with its passkey, can let another device in.',
 } as const;
 
@@ -117,6 +122,23 @@ export class LibraryFlowWords {
       case 'notPlain': return 'That request holds characters that can’t be shown safely, so it can’t be let in. Give the other device a plain name, then ask again.';
       case 'unknownTerms': return `That request asks for something this version of ${this.appName} doesn’t know, so it can’t be let in here. Update ${this.appName}, then read the code again.`;
     }
+  }
+
+  /** A row of the home's list: who asks, what for, when it asked and when the request ends. */
+  joinRequest(request: JoinRequest, nowMs: number = Date.now()): { title: string; lines: string[] } {
+    const { reads, changes, services, asksForMore } = request;
+    const lines = [
+      ...(reads.length > 0 ? [`Asks to read ${parts(reads)}.`] : []), ...(changes.length > 0 ? [`Asks to change ${parts(changes)}.`] : []),
+      ...(request.suggests.length > 0 ? [suggests(request.suggests)] : []), ...services.map(s => `Asks to sign for ${service(s)}.`),
+      ...(asksForMore ? ['Asks for more than can be given here.'] : []),
+    ];
+    if (lines.length === 0) lines.push('It asks for nothing in your library.');
+    return { title: `“${request.name}”`, lines: [...lines, `Asked ${when(request.askedMs, nowMs)}. The request ends ${when(request.endsMs, nowMs)}.`] };
+  }
+  /** The line on the library's page while someone waits. */
+  joinRequestsNotice(requests: readonly JoinRequest[]): string {
+    if (requests.length === 1) return `“${requests[0]!.name}” is asking to join your library.`;
+    return `${requests.length} ${requests.some(r => r.kind === 'app') ? 'devices and apps' : 'devices'} are asking to join your library.`;
   }
 
   /** The review of a request: all that Allow gives, and what it leaves out. The check comes before anything the request says of itself. */

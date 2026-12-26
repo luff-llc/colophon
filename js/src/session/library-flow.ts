@@ -9,6 +9,7 @@ import { ChangeRefused, HomeTransportError, KeyCustodyError, SessionError } from
 import { HomeInboxError } from './home-inbox.js';
 import { keyIdOf } from './keys.js';
 import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
+import { JoinRequestList, noJoinRequests, type JoinRequests } from './join-requests.js';
 import { LibraryFlowWords } from './library-words.js';
 import type { ColophonSession } from './session.js';
 import { glue } from './wasm.js';
@@ -46,13 +47,17 @@ export interface LibraryFlowState {
   readonly notice?: LibraryFlowNotice;
   /** Why the last code read is not a request this device can allow. */
   readonly letInProblem?: LetInProblem;
+  /** Who waits at the library's home for an answer (`requests`). */
+  readonly joinRequests: JoinRequests;
 }
 
 export class LibraryFlow {
   readonly words: LibraryFlowWords;
   /** Let a Device In. */
   readonly letIn: LetIn;
-  private current: LibraryFlowState = Object.freeze({ working: false });
+  /** The devices and apps asking to join, at the library's home. */
+  readonly requests: JoinRequestList;
+  private current: LibraryFlowState = Object.freeze({ working: false, joinRequests: noJoinRequests });
   private readonly listeners = new Set<(state: LibraryFlowState) => void>();
   private tail: Promise<unknown> = Promise.resolve();
   private steps = 0;
@@ -62,6 +67,7 @@ export class LibraryFlow {
   constructor(readonly session: ColophonSession, options: LibraryFlowOptions) {
     this.words = new LibraryFlowWords(options.appName, options.device ?? 'browser');
     this.letIn = new LetIn(this);
+    this.requests = new JoinRequestList(this);
     void this.ownKey().then(id => { if (id !== undefined) this.set({}); });
   }
 
@@ -69,8 +75,8 @@ export class LibraryFlow {
   /** Calls `listener` after every change of `state`. Returns the function that stops it. */
   subscribe(listener: (state: LibraryFlowState) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
   dismissNotice(): void { this.set({ notice: undefined }); }
-  /** Ends a review under way. */
-  async close(): Promise<void> { await this.letIn.end(); this.listeners.clear(); }
+  /** Stops following the home's list and ends a review under way. */
+  async close(): Promise<void> { this.requests.stop(); await this.letIn.end(); this.listeners.clear(); }
 
   /** This device holds a key that changes the library's keys, and it is in force. Only such a device lets others in. */
   get canChangeKeys(): boolean {
@@ -106,7 +112,7 @@ export class LibraryFlow {
 /** The notice for an error of a step. Its own text is never shown. */
 function noticeFor(error: unknown): LibraryFlowNotice {
   if (error instanceof KeyCustodyError && (error.outcome === 'cancelled' || error.outcome === 'presenceFailed')) return { kind: 'passkeyCancelled' };
-  if (error instanceof HomeTransportError || error instanceof HomeInboxError) return { kind: 'couldNotFinish', cause: 'homeUnreachable' };
+  if (error instanceof HomeTransportError || error instanceof HomeInboxError && (error.status === 429 || error.status >= 500)) return { kind: 'couldNotFinish', cause: 'homeUnreachable' };
   if (error instanceof ChangeRefused) return { kind: 'couldNotFinish', cause: 'changedMeanwhile' };
   if (error instanceof SessionError) {
     if (error.code === 'notReady') return { kind: 'couldNotFinish', cause: 'libraryDidNotOpen' };
