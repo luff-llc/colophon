@@ -1,6 +1,7 @@
 // Unit tests of the session layer under Bun: the rules the other SDKs' checks found broken, each shown not to be here.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -378,12 +379,27 @@ describe('private state', () => {
     const directory = temporary(), store = new FilePrivateStore(directory);
     await store.write('session.json', bytes('journal'));
     const left = (id: string) => `.saved-x.bin.${id}.tmp`;
-    const old = left(crypto.randomUUID()), running = left(crypto.randomUUID()), foreign = '.notes.tmp';
     const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000);
-    for (const name of [old, running, foreign]) writeFileSync(join(directory, name), 'part');
-    for (const name of [old, foreign, 'session.json']) utimesSync(join(directory, name), yesterday, yesterday);
+    const old = left(crypto.randomUUID()), running = left(crypto.randomUUID()), folder = left(crypto.randomUUID()), link = left(crypto.randomUUID());
+    const near = ['.notes.tmp', left(crypto.randomUUID()).slice(1), left(crypto.randomUUID().toUpperCase().replace(/^./, 'A'))];
+    for (const name of [old, running, ...near]) writeFileSync(join(directory, name), 'part');
+    mkdirSync(join(directory, folder));
+    symlinkSync(join(directory, 'session.json'), join(directory, link));
+    for (const name of [old, folder, ...near, 'session.json']) utimesSync(join(directory, name), yesterday, yesterday);
+    lutimesSync(join(directory, link), yesterday, yesterday);
     new FilePrivateStore(directory);
-    expect(readdirSync(directory).sort()).toEqual([running, foreign, 'session.json'].sort());
+    expect(readdirSync(directory).sort()).toEqual([running, folder, link, ...near, 'session.json'].sort());
+    expect(readFileSync(join(directory, 'session.json'), 'utf8')).toBe('journal');
+  });
+  test('a write whose unfinished file is taken away fails and leaves the earlier file', async () => {
+    const directory = temporary(), store = new FilePrivateStore(directory);
+    await store.write('session.json', bytes('journal'));
+    const fsync = spyOn(fs, 'fsyncSync').mockImplementation(() => {
+      for (const name of readdirSync(directory)) if (name.endsWith('.tmp')) rmSync(join(directory, name));
+    });
+    try { await expect(store.write('session.json', bytes('later'))).rejects.toBeInstanceOf(StorageError); } finally { fsync.mockRestore(); }
+    expect(readdirSync(directory)).toEqual(['session.json']);
+    expect(readFileSync(join(directory, 'session.json'), 'utf8')).toBe('journal');
   });
 });
 

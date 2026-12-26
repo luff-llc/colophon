@@ -261,7 +261,7 @@ export class FileMedium implements RecordMedium {
 
 /** How old an unfinished write must be before it is taken for one whose process was stopped. */
 const LEFTOVER_MS = 24 * 60 * 60 * 1000;
-/** The name `FilePrivateStore.write` gives a file until it is complete. */
+/** The name `FilePrivateStore.write` gives a file until it is complete (`SecretDirectory.insert` uses the same shape). */
 const UNFINISHED = /^\.[A-Za-z0-9][A-Za-z0-9._-]*\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
 
 /**
@@ -271,9 +271,15 @@ const UNFINISHED = /^\.[A-Za-z0-9][A-Za-z0-9._-]*\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3
 export class FilePrivateStore implements PrivateStore {
   constructor(readonly directory: string) {
     fs.mkdirSync(directory, { recursive: true });
-    for (const file of fs.readdirSync(directory, { withFileTypes: true })) {
+    this.clearUnfinished();
+  }
+  /** Only tidies: whatever stops it, the store opens. */
+  private clearUnfinished(): void {
+    let files: ReturnType<typeof fs.readdirSync>;
+    try { files = fs.readdirSync(this.directory, { withFileTypes: true }); } catch { return; }
+    for (const file of files) {
       if (!file.isFile() || !UNFINISHED.test(file.name)) continue;
-      const path = join(directory, file.name);
+      const path = join(this.directory, file.name);
       try { if (Date.now() - fs.lstatSync(path).mtimeMs > LEFTOVER_MS) fs.rmSync(path, { force: true }); } catch { /* another process removed it */ }
     }
   }
