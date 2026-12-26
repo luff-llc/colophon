@@ -473,6 +473,18 @@ impl Derived {
         extra: Option<&EpochKeys>,
         modules: &ModuleRegistry,
     ) -> Result<Self> {
+        Self::build_with(inputs, prior, extra, None, modules)
+    }
+
+    /// [`Derived::build`] with the judgement memory given instead of the prior's (`None`: the
+    /// prior's, or a new one).
+    pub(super) fn build_with(
+        inputs: &Inputs<'_>,
+        prior: Option<&Derived>,
+        extra: Option<&EpochKeys>,
+        cache: Option<Arc<Mutex<JudgeCache>>>,
+        modules: &ModuleRegistry,
+    ) -> Result<Self> {
         let verdict = verify_history(inputs.objects, inputs.persisted, inputs.now_ms);
         let Some(state) = verdict.state.as_ref() else {
             return Err(match &verdict.stop {
@@ -523,7 +535,8 @@ impl Derived {
                 }
             }
         }
-        let cache = prior.map_or_else(Default::default, |p| p.cache.clone());
+        let cache =
+            cache.unwrap_or_else(|| prior.map_or_else(Default::default, |p| p.cache.clone()));
         if prior.is_some_and(|p| !verdict.branch.starts_with(&p.verdict.branch)) {
             // What was opened with a key of an entry that lost is not open under the one that stands.
             cache
