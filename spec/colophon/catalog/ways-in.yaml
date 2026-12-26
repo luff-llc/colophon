@@ -873,7 +873,7 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
+        "status": "not-applicable",
         "source": [],
         "tests": []
       },
@@ -899,6 +899,9 @@
         "when": "The person picks any way to another library",
         "then": "A confirmation names its parts and the other apps that close it too, before anything moves"
       }
+    ],
+    "notes": [
+      "JavaScript: not applicable. A browser offers the ways to a library only while it holds none, so there is nothing to set aside or put back: its library is a copy of what the home keeps. A session refuses to join a second library, and starting over asks first while changes wait that haven't reached the home."
     ]
   },
   {
