@@ -50,6 +50,8 @@ struct Watch {
     last: i64,
     /// When the last sync began, whatever came of it.
     began: i64,
+    /// Whether the library's home refused this key at the last one.
+    refused: bool,
     /// What stopped the last one.
     why: String,
     /// Whether the person was told last that the homes speak by themselves.
@@ -68,7 +70,7 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     let dir = select_member(&env.root, wanted)?;
     let now = env.now();
     let seen = crate::state::load(&dir)?.arrived;
-    let mut watch = Watch { dir, every: every * 1_000, lines: Vec::new(), seen, wanted: now, failed: 0, last: now, began: 0, why: String::new(), told: None };
+    let mut watch = Watch { dir, every: every * 1_000, lines: Vec::new(), seen, wanted: now, failed: 0, last: now, began: 0, refused: false, why: String::new(), told: None };
     loop {
         if env.now() >= watch.due() && !watch.sync(env)? {
             // Whoever read the lines is gone.
@@ -105,25 +107,37 @@ impl Watch {
         };
         self.began = env.now();
         let synced = s.sync(env);
-        let mut whole = false;
+        // Whether this ends here, and why.
+        let mut over = Ok(());
         let now = env.now();
         let arrived = s.state.arrived.clone();
         match synced {
             Ok(synced) => {
                 if let Some(stopped) = &synced.stopped {
-                    return Err(CliError::refused("newerFormat", stopped));
+                    over = Err(CliError::refused("newerFormat", stopped));
+                } else if synced.faults.is_empty() {
+                    // Only a whole sync can tell that the access is over: until then the end may have been moved. A home
+                    // that answers with something else than it should leaves a fault, and the sync goes through without it.
+                    over = ended(&s, now);
                 }
-                // A home that answers with something else than it should leaves a fault, and the sync goes through without it.
-                whole = synced.faults.is_empty();
                 self.failed = 0;
+                self.refused = false;
                 self.told_why(env, synced.faults.join(" "));
                 self.last = now;
                 self.wanted = i64::MAX;
             }
-            // The library's own answer, and not that of something between: its home shows this library now.
-            Err(e @ CliError::Standing { .. }) if self.reached(env, &s) => return Err(e),
+            // The library's own answer, and not that of something between: its home shows this library now. It counts the
+            // second time in a row, since a refused sync may still have fetched the news that gives more time.
+            Err(e @ CliError::Standing { .. }) if self.reached(env, &s) => {
+                self.failed += 1;
+                self.wanted = now + LEAST_MS;
+                if std::mem::replace(&mut self.refused, true) {
+                    over = Err(e);
+                }
+            }
             Err(e) => {
                 self.failed += 1;
+                self.refused = false;
                 let wait = self.every.saturating_mul(1 << (self.failed - 1).min(16)).min(SELDOM_MS.max(self.every));
                 let asked = match &e {
                     CliError::Transport { retry_after: Some(s), .. } => i64::try_from(*s).unwrap_or(0).saturating_mul(1_000),
@@ -133,8 +147,6 @@ impl Watch {
                 self.told_why(env, e.detail().to_string());
             }
         }
-        // Only a whole sync can tell that the access is over: until then the end may have been moved.
-        let over = if whole { ended(&s, now) } else { Ok(()) };
         if self.failed == 0 && over.is_ok() {
             self.follow(&s)?;
         }

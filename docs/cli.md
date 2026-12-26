@@ -338,7 +338,8 @@ library changed elsewhere:
   waits for it, up to 10 seconds, where it is refused beside any other command.
 - It goes on when the home or the network is away, and ends with exit 3 when the key's access
   ends, once the library's home has said so: a member that is offline when its end passes may have
-  been given more time. Its last line then says why (`"ok":false`). It also ends, with exit 2,
+  been given more time. It goes by this computer's clock, and it stays when an answer of the home
+  can't be read, also past the end. Its last line then says why (`"ok":false`). It also ends, with exit 2,
   when the library needs a newer `colophon`. What it says to a person goes to standard error.
 - A signal ends it at once and leaves nothing behind: what a sync has fetched is kept, and the
   system lets go of the member. It ends too when nobody reads its lines any more.
