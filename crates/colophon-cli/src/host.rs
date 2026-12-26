@@ -303,6 +303,8 @@ pub struct Session {
     said_behind_ms: Option<i64>,
     /// Upkeep that is due was named already.
     said_upkeep: bool,
+    /// What a server last said of its own work that failed, until that work is done.
+    said_put_off: Option<String>,
 }
 
 /// The name of this program run as a command, and as an MCP server.
@@ -508,6 +510,7 @@ impl Session {
             app: APP,
             said_behind_ms: None,
             said_upkeep: false,
+            said_put_off: None,
         };
         if persist && !settled.is_empty() {
             s.commit_ledger()?;
@@ -534,6 +537,7 @@ impl Session {
             app: self.app,
             said_behind_ms: None,
             said_upkeep: false,
+            said_put_off: None,
         })
     }
 
@@ -929,10 +933,7 @@ impl Session {
 
     /// Refuse a change one of the library's homes can't read: no choice of a person's passes that.
     pub(crate) fn homes_read(&self, action: &PendingAction) -> CliResult<()> {
-        match self.engine.home_behind(action) {
-            Some(home) => Err(crate::behind::home_needs_update(home.endpoints.first().unwrap_or(&home.label))),
-            None => Ok(()),
-        }
+        crate::behind::homes_read(&self.engine.homes_behind(action))
     }
 
     pub(crate) fn publish_imports(
@@ -1318,7 +1319,7 @@ impl Session {
             // Nobody asked for this, so what they did ask for is answered all the same, from what is kept here.
             Err(e) if serves => {
                 self.reopen(env)?;
-                self.put_off(env, &e);
+                self.put_off(env, "keeping the library's keys up to date failed", &e);
                 return Ok(());
             }
             r => r?,
@@ -1331,7 +1332,7 @@ impl Session {
         if done {
             let after = match self.exchange(env) {
                 Err(e) if serves => {
-                    self.put_off(env, &e);
+                    self.put_off(env, "the library's keys were brought up to date here, but telling its home failed", &e);
                     return Ok(());
                 }
                 r => r?,
@@ -1341,13 +1342,17 @@ impl Session {
             out.warnings.extend(after.warnings);
             out.deferred |= after.deferred;
         }
+        self.said_put_off = None;
         Ok(())
     }
 
-    /// Say once, in a server, that its own work on the library's keys failed: each catch-up tries again.
-    fn put_off(&mut self, env: &mut Env, e: &CliError) {
-        if !std::mem::replace(&mut self.said_upkeep, true) {
-            env.say(&format!("colophon mcp: the library's keys need renewing, and that failed: {}. It is tried again.", e.detail()));
+    /// Say, in a server, `what` failed of its own work on the library's keys: each catch-up tries again, and the same
+    /// failure is said once.
+    fn put_off(&mut self, env: &mut Env, what: &str, e: &CliError) {
+        let words = format!("colophon mcp: {what}: {}. It is tried again.", e.detail());
+        if self.said_put_off.as_ref() != Some(&words) {
+            env.say(&words);
+            self.said_put_off = Some(words);
         }
     }
 

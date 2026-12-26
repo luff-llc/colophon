@@ -311,7 +311,7 @@ fn a_command_that_reads_leaves_the_library_as_it_is() {
     colophon_cli::mcp::serve(&mut here, Some(&as_owner), twice.as_bytes(), &mut answers).unwrap();
     let answers = String::from_utf8(answers).unwrap();
     assert_eq!(answers.matches("\"isError\":false").count(), 2, "{answers}");
-    let failed = said.borrow().iter().filter(|l| l.contains("need renewing, and that failed")).count();
+    let failed = said.borrow().iter().filter(|l| l.contains("keeping the library's keys up to date failed")).count();
     assert_eq!(failed, 1, "{:?}", said.borrow());
     assert_eq!(head(&mut here), at);
     match kept {

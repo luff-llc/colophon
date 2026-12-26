@@ -44,6 +44,8 @@ struct World {
     sent: Vec<String>,
     /// What callers said of themselves in `Colophon-Reads`.
     named: Vec<String>,
+    /// Done once, when the next change of the library reaches the home.
+    at_a_change: Option<Box<dyn FnOnce()>>,
 }
 
 struct SimTransport(Rc<RefCell<World>>, Rc<Cell<i64>>);
@@ -52,6 +54,11 @@ impl Transport for SimTransport {
         let w = &mut *self.0.borrow_mut();
         if w.down {
             return Err("no route".into());
+        }
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            if let Some(then) = w.at_a_change.take() {
+                then();
+            }
         }
         w.named.extend(req.headers.iter().filter(|(k, _)| k == "Colophon-Reads").map(|(_, v)| v.clone()));
         let says = |reads: Option<&str>| reads.map(|r| ("Colophon-Reads".to_owned(), r.to_owned()));
@@ -131,7 +138,7 @@ impl Rig {
         .store(&dir)
         .unwrap();
         let world = World { f, sim, readers: None, withholds: false, down: false, named: Vec::new(),
-            reads: Some(READS.to_string()), other: None, sent: Vec::new() };
+            reads: Some(READS.to_string()), other: None, sent: Vec::new(), at_a_change: None };
         Self {
             world: Rc::new(RefCell::new(world)),
             clock: Rc::new(Cell::new(now)),
@@ -489,4 +496,71 @@ fn a_computer_that_cannot_follow_says_so_and_still_reads_its_copy() {
     assert_eq!(write["structuredContent"]["reason"], "cannotFollow", "{write}");
     let said = rig.diag.borrow().iter().filter(|l| l.starts_with("colophon mcp: Since ")).count();
     assert_eq!(said, 1, "said once, not on every call: {:?}", rig.diag.borrow());
+}
+
+/// One line of a server's input at a time, each once what comes before it was done.
+struct Lines<'a>(std::vec::IntoIter<(Box<dyn FnMut() + 'a>, String)>);
+impl std::io::Read for Lines<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let Some((mut before, line)) = self.0.next() else { return Ok(0) };
+        before();
+        buf[..line.len()].copy_from_slice(line.as_bytes());
+        Ok(line.len())
+    }
+}
+
+/// A server with the library's key answers a read though its own work on the keys fails. It says each failure once, by what
+/// failed, and one that comes after the new key was stored neither makes the key again nor loses it.
+#[test]
+fn a_server_says_each_failure_of_its_own_work_once_and_goes_on() {
+    let rig = Rig::new();
+    rig.joined();
+    rig.ok(&["--as", "owner", "sync"]);
+    let account = rig.world.borrow().f.account.id().as_str().to_owned();
+    let dir = MemberDir::new(&rig.root, &account, "owner").unwrap().path;
+    let (held_off, state) = (dir.join(colophon_cli::dir::HELD_OFF_FILE), dir.join(colophon_cli::dir::STATE_FILE));
+    let kept = dir.join("kept.json");
+    // The helper's access ends: a new key is due.
+    rig.clock.set(rig.clock.get() + 8 * 24 * HOUR);
+    let head = rig.head();
+    let later = || rig.clock.set(rig.clock.get() + 10 * SEC);
+    let read = |id: u32| {
+        let call = json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "reading.books__books", "arguments": {}}});
+        format!("{call}\n")
+    };
+    let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "readers", "version": "1"}}});
+    let steps: Vec<(Box<dyn FnMut()>, String)> = vec![
+        (Box::new(|| std::fs::write(&held_off, vec![b' '; (1 << 16) + 1]).unwrap()), format!("{hello}\n")),
+        (Box::new(later), read(1)),
+        (Box::new(later), read(2)),
+        // Another failure: the home takes the new key and the computer's own state can't be written.
+        (Box::new(|| {
+            later();
+            std::fs::remove_file(&held_off).unwrap();
+            let (state, kept) = (state.clone(), kept.clone());
+            rig.world.borrow_mut().at_a_change = Some(Box::new(move || {
+                std::fs::rename(&state, &kept).unwrap();
+                std::fs::create_dir_all(state.join("in the way")).unwrap();
+            }));
+        }), read(3)),
+        (Box::new(|| {
+            later();
+            std::fs::remove_dir_all(&state).unwrap();
+            std::fs::rename(&kept, &state).unwrap();
+        }), read(4)),
+        (Box::new(later), read(5)),
+    ];
+    let mut answers = Vec::new();
+    let input = std::io::BufReader::new(Lines(steps.into_iter()));
+    colophon_cli::mcp::serve(&mut rig.env(), Some("owner"), input, &mut answers).unwrap();
+    let answers = String::from_utf8(answers).unwrap();
+    let diag = rig.diag.borrow().clone();
+    assert_eq!(answers.matches("\"isError\":false").count(), 5, "{answers}\n{diag:?}");
+    let failed: Vec<_> = diag.iter().filter(|l| l.contains("keeping the library's keys up to date failed")).collect();
+    assert_eq!(failed.len(), 2, "{diag:?}");
+    assert_ne!(failed[0], failed[1]);
+    assert_eq!(rig.head(), head + 1, "one new key, at the home too");
+    let synced = rig.ok(&["--as", "owner", "sync"]);
+    assert_eq!((&synced.value["upkeep"], rig.head()), (&json!([]), head + 1), "{}", synced.value);
 }
