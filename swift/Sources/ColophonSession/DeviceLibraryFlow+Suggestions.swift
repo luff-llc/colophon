@@ -226,8 +226,34 @@ extension DeviceLibraryFlow {
         } else if saved, ["unfollowFeed", "organizeFeed", "refreshFeed"].contains(suggestion.kind),
                   let id = SuggestionLine.string(fields["id"]) {
             line.target = await feed(id, in: session)
+        } else if namespace == "listening.podcasts", suggestion.kind == "queue", let now = await upNext(in: session) {
+            line.queue = now.episodes
+            line.queueHead = now.head
+            if case .array(let wanted)? = fields["episodes"] {
+                let added = wanted.compactMap(SuggestionLine.string).filter { !now.episodes.contains($0) }
+                if added.count == 1 { line.target = await target("getEpisode", added[0]) }
+            }
         }
         return saved ? line.saved() : line.other(namespace)
+    }
+
+    /// The episodes in Up Next now, read page by page, and the change that made it so. Nil when it can't be read whole.
+    private static func upNext(in session: ColophonSession) async -> (episodes: [String], head: DomainJSON)? {
+        var episodes: [String] = [], cursor: String?
+        while !Task.isCancelled {
+            var arguments: SuggestionLine.Fields = ["limit": .number(100)]
+            if let cursor { arguments["cursor"] = .string(cursor) }
+            guard let data = try? await session.query(namespace: "listening.podcasts", name: "queue", arguments: JSONEncoder().encode(arguments)),
+                  let value = try? JSONDecoder().decode(DomainQueryResult<SuggestionLine.Fields>.self, from: data).get(),
+                  case .object(let page)? = value["page"], case .array(let rows)? = page["rows"] else { return nil }
+            episodes += rows.compactMap { row -> String? in
+                guard case .object(let episode) = row else { return nil }
+                return SuggestionLine.string(episode["id"])
+            }
+            guard let next = SuggestionLine.string(page["next"]) else { return (episodes, value["head"] ?? .null) }
+            cursor = next
+        }
+        return nil
     }
 
     /// There is no query for one feed: the followed feeds are read page by page until it is found.

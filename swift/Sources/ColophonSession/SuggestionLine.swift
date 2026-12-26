@@ -19,6 +19,8 @@ struct SuggestionLine {
     var target = Target.missing
     /// The items in Up Next now, or nil when they could not be read.
     var queue: [String]?
+    /// The change that made Up Next what it is now; `.null` when nothing did.
+    var queueHead: DomainJSON?
 
     // MARK: Saved articles
 
@@ -95,6 +97,14 @@ struct SuggestionLine {
 
     /// A queue write replaces the whole list. `it` names the item when exactly one is added.
     private func upNext(_ items: [String], it: String, _ plural: String) -> String {
+        guard queue != nil, let expected = fields["expect"], let queueHead, expected != queueHead else {
+            return upNextNow(items, it: it, plural)
+        }
+        // It was made for another list, and the library takes it only for that one.
+        return "\(upNextNow(items, it: it, plural))\nUp Next has changed since this was suggested."
+    }
+
+    private func upNextNow(_ items: [String], it: String, _ plural: String) -> String {
         let single = String(plural.dropLast())
         if items.isEmpty { return "Clear Up Next" }
         guard let queue else { return "Set Up Next to \(Self.count(items.count, single, plural))" }
@@ -173,7 +183,7 @@ struct SuggestionLine {
         case ("listening.podcasts", "follow"):
             return "Follow \((text("title") ?? text("url")).map { Self.quoted($0) } ?? "a podcast")"
         case ("listening.podcasts", "queue"):
-            return strings("episodes").map { upNext($0, it: "an episode", "episodes") }
+            return strings("episodes").map { upNext($0, it: subject(["an", "episode"]), "episodes") }
         case ("listening.podcasts", "completePlayback"):
             guard case .array(let events)? = fields["events"] else { return nil }
             return "Mark \(Self.count(events.count, "episode", "episodes")) as played"

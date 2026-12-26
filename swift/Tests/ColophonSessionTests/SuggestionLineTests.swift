@@ -44,6 +44,13 @@ struct SuggestionLineTests {
         #expect(try line("queue", three, queue: ["a", "b", "c", "d"]).other("listening.podcasts") == "Take 1 episode out of Up Next")
         #expect(try line("queue", three, queue: ["c", "b", "a"]).other("listening.podcasts") == "Change the order of Up Next")
         #expect(try line("queue", three).other("listening.podcasts") == "Set Up Next to 3 episodes")
+        // Made for the list as it was: what it would do now is said, and that the list is another one.
+        var late = try line("queue", three, queue: ["d"])
+        late.queueHead = .null
+        #expect(late.other("listening.podcasts") == "Put 3 episodes in Up Next and take 1 episode out")
+        late.queueHead = .string("newer")
+        #expect(late.other("listening.podcasts")
+            == "Put 3 episodes in Up Next and take 1 episode out\nUp Next has changed since this was suggested.")
     }
 
     @Test func fieldsItCannotShowAreSaidToBeThere() throws {
