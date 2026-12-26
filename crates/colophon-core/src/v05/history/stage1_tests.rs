@@ -321,7 +321,7 @@ fn revoking_the_last_grant_in_a_combining_library_snapshots_its_readers() {
 
     let closed = parity(&before, &entry, ISSUED).unwrap();
     assert!(closed.combined_frozen() && closed.closing());
-    assert!(closed.combined_history_reader(&member, ISSUED).is_some());
+    assert!(closed.combined_history_reader(&member, ISSUED).is_ok());
     let after = sign(&f, &closed, &f.d, &Kind::EndSessions { member });
     assert!(matches!(
         parity(&closed, &after, ISSUED),

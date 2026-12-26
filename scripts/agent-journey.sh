@@ -78,7 +78,7 @@ owner revoke "$member" | jq -e --arg member "$member" '.revoked == $member' >/de
 # Read again on the same connection without waiting or triggering a write first.
 books 3
 echo "First read through post-removal response took ${SECONDS}s."
-jq -e '.result.isError == true and .result.structuredContent.reason == "notGranted"' <<<"$reply" >/dev/null
+jq -e '.result.isError == true and .result.structuredContent.reason == "revoked"' <<<"$reply" >/dev/null
 exec 3>&- 4<&-
 wait "$server"
 server=

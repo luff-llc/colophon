@@ -122,7 +122,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
 
     internal val context: String get() = _state.value.context
-    private inline fun set(change: SessionState.() -> SessionState) = _state.update(change)
+    private inline fun set(change: SessionState.() -> SessionState) = _state.update { st ->
+        st.change().let { if (it.syncState == HomeSyncState.Syncing) it else it.copy(settledSyncState = it.syncState) }
+    }
 
     internal suspend fun <T> facade(body: suspend () -> T): T = withContext(lane) { body() }
 
@@ -358,6 +360,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      * spends it. The default omits services. `termsJson` supplies explicit grant terms.
      */
     suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String? = null) = owner { worker.approve(request, pairing, termsJson) }
+    /** [approve], unless [stopped] when nothing is left but to sign: then nothing is signed, and [ApprovalStopped] is thrown. */
+    @JvmSynthetic internal suspend fun approve(request: AccessRequest, pairing: AccountPairing, termsJson: String, stopped: () -> Boolean) =
+        owner { worker.approve(request, pairing, termsJson, stopped) }
     /**
      * Approves a request that asks for services (spec §10.1), narrowed by `grant`: the services and records it names,
      * an expiry, conditions. A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
@@ -398,6 +403,20 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun signCall(audience: String, purpose: String, argsJson: String): String = facade {
         restore()
         java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(worker.signCall(audience, purpose, argsJson))
+    }
+
+    /** What [HomeInbox.list] and [HomeInbox.decline] take: the `Authorization` value, and the library's place at its home. */
+    class InboxCall(val authorization: String, val home: String)
+
+    /** Signs one reading of the devices asking to join at this library's home. Sign a fresh one for each request. A session with no home throws. */
+    suspend fun inboxListCall(): InboxCall = inboxCall(null)
+    /** Signs one Don't Allow for the waiting request of the device [memberId], as [inboxListCall]. */
+    suspend fun inboxDeclineCall(memberId: String): InboxCall = inboxCall(memberId)
+
+    private suspend fun inboxCall(declining: String?): InboxCall = facade {
+        restore()
+        val (call, home) = worker.inboxCall(declining)
+        InboxCall("Colophon " + P256.base64url(call), home)
     }
 
     /**
@@ -485,11 +504,19 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      */
     suspend fun removeLibraryKey(id: String, keeping: List<AsyncKeyProvider> = listOf()) = syncMutex.withLock { owner { worker.removeLibraryKey(id, keeping) } }
 
-    /** Gives [memberId] a new end for its access (`member.access`): later than it had, or again after it ended. */
-    suspend fun renewAccess(memberId: String, untilMs: Long) = syncMutex.withLock { owner { worker.renew(memberId, untilMs) } }
+    /**
+     * Gives [memberId] a new end for its access (`member.access`), later than it had. Access that ended starts again only
+     * with [reviewed], what the person read of it: when it is not that any more, nothing is signed ([SessionError.StaleRevision]).
+     */
+    suspend fun renewAccess(memberId: String, untilMs: Long, reviewed: LibraryRenewal? = null, extendingActive: Boolean = reviewed == null) =
+        syncMutex.withLock { owner { worker.renew(memberId, untilMs, reviewed, extendingActive) } }
+    internal suspend fun editAccess(argsJson: String, reviewed: LibraryRenewal?) = syncMutex.withLock { owner { worker.editAccess(argsJson, reviewed) } }
 
     /** How long this library's rules make a change wait before it takes effect, in seconds; zero when at once. */
     suspend fun changeDelaySeconds(): Double = facade { restore(); try { worker.lawDelaySeconds() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0.0 } }
+
+    /** [changeDelaySeconds] for a step that signs by it: a wait that can't be read ends the step. */
+    internal suspend fun knownChangeDelaySeconds(): Double = facade { restore(); worker.lawDelaySeconds() }
 
     /** The signed end of a test library (ms), or null for a library that lasts. */
     suspend fun testLibraryEndMs(): Long? = facade { try { worker.testLibraryEndMs() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
@@ -654,7 +681,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         catalogSettled()
         val added = adding?.let { a ->
             val d = a.provider.keyDescriptor()
-            ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, null, listOf()) to a.provider
+            ControllerSpec(d, a.label, a.roles, d.form == SignForm.WEBAUTHN, a.holder, listOf()) to a.provider
         }
         val outcome = try { val (o, s) = worker.appointHomes(homes, added); apply(s); o }
         catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
@@ -771,7 +798,23 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** Runs one exchange with every home now and refreshes when something arrived. False when it failed. Passes never overlap. */
     suspend fun syncNow(): Boolean {
         if (!homesConfigured) return false
-        return syncMutex.withLock { facade { runSync() } }
+        return syncMutex.withLock { facade {
+            worker.startsReadingHomes()
+            runSync().also { tellWhatHomesShowed() }
+        } }
+    }
+    /** Called after an exchange in which a home showed all its history, before the next one starts, with the notices it left. */
+    internal var onNoticesSynced: (suspend (SessionNotices) -> Unit)? = null
+    /** The notices of the last exchange that ended before anyone listened: the launch syncs before its session is handed out. */
+    private var unheardNotices: SessionNotices? = null
+    internal suspend fun takeUnheardNotices(): SessionNotices? = facade { unheardNotices.also { unheardNotices = null } }
+    /** What one home has just shown is told of, however the rest of the sync ended. */
+    private suspend fun tellWhatHomesShowed() {
+        if (phase == SessionPhase.Locked) return
+        val lease = context
+        val read = try { worker.noticesReadFromHome() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } ?: return
+        if (lease != context) return
+        onNoticesSynced?.invoke(read) ?: run { unheardNotices = read }
     }
     private suspend fun runSync(): Boolean {
         restore()
@@ -799,12 +842,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
                 else -> HomeSyncState.Idle
             }
+            val whole = settledWhole(status, result.issues.toList(), result.faults.toList())
             set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
-                lastSyncedMs = if (status == HomeSyncState.Idle) System.currentTimeMillis() else lastSyncedMs,
-                sentUpToMs = if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) started else sentUpToMs) }
+                // An exchange that left something undone at a home is no sync: the last one stays when it was.
+                lastSyncedMs = if (whole) worker.configuration.now() else lastSyncedMs,
+                sentUpToMs = if (whole) started else sentUpToMs) }
             if (result.changed || phase != SessionPhase.Ready) refresh(true)
             else try { apply(worker.currentSnapshot()) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            if (status == HomeSyncState.Idle && result.faults.isEmpty() && result.issues.isEmpty()) keepUp()
+            if (whole) keepUp()
             status == HomeSyncState.Idle
         } catch (e: CancellationException) { throw e
         } catch (e: HomeTransportException.Offline) { set { copy(syncState = HomeSyncState.Offline(e.reason)) }; false
@@ -920,7 +965,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set {
             copy(phase = s.phase, revision = s.revision, namespaceRevisions = s.namespaceRevisions,
                 libraryId = s.libraryId ?: libraryId, memberId = s.memberId ?: memberId, members = s.members, requests = s.requests, combinedInto = s.combinedInto,
-                notices = s.notices, homes = s.homes, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
+                notices = s.notices, homes = s.homes, memberServices = s.memberServices, libraryKeys = s.controllers, libraryOwnerSlots = s.ownerSlots, duties = s.duties.copy(submissions = submissions.values.sortedBy { it.obj }), lastError = null)
         }
         usable = !lost
         planDue()
@@ -928,7 +973,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
     private fun invalidateContext() {
         usable = false
-        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, sentUpToMs = null, notices = SessionNotices.empty, libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
+        set { copy(context = UUID.randomUUID().toString(), members = listOf(), requests = listOf(), libraryId = null, memberId = null, combinedInto = null, sentUpToMs = null, notices = SessionNotices.empty, memberServices = mapOf(), libraryKeys = listOf(), libraryOwnerSlots = listOf()) }
     }
     internal fun handleCommandError(e: Exception) {
         // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.

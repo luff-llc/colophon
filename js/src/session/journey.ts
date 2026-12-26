@@ -248,7 +248,7 @@ export class LibraryJourney {
   /** Whether this device may add the records now: by its own access, or by the key the kept library let in for this. */
   private async access(): Promise<Access> {
     const { kept } = this.options;
-    const owner = kept.worker.configuration.ownerController;
+    const owner = kept.worker.ownerController;
     this.controllerId ??= owner ? await keyIdOf(owner) : undefined;
     const all: Access = { spaces: [...this.options.namespaces].sort() };
     const needed = this.plan(all).needsAccess;
