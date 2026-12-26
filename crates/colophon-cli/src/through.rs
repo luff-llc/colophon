@@ -808,7 +808,7 @@ impl Through {
                         line["result"] = json!({"tools": []});
                     }
                     let next = line["result"]["nextCursor"].as_str().map(str::to_string);
-                    if let Some(tools) = line["result"]["tools"].as_array_mut() {
+                    if let Some(tools) = line.pointer_mut("/result/tools").and_then(Value::as_array_mut) {
                         tools.retain(|t| t["name"].as_str().is_some_and(|n| tool_name(n) && given.iter().any(|g| g == n)));
                         tools.iter_mut().for_each(|t| self.only_its_section(t));
                         if self.resources == Some(true) {

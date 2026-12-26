@@ -358,7 +358,7 @@ and a chat app without a program with the tool `<section>__suggest`, offered whe
 - `requestId` is needed. The same request again suggests only the groups that are missing, also after a crash or a lost
   answer, and one that was answered is not asked again. Another title, or a chat app that has another name since, makes no
   other list. It costs the home nothing for what is there. The same ID with a
-  group changed or left out is refused as `conflict`, with the state of each group there is: take a new ID for what is left.
+  group changed or left out is refused as `conflict`, with the ID and state of each group there is, in whatever section: take a new ID for what is left.
 - The home gets one request for each new group, none for its calls, and one catch-up before. With `"published": false` the
   list is kept on this computer: ask again with the same ID to send it.
 - A list that can't be finished in time, or stops for another reason, is `{"ok": false, "reason", "list", "groups"}`
