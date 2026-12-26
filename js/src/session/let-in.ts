@@ -254,9 +254,9 @@ export class LetIn {
       this.review = undefined;
       // The answer stands even when it can't be written down: nothing approves this request any more.
       await this.flow.session.rejectPairing(review.pairing).catch(() => {});
-      // Told at the home too, when it waits there. When that fails its row stays, for Don't Allow.
-      await this.tellHome(review);
-      this.flow.set({ notice: { kind: 'checkDiffered', name: review.asking.name, asking: review.asking.kind } });
+      // Told at the home too, when it waits there. When that fails its row stays, for Don't Allow, and the notice says so.
+      const told = await this.tellHome(review);
+      this.flow.set({ notice: { kind: 'checkDiffered', name: review.asking.name, asking: review.asking.kind, ...(told ? {} : { homeNotTold: true as const }) } });
     });
   }
 
@@ -269,7 +269,7 @@ export class LetIn {
       if (review?.asking.reviewId !== asking.reviewId) return;
       await this.drop();
       // One that waits at the home is declined there, so the asking device hears the answer.
-      await this.tellHome(review);
+      if (!await this.tellHome(review)) this.flow.set({ notice: { kind: 'declineNotTold', name: asking.name } });
     });
   }
 
@@ -293,8 +293,13 @@ export class LetIn {
       const terms = letInTerms(plain<RequestInfo>(glue.account_request_info(review.request.record)).termsJson, allowedServices,
         asking.endsMs === askedEndMs ? undefined : asking.endsMs);
       if (this.isTurnedAway(asking)) return false;
+      try { await session.approve(review.request, review.pairing, terms); } catch (error) {
+        // Not let in. A prompt that was closed or a device that was busy can be tried again with the same review; a refusal
+        // by the core stays one. The core takes a pairing for one approval only, so none is ever made twice.
+        if (isAccountFault(error)) await this.drop();
+        throw error;
+      }
       this.review = undefined;
-      await session.approve(review.request, review.pairing, terms);
       flow.requests.answered(review.asking.id);
       // The other device reads its admission from the home: until the change is there, it keeps waiting.
       const sent = !session.homesConfigured || await session.syncNow() && session.homeFaults.length === 0;
@@ -311,8 +316,12 @@ export class LetIn {
   turnAwayFrom(id: string): void { if (this.review?.asking.id === id) this.turnAway(this.review.asking); }
   /** @internal */
   async dropFrom(id: string): Promise<void> { if (this.review?.asking.id === id) await this.drop(); }
-  private async tellHome({ asking, request }: Review): Promise<void> {
-    try { await this.flow.requests.declineIfHeld(asking.id, base64url(request.record)); } catch { /* the review is over all the same */ }
+  /** False when the home couldn't be asked or told, so that request may still wait there. The review is over all the same. */
+  private async tellHome({ asking, request }: Review): Promise<boolean> {
+    try { await this.flow.requests.declineIfHeld(asking.id, base64url(request.record)); return true; } catch (error) {
+      // A home that keeps no inbox has nothing waiting there.
+      return error instanceof HomeInboxError && error.reason === 'notFound';
+    }
   }
 
   /** Whether this device can let one in now; a notice says why not. @internal */

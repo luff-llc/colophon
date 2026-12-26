@@ -384,7 +384,7 @@ async function main(): Promise<void> {
     localStorage.removeItem(`${prefix}.library`);
   });
 
-  for (const match of [true, false]) await run(`the check of a short code is asked again after a reload and in every tab, and ${match ? 'They Match in one opens the library in both' : 'They Don’t Match in one forgets the request in both'}`, async () => {
+  for (const match of [true, false]) await run(`the check of a short code is asked again after a reload and in every tab, and ${match ? 'They Match in one opens the library in both, also after a decline' : 'They Don’t Match in one forgets the request in both'}`, async () => {
     const port = await host.freePort();
     const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
     const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
@@ -406,9 +406,19 @@ async function main(): Promise<void> {
       // Another tab, as after a reload: it asks about the same request.
       two = await LibraryTab.open(control, prefix, 'two');
       equal((await two.at('join.waiting', view => view.actions.includes('join.check.matches'))).request, first.request, 'one request in both tabs');
-      const compared = await flow.letIn.confirm(asking);
+      let review = asking;
+      if (match) {
+        // Turned down first, then let in all the same: a decline is the home's word, and Check asks the library.
+        await flow.letIn.refuse(asking);
+        assert(flow.state.notice === undefined, () => JSON.stringify(flow.state));
+        for (const tab of [one, two]) { tab.press('join.check'); await tab.at('join.declined'); }
+        review = (await flow.letIn.read(first.request!, 'relayed'))!;
+      }
+      const compared = await flow.letIn.confirm(review);
       assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
       assert(await settle(owner), () => owner.describe());
+      one.press('join.check');
+      await one.at('join.compare');
       two.press('join.check');
       equal((await two.at('join.compare')).lines[0], asking.check, 'let in, and still asked');
       const attempt = kept()!, before = one.load;

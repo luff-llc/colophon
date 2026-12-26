@@ -7,7 +7,7 @@
  */
 import type { HomeAnswer, HomeTransport } from './transport.js';
 
-/** How long a request waits at a home after it was made (core `JOIN_REQUEST_LIFETIME_MS`): seven days. */
+/** How long a request waits at a home after it was made: seven days, as the core's `JOIN_REQUEST_LIFETIME_MS`, which it doesn't hand out. The one copy here. */
 export const REQUEST_LIFETIME_MS = 7 * 86_400_000;
 
 /** What a home says about one request. */
@@ -52,10 +52,13 @@ export function failure(answer: HomeAnswer): HomeInboxError {
   return new HomeInboxError('refused', answer.status, code, /^[0-9]{1,5}$/.test(header) ? Number(header) : undefined);
 }
 
+/** A moment a screen can show. */
+const isDate = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= 8.64e15;
 function statusOf(answer: HomeAnswer, accepted: number[]): HomeInboxStatus {
   const { askedMs, endsMs, declinedMs } = fields(answer);
-  if (!accepted.includes(answer.status) || typeof askedMs !== 'number' || typeof endsMs !== 'number') throw failure(answer);
-  return { askedMs, endsMs, ...(typeof declinedMs === 'number' ? { declinedMs } : {}) };
+  // A decline without a real date is no answer, never "it still waits".
+  if (!accepted.includes(answer.status) || !isDate(askedMs) || !isDate(endsMs) || declinedMs !== undefined && declinedMs !== null && !isDate(declinedMs)) throw failure(answer);
+  return { askedMs, endsMs, ...(isDate(declinedMs) ? { declinedMs } : {}) };
 }
 
 const at = (home: string, path: string) => home.replace(/\/+$/, '') + path;

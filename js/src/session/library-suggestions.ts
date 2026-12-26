@@ -176,7 +176,7 @@ function review(session: ColophonSession, asSigned: readonly Suggestion[]): Libr
     if (item.namespace === 'library' && item.kind === 'default') {
       const { id: part, app: id } = fields;
       if (typeof part !== 'string' || typeof id !== 'string') return row(textLine(fields), false, undefined);
-      const existing = lookUp(session, id), subject = glue.account_shown_name(partWords(part));
+      const existing = lookUp(session, id), subject = partWords(glue.account_shown_name(part));
       const group = waiting.filter(s => s.namespace === 'library' && !s.chatApp && s.proposer === id);
       const registration = id === item.proposer && !item.chatApp && group.length === 2 ? group.find(s => s.kind === 'app') : undefined;
       const offered = registration && appOf(objectOf(registration.payloadJson));

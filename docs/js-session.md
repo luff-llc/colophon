@@ -29,7 +29,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `books.ts`, `books-lookup.ts`, `books-import.ts` | `setBookPlace`, `changedBooks` (what a sync reads again, from the heads in one list), `lookupBook`, `pickEdition`, `fillBookCovers`, `previewBooksImport` and `addImportedBooks`. The core builds and ranks a lookup and decides every write; the page fetches and signs. |
 | `gate.ts` | `gateContent` (what a library screen shows for each phase), `GateActionWords` (each action's button), `attachPageLifecycle` (lock when the page is hidden). A screen's `message` is always the SDK's words; the engine's own text is only in `detail`. |
 | `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
-| `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it, when it was asked and when it ends, waiting, Not let in and an ended request with Ask Again, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
+| `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it, when it was asked and when it ends, waiting, Not let in and an ended request with Ask Again and Check, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
@@ -344,15 +344,19 @@ if (compared && await flow.letIn.allow(compared)) show(flow.words.letInDone(comp
 
 A code that a home, a link, a picture or a pasted line carried is `relayed`: whoever carried it could have put another in
 its place, so `allow` refuses it until `confirm`. What was read decides, never your copy of it; from the copy it takes only
-`allowedServices` (none until you set them) and an `endsMs` no later than was asked for. A review lasts ten minutes, and
+`allowedServices` (none until you set them) and an `endsMs` no later than was asked for. When an approval didn't go
+through, such as a closed passkey prompt, `allow` can be called again for the same review. A review lasts ten minutes, and
 five read and not confirmed within an hour are the limit. `flow.state` has `working`, the `notice` of the last step
 (`flow.words.notice`) and `letInProblem`; `flow.subscribe` also calls when the library changed, so a screen needs only that one.
 
 `flow.requests` lists the devices and apps that wait at the library's home: `watch()` while the screen shows, `refresh()`
 once, `state.joinRequests` for the rows and how the last read went (a failed one keeps the rows and says `failed`). Each
 row was checked again here. Allow is `letIn.read(row.code, 'relayed')` and its check; Don't Allow is
-`requests.dontAllow(row)`, which the asking device reads at the home. The home shows the list to a device of the library
-only, so the session needs `memberKind: Device`; an app's session gets `notAllowed`.
+`requests.dontAllow(row)`, which the asking device reads at the home. It declines the request in that row and no other:
+when the device asked anew, or its request waits no more, nothing is declined, the list is read again and the notice says
+which. A review that ends in Don't Allow or They Don't Match is told at the home too, and the notice says when that failed.
+Only the library's first home is asked and told; a request that waits at another comes by code. The home shows the list to
+a device of the library only, so the session needs `memberKind: Device`; an app's session gets `notAllowed`.
 
 Enter a Code is `letIn.enterCode(code, signal)`: it tells the device that shows the code which library this is, waits
 (`state.awaitingCodeFrom`) and reads its request, whose check is compared like any other. Both sides meet at one home:

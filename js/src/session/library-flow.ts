@@ -70,7 +70,14 @@ export type LibraryFlowNotice =
   | { kind: 'appChoiceSplit'; detailsAccepted: boolean }
   | { kind: 'checkNotCompared'; name: string }
   | { kind: 'checkTooLate'; name: string }
-  | { kind: 'checkDiffered'; name: string; asking: DeviceAsking['kind'] }
+  /** `homeNotTold`: the library's home couldn't be told, so the request may still wait there. */
+  | { kind: 'checkDiffered'; name: string; asking: DeviceAsking['kind']; homeNotTold?: true }
+  /** Turned down here, but the library's home couldn't be told. */
+  | { kind: 'declineNotTold'; name: string }
+  /** Nothing was declined: the home holds no request of that device or app any more. */
+  | { kind: 'requestNoLongerWaits'; name: string }
+  /** Nothing was declined: it asked anew since the person read its request. */
+  | { kind: 'requestChanged'; name: string }
   | { kind: 'noServiceAllowed'; name: string }
   /** Let in, but not with everything it asked for. */
   | { kind: 'letInWithLess'; name: string; sent: boolean }

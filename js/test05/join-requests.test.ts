@@ -2,6 +2,7 @@
 // Don't Allow reaches the one that asked, Allow goes through the check, and what the home says is not believed as it is.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { glue, HomeTransportError, init, LibraryFlow, requestCheck, type HomeTransport } from '../src/session/index.js';
+import { postRequest } from '../src/session/home-inbox.js';
 import { JoinWait } from '../src/session/join-wait.js';
 import { BunRelayHost } from './relay-bun.ts';
 import { Device, RelayHome } from './support.ts';
@@ -31,7 +32,7 @@ async function library(through: (home: HomeTransport) => HomeTransport = home =>
     const wait = new JoinWait({ home: relay.base, request, transport: relay.transport(), now: clock, changed: () => {},
       join: async () => { await device.session.join(account); return device.session.phase.kind === 'ready'; } });
     await wait.check();
-    return { device, request, wait };
+    return { device, request, wait, home: relay.base, transport: relay.transport() };
   };
   const flow = new LibraryFlow(owner.session, { appName: 'Notes' });
   await flow.ownKey();
@@ -106,6 +107,19 @@ test('the home’s word is checked again, a failed read is not an empty list, an
   expect(flow.state.notice).toEqual({ kind: 'couldNotFinish', cause: 'homeUnreachable' });
   expect(flow.state.joinRequests.rows).toEqual(rows);
 
+  // So does a request turned down in its review.
+  change = undefined;
+  const refused = (await flow.letIn.read(rows[0]!.code, 'relayed'))!;
+  change = 'offline';
+  await flow.letIn.refuse(refused);
+  expect(flow.state.notice).toEqual({ kind: 'declineNotTold', name: 'Test device' });
+  change = undefined;
+  const differed = (await flow.letIn.read(rows[0]!.code, 'relayed'))!;
+  change = 'offline';
+  await flow.letIn.differs(differed);
+  expect(flow.state.notice).toMatchObject({ kind: 'checkDiffered', homeNotTold: true });
+  expect(flow.state.joinRequests.rows).toEqual(rows);
+
   change = undefined;
   const asking = (await flow.letIn.read(rows[0]!.code, 'relayed'))!;
   const [confirmed, , allowed] = await Promise.all([flow.letIn.confirm(asking), flow.requests.dontAllow(rows[0]!), flow.letIn.allow(asking)]);
@@ -114,6 +128,37 @@ test('the home’s word is checked again, a failed read is not an empty list, an
   expect(real.wait.state).toMatchObject({ kind: 'declined' });
   later(8 * 86_400_000);
   owner.close(); real.device.close();
+}, 60_000);
+
+test('Don’t Allow declines the request the person read, never another, and a home that holds none is not an answer', async () => {
+  let gone = false, away = false;
+  const { owner, flow, asker, later } = await library(home => ({ send: async (request, signal) => {
+    if (away) throw new HomeTransportError('offline', 'offline');
+    if (!gone || !request.url.endsWith('/decline')) return home.send(request, signal);
+    away = true;
+    return { status: 404, headers: [], body: new Uint8Array() };
+  } }));
+  const one = await asker();
+  await flow.requests.refresh();
+  const [read] = flow.state.joinRequests.rows;
+  // The same browser asks anew while the person reads.
+  later(60_000);
+  const again = await Device.make({ now: () => read!.askedMs + 60_000, member: one.device.member, homes: [{ endpoint: `${one.home}/`, transport: one.transport }] });
+  await postRequest(one.home, await again.session.requestJoin(owner.session.libraryId!), one.transport);
+  await flow.requests.dontAllow(read!);
+  expect(flow.state.notice).toEqual({ kind: 'requestChanged', name: 'Test device' });
+  const [now] = flow.state.joinRequests.rows;
+  expect([now!.id, now!.code === read!.code]).toEqual([read!.id, false]);
+
+  gone = true;
+  await flow.requests.dontAllow(now!);
+  expect(flow.state.notice).toEqual({ kind: 'requestNoLongerWaits', name: 'Test device' });
+  expect(flow.state.joinRequests).toEqual({ rows: [now!], read: 'failed' });
+  gone = away = false;
+  await flow.requests.dontAllow(now!);
+  expect(flow.state.notice).toBeUndefined();
+  expect(flow.state.joinRequests.rows).toEqual([]);
+  owner.close(); one.device.close(); again.close();
 }, 60_000);
 
 test('an app’s session is told that only a device of the library sees who waits', async () => {

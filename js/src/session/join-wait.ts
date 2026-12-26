@@ -4,7 +4,7 @@
  * engine, so it runs the same in a test with a fake home.
  */
 import { HomeTransportError } from './errors.js';
-import { HomeInboxError, postRequest, requestEndsMs, requestStatus, type HomeInboxStatus } from './home-inbox.js';
+import { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFETIME_MS, type HomeInboxStatus } from './home-inbox.js';
 import type { HomeTransport } from './transport.js';
 
 export type JoinWaitState =
@@ -48,8 +48,9 @@ const NEVER_HELD = new Set(['notADevice', 'otherLibrary', 'notARequest', 'tooLar
 
 export class JoinWait {
   state: JoinWaitState;
-  /** When the request ends, by its own date, or as its home says. */
+  /** When the request ends: by its own signed date, or earlier where its home says so. */
   endsMs: number | undefined;
+  private readonly signedEndsMs: number | undefined;
   private readonly now: () => number;
   private readonly abort = new AbortController();
   private id: string | undefined;
@@ -59,7 +60,7 @@ export class JoinWait {
 
   constructor(private readonly options: JoinWaitOptions) {
     this.now = options.now ?? Date.now;
-    this.endsMs = requestEndsMs(options.request);
+    this.endsMs = this.signedEndsMs = requestEndsMs(options.request);
     this.state = { kind: 'waiting', inbox: 'unknown', endsMs: this.endsMs };
     this.lookingSince = this.now();
   }
@@ -77,7 +78,8 @@ export class JoinWait {
   }
 
   /** One check: whether the library let this browser in, then what its home says of the request. Throws when the
-   *  library's home couldn't be asked. A check during another is that one. */
+   *  library's home couldn't be asked. A check during another is that one. After a decline or an end it still finds out
+   *  whether the library let this browser in: those are only the home's word. */
   check(): Promise<void> {
     if (this.stopped) return Promise.resolve();
     return this.checking ??= this.look().finally(() => { this.checking = undefined; });
@@ -120,9 +122,11 @@ export class JoinWait {
         status = posted;
       } else status = await requestStatus(home, this.id, transport, this.abort.signal);
       if (this.stopped) return;
-      this.endsMs = status.endsMs;
+      // The home's dates count only within the request's own life, which this browser signed.
+      const signed = this.signedEndsMs, madeMs = signed === undefined ? status.askedMs : signed - REQUEST_LIFETIME_MS;
+      this.endsMs = signed === undefined ? status.endsMs : status.endsMs > madeMs ? Math.min(status.endsMs, signed) : signed;
       this.become(status.declinedMs === undefined
-        ? { kind: 'waiting', inbox: 'kept', endsMs: status.endsMs } : { kind: 'declined', atMs: status.declinedMs });
+        ? { kind: 'waiting', inbox: 'kept', endsMs: this.endsMs } : { kind: 'declined', atMs: Math.max(madeMs, Math.min(status.declinedMs, this.now())) });
     } catch (error) {
       if (this.stopped) return;
       // No answer is never "no inbox", and the home did just answer `join`: the next check asks again.

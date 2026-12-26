@@ -3,7 +3,7 @@
 // asked for and shown.
 import { beforeAll, expect, test } from 'bun:test';
 import {
-  glue, init, LibraryFlow, MemoryMedium, plain, requestCheck, WebCryptoKeyProvider, type RequestInfo, type SigningStep,
+  glue, init, KeyCustodyError, LibraryFlow, MemoryMedium, partWords, plain, requestCheck, WebCryptoKeyProvider, type AsyncKeyProvider, type RequestInfo, type SigningStep,
 } from '../src/session/index.js';
 import { Device } from './support.ts';
 
@@ -30,9 +30,9 @@ const base64 = (bytes: Uint8Array): string => btoa(String.fromCharCode(...bytes)
 const line = (raw: Uint8Array): string => base64(raw).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 const idOf = (raw: Uint8Array): string => plain<RequestInfo>(glue.account_request_info(raw)).member;
 
-async function library() {
+async function library(key?: AsyncKeyProvider) {
   now = Date.parse('2026-12-01T09:00:00Z');
-  const owner = await Device.make({ now: clock, namespaces: ['notes', 'tasks'] });
+  const owner = await Device.make({ now: clock, namespaces: ['notes', 'tasks'], owner: key });
   await owner.session.create();
   const flow = new LibraryFlow(owner.session, { appName: 'Notes' });
   await flow.ownKey();
@@ -121,6 +121,29 @@ test('They Don’t Match and Don’t Allow end it, also while They Match is bein
   expect(members()).not.toContain(idOf(raw));
   expect(members()).not.toContain(idOf(other));
   owner.close();
+});
+
+test('an approval that didn’t go through can be given again for the same review, and is given once', async () => {
+  const key = await WebCryptoKeyProvider.generate(), sign = key.sign.bind(key);
+  let closes = false;
+  key.sign = async body => { if (closes) throw new KeyCustodyError('cancelled', 'the prompt was closed'); return sign(body); };
+  const { owner, flow, letIn, account, members } = await library(key);
+  const raw = await request(account), before = owner.session.members.length;
+  const asking = (await letIn.confirm((await letIn.read(line(raw), 'relayed'))!))!;
+  closes = true;
+  expect(await letIn.allow(asking)).toBe(false);
+  expect(flow.state.notice).toEqual({ kind: 'passkeyCancelled' });
+  expect(members()).not.toContain(idOf(raw));
+  closes = false;
+  // Pressed twice: one approval, and the second finds the review spent.
+  expect(await Promise.all([letIn.allow(asking), letIn.allow(asking)])).toEqual([true, false]);
+  expect(members().filter(id => id === idOf(raw)).length).toBe(1);
+  expect(owner.session.members.length).toBe(before + 1);
+  await flow.close(); owner.close();
+});
+
+test('a part this list doesn’t know is named whole', () => {
+  expect([partWords('library.purchases'), partWords('x.purchases'), partWords('purchases')]).toEqual(['purchases', '“x.purchases”', '“purchases”']);
 });
 
 test('five requests read and not confirmed within the hour are the limit, and a review lasts ten minutes', async () => {

@@ -20,9 +20,9 @@ const PARTS: Record<string, string> = {
   'listening.podcasts': 'podcasts', 'reading.saved': 'saved articles', 'reading.books': 'books', notes: 'notes', connections: 'connections',
   library: 'app settings', 'library.purchases': 'purchases', 'library.names': 'names', 'library.tiers': 'access tiers', 'reading.projects': 'reading projects',
 };
-/** A part of the library as a person names it, mid-sentence. One this list doesn't know shows its last word. */
+/** A part of the library as a person names it, mid-sentence. One this list doesn't know shows its whole name, in quotes, so it never reads as another part. */
 export const partWords = (namespace: string): string =>
-  Object.hasOwn(PARTS, namespace) ? PARTS[namespace]! : (namespace.split('.').filter(Boolean).at(-1) ?? namespace).replaceAll('_', ' ');
+  Object.hasOwn(PARTS, namespace) ? PARTS[namespace]! : `“${namespace}”`;
 /** @internal */
 export const parts = (namespaces: readonly string[]): string => andList(namespaces.map(partWords));
 
@@ -101,6 +101,7 @@ export const SuggestionsWords = {
 const SUGGESTED: Record<string, string> = {
   capture: 'A saved item', default: 'Which app opens this kind of item', app: 'An app to open items with', 'colophon.suggest': 'Several changes at once',
 };
+const NOT_TOLD = 'Your home couldn’t be told, so its request may still show as waiting. When your home can be reached, choose Don’t Allow for it.';
 const UNNAMED = 'a device, app or agent without a name', UNNAMED_KEY = 'a key without a name';
 
 export class LibraryFlowWords {
@@ -149,7 +150,11 @@ export class LibraryFlowWords {
       case 'checkTooLate': return `“${notice.name}” wasn’t let in: more than 10 minutes passed. Choose ${LetInWords.title} and start again.`;
       case 'checkDiffered':
         return `“${notice.name}” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, `
-          + (notice.asking === 'agent' ? 'update the colophon command there and ask again.' : 'update it and ask again.');
+          + (notice.asking === 'agent' ? 'update the colophon command there and ask again.' : 'update it and ask again.')
+          + (notice.homeNotTold ? ` ${NOT_TOLD}` : '');
+      case 'declineNotTold': return `“${notice.name}” wasn’t let in. ${NOT_TOLD}`;
+      case 'requestNoLongerWaits': return `“${notice.name}” isn’t waiting any more, so nothing was declined. Its request ended, or it was answered on another device. If it was let in there, your library lists it.`;
+      case 'requestChanged': return `“${notice.name}” asked again since you read its request, so nothing was declined. Read the new request, then answer it.`;
       case 'noServiceAllowed': return `“${notice.name}” wasn’t let in. It asks only to sign for services, and none was allowed.`;
       case 'letInWithLess':
         return `“${notice.name}” was let in, but not with everything it asked for.${notice.sent ? '' : ` It gets its access once ${this.thisDevice} is online and syncs.`}`;

@@ -13,7 +13,7 @@ import type { LibraryJob } from './scheduler.js';
 import type { ServiceTerms } from './types.js';
 import { glue, plain } from './wasm.js';
 
-/** Someone who asks to join, as Let a Device In lists them. */
+/** Someone who asks to join at the library's first home, as Let a Device In lists them. */
 export interface JoinRequest {
   readonly id: string;
   /** What it calls itself: its own claim, on one line. */
@@ -38,6 +38,7 @@ export interface JoinRequests {
 }
 export const noJoinRequests: JoinRequests = Object.freeze({ rows: Object.freeze([]), read: 'unread' });
 
+/** Reads and answers at the library's first home only, as the apps do. A request that waits at another home comes by code. */
 export class JoinRequestList {
   private job: LibraryJob | undefined;
   /** Counts the answers given here: a list asked for before one doesn't bring its row back. */
@@ -84,7 +85,10 @@ export class JoinRequestList {
   /** @internal */
   stop(): void { if (this.job) this.flow.session.scheduler.remove(this.job); this.job = undefined; }
 
-  /** Don't Allow, for a request in the list. The asking device or app reads it at the home. Nothing is signed into the library. */
+  /**
+   * Don't Allow, for the request the person read. The asking device or app reads it at the home. Nothing is signed into the
+   * library. Nothing is declined when that very request no longer waits: the list is read again and the notice says why.
+   */
   async dontAllow(request: JoinRequest): Promise<void> {
     const listed = this.rows.some(r => r.id === request.id);
     // Counts from now on, also while its check is being confirmed.
@@ -94,15 +98,24 @@ export class JoinRequestList {
       await this.flow.letIn.dropFrom(request.id);
       // Allowed or answered while this waited: that answer stands.
       if (listed && !this.rows.some(r => r.id === request.id)) return;
-      await this.decline(request.id);
+      const waits = await this.held(request.id);
+      const outcome = waits === undefined ? 'gone' : waits !== request.code ? 'changed' : await this.decline(request.id);
+      if (outcome === 'declined') return;
+      // Its row leaves the list, or shows the new request, only by what the home lists now.
+      await this.refresh();
+      this.flow.set({ notice: { kind: outcome === 'gone' ? 'requestNoLongerWaits' : 'requestChanged', name: request.name } });
     });
   }
 
   /** Tells the home that the request `code` was turned down, if that very request waits there: the same device may have asked anew. @internal */
   async declineIfHeld(id: string, code: string): Promise<void> {
     if (!this.flow.session.homesConfigured) return;
-    const held = await listRequests(await this.flow.session.inboxCall('GET', '/requests'));
-    if (held.some(entry => entry.id === id && base64url(entry.request) === code)) await this.decline(id);
+    if (await this.held(id) === code) await this.decline(id);
+  }
+  /** The request that waits at the home under `id`, as its code. */
+  private async held(id: string): Promise<string | undefined> {
+    const entry = (await listRequests(await this.flow.session.inboxCall('GET', '/requests'))).find(e => e.id === id);
+    return entry && base64url(entry.request);
   }
   /** It was let in: the home forgets its request. @internal */
   answered(id: string): void {
@@ -111,12 +124,14 @@ export class JoinRequestList {
     if (joinRequests.rows.some(r => r.id === id)) this.flow.set({ joinRequests: Object.freeze({ ...joinRequests, rows: joinRequests.rows.filter(r => r.id !== id) }) });
   }
 
-  private async decline(id: string): Promise<void> {
+  private async decline(id: string): Promise<'declined' | 'gone'> {
     try { await declineRequest(await this.flow.session.inboxCall('POST', `/requests/${id}/decline`), id); } catch (error) {
-      // The home holds it no more: it ended, or another device let it in.
-      if (!(error instanceof HomeInboxError && error.reason === 'notFound')) throw error;
+      // The home holds it no more: it ended, or another device let it in. That is not this answer.
+      if (error instanceof HomeInboxError && error.reason === 'notFound') return 'gone';
+      throw error;
     }
     this.answered(id);
+    return 'declined';
   }
 
   private row({ id, request }: { id: string; request: Uint8Array }): JoinRequest | undefined {

@@ -41,6 +41,33 @@ describe('a browser waiting to be let in', () => {
     expect(wait.nextMs).toBeUndefined();
   });
 
+  test('the home’s dates count only within the life this browser signed, and a decline is still asked about', async () => {
+    const END = MADE + REQUEST_LIFETIME_MS;
+    for (const [said, ends] of [[END + 86_400_000 * 365, END], [0, END], [END - 5000, END - 5000]] as const) {
+      const { wait } = world(() => answer(201, { ...held(), endsMs: said }));
+      await wait.check();
+      expect(wait.state).toEqual({ kind: 'waiting', inbox: 'kept', endsMs: ends });
+    }
+    for (const [said, at] of [[1, MADE], [END * 2, MADE + 60_000], [MADE + 5000, MADE + 5000]] as const) {
+      const { w, wait } = world(() => answer(201, held(said)));
+      w.now += 60_000;
+      await wait.check();
+      expect(wait.state).toEqual({ kind: 'declined', atMs: at });
+    }
+    // No date at all is no answer.
+    for (const declinedMs of ['yesterday', 1e300, -1, true]) {
+      const { wait } = world(() => answer(201, { ...held(), declinedMs }));
+      await wait.check();
+      expect(wait.state).toMatchObject({ kind: 'waiting', inbox: 'unknown' });
+    }
+    // The library itself says who is in.
+    const { w, wait } = world(() => answer(201, held(MADE)));
+    await wait.check();
+    w.join = async () => true;
+    await wait.check();
+    expect(wait.state).toEqual({ kind: 'admitted' });
+  });
+
   test('being let in ends the wait before the inbox is asked', async () => {
     const { w, wait } = world(() => answer(500), async () => true);
     await wait.check();

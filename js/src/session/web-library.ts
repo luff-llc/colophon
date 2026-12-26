@@ -21,7 +21,7 @@ import { ColophonSession } from './session.js';
 import { attachPageEvents, LibraryScheduler } from './scheduler.js';
 import { MeetingPlace, ShortCode } from './short-code.js';
 import { FetchHomeTransport } from './transport.js';
-import type { DomainCommand } from './types.js';
+import { ConfiguredHome, type DomainCommand } from './types.js';
 import { glue, init, isAccountFault } from './wasm.js';
 
 export type WebButtonVariant = 'prominent' | 'tinted' | 'plain' | 'destructive';
@@ -432,8 +432,10 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     let stopped = false;
     let admitted = false;
     let failing = false;
+    // The home as the session reaches it.
+    const [home] = session.worker.configuration.homes ?? [];
     const wait = new JoinWait({
-      home: locator.home, request: signed, transport: new FetchHomeTransport(),
+      home: locator.home, request: signed, transport: home ? new ConfiguredHome(home).transport : new FetchHomeTransport(),
       join: async () => !compares() ? await session.join(locator.account) : await session.wasLetIn(locator.account) ? 'letIn' : false,
       changed: state => {
         if (state.kind !== 'admitted') return draw();
@@ -453,7 +455,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       const waits = wait.state.kind === 'waiting';
       // Once the wait is over nothing keeps checking, so the words don't say so.
       if (error !== undefined) notice.textContent = waits || isAccountFault(error) ? failureWords(words, error) : words.offline;
-      else if (asked) notice.textContent = wait.state.kind === 'waiting' && wait.state.letIn ? '' : waits ? words.notYet : wait.state.kind === 'ended' ? words.notLetIn : '';
+      else if (asked) notice.textContent = wait.state.kind === 'waiting' && wait.state.letIn ? '' : waits ? words.notYet : words.notLetIn;
       else if (failing) notice.textContent = '';
       failing = error !== undefined;
     };
@@ -533,7 +535,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       switch (state.kind) {
         case 'admitted': return;
         case 'declined':
-          return screen({ id: 'join.declined', tone: 'ended', title: words.declinedTitle(state.atMs), lines: [words.declinedMessage], actions: [again(), over()] });
+          // A decline is the home's word: the library itself is still asked, when the person wants to know.
+          return screen({ id: 'join.declined', tone: 'ended', title: words.declinedTitle(state.atMs), lines: [words.declinedMessage], actions: [again(), checkNow(), over()] });
         case 'ended':
           // A scanned request can still be allowed after its week, so a last look stays possible.
           return screen({ id: 'join.ended', tone: 'ended', title: words.endedTitle, lines: [words.endedMessage(state.atMs)], actions: [again(), checkNow(), over()] });

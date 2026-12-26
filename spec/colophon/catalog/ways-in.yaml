@@ -1079,7 +1079,8 @@
         "tests": [
           "js/test05/join-wait.test.ts#a browser waiting to be let in",
           "js/test05/join-requests.test.ts#Don’t Allow, They Don’t Match and Allow each reach the browser that asked",
-          "js/test05/join-requests.test.ts#the home’s word is checked again, a failed read is not an empty list, and Don’t Allow ends a review under way"
+          "js/test05/join-requests.test.ts#the home’s word is checked again, a failed read is not an empty list, and Don’t Allow ends a review under way",
+          "js/test05/join-requests.test.ts#Don’t Allow declines the request the person read, never another, and a home that holds none is not an answer"
         ]
       },
       "cli": {
