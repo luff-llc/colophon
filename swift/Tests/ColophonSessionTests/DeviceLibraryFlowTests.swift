@@ -962,6 +962,25 @@ import ColophonHosts
         #expect(flow.decisions(device.pair)?.choice == (choosing ? .notNow : .separate))
     }
 
+    /// A saved answer names the library that opens, so its kept rows are asked for before it does. A Bring Them In that
+    /// still waits to be confirmed names none.
+    @Test(arguments: [PairDecisions(choice: .notNow, working: .earlier), .init(choice: .separate, working: .earlier),
+                      .init(choice: .separate, working: .kept), .init(choice: .bringIn, working: .earlier)])
+    func onlyASavedAnswerShowsAnEarlierLibrarysRows(waiting: PairDecisions) async throws {
+        let device = try await WaitingChoice(waiting)
+        defer { device.stop() }
+        await device.home.answer()
+        var settings = device.fixture.flow(device.reader, named: "Reader").settings
+        settings.openingScreen = { _ in nil }
+        let flow = DeviceLibraryFlow(app: device.reader, settings: settings)
+        await flow.adopt(device.prior)
+        let opened = waiting.side == .kept ? device.pair.kept : device.pair.source
+        #expect(flow.state == .open(.returning), "\(flow.state)")
+        #expect(flow.session?.libraryID == opened)
+        let confirmed = flow.decisions(device.pair)?.choice != nil
+        #expect(flow.openingScreenOf == (waiting.choice == .bringIn && !confirmed ? nil : opened))
+    }
+
     @Test func aLaterChoiceIsNeverReplacedByAWaitingOne() async throws {
         let device = try await WaitingChoice(PairDecisions(choice: .separate, working: .earlier))
         defer { device.stop() }
