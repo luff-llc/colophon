@@ -297,7 +297,7 @@ fn preview(s: &str) -> (String, bool) {
     let truncated = short.len() < s.len();
     (short, truncated)
 }
-fn fields(v: &Value, names: &[&str]) -> Value {
+pub(super) fn fields(v: &Value, names: &[&str]) -> Value {
     let mut o = json!({});
     for k in names {
         if let Some(value) = v.get(k) {
@@ -473,6 +473,9 @@ pub(super) fn query(s: &PodcastsState, name: &str, args: &Value) -> colophon_cor
     )?;
     if name == "read" {
         return Ok(s.projection());
+    }
+    if name == "shelf" {
+        return Ok(s.shelf());
     }
     let result = query_value(s, name, args);
     let value = match result {
