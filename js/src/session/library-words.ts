@@ -7,6 +7,7 @@ import type { AskedOperations, DeviceAsking, LetInProblem } from './let-in.js';
 import { servicesLeftOut } from './let-in.js';
 import type { ChangeEffects, ChangeParty, LibraryKey, LibraryWaitingChange } from './library-keys.js';
 import type { LibraryFlowCause, LibraryFlowNotice } from './library-flow.js';
+import type { LibrarySuggestion, SuggestionAnswer } from './library-suggestions.js';
 import type { ServiceTerms } from './types.js';
 
 const lists = new Intl.ListFormat('en', { type: 'conjunction' });
@@ -85,6 +86,21 @@ export const LetInWords = {
 
 /** The fixed words of Keys. */
 export const KeysWords = { title: 'Keys', waitingChanges: 'Waiting Changes', remove: 'Remove', finishAdding: 'Finish Adding' } as const;
+/** The fixed words of what apps and agents suggested. */
+export const SuggestionsWords = {
+  title: 'Waiting for you', accept: 'Accept', decline: 'Don’t Accept',
+  footer: 'Apps and agents that can only suggest changes leave them here. Nothing changes until you accept.',
+  incomplete: 'This device couldn’t check every suggestion. If trying again doesn’t help, reopen the library.',
+  localCopy: 'This device may be missing changes from other devices.',
+  /** A row that can't be accepted. */
+  cannotAccept: 'You can decline this suggestion. It can’t be accepted here.',
+  unknownSuggester: 'an app or agent you let in',
+  /** A chat app that asked through a device or agent. Its name is only what it says. */
+  chatApp: (name: string, through: string): string => `a chat app that calls itself “${name}”, through ${through}`,
+} as const;
+const SUGGESTED: Record<string, string> = {
+  capture: 'A saved item', default: 'Which app opens this kind of item', app: 'An app to open items with', 'colophon.suggest': 'Several changes at once',
+};
 const UNNAMED = 'a device, app or agent without a name', UNNAMED_KEY = 'a key without a name';
 
 export class LibraryFlowWords {
@@ -124,6 +140,11 @@ export class LibraryFlowWords {
       case 'changeNoLongerWaits': return 'That change isn’t waiting any more: it took effect, or someone stopped it.';
       case 'changeNotFinishedHere':
         return `${sentenceCase(this.thisDevice)} can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys.`;
+      case 'suggestionUnconfirmed': return 'Your choice was saved here. The library’s decision couldn’t be confirmed.';
+      case 'suggestionChanged': return notice.accepted ? 'A suggestion you declined now shows as accepted.' : 'A suggestion you accepted now shows as declined.';
+      case 'appChoiceSplit':
+        return notice.detailsAccepted ? 'The app’s details were accepted. The proposed change of default app was declined.'
+          : 'The proposed change of default app was accepted. The app’s details were declined.';
       case 'checkNotCompared': return `Not let in yet. First check that “${notice.name}” shows the same as ${this.thisDevice}.`;
       case 'checkTooLate': return `“${notice.name}” wasn’t let in: more than 10 minutes passed. Choose ${LetInWords.title} and start again.`;
       case 'checkDiffered':
@@ -221,6 +242,21 @@ export class LibraryFlowWords {
       ...(does.newHomes.length > 0 ? [`Adds a home at ${andList(does.newHomes)}.`] : []),
       ...(does.mayDoMore ? ['It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here.'] : []),
     ];
+  }
+  /** A suggestion's row: who it is from, everything it would change, and why it can't be accepted here. */
+  suggestion(row: LibrarySuggestion): { title: string; from: string; note?: string } {
+    return { title: row.line ?? (Object.hasOwn(SUGGESTED, row.kind) ? SUGGESTED[row.kind]! : 'A change'), from: `From ${row.from}, in ${partWords(row.namespace)}`,
+      ...(row.canAccept ? {} : { note: SuggestionsWords.cannotAccept }) };
+  }
+  /** What became of one of several answers, or undefined when there is nothing to say: it is settled. */
+  suggestionAnswer(answer: SuggestionAnswer, nowMs: number = Date.now()): string | undefined {
+    switch (answer.kind) {
+      case 'settled': return undefined;
+      case 'differs': return this.notice({ kind: 'suggestionChanged', accepted: answer.accepted }, nowMs);
+      case 'split': return this.notice({ kind: 'appChoiceSplit', detailsAccepted: answer.detailsAccepted }, nowMs);
+      case 'unconfirmed': return this.notice({ kind: 'suggestionUnconfirmed' }, nowMs);
+      case 'notAnswered': return this.notice(answer.notice ?? { kind: 'couldNotFinish', cause: 'changedMeanwhile' }, nowMs);
+    }
   }
   private party(party: ChangeParty, unnamed: string): string {
     if (party.isThisDevice) return this.thisDevice;

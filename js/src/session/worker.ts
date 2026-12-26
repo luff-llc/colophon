@@ -1281,9 +1281,7 @@ export class SessionWorker {
         if (homes.length !== review.homes.size || homes.some(h => h.status !== glue.HomeStatus.Home || !review.homes.has(h.id))) {
           throw new SessionError('staleRevision');
         }
-        const stats = plain<{ unreadPaths: bigint; skippedReads: bigint }>(owner.run(e => e.stats()));
-        if (stats.unreadPaths !== 0n || stats.skippedReads !== 0n || owner.run(e => e.missing_covered()).length ||
-            plain<unknown[]>(owner.run(e => e.source_faults())).length) throw new SessionError('notReady');
+        if (!this.readsAll(owner)) throw new SessionError('notReady');
         checkInputs();
       }
       await body(owner, custody, ownerId, waiting, checkInputs);
@@ -1320,6 +1318,13 @@ export class SessionWorker {
       }
       throw new SessionError('notReady', { message: 'Sync with every home first.' });
     }, keeping);
+  }
+
+  /** Nothing this device should hold is missing or couldn't be read. */
+  private readsAll(engine: ColophonEngine): boolean {
+    const stats = plain<{ unreadPaths: bigint; skippedReads: bigint }>(engine.run(e => e.stats()));
+    return stats.unreadPaths === 0n && stats.skippedReads === 0n && engine.run(e => e.missing_covered()).length === 0
+      && plain<unknown[]>(engine.run(e => e.source_faults())).length === 0;
   }
 
   private removalHead(engine: ColophonEngine): string {
@@ -1821,7 +1826,26 @@ export class SessionWorker {
   suggestions(namespace: string): Suggestion[] {
     const rows = JSON.parse(this.requireEngine().run(e => e.proposals_json(namespace))) as (Omit<Suggestion, 'payloadJson'> & { state: string; payload: unknown })[];
     return rows.filter(r => r.state === 'pending')
-      .map(r => ({ id: r.id, namespace: r.namespace, kind: r.kind, proposer: r.proposer, payloadJson: JSON.stringify(r.payload) }));
+      .map(r => ({ id: r.id, namespace: r.namespace, kind: r.kind, proposer: r.proposer, payloadJson: JSON.stringify(r.payload), ...(r.chatApp ? { chatApp: r.chatApp } : {}) }));
+  }
+  /** A list of suggestions alone can't rule out records that are missing here. */
+  suggestionReadComplete(): boolean {
+    const { engine } = this;
+    if (!engine || this.lockedFlag) return false;
+    try { this.removalHead(engine); return this.readsAll(engine); } catch { return false; }
+  }
+  /**
+   * What the library holds for an answer the person gave: a row can cover two suggestions, each with its own winning
+   * decision (spec §11.6). Undefined while one of them has none, or something is missing here.
+   */
+  suggestionOutcome(namespace: string, id: string, registrationId: string | undefined, accept: boolean): { kind: 'settled' } | { kind: 'differs'; accepted: boolean } | { kind: 'split'; detailsAccepted: boolean } | undefined {
+    const rows = JSON.parse(this.requireEngine().run(e => e.proposals_json(namespace))) as { id: string; state: string }[];
+    if (!this.suggestionReadComplete()) return undefined;
+    const states = [id, ...(registrationId === undefined ? [] : [registrationId])].map(wanted => rows.find(r => r.id === wanted)?.state);
+    if (states.some(state => state !== 'accepted' && state !== 'declined')) return undefined;
+    const accepted = states[0] === 'accepted';
+    if (states.length > 1 && states[1] !== states[0]) return { kind: 'split', detailsAccepted: !accepted };
+    return accepted === accept ? { kind: 'settled' } : { kind: 'differs', accepted };
   }
   /** Accepts or declines suggestions in one namespace, in one signed record. An accepted one then counts as its writer's. */
   resolve(namespace: string, proposals: string[], accept: boolean, observed: number, signal?: AbortSignal): Promise<{ receipts: WriteReceipt[]; snapshot: SessionSnapshot }> {

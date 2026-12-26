@@ -11,6 +11,7 @@ import { keyIdOf, type AsyncKeyProvider } from './keys.js';
 import { LetIn, type DeviceAsking, type LetInProblem } from './let-in.js';
 import { JoinRequestList, noJoinRequests, type JoinRequests } from './join-requests.js';
 import { LibraryKeys, webPasskey, type LibraryKey } from './library-keys.js';
+import { SuggestionList } from './library-suggestions.js';
 import { LibraryFlowWords } from './library-words.js';
 import type { KeyDescriptor } from './records.js';
 import type { ColophonSession } from './session.js';
@@ -62,6 +63,11 @@ export type LibraryFlowNotice =
   | { kind: 'changeNoLongerWaits' | 'changeReadsDifferently' | 'waitingChanged' | 'changeNotFinishedHere' }
   /** Finished now, it would take back what someone wrote, or put out someone let in since. */
   | { kind: 'changeStaysWaiting' }
+  /** The answer to a suggestion is saved here; whether it stands isn't known yet. */
+  | { kind: 'suggestionUnconfirmed' }
+  /** Another device answered first, the other way. */
+  | { kind: 'suggestionChanged'; accepted: boolean }
+  | { kind: 'appChoiceSplit'; detailsAccepted: boolean }
   | { kind: 'checkNotCompared'; name: string }
   | { kind: 'checkTooLate'; name: string }
   | { kind: 'checkDiffered'; name: string; asking: DeviceAsking['kind'] }
@@ -91,6 +97,8 @@ export class LibraryFlow {
   readonly requests: JoinRequestList;
   /** The library's keys, and the changes that wait. */
   readonly keys: LibraryKeys;
+  /** What apps and agents suggested, for the person to answer. */
+  readonly suggestions: SuggestionList;
   private readonly unfollow: () => void;
   private current: LibraryFlowState = Object.freeze({ working: false, joinRequests: noJoinRequests });
   private readonly listeners = new Set<(state: LibraryFlowState) => void>();
@@ -104,6 +112,7 @@ export class LibraryFlow {
     this.letIn = new LetIn(this);
     this.requests = new JoinRequestList(this);
     this.keys = new LibraryKeys(this);
+    this.suggestions = new SuggestionList(this);
     // One subscription is enough for a screen: this object also says when the library changed.
     this.unfollow = session.subscribe(() => { this.set({}); void this.keys.refreshDates(); });
     void this.ownKey().then(() => { this.set({}); return this.keys.refreshDates(); });
@@ -148,6 +157,8 @@ export class LibraryFlow {
     this.current = Object.freeze({ ...this.current, ...change });
     for (const listener of [...this.listeners]) { try { listener(this.current); } catch { /* a listener's failure is its own */ } }
   }
+  /** @internal */
+  noticeFor(error: unknown): LibraryFlowNotice { return noticeFor(error); }
   /** Runs `body` once the steps before it are done. `undefined` when it failed: `notice` says why. @internal */
   step<T>(body: () => Promise<T>): Promise<T | undefined> {
     this.steps++;

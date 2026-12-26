@@ -48,7 +48,11 @@ export interface DomainCommand { namespace: string; kind: string; payloadJson: s
 
 /** A record someone suggested (`propose`), which waits until a person who may write there accepts or declines it (spec §11.6).
  * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
-export interface Suggestion { id: string; namespace: string; kind: string; proposer: string; payloadJson: string }
+export interface Suggestion {
+  id: string; namespace: string; kind: string; proposer: string; payloadJson: string;
+  /** The chat app it was made for, when the suggestion says so. The name is the chat app's own claim, fit to be shown. */
+  chatApp?: { id: string; callsItself: string };
+}
 
 export type WriteReceipt =
   /** The signed record is durable in this device's store. Homes receive it on the next exchange. */

@@ -33,7 +33,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
-| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, and `flow.keys` has the library's keys and the changes that wait; `LibraryFlowWords` has the sentences. |
+| `library-flow.ts`, `let-in.ts`, `join-requests.ts`, `library-keys.ts`, `library-suggestions.ts`, `book-suggestion.ts`, `library-words.ts` | `LibraryFlow`: what a person does with the open library, without a page (Swift's `DeviceLibraryFlow`). `flow.letIn` reads a request, checks it and lets it in, `flow.requests` lists who waits at the home, `flow.keys` has the library's keys and the changes that wait, and `flow.suggestions` what apps and agents suggested; `LibraryFlowWords` has the sentences. |
 
 ## Configuration
 
@@ -382,6 +382,22 @@ then, no longer waits, or would take back what someone wrote, it signs nothing a
 `flow.words.stopChange` and pass the whole list that was on the screen: when something else waits by then, nothing is stopped. The library's
 other passkeys are asked for where a key is removed: give `LibraryFlowOptions.relyingParty`, and `passkey` where the page's
 own prompt is not the way to ask.
+
+### Suggestions, on your own screens
+
+`await flow.suggestions.read()` gives what apps and agents suggested in the session's own namespaces and waits for the
+person: `rows`, `complete` (false: something couldn't be read, so no rows doesn't mean that nothing waits) and
+`mayBeOutOfDate`. Read it again when `flow.subscribe` calls. List `library` in the session's `namespaces` to show the apps
+that offer themselves. Show `flow.words.suggestion(row)`, the title with its line breaks, and offer Accept only while
+`row.canAccept`. An app that offers itself as the default is one row for its two suggestions. A change to a book is shown
+whole beside the book as it is, or can't be accepted; several records in one suggestion are answered by the app whose they
+are.
+
+`suggestions.accept(row)` and `decline(row)` take the row that was shown. It is read again first, and if it reads
+differently nothing is signed. The outcome is read after a sync: no notice when the answer stands, else that another device
+answered the other way first, that an app's details and its place as the default were answered in opposite ways, or that the
+homes couldn't confirm it yet. `suggestions.answer(rows, accept)` answers several and gives a `SuggestionAnswer` for each
+(`flow.words.suggestionAnswer`). `Suggestion.chatApp` says which chat app a suggestion was made for.
 
 ## Services and calls: provisioning a test rig by grant
 
