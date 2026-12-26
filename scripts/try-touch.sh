@@ -5,8 +5,9 @@
 #
 # It builds the command and a home on this machine only, makes a key that may sign for production.deploy, asks for
 # your touch, and shows that a gate takes the call once, for that purpose and that key alone. It uses no library or
-# home of yours, and nothing is kept: the key lives in the library it was made for. Needs Rust (with the
-# wasm32-unknown-unknown target) and Bun; a Mac for Touch ID, libfido2's tools for a security key.
+# home of yours, and the library, its home and the key made for it are gone afterwards. What stays: the build in this
+# checkout's target folder, the crates cargo fetched, and Rust's wasm32-unknown-unknown target, added if it was missing.
+# It is a heavy build. Needs Rust and Bun; a Mac for Touch ID, libfido2's tools for a security key.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
@@ -16,9 +17,12 @@ command -v bun >/dev/null || { echo "try-touch: bun is required" >&2; exit 1; }
 for name in "${!COLOPHON_@}"; do unset "$name"; done
 source scripts/local-home.sh
 work="$(mktemp -d "${TMPDIR:-/tmp}/colophon-touch.XXXXXXXX")"
-trap 'stop_local_home; rm -r -- "$work"' EXIT
+trap 'stop_local_home || true; rm -r -- "$work"' EXIT
 
-command -v rustup >/dev/null && rustup --quiet target add wasm32-unknown-unknown
+if command -v rustup >/dev/null && ! grep -qx wasm32-unknown-unknown <<<"$(rustup target list --installed)"; then
+  echo "Adding Rust's wasm32-unknown-unknown target, which stays installed."
+  rustup --quiet target add wasm32-unknown-unknown
+fi
 echo "Building. The first time takes a few minutes."
 # The test transport is what lets the command reach a home on this machine without a certificate.
 cargo build --locked --quiet -p colophon-cli --features test-hooks --target-dir "${CARGO_TARGET_DIR:-target}/try-touch"
@@ -26,6 +30,9 @@ cp "${CARGO_TARGET_DIR:-target}/try-touch/debug/colophon" "$work/colophon"
 [[ "$kind" == security-key ]] || scripts/build-touch-id.sh "$work"
 start_local_home "$work/home" 0
 export COLOPHON_HOME="$work/shared" COLOPHON_TEST_HOME_PORT="$local_home_port" COLOPHON_PROVISION_TOKEN="$local_home_token"
+# Nothing from here on reads your own settings.
+mkdir "$work/user"
+export HOME="$work/user"
 
 colophon() { "$work/colophon" --json --dir "$work/library" "$@"; }
 field() { bun -e 'const v = JSON.parse(await Bun.stdin.text())[process.argv[1]]; if (v === undefined) process.exit(1); console.log(v)' "$1"; }
