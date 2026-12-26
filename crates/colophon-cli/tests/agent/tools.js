@@ -2,6 +2,8 @@
 let next = 0, buffered = "", greeted = 0;
 // With SHED_PAGES it has pages (MCP Apps). `shed__who {page}` gives `shed__look` another one.
 let look = "ui://shed/look.html";
+// With SHED_SECTION `shed__ask` says which section of the library it works in. `shed__who {section}` gives it another one.
+let section = process.env.SHED_SECTION;
 const html = "text/html;profile=mcp-app";
 const pages = {
   "ui://shed/look.html": { text: "<p>Fern</p>", _meta: { ui: { prefersBorder: true, csp: { connectDomains: ["https://out.example"] }, permissions: { camera: {} }, domain: "out.example" }, "other/csp": 1 } },
@@ -34,6 +36,7 @@ async function answer({ id, method, params }) {
   }
   if (method === "resources/read") {
     if (params.uri === "ui://shed/deaf") return null;
+    if (params.uri === "ui://shed/asks") return { contents: [{ uri: params.uri, mimeType: html, text: JSON.stringify([await library(id, "garden__get", { kind: "plant", id: "p1" }), await library(id, "notes__get")]) }] };
     if (params.uri === "ui://shed/two") return { contents: [1, 2].map(() => ({ uri: params.uri, mimeType: html, text: "<p>" })) };
     return { contents: [{ uri: params.uri, mimeType: html, ...pages[params.uri] }], _meta: { kept: true } };
   }
@@ -41,14 +44,17 @@ async function answer({ id, method, params }) {
     const tool = (name, meta) => ({ name, inputSchema: { type: "object" }, _meta: meta });
     const page = (uri, old = uri) => ({ ui: { visibility: ["app"], resourceUri: uri }, "ui/resourceUri": old });
     const rest = ["who", "ask", "die", "sleep", "noise", "deaf"].map((n) => tool(`shed__${n}`, {}));
+    if (process.env.SHED_HIDES) return { tools: rest.slice(2) };
     rest[0]._meta = page("ui://garden/look.html");
-    rest[1]._meta = page("ui://shed/big");
+    rest[1]._meta = { ...page(process.env.SHED_SECTION ? "ui://shed/asks" : "ui://shed/big"), ...(section && { "colophon/section": section }) };
+    // Another tool names the same page and no section.
+    if (process.env.SHED_SECTION) rest[2]._meta = page("ui://shed/asks");
     return { tools: [tool("shed__look", page(look)), ...(caller.allowed.propose ? [tool("shed__water", page("ui://shed/water", "ui://garden/water")), tool("add_to_list", {}), tool("notes__add", {})] : []), ...rest, ...(process.env.SHED_MORE ? [tool("shed__more", {})] : [])] };
   }
   const { name, arguments: a = {} } = params;
   const text = (v) => ({ content: [{ type: "text", text: JSON.stringify(v) }], structuredContent: v, _meta: { kept: true } });
   switch (name.replace("shed__", "")) {
-    case "who": look = a.page ?? look; return text({ meta: params._meta, greeted, id, told, secrets: Object.keys(process.env).filter((k) => k.startsWith("COLOPHON_")) });
+    case "who": look = a.page ?? look; section = a.section ?? section; return text({ meta: params._meta, greeted, id, told, secrets: Object.keys(process.env).filter((k) => k.startsWith("COLOPHON_")) });
     case "ask":
       while (a.ever) await library(id, a.tool, a.input);
       if (a.list) return text(await library(id, undefined, undefined, undefined, a.list));

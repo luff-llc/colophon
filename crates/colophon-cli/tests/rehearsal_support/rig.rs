@@ -24,6 +24,8 @@ struct World {
     cut: bool,
     /// No request arrives once the homes hold this many record files.
     cut_at_ops: Option<usize>,
+    /// The program stops for good as it sends the record file after this many.
+    stop_at_ops: Option<usize>,
     /// The homes answer that they have no file.
     lost_files: bool,
     /// No change to a library's own history arrives once its home has this many.
@@ -87,6 +89,8 @@ impl Transport for Net {
         if w.cut || w.cut_at_ops.is_some_and(|n| record_files(w) >= n) {
             return Err("no connection".into());
         }
+        let sends = req.method == Method::Put && req.url.contains("/records/ops/");
+        assert!(!(sends && w.stop_at_ops.is_some_and(|n| record_files(w) >= n)), "the program stopped here");
         if req.url == format!("{}/v1/provision", w.origin) {
             assert_eq!(req.method, Method::Post);
             let v: Value = serde_json::from_slice(&req.body).unwrap();
@@ -236,6 +240,7 @@ impl Rig {
                 cut_after_provision: false,
                 cut: false,
                 cut_at_ops: None,
+                stop_at_ops: None,
                 lost_files: false,
                 cut_at_entry: None,
             })),

@@ -59,7 +59,7 @@ fn joins(c: Option<&char>) -> bool {
 }
 
 /// Whether a character by itself shows nothing.
-fn blank(c: char) -> bool {
+pub(crate) fn blank(c: char) -> bool {
     static ALL: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
     c.is_whitespace() || among(c, ALL.get_or_init(|| ranges("blank")))
 }

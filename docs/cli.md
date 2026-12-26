@@ -105,7 +105,9 @@ one in once you say the two checks match; without a terminal, pass the device's 
 `colophon requests decline <id>` answers "Don't Allow", which the device shows with its date.
 Listing and declining are for the library's key or one of its devices; the MCP server's
 `library_requests` tool reads the same list. The request line still works where the home keeps
-no inbox.
+no inbox. `request` says its check beside the line, and `approve` and `keys add` ask about it when you
+paste a line on a terminal. `--yes` answers that question too, so a script that got the line from
+somewhere it does not trust passes `--check` with the check the device shows.
 
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
@@ -1044,6 +1046,27 @@ changes (`once`). An `agent` record is written by that agent only; an owner's de
 takes a field away again when nothing was there before. A library that has `request` or `agent` in an older version
 can't take these: use a new section.
 A change in a request that this agent did not decide itself is never made, whoever put it there.
+
+An agent can go into a part of a library as a [module](#modules). The part keeps the app's kinds already:
+
+```sh
+colophon agent module --brief brief.json > garden-helper.json
+colophon --dir .owner module install garden-helper.json --into garden --for 'Garden helper'
+colophon --dir .garden-agent agent brief garden-helper.json --into garden --installed > here.json   # for whoever got only the module
+colophon --dir .garden-agent agent run --brief here.json --claude
+```
+
+- The module adds the agent's four kinds and lets that one key read and write the part. The brief travels with it and
+  leaves the part open, so the same file fits any part with the kinds it names. Without `--brief` it carries the kinds
+  and the ask alone.
+- The library doesn't hold the agent to its brief: `agent run` and `agent mcp` do that, so whoever has the key is
+  trusted with the whole part. The preview says so. It also names what the module asks for outside its part, and what
+  the agent would miss there.
+- The library keeps no copy of a module, so `agent brief` gives what the file says, and prints the file's digest.
+  `--installed` refuses where no module of that name is in; it can't tell whether the file is the one that was installed.
+- In a part with a different kind called `request`, `answer`, `agent` or `allow`, the install is refused, or `agent run` is.
+- `module remove garden-helper@garden` takes the key out of the library, also when it had access of its own before.
+  Requests and answers stay.
 
 One thing may write several records, such as a grocery that leaves the shopping list for the kitchen.
 The answer then gives each further change `with`, the place of the first, and the person sees one

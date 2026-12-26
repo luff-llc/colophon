@@ -53,7 +53,7 @@ fn the_example_keeps_the_persons_controls_from_the_agent() {
         assert_eq!(a[refused]["result"]["isError"], true, "{}", a[refused]);
     }
     let names: Vec<_> = a[0]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["links__show_links", "links__look", "links__add_link", "links__send", "links__tick_link"], "none is the person's");
+    assert_eq!(names, ["links__add_link", "links__look", "links__send", "links__show_links", "links__tick_link"], "none is the person's");
     // A call through a chat app is never the person's press, whatever the chat app says of it.
     for done in [4, 6, 7, 9] {
         assert_eq!(a[done]["result"]["structuredContent"]["last"]["by"], "agent", "{}", a[done]);

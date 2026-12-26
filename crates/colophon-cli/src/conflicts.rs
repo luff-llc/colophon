@@ -1,5 +1,6 @@
 //! Book conflicts for the CLI and MCP. A keep command must repeat the review from
 //! the listing. Fetching a new list at confirmation cannot authorize unseen edits.
+use colophon_core::v05::names::shown;
 use crate::commands::{publication_result, Reply, Report};
 use crate::error::{usage, CliError, CliResult};
 use crate::host::{fresh, Env, Session};
@@ -111,7 +112,7 @@ pub(crate) fn report(s: &Session) -> CliResult<Report> {
     let rows_out = open(s)?;
     let mut lines = Vec::new();
     for row in &rows_out {
-        let title = row["title"].as_str().unwrap_or("A book");
+        let title = shown(row["title"].as_str().unwrap_or("A book"));
         let component = row["component"].as_str().unwrap_or("");
         let mut line = format!(
             "\"{title}\": {} was changed on two devices at once.",
@@ -135,7 +136,7 @@ pub(crate) fn report(s: &Session) -> CliResult<Report> {
             let by = a["authorLabel"]
                 .as_str()
                 .filter(|l| !l.is_empty())
-                .unwrap_or("another device");
+                .map_or_else(|| "another device".to_string(), shown);
             let op = a["operation"].as_str().unwrap_or("");
             let candidate = &a["candidate"];
             let what = match component {
@@ -206,7 +207,7 @@ fn keep(env: &mut Env, mut s: Session, choice: &str, review: &str, yes: bool) ->
         .as_str()
         .ok_or_else(|| usage("missing conflict object"))?;
     let component = row["component"].as_str().unwrap_or("");
-    let title = row["title"].as_str().unwrap_or("the book");
+    let title = shown(row["title"].as_str().unwrap_or("the book"));
     let alternatives = row["alternatives"].as_array().cloned().unwrap_or_default();
     let chosen = if choice == "current" {
         None

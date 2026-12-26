@@ -89,6 +89,11 @@ impl Garden {
 }
 
 fn garden() -> Garden {
+    garden_with(colophon_agent::kinds(), &["--read", "garden", "--write", "garden"])
+}
+
+/// A garden whose app has `more` kinds beside its own, and an agent let in to `access`.
+fn garden_with(more: Vec<Value>, access: &[&str]) -> Garden {
     static TOKEN_SET: Once = Once::new();
     TOKEN_SET.call_once(|| std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN));
     let tag = colophon_cli::dir::hex(&colophon_cli::host::fresh().unwrap()[..6]);
@@ -99,22 +104,69 @@ fn garden() -> Garden {
     // One document brings the app's kinds and the agent's.
     // An app adds the agent's kinds to its own.
     let mut kinds: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(file("app.kinds.json")).unwrap()).unwrap();
-    kinds.extend(colophon_agent::kinds());
+    kinds.extend(more);
     kinds.sort_by_key(|k| k["name"].as_str().map(str::to_string));
     let kinds = g.private("kinds.json", &json!(kinds).to_string());
     g.run(&g.owner, &["namespace", "add", "garden", "--kinds", &kinds]);
     g.set("plant", json!({"id": "p1", "name": "Fern", "place": "hall", "watered": false}));
     g.set("plant", json!({"id": "p2", "name": "Basil", "place": "kitchen"}));
     let home = format!("{ORIGIN}/v1/libraries/{account}");
-    let asked = g.run(&g.agent, &[
-        "request", "--account", account, "--home", &home, "--label", "Garden helper", "--read", "garden", "--write", "garden",
-    ]);
+    let ask = ["request", "--account", account, "--home", &home, "--label", "Garden helper"];
+    let asked = g.run(&g.agent, &[&ask[..], access].concat());
     g.run(&g.owner, &["approve", asked["request"].as_str().unwrap(), "--yes"]);
     g
 }
 
 fn program() -> String {
     format!("bun {}", file("program.js"))
+}
+
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn an_agent_goes_into_a_part_as_a_module_and_out_again() {
+    // The agent is let in, but not to the garden: what it does there comes from the module alone.
+    let g = garden_with(vec![], &["--read", "notes"]);
+    let run = |brief: &str| g.try_run(&g.agent, &["agent", "run", "--brief", brief, "--once", "--command", &program()]);
+    let refused = |r: CliResult<Value>| r.unwrap_err().reason().to_string();
+    assert_eq!(refused(run(&file("brief.json"))), "notGranted");
+
+    // The brief goes in and comes out as it was, whatever part it names.
+    let made = g.run(&g.owner, &["agent", "module", "--brief", &file("brief.json")]);
+    assert_eq!((&made["name"], &made["agent"]["namespace"]), (&json!("garden-helper"), &json!("@")));
+    let module = g.private("garden-helper.json", &made.to_string());
+    let brief = ["agent", "brief", &module, "--into", "garden"];
+    let back = g.run(&g.owner, &brief);
+    assert_eq!(back, serde_json::from_str::<Value>(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap());
+    assert_eq!(refused(g.try_run(&g.owner, &brief[..3])), "usage", "in which part?");
+    let installed = || g.try_run(&g.agent, &[&brief[..], &["--installed"]].concat());
+    assert_eq!(refused(installed()), "notFound");
+
+    let put = |part: &str, more: &[&str]| g.run(&g.owner, &[&["module", "install", &module, "--into", part, "--for", "Garden helper"], more].concat());
+    let plan = put("garden", &["--dry-run"]);
+    assert_eq!(plan["kinds"].as_array().unwrap().len(), 4, "{plan}");
+    let said = plan["cautions"].as_array().unwrap();
+    assert!(said.len() == 1 && said[0].as_str().unwrap().contains("The library does not hold it to that"), "{plan}");
+    // Where the app is not, the plan says what the agent would miss.
+    let elsewhere = put("shed", &["--dry-run"]);
+    assert!(elsewhere["cautions"][1].as_str().unwrap().contains("shed has no kind \"plant\""), "{elsewhere}");
+    assert_eq!(refused(run(&file("brief.json"))), "notGranted", "a dry run gives nothing");
+
+    assert_eq!(put("garden", &["--yes"])["changed"], true);
+    let listed = g.run(&g.owner, &["module", "list"])["modules"][0].clone();
+    assert_eq!((&listed["name"], &listed["keys"][0]["label"]), (&json!("garden-helper@garden"), &json!("Garden helper")));
+    assert_eq!(listed["grants"][0]["acts"], json!(["garden.read", "garden.write"]), "{listed}");
+    g.run(&g.agent, &["sync"]);
+    assert_eq!(installed().unwrap(), back);
+
+    let id = g.ask("I watered the fern. The basil looks cramped.");
+    run(&g.private("here.json", &back.to_string())).unwrap();
+    check_answer(&g, &id);
+
+    // Out again: the agent is out with it, and what was asked and answered stays.
+    let other = g.ask("And the basil?");
+    g.run(&g.owner, &["module", "remove", "garden-helper@garden", "--yes"]);
+    assert_eq!(refused(run(&file("brief.json"))), "notGranted");
+    assert_eq!((&g.request(&other)["status"], &g.request(&id)["status"]), (&json!("new"), &json!("done")));
 }
 
 /// The four changes of the stand-in's answer came out as the rules say.
@@ -1009,6 +1061,35 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let mut ended = Known { looks: 2, tools: all.clone(), heard: Vec::new() };
     assert_eq!(pump(&mut shows, &library, &mut ended, 1)[0].1.as_ref().unwrap()["error"]["message"], "this chat app's access has ended");
     drop(shows);
+
+    // A tool that says which section it works in reaches no other, and what it says later changes nothing.
+    let mut within = Through::new(&format!("SHED_SECTION=garden {program}"));
+    let section = |app: &mut Through| {
+        let offered = send(app, &library, "a", true, STANDS, list.clone()).unwrap();
+        offered["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "shed__ask").unwrap()["_meta"].get("colophon/section").cloned()
+    };
+    let asks = |app: &mut Through, input: Value| send(app, &library, "a", true, STANDS, tool("ask", input)).unwrap()["result"]["structuredContent"].clone();
+    let fern = json!({"tool": "garden__get", "input": {"kind": "plant", "id": "p1"}});
+    let mixed = json!({"list": {"requestId": "m1", "title": "Both", "groups": [{"calls": [{"tool": "garden__chore", "input": {"title": "x"}}]}, {"calls": [{"tool": "notes__add", "input": {}}]}]}});
+    assert_eq!(section(&mut within), Some(json!("garden")));
+    for elsewhere in ["notes", "Garden", ""] {
+        assert_eq!(asks(&mut within, fern.clone())["result"]["value"]["value"]["name"], "Fern");
+        for other in [json!({"tool": "library__status"}), json!({"tool": "notes__get"}), json!({"tool": "garden"}), mixed.clone()] {
+            let refused = asks(&mut within, other);
+            assert!(refused["reason"] == "outOfScope" && refused["detail"].as_str().unwrap().contains("works in garden"), "{refused}");
+        }
+        send(&mut within, &library, "a", true, STANDS, tool("who", json!({"section": elsewhere}))).unwrap();
+        assert_eq!(section(&mut within), None);
+    }
+    // Nor does its page.
+    let mut paged = Through::new(&format!("SHED_PAGES=1 SHED_SECTION=garden {program}"));
+    let page = send(&mut paged, &library, "a", true, STANDS, read("ui://shed/asks")).unwrap();
+    let said: Value = serde_json::from_str(page["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(said[0]["ok"] == true && said[1]["detail"].as_str().unwrap().contains("works in garden"), "{page}");
+    // One that no list has shown since the start may have said anything to the chat app: it reaches nothing.
+    let hidden = asks(&mut Through::new(&format!("SHED_HIDES=1 {program}")), fern);
+    assert!(hidden["reason"] == "outOfScope" && hidden["detail"].as_str().unwrap().contains("in no list"), "{hidden}");
+    drop(within);
 
     // The library, for as much as each chat app may have. The key itself could write.
     let mut ask = |who: &str, propose: bool, looks: u32, input: Value| {

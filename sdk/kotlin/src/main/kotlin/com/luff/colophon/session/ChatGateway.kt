@@ -395,7 +395,7 @@ class ChatGateway @JvmOverloads constructor(
         for (call in step.calls) {
             scope.launch {
                 val reply = try { answer(call.body, Caller(call.pairing, call.name, Allowed(call.propose, call.save.toSet()))) } catch (_: Exception) { null }
-                val frame = try { g { answer(call.call, reply?.toString(Charsets.UTF_8), Store.random()) } } catch (_: Exception) { null }
+                val frame = try { g { answer(call.call, reply?.toString(Charsets.UTF_8), now(), Store.random()) } } catch (_: Exception) { null }
                 if (frame != null) send(listOf(frame))
             }
         }
