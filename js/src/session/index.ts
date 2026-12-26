@@ -4,6 +4,7 @@
  */
 export { init, glue, isAccountFault, plain, type AccountFault } from './wasm.js';
 export * from './errors.js';
+export * from './agent-rule.js';
 export { libraryAddress, parseAddress, type LibraryAddress } from './address.js';
 export * from './records.js';
 export { SecretBytes, withEntropy } from './secrets.js';
