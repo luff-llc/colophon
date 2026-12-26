@@ -355,8 +355,7 @@ impl Account {
             let after = self.namespace_state(ns)?;
             let brought = spaces.contains(ns) && from.d.auth.namespaces().contains(ns) && from.access(ns).is_none();
             let fresh = crate::domain::State::new(ns, self.d.auth.kinds(ns), self.modules());
-            let fresh: Value = fresh.checkpoint().and_then(|text| Ok(serde_json::from_str(text.get())?))
-                .map_err(|e| malformed(e.to_string()))?;
+            let fresh = fresh.checkpoint_value().map_err(|e| malformed(e.to_string()))?;
             let kept = Same { within: true, ..Same::default() };
             let mut check = NamespaceCheck::default();
             kept.compare_states(ns, before.state.clone(), after.clone(), &fresh, &BTreeSet::new(), &mut check);
@@ -469,7 +468,7 @@ impl Account {
     }
 
     fn namespace_state(&self, ns: &str) -> Result<Value> {
-        Ok(self.ask_state(ns, |state| Ok(serde_json::from_str(state.checkpoint()?.get())?))?.unwrap_or_default())
+        Ok(self.ask_state(ns, crate::domain::State::checkpoint_value)?.unwrap_or_default())
     }
 }
 

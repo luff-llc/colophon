@@ -47,6 +47,61 @@ private func activation() -> SeenActivation {
 
 /// The security notices of an open session.
 @MainActor struct SessionNoticeTests {
+    /// A key change that a version from before libraries had a law signed still shows as waiting after the update.
+    @Test func anEarlierVersionsKeyChangeStillShowsAsWaiting() {
+        let earlier = Pending(digest: "ab", by: "1", signers: [], issuedMs: 1, anchorSeq: 1, firstSeenSeq: 1, dueMs: 500,
+                              vetoDeadlineMs: nil, fullSet: false, components: ["keyring"], removes: ["old"], adds: ["new"],
+                              vetoes: [], vetoable: false)
+        let notices = SessionNotices(notices: Notices(pending: [earlier], activations: [], owed: [], controllersWithoutSlot: [],
+                                                      vaultRetiring: false, noHome: false, cameSecond: nil), waiting: [change()])
+        #expect(notices.addsKeyDue(["new", "other"]) == 500)
+        #expect(notices.dropsKeyDue("old") == 500)
+        #expect(notices.addsKeyDue(["55555555555555555555555555555555"]) == 260_000_000)
+        #expect(notices.addsKeyDue(["none"]) == nil)
+        #expect(notices.dropsKeyDue("new") == nil)
+        #expect(notices.dropsKey("old"))
+        #expect(!notices.dropsKey("new"))
+        #expect(notices.earlierAddition(["none"]) == nil)
+    }
+
+    private func earlier(_ digest: String = "ab", due: Int64? = 500, vetoes: [String] = []) -> Pending {
+        Pending(digest: digest, by: "1", signers: [], issuedMs: 1, anchorSeq: 1, firstSeenSeq: 1, dueMs: due, vetoDeadlineMs: nil,
+                fullSet: false, components: ["grant"], removes: ["old"], adds: ["new"], vetoes: vetoes, vetoable: false)
+    }
+
+    /// What can't take effect any more neither shows as waiting nor keeps the person from asking again.
+    @Test func anEarlierChangeThatNeverTakesEffectStopsWaiting() {
+        let week: Int64 = 7 * 86_400_000
+        #expect(earlier().stillWaits(at: 499))
+        #expect(!earlier().stillWaits(at: 500))
+        #expect(!earlier(vetoes: ["v"]).stillWaits(at: 2))
+        #expect(earlier(due: nil).stillWaits(at: week))
+        #expect(!earlier(due: nil).stillWaits(at: week + 1))
+        let vetoed = SessionNotices(notices: Notices(pending: [earlier(vetoes: ["v"])], activations: [], owed: [], controllersWithoutSlot: [],
+                                                     vaultRetiring: false, noHome: false, cameSecond: nil))
+        #expect(vetoed.addsKeyDue(["new"]) == nil)
+        #expect(!vetoed.dropsKey("old"))
+        #expect(vetoed.dropsKeyDue("old") == nil)
+    }
+
+    /// A bring-in goes on with the permission an earlier version signed for exactly its request, and with no other.
+    @Test func aBringInFindsOnlyItsOwnEarlierPermission() {
+        let request = Data("request".utf8)
+        func change(_ request: Data, import allowed: Bool = true) -> [String: Any] {
+            ["grant": ["request": request.base64EncodedString(), "terms": ["import": allowed]]]
+        }
+        func found(_ pending: Pending, _ stored: [String: Any]?, now: Int64 = 2) -> String? {
+            SessionWorker.earlierImport(request, among: [pending], nowMs: now) { $0 == pending.digest ? stored : nil }?.digest
+        }
+        #expect(found(earlier(), change(request)) == "ab")
+        #expect(found(earlier(due: nil), change(request)) == "ab")
+        #expect(found(earlier(), change(Data("another".utf8))) == nil)
+        #expect(found(earlier(), change(request, import: false)) == nil)
+        #expect(found(earlier(), nil) == nil)
+        #expect(found(earlier(), change(request), now: 500) == nil)
+        #expect(found(earlier(vetoes: ["v"]), change(request)) == nil)
+    }
+
     /// Every notice control calls the session through `GateModel.perform`, the one function the buttons call: the veto
     /// with the change's digest, acknowledge with the activation's seq, calling off what waits.
     @Test func everyControlReachesTheSession() async throws {

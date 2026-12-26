@@ -1876,10 +1876,7 @@ pub(super) fn fingerprint(d: &Derived) -> Result<Vec<(String, String)>> {
 /// What readers see of `ns` when the live heads are folded together with the durable records
 /// by one plain fold of the merged order from nothing: the reference the overlay must equal.
 /// Costs a full fold of the namespace.
-pub(super) fn reference_merged(
-    d: &Derived,
-    ns: &str,
-) -> Result<Option<(u64, Box<serde_json::value::RawValue>, String)>> {
+pub(super) fn reference_merged(d: &Derived, ns: &str) -> Result<Option<(u64, String, String)>> {
     let Some(base) = d.folded.get(ns) else {
         return Ok(None);
     };

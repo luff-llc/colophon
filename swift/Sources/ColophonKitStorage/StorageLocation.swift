@@ -104,6 +104,29 @@ public actor CheckpointCache {
     }
     public static let readerPart = "reader"
 
+    /// The app's sealed first screen, beside the session's own saved state (`saveScreen` after `save`).
+    private static let screenFile = "screen"
+    public func saveScreen(_ sealed: Data, libraryID: String) throws {
+        try AtomicFile.write(sealed, to: location(libraryID, part: nil).appendingPathComponent(Self.screenFile))
+    }
+    public func removeScreen(libraryID: String) throws {
+        let url = try location(libraryID, part: nil).appendingPathComponent(Self.screenFile)
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+    /// The sealed first screen, and the end of the saved state's header it must name. Nil when either is missing.
+    public func loadScreen(libraryID: String, maximumBytes: Int) throws -> (sealed: Data, checkpointEnd: Data)? {
+        let dir = try location(libraryID, part: nil)
+        let screen = dir.appendingPathComponent(Self.screenFile), header = dir.appendingPathComponent("checkpoint")
+        guard FileManager.default.fileExists(atPath: screen.path), FileManager.default.fileExists(atPath: header.path) else { return nil }
+        let handle = try FileHandle(forReadingFrom: header)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        guard size >= 16 else { return nil }
+        try handle.seek(toOffset: size - 16)
+        guard let end = try handle.read(upToCount: 16), end.count == 16 else { return nil }
+        return (try AtomicFile.read(screen, maximumBytes: maximumBytes), end)
+    }
+
     private func readIfPresent(_ url: URL) throws -> Data? {
         do { return try AtomicFile.read(url, maximumBytes: Self.maximumBytes) }
         catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile { return nil }

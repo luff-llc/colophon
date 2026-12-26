@@ -44,6 +44,8 @@ public struct OutboxChange: Sendable, Equatable {
 /// A change that reflects what the person saw (a plan they edited, a note revision) opts in with a fence, and is refused
 /// with `LibraryReason.changedSinceSeen` rather than applied over a change made since.
 ///
+/// A kind whose heads an earlier waiting change moves has an `OutboxRule` (finishes, one after another).
+///
 /// The outbox holds changes for one library: a change made before the device's library is known is bound to the first
 /// library it is applied to; one made for a library this device no longer has open is refused (`forAnotherLibrary`), never
 /// applied to another.
@@ -58,7 +60,7 @@ public actor LibraryOutbox {
     struct Entry: Codable, Equatable, Sendable {
         let id: UUID
         var library: String?
-        let command: DomainCommand
+        var command: DomainCommand
         let fence: Fence?
         let coalesce: String?
         let made: Date
@@ -72,6 +74,7 @@ public actor LibraryOutbox {
     public nonisolated let file: URL
     public nonisolated let capacity: Int
     private let secrets: any DeviceSecretStore
+    private let rules: [any OutboxRule]
     private var key: SymmetricKey?
     private var loaded = false
     private var entries: [Entry] = []
@@ -80,15 +83,19 @@ public actor LibraryOutbox {
     private var fates: [UUID: OutboxFate] = [:]
     private var fateOrder: [UUID] = []
     private var appliedAt: [(id: UUID, operation: String, at: Date)] = []
+    /// The changes this run put into the library, newest last, for a change with a rule whose writer had not read them yet.
+    private var landed: [(library: String?, command: DomainCommand, operation: String)] = []
     private var watchers: [UUID: AsyncStream<OutboxChange>.Continuation] = [:]
     private var draining: Task<Void, Never>?
     private var drainAgain = false
 
     /// `folder` is the app's private container (never the shared records). `capacity` bounds what may wait.
-    public init(folder: URL, secrets: any DeviceSecretStore, capacity: Int = 4_096) {
+    /// `rules`: the kinds that follow the changes made before them while they wait.
+    public init(folder: URL, secrets: any DeviceSecretStore, capacity: Int = 4_096, rules: [any OutboxRule] = []) {
         file = folder.appendingPathComponent("outbox.sealed")
         self.secrets = secrets
         self.capacity = max(16, capacity)
+        self.rules = rules
     }
 
     // MARK: Taking changes
@@ -100,6 +107,12 @@ public actor LibraryOutbox {
     public func add(_ command: DomainCommand, library: String? = nil, fence: ObservedRevision? = nil,
                     coalescing key: String? = nil, made: Date = Date()) -> OutboxTicket {
         loadIfNeeded()
+        var command = command
+        if let rule = rule(for: command) {
+            for change in landed where library == nil || change.library == library {
+                command = rule.following(change.command, as: change.operation, command)
+            }
+        }
         let entry = Entry(id: UUID(), library: library, command: command,
                           fence: fence.map { Fence(context: $0.context, revision: $0.revision, namespaces: $0.namespaces) },
                           coalesce: key, made: made)
@@ -176,13 +189,13 @@ public actor LibraryOutbox {
 
     private enum RunResult { case progressed, retry, blocked }
 
-    /// The next entries to apply together: one fenced entry alone, or the unfenced ones before the next fenced entry.
+    /// The next entries to apply together: one fenced entry, or one with a rule, alone; or the others before the next such.
     private func nextRun() -> [Entry]? {
         guard let first = entries.first(where: { !inFlight.contains($0.id) }) else { return nil }
-        if first.fence != nil { return [first] }
+        if first.fence != nil || rule(for: first.command) != nil { return [first] }
         var run: [Entry] = []
         for entry in entries where !inFlight.contains(entry.id) {
-            guard entry.fence == nil, run.count < ColophonSession.maximumBatchCount else { break }
+            guard entry.fence == nil, rule(for: entry.command) == nil, run.count < ColophonSession.maximumBatchCount else { break }
             run.append(entry)
         }
         return run
@@ -227,8 +240,15 @@ public actor LibraryOutbox {
                 return refuseOrKeep(entry, error, fenced: true)
             }
         }
+        var commands = run.map(\.command)
+        if run.count == 1, let rule = rule(for: commands[0]) {
+            // Read after `observed`: the write is refused, and this pass starts again, if the library moved since.
+            do { commands = [try await rule.current(commands[0], in: session)] }
+            catch SessionError.staleRevision { return .retry }
+            catch { return refuseOrKeep(run[0], error, fenced: false) }
+        }
         do {
-            let receipts = try await session.perform(run.map(\.command), observed: observed, queued: run.map(\.id))
+            let receipts = try await session.perform(commands, observed: observed, queued: run.map(\.id))
             var result = RunResult.progressed
             for (entry, receipt) in zip(run, receipts) {
                 if settle(entry, receipt) == .blocked { result = .blocked }
@@ -250,12 +270,31 @@ public actor LibraryOutbox {
     private func settle(_ entry: Entry, _ receipt: WriteReceipt) -> RunResult {
         switch receipt {
         case .saved(let operation):
+            follow(entry, as: operation)
             finish(entry.id, .applied(operationID: operation))
             appliedAt.append((entry.id, operation, Date()))
             if appliedAt.count > 1_024 { appliedAt.removeFirst(appliedAt.count - 1_024) }
             return .progressed
         case .queued:
             return .blocked
+        }
+    }
+
+    private func rule(for command: DomainCommand) -> (any OutboxRule)? { rules.first { $0.covers(command) } }
+
+    /// What still waits after `change` follows it, kept by the save that removes `change`; so does what is added later by a
+    /// writer that had not read it.
+    private func follow(_ change: Entry, as operation: String) {
+        guard !rules.isEmpty else { return }
+        // What went into another library before says nothing about this one.
+        if landed.last?.library != change.library { landed = [] }
+        landed.append((change.library, change.command, operation))
+        if landed.count > 256 { landed.removeFirst(landed.count - 256) }
+        guard let index = entries.firstIndex(where: { $0.id == change.id }) else { return }
+        for later in entries.indices.dropFirst(index + 1) where !inFlight.contains(entries[later].id) {
+            guard entries[later].library == nil || entries[later].library == change.library,
+                  let rule = rule(for: entries[later].command) else { continue }
+            entries[later].command = rule.following(change.command, as: operation, entries[later].command)
         }
     }
 
@@ -382,6 +421,7 @@ public actor LibraryOutbox {
     public func removeAll() {
         for entry in entries { setFate(.refused(.forAnotherLibrary), for: entry.id) }
         entries = []
+        landed = []
         try? FileManager.default.removeItem(at: file)
     }
 }

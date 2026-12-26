@@ -14,8 +14,8 @@ use v05_support::*;
 
 fn empty() -> SavedState {
     SavedState {
-        verifier: vec![],
-        checkpoint: vec![],
+        verifier: vec![].into(),
+        checkpoint: vec![].into(),
         parts: vec![],
         kept: vec![],
     }
@@ -140,9 +140,9 @@ fn a_callback_that_waits_on_a_thread_that_calls_the_engine_is_refused_not_deadlo
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
-                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes: bytes.into(), error: None },
                     Err(e) => colophon_ffi::v05::HostRead {
-                        bytes: Vec::new(),
+                        bytes: Vec::new().into(),
                         error: Some(format!("{e:?}")),
                     },
                 })
