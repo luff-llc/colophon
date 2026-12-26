@@ -165,7 +165,7 @@ pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
                 env.say(&format!("colophon follow: {}", e.detail()))
             }
             e => {
-                end(&dir, env.now(), &e)?;
+                end(&dir, env.now(), e.detail())?;
                 return Err(e);
             }
         }
@@ -216,16 +216,20 @@ pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
     };
     let Err(e) = f.follow(env);
     if STOP.load(Ordering::Relaxed) {
-        Snapshot::ended(env.now(), NOT_RUNNING).write(&f.dir)?;
+        end(&f.dir, env.now(), NOT_RUNNING)?;
         return Ok(ok(json!({"ok": true, "stopped": true}), "Stopped.".into()));
     }
-    end(&f.dir, env.now(), &e)?;
+    end(&f.dir, env.now(), e.detail())?;
     Err(e)
 }
 
-/// Whatever ended it, nothing of the library stays behind in the file.
-fn end(dir: &Dir, now: i64, why: &CliError) -> CliResult<()> {
-    Snapshot::ended(now, why.detail()).write(dir)
+/// Whatever ended it, nothing of the library stays behind in the file. One started meanwhile (an agent's host that stops
+/// this one and starts another at once) keeps its own there.
+fn end(dir: &Dir, now: i64, why: &str) -> CliResult<()> {
+    if Snapshot::another_runs(dir, now) {
+        return Ok(());
+    }
+    Snapshot::ended(now, why).write(dir)
 }
 
 impl Follow {

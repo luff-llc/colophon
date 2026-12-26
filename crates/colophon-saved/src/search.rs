@@ -71,6 +71,18 @@ impl Budget {
     }
 }
 
+/// How much was read to get `bytes`. A copy that turned out damaged was read as well, and how large it is isn't known: it
+/// counts as a whole page's worth.
+fn looked_at(source: Option<&Value>, bytes: &std::result::Result<Vec<u8>, NoText>) -> usize {
+    match bytes {
+        Ok(bytes) => bytes.len(),
+        Err(NoText::Unreadable) if source.is_some_and(|m| m["metadata"]["digest"].is_string()) => {
+            usize::try_from(SCAN_BYTES).unwrap_or(usize::MAX)
+        }
+        Err(_) => 0,
+    }
+}
+
 pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result<Outcome<Value>> {
     let query = &args["query"];
     let words = words(strv(query, "search"));
@@ -129,7 +141,7 @@ pub(crate) fn items<S: RecordSource>(engine: &Engine<S>, args: &Value) -> Result
                 None => Err(NoText::NotSaved),
                 Some(source) => copy(engine, source)?,
             };
-            budget.read(size, bytes.as_ref().map_or(0, Vec::len));
+            budget.read(size, looked_at(source.as_ref(), &bytes));
             let article = bytes.as_ref().map_err(|why| *why).and_then(|b| Article::read(b).ok_or(NoText::Unreadable));
             match &article {
                 Ok(_) => scan.text += 1,
@@ -357,6 +369,14 @@ mod tests {
             page.read(1, half);
         }
         assert!(!page.takes(0) && !page.takes(1));
+        // So does a damaged copy, which may be as large as any; one that names no copy was not read.
+        let (named, bare) = (json!({"metadata": {"digest": "d", "size": 1}}), json!({"metadata": null}));
+        for (source, more) in [(&named, false), (&bare, true)] {
+            let mut page = Budget::page();
+            assert!(page.takes(1));
+            page.read(1, looked_at(Some(source), &Err(NoText::Unreadable)));
+            assert_eq!(page.takes(1), more);
+        }
     }
 
     #[test]

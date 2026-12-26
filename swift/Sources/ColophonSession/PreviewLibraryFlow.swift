@@ -100,6 +100,11 @@ import Observation
         self.journey = journey
     }
 
+    /// A launch that couldn't read the library with the person's decision, for a preview of that screen:
+    /// `PreviewLibraryFlow(state: .cannotOpen(.choiceUnread(PreviewLibraryFlow.unreadChoice)))`.
+    public nonisolated static let unreadChoice = UnreadChoice(pair: LibraryPair(source: "earlier", kept: "kept"), unread: .earlier,
+        unreadName: "Reader’s library", otherName: "your library", needsUpdate: false, choiceKnown: false)
+
     func put(_ state: LibraryState) { self.state = state }
     public func show(_ kind: LibraryNotice.Kind) { notice = LibraryNotice(kind: kind) }
 

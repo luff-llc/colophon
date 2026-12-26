@@ -356,21 +356,22 @@ public struct DeviceKeychain: Sendable {
 
     /// Whether the person lets agents follow along with what they do on this device, in every app of the group. Off until
     /// they turn it on. The item names the library it was turned on for, whose agents they are: in another one it is off,
-    /// also when the item could not be removed as the device left (`forget`).
-    func followsAlong() throws -> Bool {
-        guard let kept = try items.read(followAlongItem), let library = try account()?.account else { return false }
+    /// also when the item could not be removed as the device left (`forget`). `library`: the one an app has open, which can
+    /// still be an earlier one; nil is the one this device is in.
+    func followsAlong(in library: String? = nil) throws -> Bool {
+        guard let kept = try items.read(followAlongItem), let library = try library ?? account()?.account else { return false }
         return kept.withUnsafeBytes { Data($0) } == Data(library.utf8)
     }
 
-    func setFollowsAlong(_ on: Bool) throws {
+    func setFollowsAlong(_ on: Bool, in library: String? = nil) throws {
         guard on else { return try items.remove(followAlongItem) }
-        guard let library = try account()?.account else { throw SessionError.notReady }
-        guard try !followsAlong() else { return }
+        guard let library = try library ?? account()?.account else { throw SessionError.notReady }
+        guard try !followsAlong(in: library) else { return }
         // What is there was turned on for another library.
         try items.remove(followAlongItem)
         let status = items.add(followAlongItem, secret: SecretBytes(copying: Data(library.utf8)), tag: nil)
         // Another app here turned it on in the same moment.
-        if status == errSecDuplicateItem, try followsAlong() { return }
+        if status == errSecDuplicateItem, try followsAlong(in: library) { return }
         guard status == errSecSuccess else { throw StorageError.unavailable("Keychain: \(status)") }
     }
 

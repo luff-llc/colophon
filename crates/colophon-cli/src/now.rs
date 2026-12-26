@@ -227,6 +227,12 @@ impl Snapshot {
         })
     }
 
+    /// Whether another `follow` than this process keeps the file now.
+    pub fn another_runs(dir: &Dir, now: i64) -> bool {
+        let this = i32::try_from(std::process::id()).unwrap_or_default();
+        matches!(Self::read(dir), Ok(Some(s)) if s.pid != this && s.running(now))
+    }
+
     /// Whether the `follow` that wrote it still runs.
     fn running(&self, now: i64) -> bool {
         self.ended.is_none()
@@ -370,8 +376,9 @@ fn followed(env: &Env, wanted: Option<&str>) -> CliResult<Snapshot> {
         s => {
             // It was killed, or the computer went down: what it knew doesn't stay behind. One that was started
             // meanwhile has written its own.
-            if s.is_some() && Snapshot::read(&dir)? == s {
-                Snapshot::ended(env.now(), NOT_RUNNING).write(&dir)?;
+            // Cleared where it can be: a full disk is no reason to answer anything else than that nothing runs.
+            if s.is_some() && Snapshot::read(&dir).is_ok_and(|kept| kept == s) {
+                let _ = Snapshot::ended(env.now(), NOT_RUNNING).write(&dir);
             }
             Err(CliError::refused("notFollowing", NOT_RUNNING))
         }
@@ -445,6 +452,27 @@ mod tests {
             ],
             notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn one_that_stops_leaves_the_file_to_the_one_started_after_it() {
+        let tag = crate::dir::hex(&crate::host::fresh().expect("random bytes")[..6]);
+        let path = std::env::temp_dir().join(format!("colophon-now-{tag}"));
+        let dir = Dir::root(&path).expect("a folder");
+        let by = |pid: u32, written_ms| Snapshot {
+            pid: pid.cast_signed(),
+            written_ms,
+            playing: Some(playing()),
+            ..Default::default()
+        };
+        let (this, other) = (std::process::id(), std::os::unix::process::parent_id());
+        by(other, 1_000).write(&dir).expect("written");
+        assert!(Snapshot::another_runs(&dir, 1_000));
+        // What this process wrote, and what one that is gone left, are this one's to empty.
+        assert!(!Snapshot::another_runs(&dir, 1_000 + STALE_MS));
+        by(this, 1_000).write(&dir).expect("written");
+        assert!(!Snapshot::another_runs(&dir, 1_000));
+        std::fs::remove_dir_all(&path).expect("removed");
     }
 
     #[test]

@@ -67,8 +67,7 @@ import Testing
 
     /// Each full screen is a title, one or two sentences and a primary button: never an error with Retry.
     @Test func everyFullScreenIsAFewSentencesAndAButton() throws {
-        let unread = UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .earlier, unreadName: "Reader’s library",
-                                  otherName: "your library", needsUpdate: false, choiceKnown: false)
+        let unread = PreviewLibraryFlow.unreadChoice
         // A copy that can't be read has a way on that changes nothing, and never offers to leave.
         let stopped = try message(.cannotOpen(.choiceUnread(unread)))
         #expect(stopped.primary?.action == .tryAgain && stopped.secondary?.action == .openWithoutUnread)

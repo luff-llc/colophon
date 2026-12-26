@@ -153,14 +153,15 @@ import os
     /// The end of the open test library, while it lasts; nil for a library that lasts.
     public private(set) var testLibraryEnds: Date?
 
-    /// The device's follow-along switch; nil until this app has something to tell (`offerFollowAlong`).
+    /// The device's follow-along switch, for the library this app has open; nil until this app has something to tell
+    /// (`offerFollowAlong`).
     public private(set) var followAlong: Bool?
 
     public func setFollowAlong(_ on: Bool) {
         guard followAlong != nil, followAlong != on else { return }
         // Off holds in this app even when the keychain refuses; on only once it is kept.
         do {
-            try originalApp.keychain.setFollowsAlong(on)
+            try originalApp.keychain.setFollowsAlong(on, in: session?.libraryID)
             followAlong = on
             offNotKept = false
         } catch {
@@ -171,7 +172,7 @@ import os
     @ObservationIgnored private var offNotKept = false
 
     /// This app tells what the person does (`Library.onFollowAlong`), so its screens show the switch.
-    package func offerFollowAlong() { followAlong = (try? originalApp.keychain.followsAlong()) ?? false }
+    package func offerFollowAlong() { followAlong = (try? originalApp.keychain.followsAlong(in: session?.libraryID)) ?? false }
 
     /// Another app on the device may have turned it on or off meanwhile. What can't be read (a device locked since it
     /// started) leaves it as it was.
@@ -181,7 +182,7 @@ import os
             do { try originalApp.keychain.setFollowsAlong(false) } catch { return }
             offNotKept = false
         }
-        guard let on = try? originalApp.keychain.followsAlong(), on != followAlong else { return }
+        guard let on = try? originalApp.keychain.followsAlong(in: session?.libraryID), on != followAlong else { return }
         followAlong = on
     }
 

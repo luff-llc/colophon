@@ -410,7 +410,14 @@ private actor Opener {
     func stillFollowsAlong() -> Bool {
         flow.readFollowAlong()
         reportFollowed()
-        return flow.followAlong == true
+        return followAlongHolds
+    }
+
+    /// On, and for the library whose stream this is: the switch is read for the one the flow has open, and the streams
+    /// move to another library a moment after it does.
+    private var followAlongHolds: Bool {
+        guard flow.followAlong == true else { return false }
+        return streams == nil || streams?.session.libraryID == flow.session?.libraryID
     }
 
     private func observeFollowAlong() {
@@ -423,7 +430,7 @@ private actor Opener {
     }
 
     private func reportFollowed() {
-        let on = flow.followAlong == true
+        let on = followAlongHolds
         var now: (session: ColophonSession, stream: HomeStreamHost)?
         if on, let streams, let stream = streams.main { now = (streams.session, stream) }
         guard now?.session !== followed?.session || now?.stream !== followed?.stream else { return }

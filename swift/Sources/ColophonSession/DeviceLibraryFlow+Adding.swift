@@ -14,7 +14,8 @@ extension DeviceLibraryFlow {
         case added
         /// This device may not change that collection. `canAllow`: it holds a key of the library that can let it at once, so
         /// the person can be asked here (`add(_:askingPerson:)` with `askingPerson: true`); also when they were asked and didn't
-        /// agree, or no window could ask them. Nothing was changed.
+        /// agree, or no window could ask them. `false` after a yes too, when the device lost that right while the question
+        /// was there. Nothing was changed.
         case needsAccess(canAllow: Bool)
         /// The library isn't open, is being brought together with another one, or doesn't keep that collection; or the app
         /// didn't name the collection (`DeviceApp.libraryNamespaces`), or it is one of the library's own (`library…`). Also
@@ -72,7 +73,9 @@ extension DeviceLibraryFlow {
               let library = open.libraryID, !app.namespaces.contains(space),
               Self.canAdd(to: space, declared: ownApp.libraryNamespaces), !command.kind.hasPrefix("colophon.") else { return (.unavailable, nil) }
         var part = app
+        // This part knows of no other collection, so nothing it does or signs can name one.
         part.namespaces = [space]
+        part.libraryNamespaces = [space]
         part.privateContainer = ownApp.privateContainer.appendingPathComponent("Adding", isDirectory: true)
             .appendingPathComponent(library, isDirectory: true).appendingPathComponent(space, isDirectory: true)
         // While the app stays on its earlier library, the device's key opens the kept one.

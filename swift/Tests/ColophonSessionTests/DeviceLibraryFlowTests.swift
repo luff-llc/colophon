@@ -121,6 +121,22 @@ import ColophonHosts
         reader.setFollowAlong(false)
         player.readFollowAlong()
         #expect(player.followAlong == false)
+        // This app still has its library open while the device is in another one, where the person turned it on: their
+        // word was for the agents of that one.
+        let here = try #require(session.libraryID)
+        let device = try #require(try app.keychain.account())
+        try app.keychain.setAccount(DeviceAccount(account: "another", home: nil, homeLabel: ""))
+        try app.keychain.setFollowsAlong(true)
+        #expect(try app.keychain.followsAlong())
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        // Turned on here, it is for the library this app shows.
+        player.setFollowAlong(true)
+        #expect(player.followAlong == true)
+        #expect(try app.keychain.followsAlong(in: here))
+        #expect(try !app.keychain.followsAlong())
+        player.setFollowAlong(false)
+        try app.keychain.setAccount(device)
         // Leaving takes it along: the next library on this device starts with it off.
         player.setFollowAlong(true)
         try app.keychain.forget()
@@ -234,9 +250,23 @@ import ColophonHosts
         }
         #expect(asked.questions.count == 1)
 
+        func access() async throws -> AccountGrant {
+            await flow.adding?.value
+            await session.refresh()
+            return try #require(session.members.first { $0.id == session.memberID }?.grant)
+        }
+        let before = try await access()
+        #expect(!before.namespaces.contains("reading.books"))
         asked.answer = true
         let yes = await flow.add(try book("one"), askingPerson: true)
         #expect(yes == .added)
+        // What the yes gave: that collection, and nothing else.
+        let after = try await access()
+        #expect(Set(after.namespaces) == Set(before.namespaces).union(["reading.books"]))
+        #expect(Set(after.readable) == Set(before.readable).union(["reading.books"]))
+        #expect(Set(after.writable) == Set(before.writable).union(["reading.books"]))
+        #expect(after.proposalOnly == before.proposalOnly && after.expires == before.expires && after.writeBudget == before.writeBudget)
+        #expect(after.import == before.import)
         #expect(asked.questions.count == 2)
         #expect(try await written() == 1)
         // The access stays, as the question said: nobody is asked again.
@@ -321,6 +351,10 @@ import ColophonHosts
             try await DeviceLibraryFlow.widen(to: "reading.books", in: session, with: keys)
         }
         #expect(await session.worker.holdsLibraryOwner == false)
+        // The probe looks at the key the session signs with: it sees one that stayed.
+        await session.worker.useLibraryOwner(keys)
+        #expect(await session.worker.holdsLibraryOwner)
+        await session.worker.useLibraryOwner(NoOwnerHere())
         await session.releaseWrites()
         try await DeviceLibraryFlow.widen(to: "reading.books", in: session, with: keys)
         #expect(await session.worker.holdsLibraryOwner == false)
