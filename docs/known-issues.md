@@ -1,9 +1,9 @@
-# Known issues in 0.6.0
+# Known issues
 
-What 0.5.0 does not do as a protocol is [spec §21.1](../spec/colophon-0.5.md#211-what-050-does-not-do),
-and the freeze conditions still open are in [§21](../spec/colophon-0.5.md#21-conformance-and-freeze).
-This page lists the implementation gaps beside them: none changes a format, and each is closed
-in 0.5.x or in a host.
+What the protocol itself does not do is in [§21.1 of the 0.5 specification](../spec/colophon-0.5.md#211-what-050-does-not-do),
+and what is open or judged by only one reader in the 1.0 format is in
+[its format list](../conformance/1.0/format.json) (`open`, `oneReader`). This page lists the gaps in the
+implementations beside them. None changes a format.
 
 ## Sessions
 

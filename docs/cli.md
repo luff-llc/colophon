@@ -1179,6 +1179,15 @@ the recovery delay instead (one key, no law) says when it takes effect, with `wa
 let in yet, ended or removed (ask the person who keeps the library); `4` the home could not be
 reached or asked to wait (retry later, after `retryAfter` seconds when given).
 
+`read` prints an answer only with `0`. A record that isn't there is an answer (`null`). With `2`
+nothing was read, and the reason says why: `notGranted` when this key may not read the part or the
+library has no such part, `notReadable` when the key that opens the part has not reached this
+computer, `malformed` when there is no such query or it doesn't take that input. Input that isn't a
+JSON object is a usage mistake (`1`). With `3` this key's access has ended: `expired`, `revoked`, or
+`notGranted` when the library's home turned the key away before this computer learned why. So
+`notGranted` comes with `2` or `3`, and a script that has to tell them apart looks at the exit code.
+In 0.7 and before, `read` printed `"ok": false` and exited `0` when it was refused.
+
 ## A second home
 
 `colophon homes` lists the library's homes. `colophon home add https://host/v1/libraries/<slot>`

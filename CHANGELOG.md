@@ -2,6 +2,8 @@
 
 ## 0.8.0 (unreleased)
 
+- **`colophon read` fails when the read is refused.** It exits with 2 or 3 as every command does, and says why. It used to print the refusal and exit 0, so a script took it for an answer.
+- **The check two devices compare is made from the whole signed request** (every SDK and the `colophon` command, for a request to join and a request to add a key). Two devices with versions from before and after this show different checks, so nobody is let in until both are updated.
 - **A chat app suggests a whole list in one call** (`groups` in a program's `colophon/call`, the tool `<section>__suggest` for others; docs/agent-access.md §5.1), in 1.0 libraries. The person answers each group with one yes. All of it is checked before anything is signed, and asking again with the same request ID suggests only what is missing. `accept` and `decline` take `--list <id>`.
 - **Every suggestion of a chat app says which one asked**, on every device, in 1.0 libraries (`from`, shown as `chatApp`).
 - **An iPhone or Mac app that answers chat apps itself does both** (Swift `LibraryTools`). `Suggestion` has `chatApp` and `list`, fit to be shown, and the library's settings still show and answer a chat app's single change. For other hosts: `begin_tools`, `begin_tool_list`, `begin_list_group`, `finish_list_group` and `ToolList`; `begin_tool_proposal` takes the chat app's `name`, and `proposals_json` gives `chatApp` and `list`.
