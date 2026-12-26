@@ -1,0 +1,94 @@
+# One app keeps issues, another shows cards. A module brings the translation, the board's key works
+# through it, and the record is never copied. The document, the kinds and the record all come out of
+# the library; scripts/translate-record.ts applies the one to the other, since no command does.
+- id: translations.issue-as-card
+  proves: [translations.read, translations.write, parts.add, parts.open, parts.list, account.ask-to-write, account.let-in,
+           module.read, module.install, module.remove, records.write, records.read]
+  given: {fixture: fixtures/board}
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home"}
+    - do: parts.add
+      with: {part: tracker, file: tracker.kinds.json}
+    - do: parts.add
+      with: {part: board, file: board.kinds.json}
+    # A module may ask to read only what the library keeps already, so this part comes before it.
+    - do: parts.open
+      with: {part: library.translations}
+    - do: records.write
+      with: {actor: owner, namespace: tracker, kind: issue, payload: '{"id":"i1","title":"Fix the gate","state":"open","hours":2,"reporter":"Robin"}'}
+      expect: {json: {$.published: true}}
+    - do: account.ask-to-write
+      with: {account: "{account}", home: "{home}", label: Board, part: board}
+      keep: {request: "$.request", board: "$.memberId"}
+    - do: account.let-in
+      with: {request: "{request}"}
+      expect: {json: {$.approved: "{board}"}}
+    # The board has no business with the tracker yet.
+    - do: records.write
+      with: {actor: helper, namespace: tracker, kind: issue, payload: '{"id":"i1","state":"closed"}'}
+      expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    - do: module.read
+      with: {file: bridge.json}
+      expect: {json: {$.name: bridge, $.kinds: {}}}
+    - do: module.install
+      with: {file: bridge.json, member: Board}
+      expect: {json: {$.changed: true, $.translations: [issue-as-card]}}
+
+    # The board's own key reads the translation and the issue.
+    - do: parts.list
+      keep: {issue: "$.namespaces[namespace=tracker].kinds[name=issue]", card: "$.namespaces[namespace=board].kinds[name=card]"}
+    - do: records.read
+      with: {actor: helper, namespace: library.translations, query: get, payload: '{"kind":"translation","id":"issue-as-card"}'}
+      keep: {document: "$.value.value.document"}
+      expect: {json: {$.value.value.module: bridge}}
+    - do: records.read
+      with: {actor: helper, namespace: tracker, query: get, payload: '{"kind":"issue","id":"i1"}'}
+      keep: {record: "$.value", first: "$.value.updated.operation"}
+    - do: translations.read
+      with: {document: " {document}", from: " {issue}", to: " {card}", record: " {record}"}
+      expect: {result: {ok: true, value: {name: Fix the gate, column: doing, minutes: 120}}}
+
+    # 90 minutes are no whole number of hours, and no state of the tracker reads as "someday".
+    - do: translations.write
+      with: {document: " {document}", from: " {issue}", to: " {card}", record: " {record}", change: '{"minutes":90}'}
+      expect: {exit: 3, refused: true, result: {ok: false, reason: refused}}
+    - do: translations.write
+      with: {document: " {document}", from: " {issue}", to: " {card}", record: " {record}", change: '{"column":"someday"}'}
+      expect: {exit: 3, refused: true, result: {ok: false, reason: refused}}
+    - do: records.read
+      with: {actor: owner, namespace: tracker, query: get, payload: '{"kind":"issue","id":"i1"}'}
+      expect: {json: {$.value: "{record}"}}
+
+    # The card moves to done. What goes back is a write to the issue, by the board's key.
+    - do: translations.write
+      with: {document: " {document}", from: " {issue}", to: " {card}", record: " {record}", change: '{"column":"done","minutes":180}'}
+      keep: {back: "$.payload"}
+      expect: {json: {$.write: {state: closed, hours: 3}}}
+    - do: records.write
+      with: {actor: helper, namespace: tracker, kind: issue, payload: "{back}"}
+      expect: {json: {$.published: true}}
+    - do: records.read
+      with: {actor: owner, namespace: tracker, query: get, payload: '{"kind":"issue","id":"i1"}'}
+      keep: {record: "$.value"}
+      expect: {json: {$.value.value: {title: Fix the gate, state: closed, hours: 3, reporter: Robin}, $.value.updated.author: "{board}"}}
+    - do: translations.read
+      with: {document: " {document}", from: " {issue}", to: " {card}", record: " {record}"}
+      expect: {result: {ok: true, value: {name: Fix the gate, column: done, minutes: 180}}}
+
+    # Without the module the board is out. The issue is as it was left, and no card was ever kept.
+    - do: module.remove
+      with: {name: bridge}
+      expect: {json: {$.changed: true, $.translations: [issue-as-card]}}
+    - do: records.read
+      with: {actor: owner, namespace: library.translations, query: get, payload: '{"kind":"translation","id":"issue-as-card"}'}
+      expect: {json: {$.value.value.removed: true}}
+    - do: records.write
+      with: {actor: helper, namespace: tracker, kind: issue, payload: '{"id":"i1","state":"open"}'}
+      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: owner, namespace: tracker, query: list, payload: '{"kind":"issue"}'}
+      expect: {json: {$.value.items: ["{record}"]}}
+    - do: records.read
+      with: {actor: owner, namespace: board, query: list, payload: '{"kind":"card"}'}
+      expect: {json: {$.value.items: []}}

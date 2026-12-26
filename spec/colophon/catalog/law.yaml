@@ -147,7 +147,9 @@
     inputs:
       - {name: file, label: Module file, type: string}
       - {name: member, label: Who does its work, type: string}
-    argv: [--json, --dir, owner, module, install, {input: file}, --for, {input: member}, --dry-run]
+      - {name: setting, label: Rule setting, type: string, required: false}
+      - {name: also, label: Second rule setting, type: string, required: false}
+    argv: [--json, --dir, owner, module, install, {input: file}, --for, {input: member}, {flag: --set, input: setting}, {flag: --set, input: also}, --dry-run]
   states: [ready, completed, refused]
   settings: []
   data: {reads: [law], writes: []}
@@ -172,7 +174,9 @@
     inputs:
       - {name: file, label: Module file, type: string}
       - {name: member, label: Who does its work, type: string}
-    argv: [--json, --dir, owner, module, install, {input: file}, --for, {input: member}, --yes]
+      - {name: setting, label: Rule setting, type: string, required: false}
+      - {name: also, label: Second rule setting, type: string, required: false}
+    argv: [--json, --dir, owner, module, install, {input: file}, --for, {input: member}, {flag: --set, input: setting}, {flag: --set, input: also}, --yes]
   states: [ready, completed, refused]
   settings: []
   data: {reads: [law], writes: [law]}
@@ -196,7 +200,9 @@
   control:
     inputs:
       - {name: file, label: Module file, type: string}
-    argv: [--json, --dir, owner, module, upgrade, {input: file}, --yes]
+      - {name: setting, label: Rule setting, type: string, required: false}
+      - {name: also, label: Second rule setting, type: string, required: false}
+    argv: [--json, --dir, owner, module, upgrade, {input: file}, {flag: --set, input: setting}, {flag: --set, input: also}, --yes]
   states: [ready, completed, refused]
   settings: []
   data: {reads: [law], writes: [law]}
