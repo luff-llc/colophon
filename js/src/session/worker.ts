@@ -1571,8 +1571,7 @@ export class SessionWorker {
         return this.reconcile(signal);
       }
       if (this.engine || made || (this.journal.account !== undefined && !this.journal.setupPending)) throw new SessionError('destinationChanged');
-      // A new library asks for the newest its maker reads.
-      await this.homesRead(glue.account_reads_of(glue.account_reads_header('', '')), waiting);
+      await this.homesRead(glue.account_new_library_reads(), waiting);
       this.journal.left = false;
       let custody = await this.ownerCustody(controller);
       const ownerKey = await keyDescriptorOf(controller);

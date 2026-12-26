@@ -138,7 +138,8 @@ export class ColophonEngine {
         const answers = await custody.answer(requests, signal);
         try { this.run(e => e.provide_prf(action, toPrfAnswers(answers))); } finally { closeAll(answers); }
       }
-      // Asked before any signature, so a change the person turns down costs no prompt and changes nothing.
+      // Asked before the change itself is signed, so one the person turns down changes nothing. Only this device's vote on a
+      // change that needs evidence is signed earlier; it goes nowhere when they turn it down.
       this.judge(action);
       const signatures = await custody.sign(plain<SigningStep[]>(action.steps()), signal);
       throwIfAborted(signal);

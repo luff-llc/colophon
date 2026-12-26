@@ -45,21 +45,48 @@ import Testing
         let home = SimHome()
         let place = configuration(home)
         // It has no such library, and says all the same what it reads.
-        try await LibraryReads.require(place, needs: LibraryReads.own)
+        try await LibraryReads.require(place, needs: LibraryReads.newLibrary)
         home.reads = "1"
-        await #expect(throws: SessionError.homeNeedsUpdate("Attic")) { try await LibraryReads.require(place, needs: LibraryReads.own) }
+        await #expect(throws: SessionError.homeNeedsUpdate("Attic")) { try await LibraryReads.require(place, needs: LibraryReads.newLibrary) }
         try await LibraryReads.require(place, needs: 1)
         home.reads = nil
         try await LibraryReads.require(place, needs: 0)
         // One that can't be reached is no older for it: the next step says so.
         home.online = false
-        try await LibraryReads.require(place, needs: LibraryReads.own)
+        try await LibraryReads.require(place, needs: LibraryReads.newLibrary)
+    }
+
+    /// The first home that is behind can be one the change already let go: another one after it still stops the change.
+    @Test func aHomeThatWasLetGoHidesNoOtherThatIsTooOld() {
+        func home(_ id: String, _ label: String) -> Home {
+            Home(id: id, label: label, status: .home, statusRaw: nil, endpoints: ["https://\(id).test/"], primary: true)
+        }
+        let study = home("h", "Study"), attic = home("j", "Attic")
+        #expect(SessionWorker.homeBehind(own: [study, attic], heard: [], kept: ["h", "j"]) == "Study")
+        #expect(SessionWorker.homeBehind(own: [study, attic], heard: [], kept: ["j"]) == "Attic")
+        #expect(SessionWorker.homeBehind(own: [study], heard: [], kept: ["j"]) == nil)
+        // One of the same name that stays is another home.
+        #expect(SessionWorker.homeBehind(own: [study], heard: [], kept: ["i"]) == nil)
+        // What the engine that makes the change heard itself counts too.
+        #expect(SessionWorker.homeBehind(own: [study], heard: [attic], kept: ["j"]) == "Attic")
+        #expect(SessionWorker.homeBehind(own: [], heard: [attic], kept: []) == "Attic")
+    }
+
+    @Test func aHomesAddressIsComparedInOneSpelling() {
+        let kept = "https://home.example/v1/libraries/a/"
+        for same in ["https://home.example/v1/libraries/a", "https://Home.Example:443/v1/libraries/a/"] {
+            #expect(SessionWorker.place(same) == SessionWorker.place(kept), "\(same)")
+        }
+        for other in ["https://home.example:8443/v1/libraries/a/", "https://home.example/v1/libraries/A/", "http://home.example/v1/libraries/a/"] {
+            #expect(SessionWorker.place(other) != SessionWorker.place(kept), "\(other)")
+        }
+        #expect(SessionWorker.place("https://home.example:8443/a") == SessionWorker.place("https://HOME.example:8443/a/"))
     }
 
     @Test func theHeaderIsFoundHoweverItIsWritten() {
         #expect(LibraryReads.said(in: [Header(name: "colophon-reads", value: "2; Tawny/1.0")]) == 2)
         #expect(LibraryReads.said(in: [Header(name: "ETag", value: "3")]) == 0)
-        #expect(LibraryReads.own > 0)
+        #expect(LibraryReads.newLibrary > 0)
     }
 
     @Test func anAppIsTooOldOnlyWhenItSaysSo() {

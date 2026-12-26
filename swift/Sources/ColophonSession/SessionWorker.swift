@@ -2658,12 +2658,16 @@ actor SessionWorker {
     /// The first home that can't read `action`. An owner engine has asked no home, so the session's own engine is asked too; a
     /// home the change on `target` already let go doesn't count.
     private func homeBehind(_ action: AccountAction, on target: ColophonEngine) async throws -> String? {
-        if let home = try await target.run({ try $0.homesBehind(action: action) }).first { return home.label }
-        guard let engine, engine !== target else { return nil }
-        let behind = try await engine.run { try $0.homesBehind(action: action) }
-        guard !behind.isEmpty else { return nil }
-        let kept = try await homesKept(on: target)
-        return behind.first { kept.contains($0.id) }?.label
+        let heard = try await target.run { try $0.homesBehind(action: action) }
+        guard let engine, engine !== target else { return heard.first?.label }
+        let own = try await engine.run { try $0.homesBehind(action: action) }
+        guard !own.isEmpty || !heard.isEmpty else { return nil }
+        return Self.homeBehind(own: own, heard: heard, kept: try await homesKept(on: target))
+    }
+    /// The one to name of the homes the session's own engine says are behind (`own`) and those the engine that makes the
+    /// change `heard` of itself. Of the first, only one it still has (`kept`, by ID) counts, whichever comes first.
+    nonisolated static func homeBehind(own: [Home], heard: [Home], kept: Set<String>) -> String? {
+        (own.first { kept.contains($0.id) } ?? heard.first)?.label
     }
     /// The IDs of the homes `target` still has: two may have the same name.
     private func homesKept(on target: ColophonEngine) async throws -> Set<String> {
@@ -3481,7 +3485,7 @@ actor SessionWorker {
     private func reached(_ step: AppointStep) throws { if appointStopForTests == step { throw AppointStopped() } }
 
     private nonisolated func covers(_ endpoints: [String], _ configured: HomeConfiguration) -> Bool {
-        endpoints.contains { Self.base($0) == Self.base(configured.endpoint.absoluteString) }
+        endpoints.contains { Self.place($0) == Self.place(configured.endpoint.absoluteString) }
     }
     /// The due changes that let in these homes or this key. A key already here, or waiting, with another label or standing
     /// is refused.
@@ -3683,7 +3687,7 @@ actor SessionWorker {
             guard !configuration.homes.isEmpty || configuration.createWithoutHome else { throw SessionError.noHome }
             guard configuration.homes.allSatisfy(\.isAllowed) else { throw SessionError.insecureHome }
             // Nothing is made that a home it goes to couldn't read.
-            for home in configuration.homes where home.request != nil { try await LibraryReads.require(home, needs: LibraryReads.own) }
+            for home in configuration.homes where home.request != nil { try await LibraryReads.require(home, needs: LibraryReads.newLibrary) }
             journal.left = false
             let baseCustody = try await ownerCustody()
             let ownerKey = try await configuration.ownerController.keyDescriptor()
@@ -4340,7 +4344,7 @@ actor SessionWorker {
     /// spec §14). Nil only when the home names no endpoint this app may contact; the pass reports that as an issue.
     private func transport(for home: Home) -> HomeConfiguration? {
         func base(_ text: String) -> String { text.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
-        if let configured = homeConfigurations.first(where: { configured in home.endpoints.contains { base($0) == base(configured.endpoint.absoluteString) } }) {
+        if let configured = homeConfigurations.first(where: { configured in covers(home.endpoints, configured) }) {
             return configured
         }
         #if DEBUG
@@ -4848,6 +4852,14 @@ actor SessionWorker {
     }
 
     static func base(_ text: String) -> String { text.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
+    /// `text` in the one spelling a home's address has in the library, to compare one an app was built with: the host in
+    /// lowercase, and no port where https already says it.
+    static func place(_ text: String) -> String {
+        guard var parts = URLComponents(string: base(text)), let scheme = parts.scheme?.lowercased(), let host = parts.host else { return base(text) }
+        parts.scheme = scheme; parts.host = host.lowercased()
+        if scheme == "https", parts.port == 443 { parts.port = nil }
+        return parts.string.map(base) ?? base(text)
+    }
     static func hex<D: Sequence>(_ digest: D) -> String where D.Element == UInt8 { digest.map { String(format: "%02x", $0) }.joined() }
 
     /// The call a `NeedCall` asked for, built by the engine for exactly the request it will send (audience the home's

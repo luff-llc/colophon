@@ -5,8 +5,8 @@ import Foundation
 enum LibraryReads {
     /// What an app or a home reads, on each request and answer: `accountReadsHeader`, read with `accountReadsOf`.
     static let header = "Colophon-Reads"
-    /// What this version of Colophon reads, and so what a library made now may come to need.
-    static var own: UInt32 { accountReadsOf(header: accountReadsHeader(app: "", version: "")) }
+    /// What a home has to read to keep a library made now.
+    static var newLibrary: UInt32 { accountNewLibraryReads() }
 
     /// Stops with `homeNeedsUpdate` when `home` reads less than `needs`, or says nothing about it: a home from before the
     /// header. A 404 for a library it doesn't have counts. One that can't be reached, or that something in front of it

@@ -139,6 +139,16 @@ class LeavingBehindTest {
     }
 
     @Test
+    fun aHomesAddressIsComparedInOneSpelling() {
+        val kept = "https://home.example/v1/libraries/a/"
+        for (same in listOf("https://home.example/v1/libraries/a", "https://Home.Example:443/v1/libraries/a/"))
+            assertTrue(LibraryAddress.samePlace(same, kept), same)
+        for (other in listOf("https://home.example:8443/v1/libraries/a/", "https://home.example/v1/libraries/A/", "http://home.example/v1/libraries/a/"))
+            assertTrue(!LibraryAddress.samePlace(other, kept), other)
+        assertTrue(LibraryAddress.samePlace("https://home.example:8443/a", "https://HOME.example:8443/a/"))
+    }
+
+    @Test
     fun aHomeIsAskedWhatItReads() = runBlocking<Unit> {
         val urls = ArrayList<String>()
         fun home(vararg says: String) = HomeConfiguration("https://study.test/v1/libraries/a/", "Study", transport = { request ->

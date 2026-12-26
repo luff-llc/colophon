@@ -859,6 +859,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_now_playing_projection(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_func_account_new_library_reads(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_reads_header(
     ): Int
     external fun uniffi_colophon_ffi_checksum_func_account_reads_of(
@@ -2464,6 +2466,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_now_playing_projection(`bytes`: RustBuffer.ByValue,`nowMs`: Long,`offsetMs`: Long,`errorMs`: Long,`sampleAgeMs`: Long,`maximumProjectionMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_func_account_new_library_reads(uniffi_out_err: UniffiRustCallStatus, 
+    ): Int
     external fun uniffi_colophon_ffi_fn_func_account_reads_header(`app`: RustBuffer.ByValue,`version`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_func_account_reads_of(`header`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -2724,10 +2728,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_func_now_playing_projection() and 0xFFFF) != 43322) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_new_library_reads() and 0xFFFF) != 49291) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_reads_header() and 0xFFFF) != 65019) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_func_account_reads_of() and 0xFFFF) != 5795) {
+    if ((lib.uniffi_colophon_ffi_checksum_func_account_reads_of() and 0xFFFF) != 51277) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_func_account_request_check() and 0xFFFF) != 21044) {
@@ -29060,6 +29067,20 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
     
 
         /**
+         * What a home has to read (`account_reads_of`) to keep a library made now: what the 1.0 format asks of every
+         * reader, which stays when a later build reads more.
+         */ fun `accountNewLibraryReads`(): kotlin.UInt {
+            return FfiConverterUInt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_func_account_new_library_reads(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
          * This build's own `Colophon-Reads` header, for the app `app` of `version`: sent with a request
          * to be let in, so the person who answers can be told when the app is too old.
          */ fun `accountReadsHeader`(`app`: kotlin.String, `version`: kotlin.String): kotlin.String {
@@ -29077,8 +29098,8 @@ public object FfiConverterSequenceTypeControllerRole: FfiConverterRustBuffer<Lis
 
         /**
          * What an app says it reads, in its or a home's `Colophon-Reads` header: 0 for one that says
-         * nothing. A home where a new library is about to be made needs at least this build's own
-         * (`account_reads_of(account_reads_header(…))`); see `AccountEngine.library_needs` for others.
+         * nothing. A home where a new library is about to be made needs at least `account_new_library_reads()`;
+         * see `AccountEngine.library_needs` for others.
          */ fun `accountReadsOf`(`header`: kotlin.String): kotlin.UInt {
             return FfiConverterUInt.lift(
     uniffiRustCall() { _status ->

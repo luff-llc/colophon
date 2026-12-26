@@ -607,6 +607,7 @@ fn:account_member_link_claim
 fn:account_new_key_statement
 fn:account_passkey_points
 fn:account_proven_key_json
+fn:account_new_library_reads
 fn:account_reads_header
 fn:account_reads_of
 fn:account_request_check

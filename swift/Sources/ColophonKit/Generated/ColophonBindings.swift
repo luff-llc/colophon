@@ -24547,6 +24547,17 @@ public func nowPlayingProjection(bytes: Data, nowMs: Int64, offsetMs: Int64, err
 })
 }
 /**
+ * What a home has to read (`account_reads_of`) to keep a library made now: what the 1.0 format asks of every
+ * reader, which stays when a later build reads more.
+ */
+public func accountNewLibraryReads() -> UInt32  {
+    return try!  FfiConverterUInt32.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_new_library_reads(uniffiCallStatus
+    )
+})
+}
+/**
  * This build's own `Colophon-Reads` header, for the app `app` of `version`: sent with a request
  * to be let in, so the person who answers can be told when the app is too old.
  */
@@ -24561,8 +24572,8 @@ public func accountReadsHeader(app: String, version: String) -> String  {
 }
 /**
  * What an app says it reads, in its or a home's `Colophon-Reads` header: 0 for one that says
- * nothing. A home where a new library is about to be made needs at least this build's own
- * (`account_reads_of(account_reads_header(…))`); see `AccountEngine.library_needs` for others.
+ * nothing. A home where a new library is about to be made needs at least `account_new_library_reads()`;
+ * see `AccountEngine.library_needs` for others.
  */
 public func accountReadsOf(header: String) -> UInt32  {
     return try!  FfiConverterUInt32.lift(try! rustCall() {
@@ -25109,10 +25120,13 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_now_playing_projection() != 43322) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_func_account_new_library_reads() != 49291) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_func_account_reads_header() != 65019) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_reads_of() != 5795) {
+    if (uniffi_colophon_ffi_checksum_func_account_reads_of() != 51277) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_request_check() != 21044) {

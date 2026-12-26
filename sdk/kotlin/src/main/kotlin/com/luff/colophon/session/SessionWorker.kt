@@ -62,8 +62,7 @@ import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountKeyId
 import com.luff.colophon.accountNewKeyStatement
 import com.luff.colophon.accountProvenKeyJson
-import com.luff.colophon.accountReadsHeader
-import com.luff.colophon.accountReadsOf
+import com.luff.colophon.accountNewLibraryReads
 import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountVerifyHistory
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1449,7 +1448,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val current = requireEngine().run { it.homes() }
         for (home in homes) if (current.none { it.status == HomeStatus.HOME && covers(it.endpoints, home) }) HomeReads.check(home, need)
     }
-    private fun covers(endpoints: List<String>, configured: HomeConfiguration) = endpoints.any { it.trim('/') == configured.endpoint.trim('/') }
+    private fun covers(endpoints: List<String>, configured: HomeConfiguration) = endpoints.any { LibraryAddress.samePlace(it, configured.endpoint) }
     /** The due changes that let in these homes or this key. A key already here, or waiting, with another label or standing is refused. */
     private suspend fun dueToAppoint(homes: List<HomeConfiguration>, adding: Pair<ControllerSpec, AsyncKeyProvider>?, addedId: String?): List<String> {
         val engine = engine ?: throw SessionError.NotReady()
@@ -1539,7 +1538,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
         }
         // 4. This session reaches the homes from now on (the exchange and the sync loop), without a relaunch.
-        for (home in homes) if (homeConfigurations.none { it.endpoint.trim('/') == home.endpoint.trim('/') }) appointedHomes.add(home)
+        for (home in homes) if (homeConfigurations.none { LibraryAddress.samePlace(it.endpoint, home.endpoint) }) appointedHomes.add(home)
         return outcome to reconcile()
     }
     private fun homeAct(request: ByteArray, termsJson: String): Map<String, Any?> = mapOf("act" to "home.add",
@@ -1558,8 +1557,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (engine != null || made || (journal.account != null && !journal.setupPending)) throw SessionError.DestinationChanged()
         if (configuration.homes.isEmpty() && !configuration.createWithoutHome) throw SessionError.NoHome()
         if (!configuration.homes.all { it.isAllowed }) throw SessionError.InsecureHome()
-        // A new library asks its homes to read what this build does.
-        val need = accountReadsOf(accountReadsHeader(configuration.appName, configuration.appVersion))
+        val need = accountNewLibraryReads()
         for (home in configuration.homes) if (home.request != null)
             HomeReads.check(home, need, expires?.libraryEndpoint(HomeReads.NO_LIBRARY) ?: home.endpoint)
         journal.left = false
@@ -1972,7 +1970,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Exchange
 
     private fun transportFor(home: Home): HomeConfiguration? =
-        homeConfigurations.firstOrNull { configured -> home.endpoints.any { it.trim('/') == configured.endpoint.trim('/') } }
+        homeConfigurations.firstOrNull { configured -> home.endpoints.any { LibraryAddress.samePlace(it, configured.endpoint) } }
 
     /** Where the close that [reader] signed goes: the home it names, at that home's own address. */
     @JvmSynthetic internal suspend fun closingTransport(reader: ColophonEngine, request: HttpRequest): HomeTransport {

@@ -752,12 +752,19 @@ impl AccountPairing {
 }
 
 /// What an app says it reads, in its or a home's `Colophon-Reads` header: 0 for one that says
-/// nothing. A home where a new library is about to be made needs at least this build's own
-/// (`account_reads_of(account_reads_header(…))`); see `AccountEngine.library_needs` for others.
+/// nothing. A home where a new library is about to be made needs at least `account_new_library_reads()`;
+/// see `AccountEngine.library_needs` for others.
 #[cfg_attr(feature = "native05", uniffi::export)]
 #[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn account_reads_of(header: String) -> u32 {
     colophon_core::v05::readers::parse_header(&header).0
+}
+/// What a home has to read (`account_reads_of`) to keep a library made now: what the 1.0 format asks of every
+/// reader, which stays when a later build reads more.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_new_library_reads() -> u32 {
+    colophon_core::v05::readers::V1_ASKS
 }
 /// This build's own `Colophon-Reads` header, for the app `app` of `version`: sent with a request
 /// to be let in, so the person who answers can be told when the app is too old.

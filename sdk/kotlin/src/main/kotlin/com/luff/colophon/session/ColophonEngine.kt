@@ -140,7 +140,8 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
                 val answers = custody.answer(requests)
                 try { run { e -> answers.withRecords { e.providePrf(action, it) } } } finally { answers.closeAll() }
             }
-            // Asked before any signature, so a change the person turns down costs no prompt and changes nothing.
+            // Asked before the change itself is signed, so one the person turns down changes nothing. Only this device's vote on a
+            // change that needs evidence is signed earlier; it goes nowhere when they turn it down.
             judge(action)
             val signatures = custody.sign(run { action.steps() })
             // The finish and what the caller does with its stores (`then`: persist them) are one uncancellable step: a
