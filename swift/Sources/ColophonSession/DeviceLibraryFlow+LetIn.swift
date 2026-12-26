@@ -126,7 +126,8 @@ extension DeviceLibraryFlow {
                     // The same join as a typed address: what this device holds is set aside, and put back if it fails.
                     // It runs outside this watch: the screen that watches goes away as the join starts, and its task's
                     // cancellation would cancel the join's requests, which then read as "not online".
-                    await Task { await self.switchLibrary(to: target) }.value
+                    // The home's meeting place named the library, so the person compares the check before it opens.
+                    await Task { await self.switchLibrary(to: target, comparesCheck: true) }.value
                     if case .waiting = state { return }
                     answeredMeeting = nil
                     await HomeInbox.closeMeeting(id: meeting.id, place: meeting.place, transport: inboxTransport)
@@ -269,6 +270,8 @@ extension DeviceLibraryFlow {
             case .camera:
                 let scanned = try await session.scanRequest(envelope)
                 reviewed = (scanned.request, scanned.pairing)
+                // Nothing to compare here, but the other device may ask: one that showed a short code first does.
+                if kind == .device { asking.check = try? accountRequestCheck(request: envelope) }
             case .relayed:
                 let relayed = try await session.relayedRequest(envelope)
                 reviewed = (relayed.request, relayed.pairing)
@@ -294,7 +297,7 @@ extension DeviceLibraryFlow {
     }
 
     /// Waits for what the flow is doing: a person's answer about a check is never dropped because the home is slow.
-    private func untilIdle() async {
+    func untilIdle() async {
         while isWorking, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
     }
 

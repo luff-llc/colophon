@@ -651,9 +651,10 @@ pub(super) fn queries() -> Vec<Spec> {
         ("conflicts", vec!["object"], vec![("object", id())]),
         ("invalid", vec![], vec![]),
         ("read", vec![], vec![]),
+        ("shelf", vec![], vec![]),
     ];
     definitions.into_iter().map(|(name,required,mut fields)| {
-        if !["show","getEpisode","episodeDetail","playbackContext","playlist","note","listeningCounts","read"].contains(&name) {
+        if !["show","getEpisode","episodeDetail","playbackContext","playlist","note","listeningCounts","read","shelf"].contains(&name) {
             fields.extend([("cursor",text(8192)),("limit",json!({"type":"integer","minimum":1,"maximum":100})),("offset",json!({"type":"integer","minimum":0}))]);
         }
         let mut s=spec(name,&format!("Read {name}; bounded pages default to 50 (queue/jobs/contributions 20), maximum 100; cursors bind the admitted prefix"),&required,fields);

@@ -29,6 +29,23 @@ enum OwnRequest {
         return bytes
     }
 
+    /// Keeps `raw` as the request of `memberID`, in place of an earlier one.
+    static func keep(_ raw: Data, medium: any RecordMedium, memberID: String) throws {
+        let path = path(memberID)
+        if let stored = try? medium.read(path) {
+            if stored == raw { return }
+            try remove(medium: medium, memberID: memberID)
+        }
+        try medium.write([MediumWrite(path: path, bytes: raw)])
+    }
+
+    /// Forgets the stored request of `memberID`: the next one asked for is new.
+    static func remove(medium: any RecordMedium, memberID: String) throws {
+        guard let folder = (medium as? FolderMedium)?.folder else { throw SessionError.destinationChanged }
+        let stored = folder.appendingPathComponent(path(memberID))
+        if FileManager.default.fileExists(atPath: stored.path) { try FileManager.default.removeItem(at: stored) }
+    }
+
     /// The account a request envelope names (its body's `account`), or nil when it does not parse.
     static func account(_ raw: Data) -> String? {
         guard let envelope = try? JSONSerialization.jsonObject(with: raw) as? [String: Any], let text = envelope["body"] as? String,

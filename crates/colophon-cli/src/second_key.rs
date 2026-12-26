@@ -18,7 +18,6 @@ use base64::Engine as _;
 use colophon_core::v05::account::Account;
 use colophon_core::v05::encoding::encode_base64url;
 use colophon_core::v05::ids::AccountId;
-use colophon_core::v05::descriptor::Controller;
 use colophon_core::v05::pairing::request_check;
 use colophon_core::v05::join::{verify_with_key, AtHead};
 use colophon_core::v05::Failure;
@@ -179,7 +178,7 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
         }
     };
     let raw = file.request_bytes()?;
-    let check = check_of(&account, &raw)?;
+    let check = request_check(&raw);
     let line = encode_base64url(&raw);
     env.say(&format!("Its check: {check}. Whoever adds this key should see the same one."));
     env.say(&format!(
@@ -216,15 +215,6 @@ pub fn security_key_steps(address: &str, label: &str) -> CliResult<Reply> {
              An app or page that prints a key request for the security key instead: `colophon keys add <request>`."
         ),
     ))
-}
-
-/// The check of a key request: what the computer that asks and the one that adds the key both show.
-fn check_of(account: &str, request: &[u8]) -> CliResult<String> {
-    let bad = || CliError::local("this computer's own key request can't be read");
-    let asked: Value = serde_json::from_slice(request).map_err(|_| bad())?;
-    let controller = Controller::parse(asked["controller"].clone(), "controller").map_err(|_| bad())?;
-    let account = AccountId::parse(account).map_err(|_| bad())?;
-    request_check(&account, controller.key().signing()).map_err(|_| bad())
 }
 
 fn where_to_add(approver: bool, line: &str) -> String {

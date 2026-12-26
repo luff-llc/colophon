@@ -67,11 +67,18 @@ import Testing
 
     /// Each full screen is a title, one or two sentences and a primary button: never an error with Retry.
     @Test func everyFullScreenIsAFewSentencesAndAButton() throws {
+        let unread = UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .earlier, unreadName: "Reader’s library",
+                                  otherName: "your library", needsUpdate: false, choiceKnown: false)
+        // A copy that can't be read has a way on that changes nothing, and never offers to leave.
+        let stopped = try message(.cannotOpen(.choiceUnread(unread)))
+        #expect(stopped.primary?.action == .tryAgain && stopped.secondary?.action == .openWithoutUnread)
+        #expect(!stopped.controls.contains { $0.action == .leave })
         let states: [LibraryState] = [.foundRecords(FoundLibrary(canUsePasskey: false, unsentItems: 0)),
                                       .foundRecords(FoundLibrary(canUsePasskey: true, unsentItems: 5)),
                                       .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable,
                                       .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
-                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other)]
+                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other),
+                                      .cannotOpen(.choiceUnread(unread))]
         for state in states {
             let screen = try message(state)
             #expect(!screen.title.isEmpty && (1...2).contains(screen.lines.count), "\(state)")
@@ -124,11 +131,16 @@ import Testing
         guard case .waiting(let waiting) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
         #expect(waiting.approvers == ["Sam’s iPad"] && waiting.link != nil)
         #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code.",
-                                                 "This iPhone is K7QF 9M2T XC4D. If your other device shows anything else, don’t allow it there."])
+                                                 "Your other device should show K7QF 9M2T XC4D before it lets this iPhone in. Choose They Match here when it does, and They Don’t Match when it shows anything else."])
         await flow.checkAgain()
         #expect(screen(flow) == .waiting(waiting), "still waiting until the other device allows")
         flow.approveFromOtherDevice()
         await flow.checkAgain()
+        guard case .waiting(let letIn) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
+        #expect(letIn.wasLetIn && words.waiting(letIn).title == LibraryFlowWords.Check.title)
+        #expect(words.waiting(letIn).lines == ["K7QF 9M2T XC4D", "A library answered and says it let this iPhone in. It opens here once you say that your other device shows the same.",
+                                              "If your other device shows anything else, or shows nothing like this, choose They Don’t Match."])
+        await flow.joiningCheckMatches(letIn)
         #expect(screen(flow) == .content(.welcomedBack(itemsOnTheirWay: 743)))
         #expect(flow.checks == 2)
     }
@@ -292,6 +304,7 @@ import Testing
                                          .homeFull, .notALibraryAddress,
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
+                                         .joiningCheckDiffered(restored: true), .joiningCheckDiffered(restored: false),
                                          .checkNotCompared(name: "iPad"), .checkTooLate(name: "iPad"), .checkDiffered(name: "iPad", kind: .device), .checkDiffered(name: "Sepia", kind: .agent),
                                          .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
@@ -307,7 +320,9 @@ import Testing
             change.finish = finish
             sentences += [words.waitingChange(change).title] + words.waitingChange(change).lines + words.finishConfirmation(change).lines
         }
-        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {
+        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other,
+                                        .choiceUnread(UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .kept, unreadName: "your library",
+                                                                   otherName: "Reader’s library", needsUpdate: true, choiceKnown: true))] {
             sentences += [words.cannotOpen(problem).title] + words.cannotOpen(problem).lines
         }
         for phase: SessionPhase in [.updateRequired, .failed(error: .keysUnavailable(detail: "x")), .unavailable(reason: "namespace x"),

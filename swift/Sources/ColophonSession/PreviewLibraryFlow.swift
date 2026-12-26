@@ -244,6 +244,7 @@ import Observation
         var waiting = WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
                                        approvers: approvers, canUsePasskey: passkeyHere)
         waiting.check = Self.sampleCheck
+        waiting.comparesCheck = true
         state = .waiting(waiting)
     }
 
@@ -253,7 +254,24 @@ import Observation
     public func checkAgain() async {
         calls.append("checkAgain")
         checks += 1
-        if approved, case .waiting = state { letIn(743) }
+        guard approved, case .waiting(var waiting) = state else { return }
+        guard waiting.comparesCheck else { return letIn(743) }
+        waiting.wasLetIn = true
+        state = .waiting(waiting)
+    }
+
+    public func joiningCheckMatches(_ shown: WaitingForDevice) async {
+        calls.append("joiningCheckMatches")
+        guard case .waiting(var waiting) = state, waiting.comparesCheck, waiting.code == shown.code else { return }
+        waiting.comparesCheck = false
+        state = .waiting(waiting)
+        if approved { letIn(743) }
+    }
+    public func joiningCheckDiffers(_ shown: WaitingForDevice) async {
+        calls.append("joiningCheckDiffers")
+        guard case .waiting(let waiting) = state, waiting.comparesCheck, waiting.code == shown.code else { return }
+        state = .open(.created)
+        notice = LibraryNotice(kind: .joiningCheckDiffered(restored: false))
     }
 
     public func stopWaiting() async {

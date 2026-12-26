@@ -157,6 +157,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return (title,
                     ["What is on \(thisDevice) stays here, but it no longer syncs. Leave it to start fresh; nothing is deleted.",
                      "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
+        case .choiceUnread(let choice):
+            return ("\(appName) couldn’t read \(choice.unreadName)",
+                    [choice.choiceKnown
+                        ? "It’s the library you chose for \(appName) on \(thisDevice). Nothing was changed."
+                        : "What you decided about the two libraries on \(thisDevice) may be in it, so \(appName) won’t choose for you. Nothing was changed.",
+                     (choice.needsUpdate ? "It was changed by a newer version of a LUFF app: update \(appName), or" : "Try again, or")
+                     + " open \(choice.otherName) without it. \(appName) tries again the next time it opens."])
         case .other:
             return ("\(appName) couldn’t open your library",
                     ["Nothing here was changed. Try again, or leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted."])
@@ -174,6 +181,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
                     ["The request ended before a device that has \(library) allowed it. Ask again for a new code, or stop asking."
                      + (waiting.putsBackLibrary ? " Stopping puts back the library \(thisDevice) had before." : "")])
         }
+        if waiting.wasLetIn, let check = waiting.check {
+            return (Check.title, [check, "A library answered and says it let \(thisDevice) in. It opens here once you say that your other device shows the same.",
+                                  "If your other device shows anything else, or shows nothing like this, choose \(Check.differ)."])
+        }
         // Only a device that can change the library's keys (the one that made it, or one with its passkey) lets another in.
         let on = waiting.approvers.isEmpty ? "a device that can change \(library)’s keys, such as the one that made it" : Self.list(waiting.approvers)
         var lines = waiting.atHome
@@ -184,7 +195,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
             lines.append("If you made \(library) with the colophon command on a computer, copy the request and run colophon approve with it there.")
         }
         if let check = waiting.check {
-            lines.append("\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
+            lines.append(waiting.comparesCheck
+                ? "Your other device should show \(check) before it lets \(thisDevice) in. Choose \(Check.match) here when it does, and \(Check.differ) when it shows anything else."
+                : "\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
         }
         if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }
         return ("Bring your library here", lines)
@@ -200,7 +213,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     /// The waiting line while the library's home can't be reached.
     public var waitingOffline: String { "Not online. \(capitalThisDevice) keeps asking when it’s back." }
-    /// The person who lets a device in compares what both devices show (`DeviceAsking.check`, `WaitingForDevice.check`).
+    /// The person compares what both devices show (`DeviceAsking.check`, `WaitingForDevice.check`): on the device that
+    /// lets the other in, and on the one that joins by a short code.
     public enum Check {
         public static let title = "Do both devices show this?"
         public static let match = "They Match"
@@ -264,6 +278,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         static let leaveLibrary = "Leave This Library"
         public static func update(_ appName: String) -> String { "Update \(appName)" }
         public static let tryAgain = "Try Again"
+        static let openWithoutUnread = "Open Without It"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
         public static let unlock = "Open Library"
@@ -334,6 +349,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose \(SignIn.askAnother) instead."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .openedWithout(let name): return "Opened without \(name), which couldn’t be read. Nothing in it was changed."
         case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
         case .suggestionChanged(true): return "A suggestion you declined now shows as accepted."
         case .suggestionChanged(false): return "A suggestion you accepted now shows as declined."
@@ -388,6 +404,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
             }
         case .joinStopped(let restored):
             return restored ? "Stopped asking. Your library on \(thisDevice) is back as it was." : "Stopped asking. \(appName) started a new library on \(thisDevice)."
+        case .joiningCheckDiffered(let restored):
+            return "The two devices didn’t show the same, so \(thisDevice) stopped asking. "
+                + (restored ? "Your library here is back as it was. " : "\(appName) started a new library here. ")
+                + "Don’t let \(thisDevice) in on the other device. To try again, scan \(thisDevice)’s code with the other device’s camera."
         case .checkNotCompared(let name):
             return "Not let in yet. First check that “\(name)” shows the same as \(thisDevice)."
         case .checkTooLate(let name):
@@ -812,6 +832,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
                 lines.append(asking.kind == .agent ? "If it shows nothing to compare, update the colophon command where it runs, then ask again."
                                                    : "If it shows nothing to compare, update it, then ask again.")
             }
+        } else if let check = asking.check {
+            lines.append("If the other device asks, both devices show \(check).")
         }
         switch asking.kind {
         case .device: lines.append("It calls itself “\(asking.name)”.")

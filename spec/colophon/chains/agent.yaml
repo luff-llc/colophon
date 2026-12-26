@@ -1,0 +1,104 @@
+# The person asks, the agent answers through a stand-in program, and the person has the last word.
+- id: agent.garden
+  proves: [agent.kinds, agent.ask, agent.run, agent.show, agent.respond, parts.add, account.ask-to-write, account.let-in,
+           records.write, records.read]
+  given: {fixture: ../../../crates/colophon-cli/tests/agent}
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home"}
+    # The app adds the agent's kinds to its own, by name.
+    - do: agent.kinds
+      keep:
+        agentKind: "$[name=agent]"
+        allowKind: "$[name=allow]"
+        answerKind: "$[name=answer]"
+        requestKind: "$[name=request]"
+    - edit: {file: app.kinds.json, replace: "{\n    \"name\": \"chore\"", with: "{agentKind}, {allowKind}, {answerKind}, {\n    \"name\": \"chore\""}
+    - edit: {file: app.kinds.json, replace: "\"required\": [\"name\"],\n    \"maxBytes\": 1024\n  }", with: "\"required\": [\"name\"],\n    \"maxBytes\": 1024\n  }, {requestKind}"}
+    - do: parts.add
+      with: {part: garden, file: app.kinds.json}
+    - do: records.write
+      with: {actor: owner, namespace: garden, kind: plant, payload: '{"id":"p1","name":"Fern","place":"hall","watered":false}'}
+    - do: records.write
+      with: {actor: owner, namespace: garden, kind: plant, payload: '{"id":"p2","name":"Basil","place":"kitchen"}'}
+    - do: account.ask-to-write
+      with: {account: "{account}", home: "{home}", label: Garden helper, part: garden}
+      keep: {request: "$.request", agent: "$.memberId"}
+    - do: account.let-in
+      with: {request: "{request}"}
+      expect: {json: {$.approved: "{agent}"}}
+
+    # Called off before the agent came: it finds nothing to do, and nothing changes.
+    - do: agent.ask
+      with: {text: I watered the fern}
+      keep: {off: "$.request"}
+    - do: records.write
+      with: {actor: owner, namespace: garden, kind: request, payload: '{"id":"{off}","removed":true}'}
+      expect: {json: {$.published: true}}
+    - do: agent.run
+      expect: {json: {$.jobs: []}}
+    - do: agent.show
+      expect: {json: {$.requests: [], $.changes: []}}
+    - do: records.read
+      with: {actor: owner, namespace: garden, query: get, payload: '{"kind":"plant","id":"p1"}'}
+      expect: {json: {$.value.value.watered: false}}
+
+    # What was asked is done. The rest is offered. Two mistakes of the model's are dropped.
+    - do: agent.ask
+      with: {text: I watered the fern. The basil looks cramped.}
+      keep: {asked: "$.request"}
+    - do: agent.run
+      expect:
+        json:
+          "$.jobs[0].ok": true
+          "$.jobs[0].job": "{asked}"
+          "$.jobs[0].dropped": [{change: 3, why: mismatch}, {change: 2, why: unfit}]
+    - do: agent.show
+      expect:
+        json:
+          "$.requests[id={asked}].status": done
+          "$.requests[id={asked}].reply": Shall I?
+          "$.changes[0].ref": "{asked}.0"
+          "$.changes[0].form": done
+          "$.changes[0].was": {watered: false}
+          "$.changes[1].form": offer
+          "$.changes[1].label": Repot the basil
+    - do: records.read
+      with: {actor: owner, namespace: garden, query: get, payload: '{"kind":"plant","id":"p1"}'}
+      expect: {json: {$.value.value: {name: Fern, place: hall, watered: true}, $.value.updated.author: "{agent}"}}
+    - do: records.read
+      with: {actor: owner, namespace: garden, query: get, payload: '{"kind":"plant","id":"p2"}'}
+      expect: {json: {$.value.value: {name: Basil, place: kitchen}}}
+    - do: records.read
+      with: {actor: owner, namespace: garden, query: list, payload: '{"kind":"chore"}'}
+      expect: {json: {$.value.items: []}}
+    - do: agent.run
+      expect: {json: {$.jobs: []}}
+
+    # The person takes the offer and undoes the change, once.
+    - do: agent.respond
+      with: {verb: take, change: "{asked}.1"}
+    - do: agent.respond
+      with: {verb: undo, change: "{asked}.0"}
+    - do: agent.respond
+      with: {verb: undo, change: "{asked}.0"}
+      expect: {exit: 2, refused: true, json: {$.reason: answered}}
+    - do: records.read
+      with: {actor: owner, namespace: garden, query: get, payload: '{"kind":"chore","id":"{asked}.1"}'}
+      expect: {json: {$.value.value.title: Repot the basil}}
+    - do: records.read
+      with: {actor: owner, namespace: garden, query: get, payload: '{"kind":"plant","id":"p1"}'}
+      expect: {json: {$.value.value: {name: Fern, place: hall, watered: false}}}
+    - do: agent.show
+      expect: {json: {"$.changes[0].answer": undone, "$.changes[1].answer": accepted}}
+
+    # The agent can't permit itself more, and its key stops at the garden.
+    - do: records.write
+      with: {actor: helper, namespace: notes, kind: createNotebook, payload: '{"id":"n","title":"Not mine"}'}
+      expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    - do: records.write
+      with: {actor: helper, namespace: garden, kind: allow, payload: '{"id":"mine","agent":"{agent}","kind":"chore","fields":["title"],"make":true}'}
+      expect: {exit: 2, refused: true, json: {$.reason: rule}}
+    - do: records.read
+      with: {actor: owner, namespace: garden, query: get, payload: '{"kind":"allow","id":"mine"}'}
+      expect: {json: {$.value: null}}
