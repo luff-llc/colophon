@@ -411,7 +411,9 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     });
     try {
       const session = await library.start();
-      if (session.libraryId === locator.account && (!locator.byCode || locator.compared !== undefined)) return show(library, session, locator);
+      // The answer to the check counts only for the request that is kept now.
+      const answered = async (): Promise<boolean> => !locator.byCode || locator.compared === requestCheck(await session.requestJoin(locator.account, options.records));
+      if (session.libraryId === locator.account && await answered()) return show(library, session, locator);
       if (session.libraryId && session.libraryId !== locator.account) { library.close(); return failed(locator, 'otherLibrary'); }
       const request = await session.requestJoin(locator.account, options.records);
       if (locator.asked === undefined) locator = note(locator, { asked: Date.now() }) ?? locator;
@@ -436,7 +438,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     const [home] = session.worker.configuration.homes ?? [];
     const wait = new JoinWait({
       home: locator.home, request: signed, transport: home ? new ConfiguredHome(home).transport : new FetchHomeTransport(),
-      join: async () => !compares() ? await session.join(locator.account) : await session.wasLetIn(locator.account) ? 'letIn' : false,
+      join: async () => !compares() ? await session.join(locator.account)
+        : session.libraryId === locator.account || await session.wasLetIn(locator.account) ? 'letIn' : false,
       changed: state => {
         if (state.kind !== 'admitted') return draw();
         admitted = true;

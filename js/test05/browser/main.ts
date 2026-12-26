@@ -431,6 +431,16 @@ async function main(): Promise<void> {
         await two.at('content');
         await one.at('content');
         equal(kept()?.compared, asking.check, 'the answer is kept with the check it was for');
+        // An answer that was for another request opens nothing at the next load: the person is asked about this one.
+        localStorage.setItem(`${prefix}.library`, JSON.stringify({ ...kept(), compared: 'AAAA AAAA AAAA' }));
+        const three = await LibraryTab.open(control, prefix, 'three');
+        try {
+          equal((await three.at('join.compare')).lines[0], asking.check, 'asked again, with the check of the request that is kept');
+          assert(!three.shown.includes('content'), 'nothing opened before the answer');
+          three.press('join.check.matches');
+          await three.at('content');
+          equal(kept()?.compared, asking.check, 'and kept');
+        } finally { await three.close(); }
       } else {
         two.press('join.check.differs');
         assert((await two.at('join.landing')).said.startsWith('The two devices didn’t show the same'), () => JSON.stringify(two!.view));
