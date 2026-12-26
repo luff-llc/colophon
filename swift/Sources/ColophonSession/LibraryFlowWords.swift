@@ -174,6 +174,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
                     ["The request ended before a device that has \(library) allowed it. Ask again for a new code, or stop asking."
                      + (waiting.putsBackLibrary ? " Stopping puts back the library \(thisDevice) had before." : "")])
         }
+        if waiting.wasLetIn, let check = waiting.check {
+            return (Check.title, [check, "A library answered and says it let \(thisDevice) in. It opens here once you say that your other device shows the same.",
+                                  "If your other device shows anything else, or shows nothing like this, choose \(Check.differ)."])
+        }
         // Only a device that can change the library's keys (the one that made it, or one with its passkey) lets another in.
         let on = waiting.approvers.isEmpty ? "a device that can change \(library)’s keys, such as the one that made it" : Self.list(waiting.approvers)
         var lines = waiting.atHome
@@ -184,7 +188,9 @@ public struct LibraryFlowWords: Sendable, Equatable {
             lines.append("If you made \(library) with the colophon command on a computer, copy the request and run colophon approve with it there.")
         }
         if let check = waiting.check {
-            lines.append("\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
+            lines.append(waiting.comparesCheck
+                ? "Your other device should show \(check) before it lets \(thisDevice) in. Choose \(Check.match) here when it does, and \(Check.differ) when it shows anything else."
+                : "\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
         }
         if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }
         return ("Bring your library here", lines)
@@ -200,7 +206,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     /// The waiting line while the library's home can't be reached.
     public var waitingOffline: String { "Not online. \(capitalThisDevice) keeps asking when it’s back." }
-    /// The person who lets a device in compares what both devices show (`DeviceAsking.check`, `WaitingForDevice.check`).
+    /// The person compares what both devices show (`DeviceAsking.check`, `WaitingForDevice.check`): on the device that
+    /// lets the other in, and on the one that joins by a short code.
     public enum Check {
         public static let title = "Do both devices show this?"
         public static let match = "They Match"
@@ -388,6 +395,10 @@ public struct LibraryFlowWords: Sendable, Equatable {
             }
         case .joinStopped(let restored):
             return restored ? "Stopped asking. Your library on \(thisDevice) is back as it was." : "Stopped asking. \(appName) started a new library on \(thisDevice)."
+        case .joiningCheckDiffered(let restored):
+            return "The two devices didn’t show the same, so \(thisDevice) stopped asking. "
+                + (restored ? "Your library here is back as it was. " : "\(appName) started a new library here. ")
+                + "Don’t let \(thisDevice) in on the other device. To try again, scan \(thisDevice)’s code with the other device’s camera."
         case .checkNotCompared(let name):
             return "Not let in yet. First check that “\(name)” shows the same as \(thisDevice)."
         case .checkTooLate(let name):
@@ -498,6 +509,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .offline: return Self.notSyncing
         case .refused(.homeFull, _): return "Home full"
         case .refused(.accessEnded, _): return "Read-only at your home"
+        case .removed: return "Removed"
         case .refused, .notAccepted, .updateNeeded: return Self.notSyncing
         case .deviceOnly, .synced: break
         }
@@ -523,6 +535,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return since(last) + "Your home stopped accepting changes from \(thisDevice). They stay here. Open Settings > Library to check your keys and homes."
         case .updateNeeded(let last):
             return since(last) + "This version of \(appName) can’t read your library’s latest changes. Yours stay on \(thisDevice) until you update \(appName)."
+        case .removed(let last):
+            return since(last) + "Your home says \(thisDevice) was removed from your library. What’s here can still be read, but new changes stay on \(thisDevice)."
         }
     }
 
@@ -812,6 +826,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
                 lines.append(asking.kind == .agent ? "If it shows nothing to compare, update the colophon command where it runs, then ask again."
                                                    : "If it shows nothing to compare, update it, then ask again.")
             }
+        } else if let check = asking.check {
+            lines.append("If the other device asks, both devices show \(check).")
         }
         switch asking.kind {
         case .device: lines.append("It calls itself “\(asking.name)”.")

@@ -1938,7 +1938,9 @@ impl Account {
                 let homes = next_law.as_ref().is_some_and(|next| moves_homes(law, next));
                 // Also what it takes from someone let in, or given more, since it was signed.
                 let ends_writing = !list("removed").is_empty()
-                    || list("retained").iter().any(|row| row["level"] != Writing::Owner.as_str())
+                    || next_law.as_ref().map_or_else(|| list("retained"), |next| self.closed_rows(next, &brings.accounts, list("retained")))
+                        .iter()
+                        .any(|row| row["level"] != Writing::Owner.as_str())
                     || st.newer_access_cut(&id, self.now_ms).is_ok_and(|cut| !cut.is_empty())
                     || next_law.as_ref().is_some_and(|next| !self.taken_away(&self.writing_scopes(next, &brings)).is_empty());
                 // Given more by the entry, or let up by the law to what its terms already give.

@@ -2939,12 +2939,12 @@ impl State {
             if self.is_v1() {
                 g.request.check_names()?;
             }
+            const BY_A_CHANGE: &str = "a home or an importer is admitted by a change of law";
+            // What is wrong whatever a later version adds is said first.
+            require(changes_law || !g.terms.import(), BY_A_CHANGE)?;
             g.unknown.check()?;
             let home = g.terms.serves_home();
-            require(
-                changes_law || !(home || g.terms.import()),
-                "a home or an importer is admitted by a change of law",
-            )?;
+            require(changes_law || !home, BY_A_CHANGE)?;
             if home {
                 crate::v05::members::check_home_terms(&g.terms)?;
             }

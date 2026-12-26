@@ -49,6 +49,9 @@ pub(super) fn library_of(title: &'static str, rule: &'static str, kinds: Value) 
     let mut act = c.act("admit", "member.add", sg![A], 91);
     act.fields["members"] = json!([item(c, &OTHER, &OTHER_A, json!({}))]);
     c.refuse(c.sign(&act), "malformed");
+    // Whatever a later version says beside that.
+    act.fields["members"] = json!([item(c, &OTHER, &OTHER_A, json!({"later": 1}))]);
+    c.refuse(c.sign(&act), "malformed");
     let env = sign(c, json!({}));
     c.installed(env, &l);
     c.members.extend([MOVER.id.clone(), OTHER.id.clone()]);

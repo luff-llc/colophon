@@ -124,11 +124,16 @@ import Testing
         guard case .waiting(let waiting) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
         #expect(waiting.approvers == ["Sam’s iPad"] && waiting.link != nil)
         #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code.",
-                                                 "This iPhone is K7QF 9M2T XC4D. If your other device shows anything else, don’t allow it there."])
+                                                 "Your other device should show K7QF 9M2T XC4D before it lets this iPhone in. Choose They Match here when it does, and They Don’t Match when it shows anything else."])
         await flow.checkAgain()
         #expect(screen(flow) == .waiting(waiting), "still waiting until the other device allows")
         flow.approveFromOtherDevice()
         await flow.checkAgain()
+        guard case .waiting(let letIn) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
+        #expect(letIn.wasLetIn && words.waiting(letIn).title == LibraryFlowWords.Check.title)
+        #expect(words.waiting(letIn).lines == ["K7QF 9M2T XC4D", "A library answered and says it let this iPhone in. It opens here once you say that your other device shows the same.",
+                                              "If your other device shows anything else, or shows nothing like this, choose They Don’t Match."])
+        await flow.joiningCheckMatches(letIn)
         #expect(screen(flow) == .content(.welcomedBack(itemsOnTheirWay: 743)))
         #expect(flow.checks == 2)
     }
@@ -292,6 +297,7 @@ import Testing
                                          .homeFull, .notALibraryAddress,
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
+                                         .joiningCheckDiffered(restored: true), .joiningCheckDiffered(restored: false),
                                          .checkNotCompared(name: "iPad"), .checkTooLate(name: "iPad"), .checkDiffered(name: "iPad", kind: .device), .checkDiffered(name: "Sepia", kind: .agent),
                                          .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
@@ -315,7 +321,7 @@ import Testing
             sentences += [words.phaseLine(phase)].compactMap { $0 }
         }
         let status: [LibrarySyncStatus] = [.synced(at: Date()), .offline(lastSynced: Date()), .refused(.homeFull, lastSynced: nil),
-                                           .notAccepted(lastSynced: Date()), .updateNeeded(lastSynced: Date())]
+                                           .notAccepted(lastSynced: Date()), .updateNeeded(lastSynced: Date()), .removed(lastSynced: Date())]
         sentences += status.compactMap { words.syncLine($0) } + [words.testLibraryEnds(Date()), words.waitingChecked(Date()) ?? ""]
         sentences += [LibraryFlowWords.homeNeedsUpdate(LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)),
                       LibraryFlowWords.homeUnreachable(lastSynced: Date())]
