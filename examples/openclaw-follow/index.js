@@ -28,7 +28,7 @@ function now(command, args, signal) {
 }
 
 /** Keeps `colophon follow` running, with longer and longer waits while it can't. */
-function follower(command, args, logger) {
+export function follower(command, args, logger) {
   let child;
   let timer;
   let wait = FIRST_WAIT_MS;
@@ -37,18 +37,20 @@ function follower(command, args, logger) {
     const began = Date.now();
     let said = "";
     let over = false;
-    child = spawn(command, [...args, "follow"], { stdio: ["ignore", "ignore", "pipe"] });
-    child.stderr.on("data", (d) => (said = (said + d).slice(-500)));
+    const mine = spawn(command, [...args, "follow"], { stdio: ["ignore", "ignore", "pipe"] });
+    child = mine;
+    mine.stderr.on("data", (d) => (said = (said + d).slice(-500)));
     const ended = (why) => {
-      if (stopped || over) return;
+      // One that was stopped says so after another was started: that one goes on.
+      if (stopped || over || child !== mine) return;
       over = true;
       if (Date.now() - began > LONGEST_WAIT_MS) wait = FIRST_WAIT_MS;
       logger.warn(`colophon follow stopped (${why.trim()}); starting it again in ${wait / 1000} s`);
       timer = setTimeout(start, wait);
       wait = Math.min(wait * 2, LONGEST_WAIT_MS);
     };
-    child.on("error", (e) => ended(e.message));
-    child.on("close", (code) => ended(said || `exit ${code}`));
+    mine.on("error", (e) => ended(e.message));
+    mine.on("close", (code) => ended(said || `exit ${code}`));
   };
   return {
     start() {
