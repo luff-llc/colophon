@@ -25,6 +25,7 @@ extension DeviceLibraryFlow {
         guard session.hasConfiguredHomes else { return .deviceOnly }
         let last = session.lastSynced
         if isOffline(session) { return .offline(lastSynced: last) }
+        if session.removedAtHome { return .removed(lastSynced: last) }
         if let refusal = refusal(in: session) { return .refused(refusal, lastSynced: last) }
         if session.homeFaults.contains(where: \.cannotReadHistory) { return .updateNeeded(lastSynced: last) }
         switch session.settledSyncState {
@@ -51,5 +52,20 @@ extension DeviceLibraryFlow {
     private static func isUnavailable(status fault: ExchangeFault) -> Bool {
         guard fault.kind == .status, let status = fault.status else { return false }
         return status >= 500 || status == 408 || status == 429
+    }
+}
+
+extension ColophonSession {
+    /// Whether the library's home answered, in the last exchange, that this device was removed: it refused the device's
+    /// own call, although the history here still lets it in. A removed device can't fetch the entry that removed it, so
+    /// this is the home's word, not proof: what is here stays readable, and nothing may be deleted because of it. The
+    /// device comes back only when it is let in again with a new key. (`SessionPhase.denied` is a removal this device
+    /// verified itself.)
+    public var removedAtHome: Bool {
+        guard let main = (homes.first { $0.primary } ?? homes.first)?.id else { return false }
+        return homeIssues.contains { issue in
+            guard issue.home == main, case .remoteCallRefused(let code, _) = issue.problem else { return false }
+            return code == "refused:revoked"
+        } && homeFaults.contains { $0.home == main && $0.fault.kind == .unauthorized }
     }
 }

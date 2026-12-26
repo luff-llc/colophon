@@ -93,6 +93,19 @@ export function faultFor(error: unknown): LibraryFault {
 }
 export const reasonFor = (error: unknown, retryAtMs?: number): LibraryReason => faultReason(faultFor(error), retryAtMs);
 
+/**
+ * Whether the library's home answered, in the last exchange, that this device was removed: it refused the device's own
+ * call, although the history here still lets it in. A removed device can't fetch the entry that removed it, so this is the
+ * home's word, not proof: what is here stays readable, and nothing may be deleted because of it. The device comes back
+ * only when it is let in again with a new key. (`denied` is a removal this device verified itself.)
+ */
+export function removedAtHome(state: Pick<SessionState, 'homes' | 'homeIssues' | 'homeFaults'>): boolean {
+  const main = (state.homes.find(h => h.primary) ?? state.homes[0])?.id;
+  return main !== undefined
+    && state.homeIssues.some(i => i.home === main && i.problem.kind === 'remoteCallRefused' && i.problem.code === 'refused:revoked')
+    && state.homeFaults.some(f => f.home === main && f.fault.kind === glue.ExchangeFaultKind.Unauthorized);
+}
+
 /** Why the library can't take a write in this state, or undefined while it is only opening or waiting to be let in. */
 export function closedReason(state: Pick<SessionState, 'phase' | 'members' | 'memberId'>): LibraryReason | undefined {
   switch (state.phase.kind) {

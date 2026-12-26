@@ -822,7 +822,7 @@ class DeviceLibraryFlow(
             pending.delete()
             waitingKeyFile.delete()
             if (!session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
-        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.waiting.addingAt(id))
+        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.addsKeyDue(id))
         refreshDates(session)
         return done
     }
@@ -909,7 +909,6 @@ class DeviceLibraryFlow(
     }
 
     private fun keys(st: SessionState): List<LibraryKey> {
-        val waitingChanges = st.notices.waiting
         val dates = _entryDates.value
         val waiting = waitingKey()
         val rows = st.libraryKeys.filter { !it.provisional }.map { c ->
@@ -918,21 +917,22 @@ class DeviceLibraryFlow(
                 c.id == deviceOwnerId -> LibraryKey.Kind.THIS_DEVICE
                 else -> LibraryKey.Kind.OTHER_DEVICE
             }
-            val removal = waitingChanges.firstOrNull { c.id in it.dropsKeys }
+            val removal = st.notices.waiting.firstOrNull { c.id in it.dropsKeys }
+            val earlier = if (removal == null) st.notices.earlierRemoval(c.id) else null
             // In the library but without its own way to unlock it: not finished until Finish gives it one.
             val unfinished = c.id == waiting?.id && setOf(c.id) !in st.libraryOwnerSlots
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
-                isBeingRemoved = removal != null, 
+                isBeingRemoved = removal != null || earlier != null,
                 // Until a home recorded it, it can't be finished, whatever the clock says.
-                removingAtMs = removal?.takeIf { it.recorded || it.dueMs > settings.now() }?.dueMs,
+                removingAtMs = if (removal != null) removal.dueMs.takeIf { removal.recorded || it > settings.now() } else earlier?.dueMs,
                 isRemovedWithMore = removal != null && !removal.removesKeyOnly)
         }.toMutableList()
         // The key this app is still adding is not one yet: shown as waiting, with its date.
         if (waiting != null && rows.none { it.id == waiting.id }) {
             rows.add(LibraryKey(waiting.id, waiting.kind, waiting.name, null, changesKeys = false, isLastOwner = false,
-                isWaiting = true, waitingUntilMs = waitingChanges.addingAt(waiting.id)))
+                isWaiting = true, waitingUntilMs = st.notices.addsKeyDue(waiting.id)))
         }
         return rows
     }
@@ -1032,9 +1032,6 @@ class DeviceLibraryFlow(
     }
 
     private fun end(ms: Long?): Long? = ms?.takeIf { it < NO_END_MS }
-
-    /** When the waiting change that adds key [id] takes effect, when known. */
-    private fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
 
     private val PENDING_KINDS = listOf("passkey", "securitykey")
     private class WaitingKey(val id: String, val name: String, val kind: LibraryKey.Kind)
@@ -1310,7 +1307,7 @@ class DeviceLibraryFlow(
         if (session.libraryKeys.any { it.id == key.id }) {
             val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
             _notice.value = if (removal != null && !removal.removesKeyOnly && removal.recorded && removal.dueMs <= settings.now())
-                LibraryFlowNotice.KeyRemovedWithMore(key.name) else LibraryFlowNotice.KeyRemovalWaiting(key.name, removal?.dueMs)
+                LibraryFlowNotice.KeyRemovedWithMore(key.name) else LibraryFlowNotice.KeyRemovalWaiting(key.name, if (removal != null) removal.dueMs else session.notices.earlierRemoval(key.id)?.dueMs)
         } else if (waitingKey()?.id == key.id) {
             // It was still being added: nothing is left to finish, and adding one again registers a new one.
             waitingKeyFile.delete()
@@ -1352,7 +1349,7 @@ class DeviceLibraryFlow(
         val session = openSession()
         session.cancelChanges()
         waitingKey()?.let { key ->
-            if (session.libraryKeys.none { it.id == key.id } && session.notices.waiting.addingAt(key.id) == null) waitingKeyFile.delete()
+            if (session.libraryKeys.none { it.id == key.id } && !session.notices.addsKey(key.id)) waitingKeyFile.delete()
         }
         if (session.homes.isNotEmpty() && !session.syncNow()) _notice.value = LibraryFlowNotice.NotSyncing
         refreshDates(session)

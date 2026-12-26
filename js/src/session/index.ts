@@ -31,7 +31,7 @@ export { narrowedTerms } from './worker.js';
 export { signRequest, type RequestToSign } from './request.js';
 export { mountWebLibrary, requestCheck, requestText, webLibraryWords, type WebButtonVariant, type WebLibraryAction, type WebLibraryContent, type WebLibraryHandle, type WebLibraryMember, type WebLibraryOptions, type WebLibraryPage, type WebLibraryRenderer, type WebLibraryScreen, type WebLibraryStatus, type WebLibraryTone } from './web-library.js';
 export { LibraryOutbox, type OutboxChange, type OutboxFate, type OutboxItem, type OutboxOptions, type OutboxTicket } from './outbox.js';
-export { closedReason, faultFor, faultReason, homeRefusalOf, reasonFor, reasonInfo, reasonWords, type LibraryFault, type LibraryHomeRefusal, type LibraryReason, type LibraryReasonInfo, type LibraryReasonWords, type LibraryWayOn } from './reasons.js';
+export { closedReason, faultFor, faultReason, homeRefusalOf, reasonFor, reasonInfo, reasonWords, removedAtHome, type LibraryFault, type LibraryHomeRefusal, type LibraryReason, type LibraryReasonInfo, type LibraryReasonWords, type LibraryWayOn } from './reasons.js';
 export { attachPageEvents, LibraryJob, libraryBudgetMs, LibraryScheduler, type JobNext, type JobRun, type JobTrigger, type LibraryMode, type PageEventsOptions } from './scheduler.js';
 export { Library, LibraryUnavailable, type LibraryHandle, type LibraryOptions, type LibraryWriteOptions } from './library.js';
 export { LibraryJourney, type ApprovalRoute, type BringInPlan, type JourneyOptions, type JourneyState, type JourneyStep, type TakeOutPlan } from './journey.js';

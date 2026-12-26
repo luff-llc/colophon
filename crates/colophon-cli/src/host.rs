@@ -91,6 +91,8 @@ pub struct Env {
     pub confirm: Option<Confirm>,
     /// Ask the person for a line pasted from another device; none when there is no terminal.
     pub answer: Option<Answer>,
+    /// The keys here that a person touches.
+    pub touch: Box<dyn crate::touch::Touch>,
 }
 
 impl Env {
@@ -142,6 +144,7 @@ impl Env {
                     (!line.is_empty()).then_some(line)
                 })
             }),
+            touch: Box::new(crate::touch::ThisComputer::default()),
         }
     }
     /// Now, in milliseconds.
@@ -1431,6 +1434,9 @@ impl Session {
             self.state.last_sync_ms = Some(env.now());
             self.state.backoff_until_ms = None;
         }
+        for ns in &out.changed {
+            *self.state.arrived.entry(ns.clone()).or_default() += 1;
+        }
         // What was verified and stored is committed even when a pass failed.
         self.persist()?;
         for warning in &out.warnings {
@@ -1539,7 +1545,12 @@ impl Session {
                         }
                         out.faults.push(describe(f));
                         if matches!(out.failure, None | Some(CliError::HeadAhead)) {
-                            out.failure = failure_of(f).or(out.failure.take());
+                            // Asked because the home knows more than this member, whose time ran out: it wasn't renewed.
+                            let ended = matches!(f, Fault::Unauthorized { .. })
+                                .then(|| self.why_out(refusal.as_deref()))
+                                .flatten()
+                                .and_then(|code| Some(CliError::standing(code, crate::words::reason(code)?)));
+                            out.failure = ended.or_else(|| failure_of(f)).or(out.failure.take());
                         }
                     }
                     if let Some(secs) = wait {
@@ -1560,6 +1571,19 @@ impl Session {
         Err(CliError::local("an exchange pass did not end."))
     }
 
+    /// Why a home that refused this member did, when its time ran out in the history held here: `expired`, or
+    /// `revoked` when the home says it was removed since. A home also says `refused:revoked` of an end that the
+    /// library's law set, so that one stays `expired`.
+    fn why_out(&self, refusal: Option<&str>) -> Option<&'static str> {
+        let account = self.engine.account();
+        let me = self.identity.id();
+        if !account.member_ran_out(&me) {
+            return None;
+        }
+        let by_law = account.member_law_end_ms(&me).is_some_and(|end| end < account.now_ms());
+        Some(if refusal == Some("refused:revoked") && !by_law { "revoked" } else { "expired" })
+    }
+
     fn advance_exchange_clock(&mut self, now: i64) -> CliResult<()> {
         // A large upload can outlast the head verifier's 60-second allowance.
         if now.saturating_sub(self.engine.account().now_ms()) >= 15_000 {
@@ -1572,6 +1596,14 @@ impl Session {
         if let Ok(report) = self.engine.exchange_abort(home) {
             let _ = self.replica.store(&report.store);
         }
+    }
+
+    /// The signed call that asks `home` for a ticket to its stream.
+    pub(crate) fn stream_call(&mut self, home: &str) -> CliResult<Vec<u8>> {
+        let action = self.engine.stream_begin_call(home, &self.identity.public().signing, fresh()?)?;
+        let signatures = sign_steps(&self.identity, action.steps())?;
+        let written = self.engine.finish_write(action, signatures)?;
+        written.artifact.ok_or_else(|| CliError::local("the core returned no call"))
     }
 
     /// Build, sign and give the call the engine asked for: everything in it is the engine's.

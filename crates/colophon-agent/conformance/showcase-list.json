@@ -1,0 +1,16 @@
+{
+  "format": "colophon/showcase/1",
+  "name": "One yes for several changes",
+  "about": "A sample shopping list. Nothing is saved.",
+  "sample": {"item": {"milk": {"name": "Milk", "count": 1}}, "offer": {}},
+  "steps": [
+    {"by": "agent", "action": "look_at_list", "say": "You said you are making pancakes. The agent looks at the list."},
+    {"by": "agent", "action": "suggest_item", "input": {"name": "Eggs", "count": 6}, "say": "It suggests what is missing.", "changes": [{"kind": "offer", "id": "eggs", "set": {"name": "Eggs", "count": 6}}]},
+    {"by": "agent", "action": "suggest_item", "input": {"name": "Flour"}, "changes": [{"kind": "offer", "id": "flour", "set": {"name": "Flour"}}]},
+    {"by": "agent", "action": "suggest_item", "input": {"name": "Milk", "count": 2}, "changes": [{"kind": "offer", "id": "milk", "set": {"name": "Milk", "count": 2}}]},
+    {"by": "person", "action": "accept_ticked", "say": "One press takes all that are ticked, and nothing else.", "changes": [
+      {"kind": "item", "id": "eggs", "set": {"name": "Eggs", "count": 6}},
+      {"kind": "item", "id": "flour", "set": {"name": "Flour"}},
+      {"kind": "item", "id": "milk", "was": {"count": 1}, "set": {"count": 2}}]}
+  ]
+}

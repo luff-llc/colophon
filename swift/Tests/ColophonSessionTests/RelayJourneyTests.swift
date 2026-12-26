@@ -134,7 +134,12 @@ import ColophonSavedKit
             #expect(!thirdRefusals.all.isEmpty && thirdRefusals.all.allSatisfy { $0 == "refused:revoked" },
                     "the home refuses it as revoked: \(thirdRefusals.all)")
         }
-        if history == .members { #expect(byHome, "the home refuses the revoked device: \(describe(third))") }
+        if history == .members {
+            #expect(byHome, "the home refuses the revoked device: \(describe(third))")
+            #expect(third.session.removedAtHome, "\(describe(third))")
+            #expect(DeviceLibraryFlow.syncStatus(of: third.session) == .removed(lastSynced: third.session.lastSynced))
+        }
+        #expect(!first.session.removedAtHome && !second.session.removedAtHome)
         #expect(third.session.homeIssues.allSatisfy { if case .callRefused(let code) = $0.problem { code == "refused:revoked" } else { true } },
                 "\(describe(third))")
         await third.session.refresh()

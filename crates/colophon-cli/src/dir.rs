@@ -607,36 +607,66 @@ impl Drop for MemberLock {
     /// Said outright, because closing the file is not enough: a program started meanwhile by
     /// another thread has a copy of it until it runs, and the copy would keep the lock.
     fn drop(&mut self) {
+        // The next to take it is not to be mistaken for this one.
+        let _ = self.file.set_len(0);
         let _ = self.file.unlock();
     }
 }
 
-/// Take the member's lock without waiting: a second process acting as the same member is
-/// refused rather than queued behind the first.
+/// How long a command waits for a `colophon sync` beside it.
+const SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// How long for whoever took the lock just now to say who it is.
+const NAME_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Take the member's lock. A second process acting as the same member is refused rather than queued behind the first,
+/// but waits a moment for a `sync`: one that watches takes the lock whenever something changed.
 pub fn lock(dir: &MemberDir) -> CliResult<MemberLock> {
+    lock_within(dir, SYNC_WAIT)
+}
+
+fn lock_within(dir: &MemberDir, wait: std::time::Duration) -> CliResult<MemberLock> {
+    let began = std::time::Instant::now();
+    loop {
+        let held = match take_lock(dir)? {
+            Ok(held) => return Ok(held),
+            Err(held) => held,
+        };
+        let patience = match held.split_whitespace().nth(2) {
+            Some("sync") => wait,
+            _ if held.is_empty() => wait.min(NAME_WAIT),
+            _ => std::time::Duration::ZERO,
+        };
+        if began.elapsed() >= patience {
+            return Err(CliError::local(in_use(&dir.name, &held)));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The lock, or the note of who holds it: empty when they have not said yet.
+fn take_lock(dir: &MemberDir) -> CliResult<Result<MemberLock, String>> {
+    use std::io::{Read, Seek, Write};
     let d = dir.open(true)?;
     let file = d.lock("lock")?;
     match file.try_lock() {
         Ok(()) => {
             // Held as a lock from here, so that it is let go of outright if what follows fails.
             let mut held = MemberLock { file };
-            d.sweep_staged()?;
-            // Who holds it, for the next process to name: pid, since when (ms), the command.
-            use std::io::{Seek, Write};
+            // Who holds it, for the next process to name: pid, since when (ms), the command. In one write, over the
+            // note of whoever was stopped before it could take its own away, so that nobody reads half of it.
             let since = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_millis() as i64);
+            let note = format!("{} {since} {}\n", std::process::id(), running_command());
             let file = &mut held.file;
-            let _ = file.set_len(0).and_then(|()| file.rewind()).and_then(|()| {
-                write!(file, "{} {since} {}", std::process::id(), running_command())
-            });
-            Ok(held)
+            let _ = file.rewind().and_then(|()| file.write_all(note.as_bytes())).and_then(|()| file.set_len(note.len() as u64));
+            d.sweep_staged()?;
+            Ok(Ok(held))
         }
         Err(std::fs::TryLockError::WouldBlock) => {
-            use std::io::Read;
             let mut held = String::new();
             let _ = (&file).take(256).read_to_string(&mut held);
-            Err(CliError::local(in_use(&dir.name, &held)))
+            Ok(Err(held.lines().next().unwrap_or_default().to_string()))
         }
         Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
     }
@@ -655,6 +685,13 @@ fn running_command() -> String {
         }
     }
     String::new()
+}
+
+const ONE_AT_A_TIME: &str = "right now, and only one command at a time can.";
+
+/// Whether a member could not be opened because another process holds it.
+pub(crate) fn is_in_use(e: &CliError) -> bool {
+    matches!(e, CliError::Local(text) if text.contains(ONE_AT_A_TIME))
 }
 
 /// Why a member can't be opened while another process holds it, with what to do.
@@ -677,7 +714,7 @@ fn in_use(name: &str, held: &str) -> String {
     if !about.is_empty() {
         who.push_str(&format!(" ({})", about.join(", ")));
     }
-    let mut text = format!("{who} is using `{name}` right now, and only one command at a time can.");
+    let mut text = format!("{who} is using `{name}` {ONE_AT_A_TIME}");
     if command == Some("mcp") {
         text.push_str(
             " Use the tools it serves, or stop it and run this again (when it runs as a \
@@ -947,6 +984,47 @@ mod tests {
     }
 
     const ACCT: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[test]
+    fn a_command_waits_for_a_sync_and_for_nothing_else() {
+        use std::time::{Duration, Instant};
+        let dir = MemberDir::new(&scratch("lock"), ACCT, "helper").unwrap();
+        let hold = |note: &str| {
+            let file = dir.open(true).unwrap().lock("lock").unwrap();
+            file.try_lock().unwrap();
+            file.set_len(0).unwrap();
+            std::io::Write::write_all(&mut &file, note.as_bytes()).unwrap();
+            file
+        };
+        let short = Duration::from_millis(300);
+        let tries = |wait| {
+            let began = Instant::now();
+            let got = lock_within(&dir, wait);
+            (got.map(drop), began.elapsed())
+        };
+        let held = hold("7 1766700000000 mcp\n");
+        let (got, took) = tries(Duration::from_secs(10));
+        assert!(is_in_use(&got.unwrap_err()) && took < short, "an mcp server is not waited for: {took:?}");
+        drop(held);
+        for note in ["7 1766700000000 sync\n", ""] {
+            let held = hold(note);
+            let (got, took) = tries(short);
+            assert!(is_in_use(&got.unwrap_err()) && took >= short, "{note:?}: waited for, but not for ever: {took:?}");
+            let soon = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                drop(held);
+            });
+            assert_eq!(tries(Duration::from_secs(10)).0, Ok(()));
+            soon.join().unwrap();
+        }
+        // A lock says who has it for as long as they have it.
+        let note = || std::fs::read_to_string(dir.path.join("lock")).unwrap();
+        let mine = lock(&dir).unwrap();
+        assert!(note().starts_with(&format!("{} ", std::process::id())));
+        drop(mine);
+        assert_eq!(note(), "");
+        let _ = std::fs::remove_dir_all(&dir.root);
+    }
 
     #[test]
     fn names() {
