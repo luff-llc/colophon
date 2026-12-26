@@ -273,13 +273,23 @@ class ProvisionGrantTest {
                 settle(owner, relay)
                 assertEquals(1, admitted(owner.session), "what it writes from then on arrives")
 
-                // Removed while its time still ran, or a moment after it ended: its home says so.
-                if (!late) now.set(t0 + 90 * 86_400_000L + 1)
+                suspend fun told(): List<String?> {
+                    app.session.syncNow()
+                    return app.session.homeIssues.map { (it.problem as? HomeProblem.RemoteCallRefused)?.code }
+                }
+                if (!late) {
+                    // The library's rules end it sooner than its terms, while it is away: that is an end, by its home's word.
+                    val sooner = t0 + 30 * 86_400_000L
+                    owner.session.performAct("member.limit", """{"member":"$member","scope":{"notes":"write"},"expires":${sooner / 1000}}""")
+                    settle(owner, relay)
+                    now.set(sooner + 1001)
+                    assertEquals(listOf<String?>("refused:expired"), told(), app.describe())
+                    assertFalse(app.session.state.value.removedAtHome, app.describe())
+                }
+                // Removed while its time still ran, or after it ended: its home says that too.
                 owner.session.revoke(member)
                 settle(owner, relay)
-                app.session.syncNow()
-                val told = app.session.homeIssues.map { (it.problem as? HomeProblem.RemoteCallRefused)?.code }
-                assertEquals(listOf("refused:revoked"), told, app.describe())
+                assertEquals(listOf<String?>("refused:revoked"), told(), app.describe())
                 assertTrue(app.session.state.value.removedAtHome, app.describe())
             } finally {
                 devices.forEach { it.close() }

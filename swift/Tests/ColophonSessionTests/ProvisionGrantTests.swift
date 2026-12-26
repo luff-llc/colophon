@@ -293,8 +293,18 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
         try await settle(owner, relay, clock)
         #expect(try await SavedStore(session: owner.session).load(ItemsQuery(limit: 50)).get().total == 1, "what it writes from then on arrives")
 
-        // Removed while its time still ran, or a moment after it ended: its home says so.
-        if !late { clock.set(Self.t0 + 90 * 86_400_000 + 1) }
+        if !late {
+            // The library's rules end it sooner than its terms, while it is away: that is an end, by its home's word.
+            let sooner = Self.t0 + 30 * 86_400_000
+            let limit = #"{"member":"\#(member)","scope":{"reading.saved":"write"},"expires":\#(sooner / 1000)}"#
+            try await owner.session.performAct("member.limit", arguments: Data(limit.utf8)) { _ in true }
+            try await settle(owner, relay, clock)
+            clock.set(sooner + 1001)
+            _ = await app.session.syncNow()
+            #expect(app.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:expired", retryAfterSeconds: nil)], "\(describe(app))")
+            #expect(!app.session.removedAtHome, "\(describe(app))")
+        }
+        // Removed while its time still ran, or after it ended: its home says that too.
         try await owner.session.revoke(memberID: member)
         try await settle(owner, relay, clock)
         _ = await app.session.syncNow()

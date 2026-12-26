@@ -1461,15 +1461,16 @@ impl Session {
                         }
                         out.faults.push(describe(f));
                         if matches!(out.failure, None | Some(CliError::HeadAhead)) {
-                            // Asked because the home knows more than this member, whose time ran out: it wasn't renewed.
-                            let ended = matches!(f, Fault::Unauthorized { .. })
-                                .then(|| self.engine.account().member_ran_out(&self.identity.id(), env.now()))
-                                .filter(|ran_out| *ran_out)
-                                .and_then(|_| {
-                                    let code = if refusal.as_deref() == Some("refused:revoked") { "revoked" } else { "expired" };
-                                    Some(CliError::standing(code, crate::words::reason(code)?))
-                                });
-                            out.failure = ended.or_else(|| failure_of(f)).or(out.failure.take());
+                            // A member its home turns away is told why, in the home's word: it can't fetch the entry
+                            // that says so. One that the history here doesn't name is still waiting to be let in.
+                            let member = matches!(self.engine.me(), colophon_core::v05::account::Standing::Member(_));
+                            let out_of_it = refusal
+                                .as_deref()
+                                .and_then(|code| code.strip_prefix("refused:"))
+                                .filter(|code| matches!(*code, "revoked" | "expired"))
+                                .filter(|_| member && matches!(f, Fault::Unauthorized { .. }))
+                                .and_then(|code| Some(CliError::standing(code, crate::words::reason(code)?)));
+                            out.failure = out_of_it.or_else(|| failure_of(f)).or(out.failure.take());
                         }
                     }
                     if let Some(secs) = wait {

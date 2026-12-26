@@ -1173,11 +1173,6 @@ impl Account {
         self.d.auth.state().member_law_end_ms(id)
     }
 
-    /// Whether time alone keeps a member out at `at_ms`: its terms' end or the law's passed, and nobody removed it.
-    pub fn member_ran_out(&self, id: &str, at_ms: i64) -> bool {
-        self.d.auth.state().member_ran_out(id, at_ms)
-    }
-
     /// The home that orders this library's changes: the law's main home while it is current,
     /// else the policy's `primaryHome`, else the first current home.
     pub fn main_home(&self) -> Option<String> {

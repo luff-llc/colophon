@@ -359,7 +359,7 @@ fn access_renewed_after_its_end_comes_back() {
     let article = |id: &str| format!(r#"{{"id":"{id}","url":"https://example.com/{id}","title":"{id}"}}"#);
 
     // Long enough to set all of them up on a slow machine; the test waits for the end itself.
-    let end = std::time::SystemTime::now() + std::time::Duration::from_secs(75);
+    let end = std::time::SystemTime::now() + std::time::Duration::from_secs(120);
     let left = || end.duration_since(std::time::SystemTime::now()).expect("set up before the end");
     let agents: Vec<_> = ["Late", "Off", "Gone", "Short", "Dropped"].iter().map(|name| {
         let dir = tmp.join(name);
@@ -389,8 +389,7 @@ fn access_renewed_after_its_end_comes_back() {
         Ok(v) => (v["reason"].as_str().unwrap_or_default().to_string(), v["detail"].as_str().unwrap_or_default().to_string()),
     };
     let (reason, detail) = told(&dropped.0, &["sync"]);
-    assert_eq!(reason, "notGranted", "{detail}");
-    assert!(detail.contains("removed or has ended"), "{detail}");
+    assert_eq!(reason, "revoked", "{detail}");
     std::thread::sleep(left() + std::time::Duration::from_secs(2));
     // Removed after its end, which only its home knows.
     run(&owner, p, &["revoke", &gone.1]).unwrap();
