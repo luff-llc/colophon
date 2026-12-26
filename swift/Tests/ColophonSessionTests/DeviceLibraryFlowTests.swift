@@ -1939,6 +1939,8 @@ import ColophonHosts
         let foreign = String(repeating: account.first == "a" ? "b" : "a", count: 64)
         for (handle, notice) in [(account, nil), (foreign, .passkeyForAnotherLibrary), (nil, .passkeyCancelled)]
             as [(String?, LibraryNotice.Kind?)] {
+            // A device just let in still records work of its own for the library: a removal signed meanwhile is refused as stale.
+            #expect(await flow.session?.syncNow() == true)
             #expect(await owner.syncNow())
             try await owner.revoke(memberID: member, publish: true)
             door.remove(member)
@@ -2006,8 +2008,16 @@ import ColophonHosts
         let app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
         let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
         var note = DeviceAccount(account: account, home: URL(string: home.base), homeLabel: "Home")
+        if asking {
+            // A device that asks has its key and shows its request.
+            note.comparesCheck = true
+            _ = try await KeyCustody.keyID(of: app.keychain.keys)
+            try app.keychain.setAccountForOpening(note)
+            await flow.start()
+            guard case .waiting = flow.state else { Issue.record("expected to wait: \(flow.state)"); return }
+            note = try #require(try app.keychain.selected())
+        }
         note.knownHead = KnownHead(seq: 1, digest: String(repeating: "ab", count: 32))
-        note.comparesCheck = asking ? true : nil
         try app.keychain.setAccountForOpening(note)
         // Not asked for any more, the library is still known.
         if !asking { try app.keychain.deselect(account) }
