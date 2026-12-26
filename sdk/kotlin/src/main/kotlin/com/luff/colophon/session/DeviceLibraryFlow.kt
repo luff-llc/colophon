@@ -1563,7 +1563,7 @@ class DeviceLibraryFlow(
 
     /** When a change made now takes effect under the library's waiting time; null when changes take effect at once. */
     internal suspend fun delayEnd(session: ColophonSession): Long? =
-        session.changeDelaySeconds().takeIf { it > 0 }?.let { settings.now() + (it * 1000).toLong() }
+        session.knownChangeDelaySeconds().takeIf { it > 0 }?.let { settings.now() + (it * 1000).toLong() }
 
     /**
      * Changes what device or app [id] may do: [reads], [suggests] and [changes] only widen it here (each part at the

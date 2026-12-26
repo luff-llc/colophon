@@ -508,6 +508,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     /** How long this library's rules make a change wait before it takes effect, in seconds; zero when at once. */
     suspend fun changeDelaySeconds(): Double = facade { restore(); try { worker.lawDelaySeconds() } catch (e: CancellationException) { throw e } catch (_: Exception) { 0.0 } }
 
+    /** [changeDelaySeconds] for a step that signs by it: a wait that can't be read ends the step. */
+    internal suspend fun knownChangeDelaySeconds(): Double = facade { restore(); worker.lawDelaySeconds() }
+
     /** The signed end of a test library (ms), or null for a library that lasts. */
     suspend fun testLibraryEndMs(): Long? = facade { try { worker.testLibraryEndMs() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
 
