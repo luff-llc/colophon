@@ -159,17 +159,17 @@ pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliRe
     };
     result["into"] = json!(mark.library);
     if moved {
-        // Again on a run that finds it missing, and before the move is marked as over: the name belongs to the new ID, so the
-        // comparison above does not know it.
+        if mark.compared.is_none() {
+            Mark { library: mark.library.clone(), compared: Some(fingerprint) }.store(env, &opts.from)?;
+        }
+        // Last, and again on a run that finds it missing: the name belongs to the new ID, so the comparison above
+        // does not know it, and a run that stopped after it could not go on if the move was not marked as over.
         let name = old.readers().into_iter().find_map(|reader| reader.names_to_carry().1);
         if let (None, Some(name)) = (device.engine.account().names_to_carry().1, name) {
             // The records are there: a name that does not fit is given by hand.
             if let Err(error) = old.name(env, &mut device, &name) {
                 result["nameNotGiven"] = json!(error.detail());
             }
-        }
-        if mark.compared.is_none() {
-            Mark { library: mark.library.clone(), compared: Some(fingerprint) }.store(env, &opts.from)?;
         }
     } else {
         result["startAgain"] = json!(env.root.join(&mark.library).display().to_string());

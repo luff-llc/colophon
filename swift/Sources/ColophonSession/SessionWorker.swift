@@ -3404,6 +3404,18 @@ actor SessionWorker {
                 signers: [ownerID], rekeySigners: [ownerID], expires: expires)
             let (creation, created) = try await AccountCreator.create(params: params, identity: AccountIdentity(kind: .controller, id: ownerID),
                                                                        custody: custody, nowMs: nowMs)
+            // Each home is asked before anything is written: one that doesn't answer leaves no library behind, and the
+            // next try makes one.
+            var appoint: [[String: Any]] = [], asked: [String] = []
+            for home in configuration.homes {
+                guard let makeRequest = home.request else { continue }
+                let raw = try await makeRequest(created.account)
+                if let expires, !expires.matchesRequest(raw, library: created.account) {
+                    throw LibraryExpiryFailure.home
+                }
+                appoint.append(try Self.homeAct(raw))
+                asked.append(home.endpoint.absoluteString)
+            }
             try storage().write(created.stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) })
             journal.account = created.account; accountID = created.account
             try saveJournal()
@@ -3411,7 +3423,8 @@ actor SessionWorker {
             let owner = try await ColophonEngine.openCreated(creation, label: "org.luff.colophon.owner", source: MediumSource(try storage()),
                 listing: listed(try storage().listing()), account: created.account, identity: AccountIdentity(kind: .controller, id: ownerID),
                 namespaces: configuration.libraryNamespaces, deviceKey: try configuration.deviceSecrets.key(for: created.account), nowMs: nowMs)
-            try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody, expires: expires)
+            try await setUpFirstDevice(owner, account: created.account, ownerID: ownerID, custody: custody,
+                                       appoint: appoint, asked: asked)
             return try await reconcile()
         }
     }
@@ -3419,18 +3432,8 @@ actor SessionWorker {
     /// Lets in the homes and approves this device's member, with the creation's own
     /// engine (unlocked: the owner is not asked again). Every home comes in by one change of law.
     private func setUpFirstDevice(_ owner: ColophonEngine, account: String, ownerID: String, custody: KeyCustody,
-                                  expires: LibraryExpirySpec? = nil) async throws {
+                                  appoint: [[String: Any]], asked: [String]) async throws {
         do {
-            var appoint: [[String: Any]] = [], asked: [String] = []
-            for home in configuration.homes {
-                guard let makeRequest = home.request else { continue }
-                let raw = try await makeRequest(account)
-                if let expires, !expires.matchesRequest(raw, library: account) {
-                    throw LibraryExpiryFailure.home
-                }
-                appoint.append(try Self.homeAct(raw))
-                asked.append(home.endpoint.absoluteString)
-            }
             if !appoint.isEmpty { try await doActs(appoint, homes: asked, owner: owner, custody: custody, ownerID: ownerID) }
             let memberRaw = try await ownRequestBytesFor(account: account)
             // This device made the request itself, with its own member key: there is no second device to pair with,
