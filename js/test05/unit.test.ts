@@ -1,6 +1,7 @@
 // Unit tests of the session layer under Bun: the rules the other SDKs' checks found broken, each shown not to be here.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFileSync, utimesSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fs from 'node:fs';
+import { existsSync, lutimesSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -358,6 +359,47 @@ describe('private state', () => {
     await store.write(`saved-${j.account}.bin`, new Uint8Array([0, 0, 0, 1, 9]));
     expect(await new SavedStateCache(store).load(j.account)).toBeUndefined();
     expect(await store.list('saved-')).toEqual([]);
+  });
+
+  test('a damaged saved header reaches no other file of the store', async () => {
+    const account = 'a'.repeat(64), other = `saved-${'b'.repeat(64)}-x.part`;
+    for (const file of ['session.json', other, `saved-${account}.bin`]) {
+      const store = new MemoryPrivateStore();
+      await store.write('session.json', bytes('journal')); await store.write(other, bytes('other'));
+      await store.write(`saved-${account}.bin`, encodeSavedHeader({ verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', file }] }));
+      const cache = new SavedStateCache(store);
+      expect(await cache.load(account)).toBeUndefined();
+      await cache.save(account, { verifier: bytes('v'), checkpoint: bytes('c'), parts: [{ namespace: 'notes', bytes: bytes('p') }], kept: [] });
+      expect([await store.read('session.json'), await store.read(other)]).toEqual([bytes('journal'), bytes('other')]);
+      expect((await cache.load(account))?.parts).toEqual([{ namespace: 'notes', bytes: bytes('p') }]);
+    }
+  });
+
+  test('opening a file store removes what a stopped write left a day ago, and nothing else', async () => {
+    const directory = temporary(), store = new FilePrivateStore(directory);
+    await store.write('session.json', bytes('journal'));
+    const left = (id: string) => `.saved-x.bin.${id}.tmp`;
+    const yesterday = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    const old = left(crypto.randomUUID()), running = left(crypto.randomUUID()), folder = left(crypto.randomUUID()), link = left(crypto.randomUUID());
+    const near = ['.notes.tmp', left(crypto.randomUUID()).slice(1), left(crypto.randomUUID().toUpperCase().replace(/^./, 'A'))];
+    for (const name of [old, running, ...near]) writeFileSync(join(directory, name), 'part');
+    mkdirSync(join(directory, folder));
+    symlinkSync(join(directory, 'session.json'), join(directory, link));
+    for (const name of [old, folder, ...near, 'session.json']) utimesSync(join(directory, name), yesterday, yesterday);
+    lutimesSync(join(directory, link), yesterday, yesterday);
+    new FilePrivateStore(directory);
+    expect(readdirSync(directory).sort()).toEqual([running, folder, link, ...near, 'session.json'].sort());
+    expect(readFileSync(join(directory, 'session.json'), 'utf8')).toBe('journal');
+  });
+  test('a write whose unfinished file is taken away fails and leaves the earlier file', async () => {
+    const directory = temporary(), store = new FilePrivateStore(directory);
+    await store.write('session.json', bytes('journal'));
+    const fsync = spyOn(fs, 'fsyncSync').mockImplementation(() => {
+      for (const name of readdirSync(directory)) if (name.endsWith('.tmp')) rmSync(join(directory, name));
+    });
+    try { await expect(store.write('session.json', bytes('later'))).rejects.toBeInstanceOf(StorageError); } finally { fsync.mockRestore(); }
+    expect(readdirSync(directory)).toEqual(['session.json']);
+    expect(readFileSync(join(directory, 'session.json'), 'utf8')).toBe('journal');
   });
 });
 

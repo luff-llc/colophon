@@ -259,9 +259,30 @@ export class FileMedium implements RecordMedium {
   changes(listener: () => void): () => void { return this.hints.add(listener); }
 }
 
-/** The private files of one device in a folder; each write is a synchronised sibling renamed into place. */
+/** How old an unfinished write must be before it is taken for one whose process was stopped. */
+const LEFTOVER_MS = 24 * 60 * 60 * 1000;
+/** The name `FilePrivateStore.write` gives a file until it is complete (`SecretDirectory.insert` uses the same shape). */
+const UNFINISHED = /^\.[A-Za-z0-9][A-Za-z0-9._-]*\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp$/;
+
+/**
+ * The private files of one device in a folder; each write is a synchronised sibling renamed into place. A process stopped
+ * during a write leaves that sibling, which nothing reads: opening the store removes those that are a day old.
+ */
 export class FilePrivateStore implements PrivateStore {
-  constructor(readonly directory: string) { fs.mkdirSync(directory, { recursive: true }); }
+  constructor(readonly directory: string) {
+    fs.mkdirSync(directory, { recursive: true });
+    this.clearUnfinished();
+  }
+  /** Only tidies: whatever stops it, the store opens. */
+  private clearUnfinished(): void {
+    let files: ReturnType<typeof fs.readdirSync>;
+    try { files = fs.readdirSync(this.directory, { withFileTypes: true }); } catch { return; }
+    for (const file of files) {
+      if (!file.isFile() || !UNFINISHED.test(file.name)) continue;
+      const path = join(this.directory, file.name);
+      try { if (Date.now() - fs.lstatSync(path).mtimeMs > LEFTOVER_MS) fs.rmSync(path, { force: true }); } catch { /* another process removed it */ }
+    }
+  }
   private path(name: string): string {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/.test(name)) throw StorageError.invalidPath(name);
     return join(this.directory, name);
