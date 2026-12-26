@@ -494,6 +494,136 @@ fn feeds_review_answers_connections_views_and_subscriptions() {
     assert_eq!(q(&s, "invalid", json!({}))["total"], 0);
 }
 #[test]
+fn queue_replaces_at_its_revision_and_keeps_a_stale_order_aside() {
+    let mut s = SavedState::default();
+    assert_eq!(
+        q(&s, "queue", json!({})),
+        json!({"revision":null,"items":[]})
+    );
+    add(
+        &mut s,
+        1,
+        "capture",
+        json!({"id":"a","title":"One","url":"https://example.org/a"}),
+    );
+    add(&mut s, 2, "capture", json!({"id":"b","title":"Two"}));
+    add(
+        &mut s,
+        3,
+        "setQueue",
+        json!({"items":["b","unknown","a"],"expect":null}),
+    );
+    let listed = json!([
+        {"id":"b","title":"Two","url":null},
+        {"id":"a","title":"One","url":"https://example.org/a"}
+    ]);
+    assert_eq!(
+        q(&s, "queue", json!({})),
+        json!({"revision":"op3","items":listed})
+    );
+
+    add(&mut s, 4, "setQueue", json!({"items":["a"],"expect":null}));
+    assert_eq!(q(&s, "queue", json!({}))["revision"], "op3");
+    let aside = q(&s, "conflicts", json!({"object":"queue"}));
+    assert_eq!(aside["rows"][0]["operation"], "op4");
+    assert_eq!(aside["rows"][0]["candidate"]["items"], json!(["a"]));
+
+    add(
+        &mut s,
+        5,
+        "delete",
+        json!({"id":"b","expectActivity":"op2"}),
+    );
+    assert_eq!(q(&s, "queue", json!({}))["items"], json!([listed[1]]));
+    let mut agent = op(6, "setQueue", json!({"items":[],"expect":"op3"}));
+    agent.origin = "ai".into();
+    ReadingSaved.apply(&mut s, &agent);
+    assert_eq!(
+        q(&s, "queue", json!({})),
+        json!({"revision":"op6","items":[]})
+    );
+
+    add(
+        &mut s,
+        7,
+        "setQueue",
+        json!({"items":["a","a"],"expect":"op6"}),
+    );
+    add(&mut s, 8, "setQueue", json!({"items":["a"]}));
+    let many: Vec<_> = (0..201).map(|n| format!("i{n}")).collect();
+    add(&mut s, 9, "setQueue", json!({"items":many,"expect":"op6"}));
+    assert_eq!(q(&s, "invalid", json!({}))["total"], 3);
+    assert_eq!(q(&s, "queue", json!({}))["revision"], "op6");
+}
+/// Devices that were offline each send an order made from one that is gone. The newest twenty are kept, and the next
+/// order answers those it names.
+#[test]
+fn stale_orders_are_bounded_and_answered_by_name() {
+    let mut s = SavedState::default();
+    add(&mut s, 1, "capture", json!({"id":"a","title":"One"}));
+    // A conflict of something else stays where it is, whatever happens to the queue's.
+    add(&mut s, 2, "capture", json!({"id":"a","title":"Another"}));
+    let other = q(&s, "conflicts", json!({"object":"a"}))["rows"].clone();
+    assert_eq!(other.as_array().unwrap().len(), 1);
+    add(&mut s, 3, "setQueue", json!({"items":["a"],"expect":null,"note":"kept"}));
+    for n in 4..34 {
+        add(&mut s, n, "setQueue", json!({"items":[format!("i{n}")],"expect":null}));
+    }
+    let aside = |s: &SavedState| -> Vec<String> {
+        let page = q(s, "conflicts", json!({"object":"queue","limit":100}));
+        page["rows"].as_array().unwrap().iter().map(|r| r["operation"].as_str().unwrap().to_owned()).collect()
+    };
+    let mut kept = aside(&s);
+    kept.sort();
+    let mut newest: Vec<_> = (14..34).map(|n| format!("op{n}")).collect();
+    newest.sort();
+    assert_eq!(kept, newest);
+    assert_eq!(q(&s, "queue", json!({}))["revision"], "op3");
+
+    // An order that is itself stale answers nothing.
+    add(&mut s, 34, "setQueue", json!({"items":[],"expect":null,"resolves":["op20"]}));
+    assert!(aside(&s).contains(&"op20".to_owned()));
+    add(&mut s, 35, "setQueue", json!({"items":["i20","a"],"expect":"op3","resolves":["op20","op21","gone"]}));
+    let left = aside(&s);
+    assert_eq!(left.len(), 18);
+    assert!(!left.contains(&"op20".to_owned()) && !left.contains(&"op21".to_owned()) && left.contains(&"op34".to_owned()));
+    assert_eq!(q(&s, "conflicts", json!({"object":"a"}))["rows"], other);
+    // Nothing of the order before stays beside the new one.
+    let queue = ReadingSaved.query(&s, "read", &json!({})).unwrap()["queue"].clone();
+    assert_eq!((&queue["revision"], &queue["items"]), (&json!("op35"), &json!(["i20","a"])));
+    assert!(queue.get("extensions").is_none() && queue.get("resolves").is_none(), "{queue}");
+    // It survives a restore: the index of conflicts still names the right ones.
+    let stored = serde_json::to_string(&s).unwrap();
+    let restored: SavedState = serde_json::from_str(&stored).unwrap();
+    assert_eq!(aside(&restored), left);
+
+    add(&mut s, 36, "setQueue", json!({"items":[],"expect":"op35","resolves":["op22","op22"]}));
+    assert_eq!(q(&s, "invalid", json!({}))["total"], 1);
+}
+#[test]
+fn an_agent_suggests_a_queue_and_never_replaces_it() {
+    use colophon_core::domain::AgentPolicy;
+    assert_eq!(ReadingSaved.agent_policy("setQueue"), AgentPolicy::ProposeOnly);
+    assert_eq!(ReadingSaved.read_since("setQueue"), colophon_core::v05::readers::QUEUES);
+    for spec in ReadingSaved.operations().iter().filter(|spec| spec.name != "setQueue") {
+        assert_eq!(ReadingSaved.read_since(&spec.name), 0, "{}", spec.name);
+    }
+}
+#[test]
+fn a_projection_stored_before_the_queue_loads_or_is_folded_again() {
+    let (s, _) = populated();
+    let mut stored = serde_json::to_value(&s).unwrap();
+    stored.as_object_mut().unwrap().remove("queue");
+    let restored = ReadingSaved.restore_state(&stored.to_string()).unwrap();
+    let queue = restored.query("queue", &json!({})).unwrap();
+    assert_eq!(queue["value"], json!({"revision":null,"items":[]}));
+    // A kind still unknown changes nothing; one the older build passed over needs a fold from the records.
+    stored["unsupported"] = json!(["future.graph"]);
+    assert!(ReadingSaved.restore_state(&stored.to_string()).is_ok());
+    stored["unsupported"] = json!(["setQueue"]);
+    assert!(ReadingSaved.restore_state(&stored.to_string()).is_err());
+}
+#[test]
 fn source_only_attach_images_and_unknown_fields() {
     let mut s = SavedState::default();
     add(
@@ -578,7 +708,7 @@ fn query_paging_binding_bounds_and_tool_specs() {
     assert!(ReadingSaved
         .query(&s, "items", &json!({"query":{"unknown":true}}))
         .is_err());
-    assert_eq!(ReadingSaved.operations().len(), 24);
+    assert_eq!(ReadingSaved.operations().len(), 25);
     let names: Vec<_> = ReadingSaved
         .operations()
         .into_iter()

@@ -28,8 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// with the rules `basis`, `basisFree`, `once` and `maker` or in a later language, laws that ask a
 /// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]). 6 reads the
 /// settlement of a fork: test builds that said 5 were made before that operation. 7 reads an address with a
-/// port ([`PORTS`]).
-pub const READS: u32 = 7;
+/// port ([`PORTS`]). 8 shows the listening queue of saved articles ([`QUEUES`]).
+pub const READS: u32 = 8;
 /// What the 1.0 format asks of every reader of a 1.0 library, whatever is in it (`reads` in
 /// `conformance/1.0/format.json`). Until that format is frozen it is raised with [`READS`] when a
 /// rule changes under entries that look the same. Once it is frozen it stays, while [`READS`] goes on.
@@ -43,6 +43,14 @@ const PORTS: u32 = 7;
 /// as if nobody had accepted anything, so no entry asks for this: the answer that accepts the
 /// first one in a section does (`Engine::left_behind`), of whoever reads that section.
 pub const GROUPS: u32 = 5;
+/// What a reader says that shows the listening queue of saved articles (`setQueue`). An earlier build keeps the record and
+/// follows the library past it, but shows no queue and counts the section as holding something it doesn't know. No person is
+/// asked to leave it behind: the queue is written only where every app is known to read it (`Engine::every_app_reads`).
+pub const QUEUES: u32 = 8;
+/// Why a record of a kind some app on the library may not know was not written: the reason of a refused start, and the
+/// start of the detail of a refused finish.
+pub const NOT_READ_BY_ALL: &str = "notReadByAll: some app or device on this library is too old for this change, or hasn't \
+said that it can read it. Open and update each of them, then try again";
 /// What a reader of the packed storage format says at least: every build that says anything reads it.
 pub const PACKS: u32 = 2;
 /// The request header a build says this in: `<reads>; <app>/<version>`, or `<reads>` alone. A home
@@ -677,6 +685,11 @@ pub fn any_in_use(left: &[LeftBehind], listed: Option<&Listed>, now: i64) -> boo
 /// the home's clock with the one of the device that let the member in ([`since_joined`]). `listed` is a list no
 /// older than [`LIST_FRESH_MS`]: a member let in since may be missing here too.
 pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
+    all_read(account, listed, level, |_| false)
+}
+
+/// [`devices_read`], where a member that `known` answers for need not have called. What it said still counts.
+pub(crate) fn all_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool) -> bool {
     let now = account.now_ms();
     let until = noted_until(listed, now);
     if until.saturating_sub(listed.since) < IN_USE_MS {
@@ -686,7 +699,8 @@ pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
         listed.readers.iter().filter_map(|r| Some((r, noted_at(r, now)?))).collect();
     let asked = Asked::of(account);
     let members = current(account).into_iter().map(|m| {
-        (format!("member:{}", m.member.id), Some(asked.issued(m.member.since)))
+        let joined = (!known(&m)).then(|| asked.issued(m.member.since));
+        (format!("member:{}", m.member.id), joined)
     });
     // A device that founded a library may call with its key, and no key has to.
     let keys = keys(account).into_iter().map(|(id, _)| (format!("controller:{id}"), None));
@@ -695,6 +709,25 @@ pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
         joined.is_none_or(|joined| mine.clone().any(|(_, at)| since_joined(joined, *at)))
             && mine.all(|(r, at)| until.saturating_sub(*at) >= IN_USE_MS || r.reads >= level)
     })
+}
+
+/// Whether nobody but `known` is a member of the library: then only a key could have another app on it.
+pub(crate) fn only(account: &Account, known: impl Fn(&MemberInfo) -> bool) -> bool {
+    current(account).iter().all(known)
+}
+
+/// Whether a member is only there to bring records in: a key for a few days that shows nobody anything.
+pub(crate) fn brings_in(account: &Account, member: &MemberInfo) -> bool {
+    account.record_authority().member(&member.member.id).is_some_and(|m| m.terms.import())
+}
+
+/// Whether an app that said it reads less than `level` was here within [`IN_USE_MS`], under a key that still has access.
+pub(crate) fn an_older_one_was_here(account: &Account, rows: &[Row], level: u32) -> bool {
+    let now = account.now_ms();
+    let here: BTreeSet<String> = current(account).into_iter().map(|m| format!("member:{}", m.member.id))
+        .chain(keys(account).into_iter().map(|(id, _)| format!("controller:{id}")))
+        .collect();
+    rows.iter().any(|r| r.reads < level && now.saturating_sub(r.at) < IN_USE_MS && here.contains(&r.signer))
 }
 
 /// Whether `me` may read a home's list ([`super::inbox::may_answer_requests`]: the library's keys

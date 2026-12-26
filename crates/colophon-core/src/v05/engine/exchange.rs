@@ -713,6 +713,8 @@ pub struct State {
     receipted: BTreeMap<String, BTreeSet<String>>,
     /// The app this engine runs in, as homes are told it: its name and version.
     app: (String, String),
+    /// The other keys this program holds here ([`Engine::set_own_keys`]).
+    own_keys: BTreeSet<String>,
 }
 
 /// A home's part of [`CannotFollow`]: the entry held, and the first and last pass that ended there.
@@ -1349,6 +1351,12 @@ impl<S: RecordSource> Engine<S> {
         self.exchange.app = (readers::clean(app), readers::clean(version));
     }
 
+    /// Name the other keys of the library that this same program holds here and calls with: they read what it reads.
+    /// Never a key another device or another app may use too.
+    pub fn set_own_keys(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.exchange.own_keys = ids.into_iter().collect();
+    }
+
     /// What the homes noted of who follows the library, one row per key and app (its newest), and
     /// since when the home that began last has kept them. None when no home has said.
     pub fn listed_readers(&self) -> Option<Listed> {
@@ -1479,15 +1487,45 @@ impl<S: RecordSource> Engine<S> {
     /// said, while one said it longer than [`readers::LIST_FRESH_MS`] ago, and while a current
     /// member is on no list.
     pub fn may_pack(&self) -> bool {
+        self.lists_are_fresh()
+            && self
+                .listed_readers()
+                .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
+    }
+
+    /// Whether every app on the library is known to read what asks for `level`, so that a record older ones wouldn't show
+    /// may be written ([`crate::domain::DomainModule::read_since`]). As [`Engine::may_pack`], with three differences. This
+    /// app reads what this build does, under each key it holds ([`Engine::set_own_keys`]), whatever its last call said
+    /// before it was updated. A key that only brings records in shows nothing, so it needn't have called. And where that
+    /// leaves no other member there is nobody a list could name but another app under a key: one that said less in the last
+    /// [`readers::IN_USE_MS`] still counts, and no list is waited for. So a new library has its queue from the first day.
+    pub fn every_app_reads(&self, level: u32) -> bool {
+        if level > readers::READS {
+            return false;
+        }
+        let me = self.account.identity().id();
+        let own = |id: &str| id == me || self.exchange.own_keys.contains(id);
+        let known = |m: &crate::v05::account::MemberInfo| own(&m.member.id) || readers::brings_in(&self.account, m);
+        let mut listed = self.listed_readers();
+        for row in listed.iter_mut().flat_map(|l| &mut l.readers) {
+            if row.app == self.exchange.app.0 && row.signer.split_once(':').is_some_and(|(_, id)| own(id)) {
+                row.reads = readers::READS;
+            }
+        }
+        if readers::only(&self.account, known) {
+            return !listed.is_some_and(|l| readers::an_older_one_was_here(&self.account, &l.readers, level));
+        }
+        self.lists_are_fresh() && listed.is_some_and(|l| readers::all_read(&self.account, &l, level, known))
+    }
+
+    /// Whether every home's list is held and no older than [`readers::LIST_FRESH_MS`].
+    fn lists_are_fresh(&self) -> bool {
         let now = self.account.now_ms();
         let fresh = |home: &str| {
             let at = self.exchange.homes.get(home).filter(|h| h.readers.is_some()).and_then(|h| h.readers_at_ms);
             at.is_some_and(|at| (0..readers::LIST_FRESH_MS).contains(&now.saturating_sub(at)))
         };
         self.account.homes().iter().all(|h| fresh(&h.id))
-            && self
-                .listed_readers()
-                .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
     }
 
     /// Whether, and since when, this version is too old for what a home has of the library's

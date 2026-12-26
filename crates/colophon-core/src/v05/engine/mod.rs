@@ -1855,9 +1855,36 @@ impl<S: RecordSource> Engine<S> {
             .account
             .begin_write_claimed(namespace, kind, payload, level, claimed_ms, seed)?;
         if let Ok(action) = &mut r {
+            if let Some(d) = self.unread_by_some(action) {
+                return Ok(Err(d));
+            }
             action.retained = retain;
         }
         Ok(r)
+    }
+
+    /// Refuse a record that some app on the library may not know the kind of ([`Engine::every_app_reads`]). Asked before
+    /// anything is signed, and again when it is finished: a member may have joined, or a list have changed, meanwhile.
+    fn unread_by_some(&self, action: &crate::v05::account::PendingAction) -> Option<Denial> {
+        let unread = action.asks_readers > 0 && !self.every_app_reads(action.asks_readers);
+        let (reason, detail) = readers::NOT_READ_BY_ALL.split_once(": ")?;
+        unread.then(|| Denial::new(reason, detail))
+    }
+
+    /// Accept or decline suggestions ([`Account::begin_resolution`]). A yes to one that holds a record some app on the
+    /// library may not know is refused here (`unavailable`, `notReadByAll: …`), before it is signed.
+    pub fn begin_resolution(
+        &self,
+        namespace: &str,
+        accept: bool,
+        proposals: &[String],
+        seed: [u8; 32],
+    ) -> Result<crate::v05::account::PendingAction> {
+        let action = self.account.begin_resolution(namespace, accept, proposals, seed)?;
+        match self.unread_by_some(&action) {
+            Some(_) => Err(Failure::Unavailable(readers::NOT_READ_BY_ALL.into())),
+            None => Ok(action),
+        }
     }
 
     /// Live heads the target write must retain, as storage paths and exact verified bytes.
@@ -1929,6 +1956,7 @@ impl<S: RecordSource> Engine<S> {
             }
         }
         let mut retained = std::mem::take(&mut action.retained);
+        action.read_by_all = self.unread_by_some(&action).is_none();
         let mut f = self.account.finish(action, signatures)?;
         if f.unrecorded {
             // The live heads it keeps are held already, and become durable whatever the home says.
@@ -2090,6 +2118,12 @@ impl<S: RecordSource> Engine<S> {
             ..
         } = &mut r
         {
+            if let Some(d) = self.unread_by_some(&p.action) {
+                if let Some(id) = p.request_id().map(str::to_owned) {
+                    self.account.release_tool_call(&id);
+                }
+                return Ok(Outcome::failure(d));
+            }
             let retain = match &namespace {
                 Some((ns, _)) => self.heads_to_retain(ns, &payload),
                 None => Ok(Vec::new()),
@@ -2118,6 +2152,8 @@ impl<S: RecordSource> Engine<S> {
     ) -> Result<(Written, crate::v05::account::CallResult)> {
         self.check_ready()?;
         let retained = std::mem::take(&mut pending.action.retained);
+        // Refused by the account, which then lets the request go.
+        pending.action.read_by_all = self.unread_by_some(&pending.action).is_none();
         let done = self.account.finish_tool_call(pending, signatures)?;
         let written = self.written_with_retained(done.finished, retained)?;
         Ok((written, done.result))
@@ -2361,13 +2397,14 @@ impl<S: RecordSource> Engine<S> {
                 self.check_import_blob(namespace, &manifest)?;
             }
         }
-        self.account.begin_write(
+        let begun = self.account.begin_write(
             namespace,
             crate::imports::BATCH_KIND,
             payload,
             crate::v05::records::Level::Write,
             seed,
-        )
+        )?;
+        Ok(begun.and_then(|action| self.unread_by_some(&action).map_or(Ok(action), Err)))
     }
 
     // -----------------------------------------------------------------------------------------

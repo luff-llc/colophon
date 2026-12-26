@@ -30,6 +30,18 @@ and whoever makes older builds show the library wrongly asks for it, in `Engine:
 has nobody to ask. Only those who can open that section are named. A home reads no records, so none is asked of it. A newcomer to a 1.0
 library is asked for `V1_ASKS`, which covers this one. A later level of this sort needs a rule of its own in `library_needs`.
 
+A new record kind of a built-in section goes one further: nobody is asked, and it isn't written until every app is known to
+read it. Raise `READS`, name the level as `QUEUES` does (`setQueue`, the listening queue of saved articles), and answer it from
+the module's `read_since`. The engine does the rest for a write, a tool call, an import and the acceptance of a suggestion, in
+every language: it refuses with `notReadByAll`, before anything is signed and again at the finish, unless
+`Engine::every_app_reads` says yes. That is the rule of `devices_read` below, so a library with several devices waits until its
+homes have kept readers for 30 days, and a device that hasn't seen its home for a day waits for it. Where this device is the
+only member it needs no list. Another key that the same program calls with counts as this device (`Engine::set_own_keys`; the
+CLI names the keys in its folder), and a key that only brings records in shows nothing, so nobody waits for it to call. Making a suggestion waits for nobody. A move into a library where somebody is older stops at that
+record with the same reason; run again once they are updated, it goes on. `library_needs` doesn't ask a newcomer for such a
+level: an older app that joins opens the library and keeps the records, shows everything else, and holds back only the next
+record of that kind.
+
 For a new storage format, give it a number as `PACKS` has, and write it only when `devices_read` answers true for that number:
 every current member, device or agent, is listed with it, on lists no older than `LIST_FRESH_MS` (24 hours).
 

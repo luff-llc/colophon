@@ -1295,6 +1295,24 @@ impl Derived {
         Ok(rows)
     }
 
+    /// What showing a record of `ns` asks of a version ([`DomainModule::read_since`](crate::domain::DomainModule::read_since)):
+    /// the most any record in it does, for one that carries others.
+    pub(super) fn asks_of_readers(&self, ns: &str, kind: &str, payload: &Value) -> u32 {
+        let Some(module) = self.auth.modules().module(ns).filter(|_| self.auth.kinds(ns).is_none()) else {
+            return 0;
+        };
+        if kind == suggest::KIND || kind == crate::imports::BATCH_KIND {
+            let children = payload["children"].as_array().into_iter().flatten();
+            return children.filter_map(|child| child["kind"].as_str()).map(|kind| module.read_since(kind)).max().unwrap_or(0);
+        }
+        module.read_since(kind)
+    }
+    /// The same of what accepting `proposals` writes.
+    pub(super) fn acceptance_asks(&self, ns: &str, proposals: &[String]) -> u32 {
+        let named = self.judgement.proposals.iter().filter(|p| p.namespace == ns && proposals.contains(&p.id));
+        named.map(|p| self.asks_of_readers(ns, &p.kind, &p.payload)).max().unwrap_or(0)
+    }
+
     /// Whether accepting `proposals` would accept the first suggestion of several records in `ns`.
     pub(super) fn first_group(&self, ns: &str, proposals: &[String]) -> bool {
         let groups = || self.judgement.proposals.iter().filter(|p| p.namespace == ns && p.kind == suggest::KIND);

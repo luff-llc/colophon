@@ -181,6 +181,8 @@ pub fn reason(code: &str) -> Option<&'static str> {
         "outdated" => "Someone else changed this record first. Read it again before deciding.",
         "invalidPayload" => "That isn't in the shape this part of the library takes.",
         "malformed" => "That isn't something this program can read.",
+        "notReadByAll" => "An app or device on this library is too old for this, or hasn't said that it can \
+                      read it. Open and update each of them, then try again.",
         "awaitingApproval" => "This key is still waiting to be let in.",
         "notJoined" => "This computer has no key for that library yet.",
         _ => return None,

@@ -418,6 +418,12 @@ fn standing_here(member: &MemberFile, replica: &Replica, stores: Stores, now: i6
     Ok(stores.into_iter().filter(|(path, bytes)| stands(path, bytes)).collect())
 }
 
+/// The keys of one library that are kept in this folder. This program is what calls with each of them.
+fn keys_here(dir: &MemberDir) -> Vec<String> {
+    let all = crate::dir::list_members(&dir.root).unwrap_or_default();
+    all.iter().filter(|d| d.account == dir.account).filter_map(|d| Some(MemberFile::load(d).ok()?.member)).collect()
+}
+
 /// The engine over a member's replica, unlocked for the parts its file names.
 fn open_engine(
     replica: &Replica,
@@ -494,6 +500,7 @@ impl Session {
         let replica = if Preview::active() { replica.trial() } else { replica };
         let unsaid = if persist { take_changes_here(&dir, &member, &replica, env.now())? } else { Vec::new() };
         let mut engine = open_engine(&replica, &member, &identity, *key.seal, &state, APP, env.now())?;
+        engine.set_own_keys(keys_here(&dir));
         // The ledger is restored after the records are loaded, so a reservation whose record
         // the replica holds is settled at once.
         let settled = engine.restore_tool_ledger(state.ledger.clone())?;
@@ -523,7 +530,8 @@ impl Session {
         let key = KeyFile::load(&self.dir)?;
         let replica = self.replica.trial();
         let identity = identity_of(&key)?;
-        let engine = open_engine(&replica, &self.member, &identity, *key.seal, &self.state, self.app, env.now())?;
+        let mut engine = open_engine(&replica, &self.member, &identity, *key.seal, &self.state, self.app, env.now())?;
+        engine.set_own_keys(keys_here(&self.dir));
         Ok(Self {
             dir: self.dir.clone(),
             member: self.member.clone(),
@@ -861,6 +869,7 @@ impl Session {
     fn reopen(&mut self, env: &Env) -> CliResult<()> {
         let key = KeyFile::load(&self.dir)?;
         self.engine = open_engine(&self.replica, &self.member, &self.identity, *key.seal, &self.state, self.app, env.now())?;
+        self.engine.set_own_keys(keys_here(&self.dir));
         self.engine.restore_tool_ledger(self.state.ledger.clone())?;
         Ok(())
     }
@@ -1603,6 +1612,7 @@ impl Session {
         let seal = KeyFile::load(&self.dir)?.seal;
         let mut engine =
             open_engine(&self.replica, &member, &self.identity, *seal, &self.state, self.app, env.now())?;
+        engine.set_own_keys(keys_here(&self.dir));
         engine.restore_tool_ledger(self.state.ledger.clone())?;
         // Kept only once they open, so a part that does not is tried again next time.
         member.store(&self.dir)?;

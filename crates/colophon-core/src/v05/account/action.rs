@@ -32,7 +32,7 @@ use colophon_law::rules::Answer;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
-use crate::v05::readers::Asks;
+use crate::v05::readers::{self, Asks};
 use crate::v05::records::{EpochKeys, HeldRecord, Level};
 use crate::v05::slots::{PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
@@ -148,6 +148,10 @@ pub struct PendingAction {
     pub(crate) unasked: bool,
     /// The section in which this accepts the first suggestion of several records.
     pub(crate) first_group_in: Option<String>,
+    /// What showing the record this writes asks of every app on the library ([`crate::v05::readers`]); 0 for almost
+    /// every one. Above 0 it is finished only once the engine has found that they all read it (`read_by_all`).
+    pub(crate) asks_readers: u32,
+    pub(crate) read_by_all: bool,
     stage: Stage,
 }
 enum Stage {
@@ -468,6 +472,8 @@ impl Account {
             takes: false,
             unasked: false,
             first_group_in: None,
+            asks_readers: 0,
+            read_by_all: false,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1182,6 +1188,8 @@ impl Account {
             takes: false,
             unasked: false,
             first_group_in: None,
+            asks_readers: 0,
+            read_by_all: false,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1723,12 +1731,18 @@ impl Account {
             self.d.check_suggestion(namespace, &payload, &me)?;
         }
         let mut first_group = false;
+        // A suggestion shows nowhere as fact: what it holds is asked of whoever accepts it.
+        let mut asks_readers = match level {
+            Level::Propose => 0,
+            _ => self.d.asks_of_readers(namespace, kind, &payload),
+        };
         if kind == "colophon.accept" {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
             self.d.check_acceptance(namespace, &targets, &me)?;
             first_group = self.d.first_group(namespace, &targets);
+            asks_readers = self.d.acceptance_asks(namespace, &targets);
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1762,6 +1776,7 @@ impl Account {
         let steps = vec![prepared.step().clone()];
         let mut action = self.pending_for("write", Work::Operation(Box::new(prepared)), steps);
         action.first_group_in = first_group.then(|| namespace.to_owned());
+        action.asks_readers = asks_readers;
         Ok(Ok(action))
     }
 
@@ -1851,6 +1866,7 @@ impl Account {
         let steps = vec![prepared.step().clone()];
         let mut action = self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps);
         action.first_group_in = (accept && self.d.first_group(namespace, proposals)).then(|| namespace.to_owned());
+        action.asks_readers = if accept { self.d.acceptance_asks(namespace, proposals) } else { 0 };
         Ok(action)
     }
 
@@ -2150,7 +2166,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, stage, on } = action;
+        let PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -2160,7 +2176,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, stage: Stage::Sign(stage), on })
+        Ok(PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, asks_readers, read_by_all, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,
@@ -2182,6 +2198,9 @@ impl Account {
         // it records nothing once stopped; the entry that makes a raise final is recorded while the
         // account is not yet stopped).
         self.refuse_stale(&action)?;
+        if action.asks_readers > 0 && !action.read_by_all {
+            return Err(unavailable(readers::NOT_READ_BY_ALL));
+        }
         let info = action.info;
         let Stage::Sign(stage) = action.stage else {
             return Err(malformed("the PRF assertions have not been provided"));

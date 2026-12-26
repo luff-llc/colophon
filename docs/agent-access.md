@@ -571,6 +571,7 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 | `reviseAnnotation` on the person's threads | ProposeOnly | |
 | `followFeed`, `organizeFeed`, `reviseView`, `reviseConnection` | ProposeOnly | |
 | `refreshFeed` | Allowed | |
+| `setQueue` | ProposeOnly | The listening queue is replaced whole, so an agent offers an order and the person takes it. `expect` names the order it replaces. |
 | `unfollowFeed`, `changeReview`, `keepAnswer`, `setAnswerVisibility`, `setMagazineSubscription`, deletion and restore kinds, capture checkpoints | Withheld | |
 
 The domain also needs request and response kinds (rule 3), specified in its own document.

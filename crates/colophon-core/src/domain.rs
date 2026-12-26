@@ -98,6 +98,12 @@ pub trait DomainModule: Send + Sync {
         false
     }
 
+    /// The least [`READS`](crate::v05::readers::READS) of a version that shows what a record of `kind` says; 0 for a
+    /// kind every version has. The engine writes such a record only where every app on the library is known to read it.
+    fn read_since(&self, _kind: &str) -> u32 {
+        0
+    }
+
     /// Category for the identity reservation index within the namespace.
     fn identity_category(&self, _kind: &str) -> &'static str {
         "object"
