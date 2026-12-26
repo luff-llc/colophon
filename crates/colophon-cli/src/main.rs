@@ -99,13 +99,13 @@ fn main() {
         Ok(reply) => {
             let _ = match (&reply.text, json) {
                 (Some(t), false) => writeln!(out, "{}", colophon_cli::words::plain(t)),
-                _ => writeln!(out, "{}", reply.value),
+                _ => writeln!(out, "{}", colophon_cli::words::json(&reply.value)),
             };
             reply.exit
         }
         Err(e) => {
             if json {
-                let _ = writeln!(out, "{}", e.to_json());
+                let _ = writeln!(out, "{}", colophon_cli::words::json(&e.to_json()));
             }
             eprintln!("colophon: {}", colophon_cli::words::plain(e.detail()));
             if matches!(e, CliError::Usage(_)) {

@@ -1003,7 +1003,7 @@ fn find_home(
     let t = bare(target);
     let exact: Vec<_> = homes
         .iter()
-        .filter(|h| h.id == target || h.label == target || h.endpoints.iter().any(|e| bare(e) == t))
+        .filter(|h| h.id == target || h.label == shown(target) || h.endpoints.iter().any(|e| bare(e) == t))
         .collect();
     let found: Vec<_> = if exact.is_empty() {
         homes
@@ -3213,8 +3213,8 @@ fn inbox(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Repl
         format!(
             "{} {}: {}",
             m["at"].as_str().unwrap_or(""),
-            m["fromLabel"].as_str().unwrap_or("?"),
-            m["text"].as_str().unwrap_or("")
+            shown(m["fromLabel"].as_str().unwrap_or("?")),
+            crate::words::set_in(m["text"].as_str().unwrap_or(""))
         )
     };
     let (mut found, mut cursor) = messages(&s, o.get("--since"))?;
@@ -3241,7 +3241,7 @@ fn inbox(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Repl
             idle = FIRST_MS;
         }
         for m in found.drain(..) {
-            println!("{}", m);
+            println!("{}", crate::words::json(&m));
         }
         let wait = match s.sync(env) {
             Ok(_) => {

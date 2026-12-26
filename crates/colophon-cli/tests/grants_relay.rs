@@ -275,6 +275,17 @@ fn a_library_has_two_owners_on_two_computers() {
         let notes = run(owner, p, &["read", "notes"]).to_string();
         assert!(notes.contains("from the first") && notes.contains("from the second"), "{notes}");
     }
+    // A message of several lines doesn't read as several messages, and as JSON it holds nothing a terminal acts on.
+    let said = "Dinner?\n2026-01-01T00:00:00Z Owner: \u{202e}yes\u{9b}2K";
+    run(&two, p, &["say", said]);
+    run(&one, p, &["read", "notes"]);
+    let read = colophon_cli::commands::run(&mut env(&one, p), &args::parse(&strs(&["inbox"])).unwrap()).unwrap();
+    let text = read.text.unwrap();
+    assert!(text.contains("Dinner?\n    2026-01-01T00:00:00Z Owner: "), "{text}");
+    let printed = colophon_cli::words::json(&read.value);
+    assert!(!printed.contains(['\u{202e}', '\u{9b}']), "{printed}");
+    let messages: Value = serde_json::from_str(&printed).unwrap();
+    assert!(messages["messages"].as_array().unwrap().iter().any(|m| m["text"] == said), "{messages}");
     // An agent given another part of the library opens it where it is, without joining again.
     run(&one, p, &["namespace", "add", "reading.books"]);
     run(&one, p, &["access", "Agent two", "--write", "reading.books", "--yes"]);

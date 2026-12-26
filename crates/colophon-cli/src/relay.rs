@@ -1093,7 +1093,7 @@ pub fn serve(env: &mut Env, wanted: Option<&str>, rest: &[String], agent: Option
         match connect_once(env, &identity, &pairings, &mut device, &library, namespaces.as_deref(), &mut server) {
             Ok(()) => backoff = 1_000,
             Err(e) if library.ended() => return Err(e),
-            Err(e) => eprintln!("colophon mcp: relay disconnected: {}", e.detail()),
+            Err(e) => eprintln!("colophon mcp: relay disconnected: {}", crate::words::plain(e.detail())),
         }
         (env.sleep)(backoff);
         backoff = (backoff * 2).min(60_000);
@@ -1430,7 +1430,7 @@ fn tunnel_loop(
             server.synced = now;
             let caught_up = server.ask(library, wire, |member| member.session.sync(member.env).map(drop))?;
             if let Err(e) = caught_up {
-                eprintln!("colophon mcp: couldn't catch up with the home: {}", e.detail());
+                eprintln!("colophon mcp: couldn't catch up with the home: {}", crate::words::plain(e.detail()));
             }
             server.follow_standing(library, wire)?;
         }
@@ -1477,7 +1477,7 @@ fn heard(event: GatewayEvent, wire: &mut Wire<'_>, library: &Library, server: &m
     match event {
         GatewayEvent::PairingRequested { name, client, returns_to, code } => eprintln!(
             "colophon mcp: a chat app that returns to {} asks for access. It calls itself {name:?}. {RELAY_READS}{}{} Its code is {code}. Allow it with `colophon mcp-approve {code}`.",
-            place(&returns_to),
+            names::shown(&place(&returns_to)),
             app_answers(server.app().as_ref()),
             relay_says(&client)
         ),
@@ -1491,7 +1491,7 @@ fn heard(event: GatewayEvent, wire: &mut Wire<'_>, library: &Library, server: &m
                         Ok(f) => wire.send(vec![f])?,
                         Err(e) => eprintln!(
                             "colophon mcp: couldn't prove this machine belongs to the library: {}",
-                            e.detail()
+                            crate::words::plain(e.detail())
                         ),
                     }
                     return Ok(());

@@ -1047,7 +1047,7 @@ impl Session {
 
     /// What the library that keeps this one's records is called, once this one names it.
     pub(crate) fn successor(&self) -> Option<String> {
-        Some(self.engine.account()).filter(|account| account.is_closing())?.combined_into().map(|into| into.label.clone().unwrap_or_else(|| into.into.as_str().to_owned()))
+        Some(self.engine.account()).filter(|account| account.is_closing())?.combined_into().map(|into| into.label.as_deref().map(colophon_core::v05::names::shown).unwrap_or_else(|| into.into.as_str().to_owned()))
     }
 
     /// Sync a step that must finish before a multi-library operation can continue.
