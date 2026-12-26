@@ -1349,7 +1349,14 @@ fn a_source_someone_else_adds_makes_no_candidate() {
     assert_eq!(own["suggestedBy"], from);
     assert_eq!(own["suggestion"], json!({"author":"agent","authorLabel":"agent's name","origin":"ai","candidate":false}));
     // The later edit is the person's; the source is still the agent's word.
-    assert_eq!(shown(&s, "new")["suggestion"], json!({"author":"agent","authorLabel":"agent's name","origin":"ai","candidate":true}));
+    // Added without a source, it is a book the agent put on the shelf, not a candidate, also when it names one later.
+    assert_eq!(shown(&s, "new")["suggestion"], json!({"author":"agent","authorLabel":"agent's name","origin":"ai","candidate":false}));
+    // Added with one, it stays a candidate when the same agent corrects the source, and not once someone else names one.
+    ReadingBooks.apply_with_member_kind(&mut s, &by(6, "agent", "addBook", json!({"id":"with","title":"T","creator":"C","suggestedBy":from})), None);
+    ReadingBooks.apply_with_member_kind(&mut s, &by(7, "agent", "editBook", json!({"id":"with","suggestedBy":from})), None);
+    assert_eq!(shown(&s, "with")["suggestion"]["candidate"], true);
+    ReadingBooks.apply_with_member_kind(&mut s, &by(8, "person", "editBook", json!({"id":"with","suggestedBy":from})), None);
+    assert_eq!(shown(&s, "with")["suggestion"]["candidate"], false);
 
     // A projection an older build stored has the field, but not who said it: the records are folded again, once.
     let stored: Value = serde_json::to_value(&s).unwrap();

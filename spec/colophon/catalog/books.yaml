@@ -401,7 +401,7 @@
   {
     "id": "books.suggested",
     "title": "A book suggested by an episode or a saved article",
-    "summary": "An agent or app adds a book to reading.books as a candidate with `suggestedBy` {ref {namespace, kind, id}, label, url?}: the episode in listening.podcasts or the item in reading.saved that mentioned it, a short label (show and episode title, or article title) and its address. The book's plan stays unplanned until the person keeps it (setPlan wantToRead, `suggestedBy` stays as where it came from) or dismisses it (deleteBook). Beside it `suggestion` {author, authorLabel, origin, candidate} says whose word it is; a source named later by someone else makes no candidate of a book the person has. A field on the book rather than a new plan status, so readings, conflicts and apps at older pins are unchanged.",
+    "summary": "An agent or app adds a book to reading.books as a candidate with `suggestedBy` {ref {namespace, kind, id}, label, url?}: the episode in listening.podcasts or the item in reading.saved that mentioned it, a short label (show and episode title, or article title) and its address. The book's plan stays unplanned until the person keeps it (setPlan wantToRead, `suggestedBy` stays as where it came from) or dismisses it (deleteBook). Beside it `suggestion` {author, authorLabel, origin, candidate} says whose word it is; a source named later makes no candidate of a book added without one. A field on the book rather than a new plan status, so readings, conflicts and apps at older pins are unchanged.",
     "surfaces": [
       "books"
     ],
@@ -420,7 +420,7 @@
       }
     ],
     "states": [
-      "candidate (unplanned, suggestedBy from whoever added it)",
+      "candidate (unplanned, added with suggestedBy)",
       "kept",
       "dismissed"
     ],

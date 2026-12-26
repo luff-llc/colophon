@@ -89,8 +89,8 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 
 - It is its author's word. `books` and `book` say who that is beside it, in `suggestion`
   {author, authorLabel, origin, candidate}, and nothing checks what the record says.
-- `candidate` is true while the plan is `unplanned` and the one who added the book said what suggested
-  it. An `editBook` by someone else can name a source and makes no candidate of the book.
+- `candidate` is true while the plan is `unplanned` and the book was added with a source. An `editBook`
+  that names one later makes no candidate of the book, and one by someone else ends its being one.
 - `editBook` with null takes it away. `addBook` does not take null.
 - A new write must have this shape. The fold does not judge the field: it keeps what came, as an
   earlier version keeps any field it doesn't know, so both have the same heads. A value of another

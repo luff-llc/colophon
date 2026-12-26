@@ -109,17 +109,17 @@ struct Suggested {
     #[serde(rename = "authorLabel")]
     author_label: String,
     origin: String,
-    /// The book came with it, or whoever added the book said it.
+    /// The book came with a source, and this one is still the word of whoever added the book.
     #[serde(rename = "byAdder")]
     by_adder: bool,
 }
 impl Suggested {
-    fn of(op: &AdmittedOperation, adder: &str) -> Self {
+    fn of(op: &AdmittedOperation, by_adder: bool) -> Self {
         Self {
             author: op.author.clone(),
             author_label: op.author_label.clone(),
             origin: op.origin.clone(),
-            by_adder: op.author == adder,
+            by_adder,
         }
     }
 }
@@ -131,8 +131,8 @@ impl Book {
         self.value["extensions"].get("suggestedBy").filter(|v| specs::suggested_by(v))
     }
     /// What suggested the book and who said so, for a row or the book itself. It is that author's word. The book is a
-    /// candidate only while it is unplanned and the one who added it said so: said by someone else later, it is about
-    /// a book the person has.
+    /// candidate only while it is unplanned and came with a source from the one who added it: a source named later is
+    /// about a book the person has.
     fn show_suggestion(&self, shown: &mut Value) {
         let (Some(from), Some(by)) = (self.suggested_by(), &self.suggested) else { return };
         shown["suggestedBy"] = from.clone();
@@ -540,7 +540,7 @@ impl ReadingBooks {
             );
             extensions(&mut value, op);
             stamp(&mut value, op);
-            state.books.insert(id.into(),Book{value,heads:json!({"metadata":op.id,"plan":op.id,"progress":null,"loan":null,"activity":op.id}),readings:vec![json!({"id":op.id,"status":"unplanned","started":null,"finished":null,"revision":op.id,"extensions":{}})],loan:None,holding:None,deleted:false,added:order(op,id),creation:op.payload.clone(),note_count:0,suggested:op.payload.get("suggestedBy").map(|_| Suggested::of(op, &op.author))});
+            state.books.insert(id.into(),Book{value,heads:json!({"metadata":op.id,"plan":op.id,"progress":null,"loan":null,"activity":op.id}),readings:vec![json!({"id":op.id,"status":"unplanned","started":null,"finished":null,"revision":op.id,"extensions":{}})],loan:None,holding:None,deleted:false,added:order(op,id),creation:op.payload.clone(),note_count:0,suggested:op.payload.get("suggestedBy").map(|_| Suggested::of(op, true))});
             state.index(id, true);
             return;
         }
@@ -642,7 +642,8 @@ impl ReadingBooks {
             extensions(&mut book.value, op);
             if op.payload.get("suggestedBy").is_some() {
                 let Reverse(adder) = &book.added.1;
-                book.suggested = Some(Suggested::of(op, adder));
+                let by_adder = *adder == op.author && book.suggested.as_ref().is_some_and(|s| s.by_adder);
+                book.suggested = Some(Suggested::of(op, by_adder));
             }
             book.heads[component] = json!(op.id);
         }
