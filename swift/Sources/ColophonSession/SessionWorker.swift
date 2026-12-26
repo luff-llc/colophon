@@ -2043,7 +2043,7 @@ actor SessionWorker {
     /// The permission for this exact request that a version from before libraries had a law signed, while it may still take
     /// effect. It is no change of law, so `waitingChanges` doesn't list it, and it still does when its wait ends (`recordDue`).
     private func earlierImport(_ raw: Data, on engine: ColophonEngine) async throws -> Pending? {
-        Self.earlierImport(raw, among: try await engine.run { try $0.pending() }, nowMs: nowMs) { pendingChange($0) }
+        Self.earlierImport(raw, among: try await earlierChanges(engine), nowMs: nowMs) { pendingChange($0) }
     }
     static func earlierImport(_ raw: Data, among pending: [Pending], nowMs: Int64, change: (String) -> [String: Any]?) -> Pending? {
         let request = raw.base64EncodedString()
@@ -3297,6 +3297,14 @@ actor SessionWorker {
 
     /// The steps of `appointHomes`, for the tests that stop a call between two of them (a crash).
     enum AppointStep: Sendable { case signed, slotted }
+    /// The changes signed before libraries had a law that the library still lists. No version writes one any more, so tests
+    /// put theirs beside them.
+    private func earlierChanges(_ engine: ColophonEngine) async throws -> [Pending] {
+        try await engine.run { try $0.pending() } + earlierChangesForTests
+    }
+    private var earlierChangesForTests: [Pending] = []
+    func setEarlierChangesForTests(_ changes: [Pending]) { earlierChangesForTests = changes }
+
     /// Tests only: `appointHomes` throws right after this step, as if the process died there.
     private var appointStopForTests: AppointStep?
     func setAppointStopForTests(_ step: AppointStep?) { appointStopForTests = step }
@@ -3386,7 +3394,7 @@ actor SessionWorker {
                         // Here already, as asked.
                     } else if let waiting = mine.first(where: { $0.addsKeys.contains { $0.id == addedID } }) {
                         inFlight.append(waiting.id)
-                    } else if let earlier = try await owner.run({ try $0.pending() }).first(where: { $0.adds.contains(addedID) && $0.stillWaits(at: at) }) {
+                    } else if let earlier = try await earlierChanges(owner).first(where: { $0.adds.contains(addedID) && $0.stillWaits(at: at) }) {
                         // An earlier version signed it: it takes effect by itself, and isn't signed twice.
                         inFlight.append(earlier.digest)
                     } else {

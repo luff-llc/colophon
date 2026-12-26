@@ -519,12 +519,13 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
 }
 
 extension Pending {
-    /// Whether this change, signed before libraries had a law, may still take effect by itself. One that was vetoed, or is
-    /// past its time and still not in force, never will; neither will one whose time no home has said within a week. What it
-    /// was signed for may then be signed again.
+    /// Whether this change, signed before libraries had a law, may still take effect by itself. One that is past its time
+    /// and still not in force never will; neither will one whose time no home has said within a week. What it was signed
+    /// for may then be signed again. A veto alone doesn't say so: it may have reached the homes too late. One that came in
+    /// time takes the change off the list once the library records it.
     func stillWaits(at nowMs: Int64) -> Bool {
-        guard vetoes.isEmpty else { return false }
-        return (dueMs ?? issuedMs + 7 * 86_400_000) > nowMs
+        let week = issuedMs.addingReportingOverflow(7 * 86_400_000)
+        return (dueMs ?? (week.overflow ? .max : week.partialValue)) > nowMs
     }
 }
 
@@ -559,11 +560,17 @@ public struct SessionNotices: Equatable, Sendable {
     func addsKeyDue(_ ids: Set<String>) -> Int64? {
         waiting.first { $0.addsKeys.contains { ids.contains($0.id) } }?.dueMs ?? earlierAddition(ids)?.dueMs
     }
-    /// The change that adds one of these keys and was signed before libraries had a law, while nobody has vetoed it.
+    /// The change that adds one of these keys and was signed before libraries had a law, while the library lists it.
     func earlierAddition(_ ids: Set<String>) -> Pending? {
-        pending.first { $0.vetoes.isEmpty && !ids.isDisjoint(with: $0.adds) }
+        pending.first { !ids.isDisjoint(with: $0.adds) }
     }
-    private func earlierRemoval(_ id: String) -> Pending? { pending.first { $0.vetoes.isEmpty && $0.removes.contains(id) } }
+    /// Whether adding this key can be finished here now: nothing waits for it any more, or what waits may take effect. One
+    /// that still waits is never signed a second time.
+    func canFinishAdding(_ id: String, at nowMs: Int64) -> Bool {
+        if let change = waiting.first(where: { $0.addsKeys.contains { $0.id == id } }) { return change.recorded && change.dueMs <= nowMs }
+        return !(earlierAddition([id])?.stillWaits(at: nowMs) ?? false)
+    }
+    private func earlierRemoval(_ id: String) -> Pending? { pending.first { $0.removes.contains(id) } }
 
     /// Whether a waiting change removes this key. Its time may not be known yet (`dropsKeyDue`).
     func dropsKey(_ id: String) -> Bool {

@@ -326,11 +326,12 @@ data class WaitingChange(
 }
 
 /**
- * Whether this change, signed before libraries had a law, may still take effect by itself. One that was vetoed, or is past
- * its time and still not in force, never will; neither will one whose time no home has said within a week. What it was
- * signed for may then be signed again.
+ * Whether this change, signed before libraries had a law, may still take effect by itself. One that is past its time and
+ * still not in force never will; neither will one whose time no home has said within a week. What it was signed for may
+ * then be signed again. A veto alone doesn't say so: it may have reached the homes too late. One that came in time takes
+ * the change off the list once the library records it.
  */
-internal fun Pending.stillWaits(nowMs: Long): Boolean = vetoes.isEmpty() && (dueMs ?: (issuedMs + 7 * 86_400_000L)) > nowMs
+internal fun Pending.stillWaits(nowMs: Long): Boolean = (dueMs ?: (minOf(issuedMs, Long.MAX_VALUE - 7 * 86_400_000L) + 7 * 86_400_000L)) > nowMs
 
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 data class SessionNotices(val notices: Notices, /** Changes of law waiting out the library's delay. */ val waiting: List<WaitingChange> = listOf(),
@@ -351,10 +352,10 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
     }
     /** Whether a waiting change of either form adds key [id]. */
     internal fun addsKey(id: String): Boolean = waiting.any { c -> c.addsKeys.any { it.id == id } } || earlierAddition(id) != null
-    /** The change that adds key [id] and was signed before libraries had a law, while nobody has vetoed it. */
-    internal fun earlierAddition(id: String): Pending? = pending.firstOrNull { it.vetoes.isEmpty() && id in it.adds }
+    /** The change that adds key [id] and was signed before libraries had a law, while the library lists it. */
+    internal fun earlierAddition(id: String): Pending? = pending.firstOrNull { id in it.adds }
     /** The change that removes key [id] and was signed before libraries had a law, while it waits. */
-    internal fun earlierRemoval(id: String): Pending? = pending.firstOrNull { it.vetoes.isEmpty() && id in it.removes }
+    internal fun earlierRemoval(id: String): Pending? = pending.firstOrNull { id in it.removes }
 
     /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
     val unseenActivations: List<SeenActivation> get() = notices.activations

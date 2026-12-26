@@ -110,6 +110,25 @@ struct PackWaitTests {
 
 /// The session's packing job over its folder.
 @MainActor struct PackJobTests {
+    /// Apps that can't read a pack may share the folder, so the job packs no loose record, however many there are.
+    @Test func theJobMakesNoPack() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let medium = FolderMedium(folder: root.appendingPathComponent("library"), coordinated: false)
+        let session = ColophonSession(configuration: .init(memberLabel: "Phone", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root.appendingPathComponent("private"), keys: SoftwareKeys(), ownerController: SoftwareKeys(), createWithoutHome: true,
+            deviceSecrets: MemoryDeviceSecrets()))
+        await session.create()
+        try #require(session.phase == .ready)
+        try medium.write((1 ... 300).map { MediumWrite(path: "ops/a/\($0).json", bytes: Data("op \($0)".utf8)) })
+        let loose = try medium.packablePaths()
+        #expect(loose.count >= 300)
+        await session.worker.packRecords()
+        #expect(try medium.packablePaths() == loose)
+        #expect(!FileManager.default.fileExists(atPath: medium.folder.appendingPathComponent("packs").path))
+        await session.lock()
+    }
+
     /// Packs that were not merged before the library closed are merged by the next job, with next to nothing loose.
     @Test func aMergeCutShortGoesOnWithoutNewRecords() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

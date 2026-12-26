@@ -200,12 +200,9 @@ extension DeviceLibraryFlow {
         if session.libraryOwnerSlots.contains([held.id]), held.note.replacing == nil {
             return nil
         }
-        let waiting = session.notices.waiting.first { $0.addsKeys.contains { $0.id == held.id } }
-        let earlier = session.notices.earlierAddition([held.id])
-        let now = settings.now()
+        let nowMs = Int64((settings.now().timeIntervalSince1970 * 1000).rounded())
         return LibraryPendingKey(name: held.note.label, kind: held.kind, until: session.notices.addsKeyDue([held.id]).map(Self.date),
-                                 canFinish: waiting.map { $0.recorded && Self.date($0.dueMs) <= now }
-                                     ?? !(earlier?.stillWaits(at: Int64(now.timeIntervalSince1970 * 1000)) ?? false))
+                                 canFinish: session.notices.canFinishAdding(held.id, at: nowMs))
     }
 
     public var ownKeyIDs: Set<String> {

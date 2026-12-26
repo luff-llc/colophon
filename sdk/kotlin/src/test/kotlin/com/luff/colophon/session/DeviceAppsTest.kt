@@ -507,8 +507,10 @@ class DeviceAppsTest {
                 val earlier = Pending(digest = "ab", by = held, signers = listOf(), issuedMs = 1, anchorSeq = 1uL, firstSeenSeq = 1uL, dueMs = due,
                     vetoDeadlineMs = null, fullSet = false, components = listOf("keyring"), removes = listOf(held), adds = listOf("new"),
                     vetoes = vetoes, vetoable = false)
-                assertEquals(vetoes.isEmpty() && due != null, earlier.stillWaits(due?.minus(1) ?: (7 * 86_400_000L + 1)))
-                if (due != null) assertFalse(earlier.stillWaits(due))
+                val end = due ?: (7 * 86_400_000L + 1)
+                assertTrue(earlier.stillWaits(end - 1))
+                assertFalse(earlier.stillWaits(end))
+                assertTrue(earlier.copy(dueMs = null, issuedMs = Long.MAX_VALUE).stillWaits(end))
                 return flow.facts(state.copy(notices = SessionNotices(state.notices.notices.copy(pending = listOf(earlier)), waiting))).keys
             }
             val due = System.currentTimeMillis() + 60_000
@@ -531,7 +533,8 @@ class DeviceAppsTest {
                 dropsKeys = listOf(held), removesKeyOnly = true, homes = false, homeEndpoints = listOf())
             assertEquals(due + 1, keys(due, listOf(change)).single { it.id == held }.removingAtMs)
 
-            assertFalse(keys(due, vetoes = listOf("ef")).any { it.isBeingRemoved || it.waitingUntilMs != null })
+            // A veto may have come too late: the change shows until the library records the veto.
+            assertEquals(due, keys(due, vetoes = listOf("ef")).single { it.id == held }.removingAtMs)
             assertFalse(flow.facts(state).keys.any { it.isBeingRemoved })
         } finally {
             (flow.state.value as? LibraryFlowState.Open)?.session?.shutdown()
