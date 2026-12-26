@@ -942,6 +942,7 @@ class DeviceLibraryFlow(
             found.registrationDescriptor().also { descriptor = it }.let(passkeys::restore)
         }
         descriptor?.let(::storeDescriptor)
+        ColophonDevice.keepsItsOwnSigner(app, session, deviceOwner)
         arrivedByPasskey(session)
     }
 
@@ -1061,12 +1062,12 @@ class DeviceLibraryFlow(
     }
 
     /**
-     * This app's own key signs owner steps in [session] while it is a key of the library that opens it alone: it asks nobody,
-     * and a change it signed is finished with it after a relaunch too. Else the key the library was opened with (the passkey).
+     * Which key signs owner steps in [session], as on Apple. An app that came in with the passkey signs with it, at each
+     * open. Any other signs with its own key while that is a key of the library that opens it alone: it asks nobody, and a
+     * change it signed is finished with it after a relaunch too.
      */
     private suspend fun chooseSigner(session: ColophonSession) {
-        if (session.libraryKeys.any { it.id == deviceOwnerId && ControllerRole.CONTROL in it.roles && !it.suspended && !it.provisional } &&
-            setOf(deviceOwnerId) in session.libraryOwnerSlots) session.worker.useLibraryOwner(deviceOwner)
+        if (ColophonDevice.opensAlone(deviceOwnerId, session) && app.notes.read()?.signsWithPasskey != true) session.worker.useLibraryOwner(deviceOwner)
         signingKeyId = session.worker.signingKeyId()
     }
 

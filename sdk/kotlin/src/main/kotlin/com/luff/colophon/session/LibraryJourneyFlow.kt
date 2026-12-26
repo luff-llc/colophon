@@ -672,7 +672,7 @@ internal class LibraryJourneyFlow(
         (if (ColophonDevice.hasAuthority(app.medium)) quietly { ColophonDevice.openOwn(app, libraryOwner(app)) as? OwnOpening.Opened }?.session else null)
             ?: ColophonDevice.letIn(app, passkeys.authenticator()) { found ->
                 passkeys.restore(found.registrationDescriptor().also { AtomicFile.write(passkeyFile(app), it) })
-            }
+            }.also { ColophonDevice.keepsItsOwnSigner(app, it, deviceOwner) }
 
     /** Asks a device that has the library at [target] to let this app in, beside the one it has. [comparesCheck]: a home's meeting place named it. */
     suspend fun ask(target: LibraryAddress, comparesCheck: Boolean) {

@@ -111,7 +111,8 @@ val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read
 Where the library's rules make changes wait, `addPasskey` and `addSecurityKey` say until when (`KeyWaiting`) and the key
 is listed in `facts(…).keys` with `isWaiting` and `waitingUntilMs`. Once `canFinish`, `finishWaitingKey()` makes it a key
 with one more prompt, after a relaunch too. `stopChanges()` calls off everything that waits. One key is added at a time
-(`KeyPending`). While this app's own key is a key of the library it signs owner steps, so they ask for no passkey.
+(`KeyPending`). An app whose own key made the library signs owner steps with it, so they ask for no passkey;
+one that came in with the passkey signs with that.
 
 A change that takes effect ends every other one that waits. A key whose removal was asked for here and ended that way, or was
 stopped on another device, is still a key: the step that finds it says `KeyRemovalEnded`, and its row has `removalEnded` until it is

@@ -307,6 +307,9 @@ class DeviceAppsTest {
             second.letIn()
             val joined = assertIs<LibraryFlowState.Open>(second.state.value, "${second.notice.value}")
             assertEquals(opened.session.libraryId, joined.session.libraryId)
+            // It signs with the passkey it came in with; the app that made the library with its own key. That is each app's own.
+            assertEquals(false to true, taupe.notes.read()!!.signsWithPasskey to tawny.notes.read()!!.signsWithPasskey)
+            assertFalse(DeviceSiblingAnswers(tawny.notes, tawny.medium).note()!!.signsWithPasskey)
             write(joined.session, "notes", "b")
             // Changing access only gives more: an end before the one it has is refused, not passed over.
             opened.session.syncNow()

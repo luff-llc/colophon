@@ -16,21 +16,24 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 data class DeviceNote(val account: String, val home: String?, val homeLabel: String, val passkey: String?,
                       /** This app's request, while it asks to join this library: null once it is in. */
-                      val asked: JoinAsked? = null) {
+                      val asked: JoinAsked? = null,
+                      /** This app came in with the passkey: it signs owner steps, also once this app's own key is a key. */
+                      val signsWithPasskey: Boolean = false) {
     init {
         require(account.length == 64 && account.all { it in '0'..'9' || it in 'a'..'f' }) { "a library ID is 64 hex" }
         require(passkey == null || (passkey.length == 32 && passkey.all { it in '0'..'9' || it in 'a'..'f' })) { "a key ID is 32 hex" }
     }
 
     fun encoded(): ByteArray = Json.write(mapOf("account" to account, "home" to home, "homeLabel" to homeLabel, "passkey" to passkey) +
-        listOfNotNull(asked?.let { "asked" to it.fields() })).toByteArray()
+        listOfNotNull(asked?.let { "asked" to it.fields() }, ("signsWithPasskey" to true).takeIf { signsWithPasskey })).toByteArray()
 
     companion object {
         fun decode(bytes: ByteArray): DeviceNote {
             val o = Json.obj(bytes.toString(Charsets.UTF_8)) ?: throw IllegalArgumentException("not a device note")
-            require(o.keys - "asked" == setOf("account", "home", "homeLabel", "passkey")) { "not a device note" }
+            require(o.keys - setOf("asked", "signsWithPasskey") == setOf("account", "home", "homeLabel", "passkey")) { "not a device note" }
             return DeviceNote(o.string("account") ?: throw IllegalArgumentException("no library ID"), o.string("home"),
-                o.string("homeLabel") ?: "", o.string("passkey"), o["asked"]?.let { JoinAsked.of(o.obj("asked")) ?: throw IllegalArgumentException("not a request") })
+                o.string("homeLabel") ?: "", o.string("passkey"), o["asked"]?.let { JoinAsked.of(o.obj("asked")) ?: throw IllegalArgumentException("not a request") },
+                o["signsWithPasskey"] == true)
         }
     }
 }
@@ -94,8 +97,8 @@ interface DeviceSibling {
 
 /** What an app answers another LUFF app on the device; the platform transport calls it after checking the caller. */
 class DeviceSiblingAnswers(private val notes: DeviceNoteStore, private val medium: RecordMedium, private val now: () -> Long = { System.currentTimeMillis() }) {
-    /** The request this app may still wait on is its own, and a library the person hasn't confirmed yet is not one this phone is in. */
-    fun note(): DeviceNote? = notes.read()?.takeIf { it.asked?.mustCompare != true }?.copy(asked = null)
+    /** The request this app may still wait on and the key it signs with are its own, and a library the person hasn't confirmed yet is not one this phone is in. */
+    fun note(): DeviceNote? = notes.read()?.takeIf { it.asked?.mustCompare != true }?.copy(asked = null, signsWithPasskey = false)
     fun authority(account: String): Map<String, ByteArray> =
         // The records say which library they are. An app that moved on from it still tells the others what became of it.
         if (note() != null) DeviceAuthority.files(medium, account, now()) else mapOf()
@@ -305,9 +308,20 @@ object ColophonDevice {
         }
         val id = KeyCustody.keyId(session.worker.configuration.ownerController)
         if (app.notes.read()?.account != note.account) { session.shutdown(); throw SessionError.DestinationChanged() }
-        if (note.passkey != id || note.asked != null) app.notes.write(note.copy(passkey = id, asked = null))
+        app.notes.write(note.copy(passkey = id, asked = null, signsWithPasskey = true))
         return session
     }
+
+    /** After [letIn]: an app whose [own] key was a key of this library already goes on signing with that. */
+    internal suspend fun keepsItsOwnSigner(app: DeviceApp, session: ColophonSession, own: AsyncKeyProvider) {
+        val id = try { KeyCustody.keyId(own) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        if (opensAlone(id, session)) app.notes.read()?.let { app.notes.write(it.copy(signsWithPasskey = false)) }
+    }
+
+    /** Whether the key [id] is one of the library's that may change it, with a lock of its own. */
+    internal fun opensAlone(id: String?, session: ColophonSession): Boolean = id != null &&
+        session.libraryKeys.any { it.id == id && com.luff.colophon.ControllerRole.CONTROL in it.roles && !it.suspended && !it.provisional } &&
+            setOf(id) in session.libraryOwnerSlots
 
     /**
      * Creates a library with this app as its first member and [owner] as its controller, appointing [home] when given:
