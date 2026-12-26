@@ -1528,6 +1528,8 @@ import Observation
         default: lastError = error.localizedDescription
         }
     }
+    /// What last failed the session, for a caller that opened it only to read: the phase alone hides the cause.
+    private(set) var lastFailure: (any Error)?
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
         // The app is being suspended and refused the lock: nothing failed. The content stays, and the next foreground
@@ -1537,6 +1539,7 @@ import Observation
         // the person already sees, not a new fault, so the phase and the readable content stay.
         if phase.isStopped, let colophon = error as? ColophonError, colophon.isNewerFormat || colophon.code.hasPrefix("unavailable") { return }
         lastError = error.localizedDescription
+        lastFailure = error
         switch error {
         case let colophon as ColophonError:
             switch colophon {
