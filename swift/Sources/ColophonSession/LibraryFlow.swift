@@ -70,6 +70,8 @@ public enum LibrarySyncStatus: Sendable, Equatable {
     case refused(LibraryRefusal, lastSynced: Date?)
     /// The home stopped accepting this device's calls, or the exchange could not finish.
     case notAccepted(lastSynced: Date?)
+    /// The library has a change this version of the app can't read. Changes stay on this device until the app is updated.
+    case updateNeeded(lastSynced: Date?)
 }
 
 /// Why a home refused this device's changes, as a person can act on it.

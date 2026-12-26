@@ -1,6 +1,7 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.ExchangeFault
+import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
@@ -221,6 +222,8 @@ data class HomeRefusal(val status: Int, val code: String?, val retryAfterSeconds
 object HomeWords {
     /** A connection failed or the home asked the session to retry later. */
     const val UNAVAILABLE = "The home is not available right now. This app will try again."
+    /** The home has a change to the library that this version can't read, so nothing is sent. */
+    const val CANNOT_READ = "This app can’t read the library’s latest changes, so it sends nothing. Update the app."
 }
 
 internal class HomeProblemException(val problem: HomeProblem) : Exception(problem.toString())
@@ -228,7 +231,12 @@ internal class HomeProblemException(val problem: HomeProblem) : Exception(proble
 data class HomeIssue(val home: String, val problem: HomeProblem)
 
 /** A fault a home raised that the engine did not follow, for the person (or the log) to see. */
-data class HomeFault(val home: String, val fault: ExchangeFault)
+data class HomeFault(val home: String, val fault: ExchangeFault) {
+    /** The home's history has more, and the engine could take none of it. It sends that home nothing until it can. */
+    internal val stopsAtHistory: Boolean get() = fault.kind == ExchangeFaultKind.NO_PROGRESS && fault.feed == "authority"
+    /** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
+    internal val cannotReadHistory: Boolean get() = stopsAtHistory && fault.code == "newerFormat"
+}
 
 sealed class HomeSyncState {
     object Disabled : HomeSyncState() { override fun toString() = "Disabled" }

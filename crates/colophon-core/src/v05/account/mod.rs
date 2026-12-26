@@ -1387,6 +1387,10 @@ impl Account {
             .stopped
             .or_else(|| self.persisted.stop_floor().map(|(s, _)| s))
     }
+    /// Whether a home serves, as the next entry, one that keys of this library signed and this version refused.
+    pub(crate) fn serves_unreadable(&self, entries: &[Vec<u8>]) -> bool {
+        crate::v05::history::serves_unreadable(&self.d.verdict, entries)
+    }
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {

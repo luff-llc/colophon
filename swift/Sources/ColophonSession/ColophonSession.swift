@@ -1203,7 +1203,9 @@ import Observation
             if result.stopped { syncState = .disabled; await refresh(); return true }
             // A reachable home can supply new records even when the whole sync must retry.
             if result.unauthorized { syncState = .unauthorized }
-            else if result.failed { syncState = .error(reason: "A home exchange could not finish.") }
+            else if result.failed {
+                syncState = .error(reason: result.faults.contains(where: \.cannotReadHistory) ? HomeWords.cannotRead : "A home exchange could not finish.")
+            }
             else if offline { syncState = .offline(reason: HomeWords.unavailable) }
             else {
                 syncState = .idle

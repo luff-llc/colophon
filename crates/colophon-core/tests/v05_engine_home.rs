@@ -300,6 +300,15 @@ impl World {
     }
     /// The controller extends the authority history (a rekey) and the home takes it.
     fn authority_grows(&mut self) {
+        self.home_takes(|ctl, d, seed| ctl.begin_rekey(&[LISTEN.to_string()], &[d.to_owned()], seed).unwrap());
+    }
+    /// The controller sets when the laptop's access ends, an act of the law, and the home takes it.
+    fn access_ends(&mut self) {
+        let args = json!({"member": self.laptop_id, "scope": {LISTEN: "write"},
+            "expires": (NOW + 24 * HOUR) / 1000});
+        self.home_takes(|ctl, d, seed| ctl.begin_act("member.limit", &args, vec![], &[d.to_owned()], Some(seed)).unwrap());
+    }
+    fn home_takes<A: Signed>(&mut self, change: impl FnOnce(&colophon_core::v05::account::Account, &str, [u8; 32]) -> A) {
         let ctl_src = device_source(&self.s);
         let d = self.s.f.d.clone();
         let mut ctl = controller_engine(&self.s.f, &self.host, &ctl_src, &d, NOW);
@@ -307,10 +316,7 @@ impl World {
         let f = sync_pass(&mut ctl, &ctl_src, &home, &mut self.s.sim, &self.host, NOW);
         assert!(f.is_empty(), "{f:?}");
         let seed = self.host.fresh();
-        let action = ctl
-            .account()
-            .begin_rekey(&[LISTEN.to_string()], &[d.clone()], seed)
-            .unwrap();
+        let action = change(ctl.account(), &d, seed);
         engine_finish(&mut ctl, &self.host, &ctl_src, action);
         let f = sync_pass(
             &mut ctl,
@@ -908,7 +914,7 @@ fn a_withholding_home_is_a_stall_not_progress_and_an_honest_one_then_catches_up(
     let (f, seen) = w.pass('l', Mode::Withhold, NOW + 2_000);
     assert!(
         f.iter()
-            .any(|x| matches!(x, Fault::NoProgress { feed, .. } if feed == "authority")),
+            .any(|x| matches!(x, Fault::NoProgress { feed, code: None, .. } if feed == "authority")),
         "{f:?}"
     );
     assert_eq!(state_of(&w.laptop), behind, "nothing moved");
@@ -922,6 +928,80 @@ fn a_withholding_home_is_a_stall_not_progress_and_an_honest_one_then_catches_up(
     assert!(state_of(&w.laptop).0 > behind.0);
 }
 
+type Edit = fn(&mut Value);
+/// The entry the home holds next after the laptop's, as an owner on a later version could write it: `edit` changes
+/// the body, and the key it names signs it again.
+fn rewritten(w: &mut World, sign: bool, edit: impl FnOnce(&mut Value)) -> (u64, String, String) {
+    w.access_ends();
+    let behind = state_of(&w.laptop);
+    let seq = behind.0 + 1;
+    w.s.sim.entries.retain(|s, _| *s <= seq);
+    let mut entry: Value = serde_json::from_slice(&w.s.sim.entries[&seq]).unwrap();
+    let was = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+    let mut body: Value = serde_json::from_slice(&was).unwrap();
+    let by = body["by"].as_str().unwrap().to_owned();
+    edit(&mut body);
+    let now_by = body["by"].as_str().unwrap().to_owned();
+    let body = canonical(&body).unwrap();
+    entry["body"] = json!(b64(&body));
+    if sign {
+        let old = b64(&w.host.ids[&by].sign(&was));
+        assert_eq!(entry["signature"], json!(old), "one signature over the body: {entry}");
+        entry["signature"] = json!(b64(&w.host.ids[&now_by].sign(&body)));
+    }
+    w.s.sim.entries.insert(seq, canonical(&entry).unwrap());
+    behind
+}
+fn stall(w: &World, code: Option<&str>) -> Fault {
+    Fault::NoProgress {
+        home: w.s.home.clone(),
+        feed: "authority".into(),
+        code: code.map(str::to_owned),
+    }
+}
+
+#[test]
+fn an_entry_the_owner_signed_and_this_version_refuses_asks_for_an_update_at_every_pass() {
+    let edits: [(&str, Edit); 4] = [
+        ("a field it does not know", |b| b["later"] = json!(true)),
+        ("an operation it does not know", |b| b["operation"] = json!("later")),
+        ("a marker it does not know", |b| b["protocol"] = json!("colophon/authority/99")),
+        ("a known field in another form", |b| b["access"] = json!([{"later": 1}])),
+    ];
+    for (what, edit) in edits {
+        let mut w = world();
+        let behind = rewritten(&mut w, true, edit);
+        for pass in 1..=3 {
+            let (f, seen) = w.pass('l', Mode::Honest, NOW + 2_000 * pass);
+            assert_eq!(f, [stall(&w, Some("newerFormat"))], "{what}, pass {pass}");
+            assert!(seen.iter().all(|r| r.method == Method::Get), "{what}: nothing is sent");
+            assert_eq!(state_of(&w.laptop), behind, "{what}: verified state does not move");
+        }
+    }
+}
+
+#[test]
+fn an_entry_nobody_vouches_for_or_by_a_key_that_may_not_make_it_never_asks_for_an_update() {
+    let (mut unsigned, mut not_permitted) = (world(), world());
+    rewritten(&mut unsigned, false, |b| b["later"] = json!(true));
+    // The recovery kit is a key of this library, but it may only recover it.
+    let mut keys = Host::new();
+    let kit = keys.kit(20);
+    assert_eq!(kit, not_permitted.s.f.k);
+    rewritten(&mut not_permitted, true, |b| {
+        let vote = keys.ids[&kit].sign(&canonical(&b["statement"]).unwrap());
+        b["evidence"] = json!({&kit: b64(&vote)});
+        b["by"] = json!(kit);
+    });
+    for (what, mut w) in [("a signature that does not fit", unsigned), ("not permitted", not_permitted)] {
+        for pass in 1..=3 {
+            let (f, _) = w.pass('l', Mode::Honest, NOW + 2_000 * pass);
+            assert!(!f.is_empty(), "{what}, pass {pass}");
+            assert!(!f.contains(&stall(&w, Some("newerFormat"))), "{what}, pass {pass}: {f:?}");
+        }
+    }
+}
+
 #[test]
 fn a_replaying_home_cannot_move_the_cursor_or_the_state() {
     let mut w = world();
@@ -929,7 +1009,7 @@ fn a_replaying_home_cannot_move_the_cursor_or_the_state() {
     let behind = state_of(&w.laptop);
     let (f, seen) = w.pass('l', Mode::Replay, NOW + 2_000);
     assert!(
-        f.iter().any(|x| matches!(x, Fault::NoProgress { .. })),
+        f.iter().any(|x| matches!(x, Fault::NoProgress { code: None, .. })),
         "{f:?}"
     );
     assert_eq!(state_of(&w.laptop), behind);

@@ -1,5 +1,6 @@
 import { BatchInterruption, ChangeRefused, HomeTransportError, ProvisionRefusal, raceAbort, SessionError, StorageError, throwIfAborted, UPDATE_TO_WRITE } from './errors.js';
 import { ColophonEngine, listed, type Identity } from './engine.js';
+import type { ExchangeFault } from './records.js';
 import { base64url, descriptorView, KeyCustody, keyDescriptorOf, keyIdOf, toPrfAnswers, toSignatures, type AsyncKeyProvider } from './keys.js';
 import { withoutCatalog, type CatalogNamespace } from './library-catalog.js';
 import { withExclusiveLock } from './locks.js';
@@ -78,6 +79,11 @@ class HomeProblemError extends Error {
 /** The library before someone's writing ends: the engine, its head and the homes that keep it. */
 interface FinalReview { device: ColophonEngine; head: string; homes: Set<string> }
 interface OwnerSweep { engine: ColophonEngine; custody: KeyCustody; id: string; settled: Set<string> }
+
+/** The home's history has more, and the engine could take none of it. It sends that home nothing until it can. */
+const stopsAtHistory = (fault: ExchangeFault): boolean => fault.kind === glue.ExchangeFaultKind.NoProgress && fault.feed === 'authority';
+/** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
+export const cannotReadHistory = (fault: ExchangeFault): boolean => stopsAtHistory(fault) && fault.code === 'newerFormat';
 
 export interface ExchangeResult {
   passes: number; faults: HomeFault[]; issues: HomeIssue[]; changed: boolean; unauthorized: boolean;
@@ -764,10 +770,10 @@ export class SessionWorker {
   // Pairing before approval (§7.3, §9.1)
 
   /**
-   * The pairing ledger of this device (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
-   * core. Kept sealed under the device key in the private store (`pairing-ledger.bin`), its generation recorded beside it
-   * (`pairing-ledger.generation`): a missing, edited or older ledger opens as a spent budget. It records sessions only,
-   * never a request.
+   * The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
+   * core. Kept sealed under the device key in the private store (`pairing-ledger-<library>.bin`), its generation recorded beside it
+   * (`.generation`). Each library has its own, so the count of one this device left never closes the next. A missing, edited or
+   * older ledger opens as a spent budget, for one hour from the first look at it. It records sessions only, never a request.
    *
    * Every change happens under `withLedger`: an exclusive Web Lock (`navigator.locks`, shared by every tab and worker of
    * the origin) named for the account, or, where the platform has none (Node, Bun), a lock shared by every session in this
@@ -776,13 +782,13 @@ export class SessionWorker {
    * lock goes. Separate processes over one file store without Web Locks are not coordinated (docs/js-session.md).
    */
   private pairingLedgerHeld: { account: string; limiter: glue.PairingFailureLimiter; base: bigint } | undefined;
-  private async storedGeneration(): Promise<bigint> {
-    const bytes = await this.configuration.privateStore.read('pairing-ledger.generation');
+  private async storedGeneration(account: string): Promise<bigint> {
+    const bytes = await this.configuration.privateStore.read(`pairing-ledger-${account}.generation`);
     return bytes ? BigInt(new TextDecoder().decode(bytes).trim() || '0') : 0n;
   }
   private async loadLedger(account: string): Promise<glue.PairingFailureLimiter> {
-    const sealed = (await this.configuration.privateStore.read('pairing-ledger.bin')) ?? new Uint8Array(0);
-    const floor = await this.storedGeneration();
+    const sealed = (await this.configuration.privateStore.read(`pairing-ledger-${account}.bin`)) ?? new Uint8Array(0);
+    const floor = await this.storedGeneration(account);
     const key = await this.configuration.deviceSecrets.key(account);
     let opened: glue.PairingFailureLimiter;
     try { opened = key.lend(k => glue.PairingFailureLimiter.open(sealed, k, account, floor, BigInt(this.nowMs))); } finally { key.close(); }
@@ -794,9 +800,9 @@ export class SessionWorker {
     const key = await this.configuration.deviceSecrets.key(account);
     let sealed: Uint8Array;
     try { sealed = key.lend(k => withEntropy(32, entropy => limiter.seal(k, account, entropy))); } finally { key.close(); }
-    await this.configuration.privateStore.write('pairing-ledger.bin', sealed);
+    await this.configuration.privateStore.write(`pairing-ledger-${account}.bin`, sealed);
     const generation = limiter.generation();
-    await this.configuration.privateStore.write('pairing-ledger.generation', new TextEncoder().encode(generation.toString()));
+    await this.configuration.privateStore.write(`pairing-ledger-${account}.generation`, new TextEncoder().encode(generation.toString()));
     this.pairingLedgerHeld = { account, limiter, base: generation };
   }
   /** Runs `body` on the ledger under the cross-instance lock; a change it made is persisted before the lock is released, also when it throws. */
@@ -805,14 +811,15 @@ export class SessionWorker {
       // The held ledger is current when the store still has the generation it was loaded or persisted at; its own later
       // changes (a confirmed pairing's release) are then kept. Otherwise another instance wrote: reload.
       const held = this.pairingLedgerHeld;
-      const limiter = held?.account === account && held.base === await this.storedGeneration() ? held.limiter : await this.loadLedger(account);
-      const base = this.pairingLedgerHeld?.base ?? 0n;
+      const before = await this.storedGeneration(account);
+      const limiter = held?.account === account && held.base === before ? held.limiter : await this.loadLedger(account);
+      // Compared with what is stored: a ledger that opened as spent is kept too, so its hour runs from now, not from every later look.
       let out: T;
       try { out = body(limiter); } catch (error) {
-        try { if (limiter.generation() !== base) await this.keepLedger(account, limiter); } catch { /* counted already */ }
+        try { if (limiter.generation() !== before) await this.keepLedger(account, limiter); } catch { /* counted already */ }
         throw error;
       }
-      if (limiter.generation() !== base) await this.keepLedger(account, limiter);
+      if (limiter.generation() !== before) await this.keepLedger(account, limiter);
       return out;
     });
   }
@@ -2067,6 +2074,7 @@ export class SessionWorker {
               }
               result.faults.push({ home: destination === home.id ? fault.home : destination, fault });
               if (fault.kind === glue.ExchangeFaultKind.Unauthorized) result.unauthorized = true;
+              if (stopsAtHistory(fault)) result.failed = true; // Nothing was sent, so the pass is no sync.
               if (fault.kind === glue.ExchangeFaultKind.More) followUp = true;
             }
             if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
