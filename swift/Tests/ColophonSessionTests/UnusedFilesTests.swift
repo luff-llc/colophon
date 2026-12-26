@@ -181,6 +181,34 @@ import Testing
         #expect(try await device.session.blobData(namespace: namespace, digest: blob.digest) == content)
     }
 
+    /// Two apps on one folder save the same file. The second one had stored its chunks when the first one's records arrived, and
+    /// its write was refused as out of date.
+    @Test func aFileAnotherAppPublishesMeanwhileIsSavedOnceMore() async throws {
+        let device = Device(), content = bytes(70_000, seed: 8), medium = device.medium
+        await device.session.create()
+        // The other app works on a copy of the folder, so that what it wrote arrives at once, at a moment this test picks.
+        let app = Device(medium: medium.copy(), owner: device.owner)
+        await app.session.restore()
+        try await approveByScan(joining: app.session, approving: device.session)
+        let before = medium.snapshot()
+        try app.medium.write(before.map { MediumWrite(path: $0.key, bytes: $0.value) })
+        await app.session.refresh()
+        try #require(app.session.phase == .ready, "\(app.session.phase) \(app.session.lastError ?? "")")
+        let theirs = try await app.session.putBlob(content, namespace: namespace, mediaType: "text/plain", reference: "theirs")
+        let written = app.medium.snapshot().filter { before[$0.key] == nil }.map { MediumWrite(path: $0.key, bytes: $0.value) }
+        try #require(!written.isEmpty)
+        let mine = try await device.session.putBlob(content, namespace: namespace, mediaType: "text/plain", reference: "mine") { progress in
+            if progress.stage == .storing, progress.completed == progress.total { try? medium.write(written) }
+        }
+        try #require(written.allSatisfy { medium.snapshot()[$0.path] == $0.bytes }, "the other app's file arrived")
+        #expect(mine.digest == theirs.digest)
+        #expect(device.session.lastError == nil)
+        // Each reference stands on its own: the file stays while one of them does.
+        try await device.session.setBlobReference(theirs, reference: "theirs", retain: false)
+        #expect(await device.session.blobAvailability(namespace: namespace, digest: mine.digest) == .available)
+        #expect(try await device.session.blobData(namespace: namespace, digest: mine.digest) == content)
+    }
+
     @Test func puttingAPublishedFileAgainStoresTheChunksThatAreMissing() async throws {
         let device = Device()
         await device.session.create()

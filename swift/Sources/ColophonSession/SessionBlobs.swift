@@ -114,6 +114,21 @@ extension ColophonSession {
         let lease = context
         let address = try await BlobIO.address(input, progress: progress)
         guard lease == context else { throw SessionError.destinationChanged }
+        do {
+            return try await publishBlob(input, address: address, lease: lease, namespace: namespace, mediaType: mediaType, reference: reference,
+                                         required: required, progress: progress)
+        } catch SessionError.staleRevision {
+            // Refused before anything was signed: another app on the same folder wrote while the chunks were stored, maybe
+            // this same file. The caller saw no revision to review, and this session has read the change now, so once more.
+            guard lease == context else { throw SessionError.destinationChanged }
+            return try await publishBlob(input, address: address, lease: lease, namespace: namespace, mediaType: mediaType, reference: reference,
+                                         required: required, progress: progress)
+        }
+    }
+
+    /// Stores what this device lacks of the file and writes its manifest, or a reference when it is published already.
+    private func publishBlob(_ input: BlobInput, address: BlobIO.Address, lease: UUID, namespace: String, mediaType: String, reference: String,
+                             required: Bool, progress: (@Sendable (BlobProgress) -> Void)?) async throws -> ColophonBlob {
         let staged: StagedBlob
         switch try await worker.beginBlobStage(namespace: namespace, mediaType: mediaType, digest: address.digest) {
         case .published(let existing):
