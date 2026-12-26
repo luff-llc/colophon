@@ -2023,6 +2023,42 @@ fn an_upgrade_is_whole_without_a_change_that_a_kind_refused() {
     assert!(after["invalid"].is_null() || after["invalid"] == 0, "{after:#}");
 }
 
+/// A key that was asked for here and approved since is not taken up by a rehearsal, which asks no
+/// home and leaves the folder as it is.
+#[test]
+fn a_rehearsal_leaves_a_key_that_was_let_in_as_it_is() {
+    fn files(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(|e| e.unwrap()) {
+            if entry.file_type().unwrap().is_dir() {
+                files(&entry.path(), out);
+            } else {
+                out.insert(entry.path(), std::fs::read(entry.path()).unwrap());
+            }
+        }
+    }
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let old = made["account"].as_str().unwrap();
+    let asked = rig.agent_ok(&["keys", "request", &format!("{old} {LOOPBACK_ORIGIN}"), "--label", "Second"]);
+    rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
+    let folder = || {
+        let mut all = BTreeMap::new();
+        files(&rig.agent_root, &mut all);
+        all
+    };
+    let before = folder();
+    let entries = rig.world.borrow().sims.values().map(|s| s.head_seq()).collect::<Vec<_>>();
+    rig.world.borrow_mut().silent = true;
+    // The only key here can read nothing yet, so there is nothing to rehearse with.
+    let _ = rig.agent(&["upgrade", "--from", old, "--rehearse"]);
+    rig.world.borrow_mut().silent = false;
+    assert!(folder() == before, "the folder changed");
+    assert_eq!(rig.world.borrow().sims.values().map(|s| s.head_seq()).collect::<Vec<_>>(), entries);
+    // Any other command takes it up.
+    rig.agent_ok(&["status"]);
+    assert!(folder() != before);
+}
+
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
 /// of it goes on with that library, and does not make another.
 #[test]
