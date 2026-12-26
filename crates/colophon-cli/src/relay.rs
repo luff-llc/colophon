@@ -651,9 +651,9 @@ impl Surface for HttpTools<'_> {
     }
 }
 
-type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
+pub(crate) type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
-fn set_timeout(s: &mut Socket, ms: u64) {
+pub(crate) fn set_timeout(s: &mut Socket, ms: u64) {
     let t = Some(std::time::Duration::from_millis(ms));
     match s.get_mut() {
         tungstenite::stream::MaybeTlsStream::Plain(t0) => {

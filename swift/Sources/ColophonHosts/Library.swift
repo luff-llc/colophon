@@ -161,6 +161,22 @@ public final class Library: Sendable {
         }
     }
 
+    // MARK: Live sessions
+
+    /// Calls `handler` now and each time the open library or the live stream to its main home is another one: what a
+    /// session cell joins over (`NowPlayingPublisher`). Both are nil while no library is open or it has no stream. The
+    /// Library starts and stops the stream; the last handler given is the one called.
+    @MainActor public func onHomeStream(_ handler: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
+        host.onHomeStream = handler
+    }
+
+    /// The same as `onHomeStream`, only while the person lets agents follow along (`LibraryFlow.followAlong`); both are nil
+    /// otherwise. Any number of publishers may follow, each called when what it was told changes. It makes the library's
+    /// screens show the switch.
+    @MainActor package func onFollowAlong(_ follower: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
+        host.addFollower(follower)
+    }
+
     // MARK: The app's mode
 
     /// The app plays (or runs something the person started) in the background, or stopped. Background work keeps to the
@@ -216,8 +232,21 @@ private actor Opener {
     let flow: DeviceLibraryFlow
     let scheduler: LibraryScheduler
     let outbox: LibraryOutbox
-    private var streams: SessionStreams?
+    private var streams: SessionStreams? {
+        didSet {
+            guard streams !== oldValue else { return }
+            oldValue?.onMain = nil
+            streams?.onMain = { [weak self] in self?.reportHomeStream() }
+            reportHomeStream()
+        }
+    }
     private var streamsFor: ObjectIdentifier?
+    var onHomeStream: (@MainActor (ColophonSession?, HomeStreamHost?) -> Void)? {
+        didSet { reportHomeStream() }
+    }
+    private var followers: [@MainActor (ColophonSession?, HomeStreamHost?) -> Void] = []
+    /// What the followers were last told.
+    private var followed: (session: ColophonSession, stream: HomeStreamHost)?
     private var approvalStreams: SessionStreams?
     private weak var approvalReader: ColophonSession?
     private var playing = false
@@ -244,7 +273,10 @@ private actor Opener {
         }
         on(UIApplication.didBecomeActiveNotification) { $0.foreground() }
         on(UIApplication.didEnterBackgroundNotification) { $0.background() }
-        on(UIApplication.protectedDataDidBecomeAvailableNotification) { host in Task { await host.drainOutbox() } }
+        on(UIApplication.protectedDataDidBecomeAvailableNotification) { host in
+            host.flow.readFollowAlong()
+            Task { await host.drainOutbox() }
+        }
         // `UIApplication.shared` is not for extensions; a Library made in one is never in an app's background.
         let application = UIApplication.value(forKey: "sharedApplication") as? UIApplication
         inForeground = application.map { $0.applicationState != .background } ?? true
@@ -263,6 +295,7 @@ private actor Opener {
 
     private func foreground() {
         inForeground = true
+        flow.readFollowAlong()
         streams?.foreground()
         approvalStreams?.foreground()
         Task { [scheduler] in await scheduler.setMode(.foreground) }
@@ -293,6 +326,42 @@ private actor Opener {
         defer { lastPath = status }
         guard let lastPath, lastPath != status, status == .satisfied else { return }
         Task { [scheduler] in await scheduler.fire(.networkChange) }
+    }
+
+    private func reportHomeStream() {
+        let stream = streams?.main
+        onHomeStream?(stream == nil ? nil : flow.session, stream)
+        reportFollowed()
+    }
+
+    // MARK: Following along
+
+    func addFollower(_ follower: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
+        if followers.isEmpty {
+            flow.offerFollowAlong()
+            observeFollowAlong()
+        }
+        reportFollowed()
+        followers.append(follower)
+        follower(followed?.session, followed?.stream)
+    }
+
+    private func observeFollowAlong() {
+        withObservationTracking { _ = flow.followAlong } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.observeFollowAlong()
+                self?.reportFollowed()
+            }
+        }
+    }
+
+    private func reportFollowed() {
+        let on = flow.followAlong == true
+        var now: (session: ColophonSession, stream: HomeStreamHost)?
+        if on, let session = flow.session, let stream = streams?.main { now = (session, stream) }
+        guard now?.session !== followed?.session || now?.stream !== followed?.stream else { return }
+        followed = now
+        for follower in followers { follower(now?.session, now?.stream) }
     }
 
     // MARK: Following the open library

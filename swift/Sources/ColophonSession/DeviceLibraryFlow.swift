@@ -36,7 +36,7 @@ import os
             // Every finished pass of the app's library, at launch, behind it or later, counts as this device's last sync.
             oldValue?.onSynced = nil
             session?.onSynced = { [weak self, weak session] in if let self, let session { self.noteSynced(session) } }
-            if oldValue !== session { watchKeys(); observedRevision = nil; observeOpenLibrary() }
+            if oldValue !== session { watchKeys(); observedRevision = nil; observeOpenLibrary(); readFollowAlong() }
             // Once the app works on the kept library, its session is what a preview reads: the kept reader goes. (The
             // earlier library's reader stays: it opens every collection, which the app's own session doesn't.)
             if let id = session?.libraryID, id == asideLibraries?.kept, let held = asideReaders.removeValue(forKey: id),
@@ -150,6 +150,30 @@ import os
     public internal(set) var home: LibraryHome?
     /// The end of the open test library, while it lasts; nil for a library that lasts.
     public private(set) var testLibraryEnds: Date?
+
+    /// The device's follow-along switch; nil until this app has something to tell (`offerFollowAlong`).
+    public private(set) var followAlong: Bool?
+
+    public func setFollowAlong(_ on: Bool) {
+        guard followAlong != nil, followAlong != on else { return }
+        // Off holds in this app even when the keychain refuses; on only once it is kept.
+        do {
+            try originalApp.keychain.setFollowsAlong(on)
+            followAlong = on
+        } catch {
+            if !on { followAlong = false }
+        }
+    }
+
+    /// This app tells what the person does (`Library.onFollowAlong`), so its screens show the switch.
+    package func offerFollowAlong() { followAlong = (try? originalApp.keychain.followsAlong()) ?? false }
+
+    /// Another app on the device may have turned it on or off meanwhile. What can't be read (a device locked since it
+    /// started) leaves it as it was.
+    package func readFollowAlong() {
+        guard followAlong != nil, let on = try? originalApp.keychain.followsAlong(), on != followAlong else { return }
+        followAlong = on
+    }
 
     private let originalApp: DeviceApp
     /// The app as it opens its own library, in its own container: where the earlier library's records stay.
