@@ -15,6 +15,15 @@ struct DeviceAuthorityCopy: Codable, Sendable, Equatable {
             || path.hasPrefix("receipts/") || path.hasPrefix("heads/")
     }
 
+    /// The place in the history of the entry that stands in this file; nil for any other file, such as an entry that lost
+    /// its place to another (`authority/00000002-<digest>.json`).
+    static func entrySeq(_ path: String) -> UInt64? {
+        let name = path.dropFirst("authority/".count)
+        guard path.hasPrefix("authority/"), name.hasSuffix(".json"), name.utf8.count == 13,
+              name.utf8.prefix(8).allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return UInt64(name.prefix(8))
+    }
+
     static func files(in medium: any RecordMedium, entries: [MediumEntry]) throws -> [String: Data] {
         try Dictionary(uniqueKeysWithValues: entries.filter { contains($0.path) }.map { ($0.path, try medium.read($0.path)) })
     }
@@ -25,7 +34,8 @@ struct DeviceAuthorityCopy: Codable, Sendable, Equatable {
 
     /// The core selects the receipts that record changes of law on this branch.
     static func history(_ files: [String: Data]) -> (entries: [ByteString], receipts: [ByteString]) {
-        (objects("authority/", in: files), objects("receipts/", in: files))
+        // Not what an interrupted write or the system left beside them.
+        (objects("authority/", in: files.filter { $0.key.hasSuffix(".json") }), objects("receipts/", in: files))
     }
 
     static func verify(_ files: [String: Data], now: Date) throws -> HistoryReport? {

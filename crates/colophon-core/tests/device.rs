@@ -639,6 +639,38 @@ fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
 }
 
 #[test]
+fn a_waiting_device_that_launches_again_keeps_its_code_up_when_the_home_is_away() {
+    let mut m = Device::default();
+    launch(&mut m, facts(None, Some(note("L", true))));
+    m.step(DeviceEvent::WaitingForApproval, NOW);
+    // Asked to look again by the person: a launch that no wake announced.
+    for fault in [Fault::Offline, Fault::HomeBusy { retry_at_ms: None }, Fault::Offline] {
+        launch(&mut m, facts(None, Some(note("L", true))));
+        let s = m.step(DeviceEvent::Failed { fault }, NOW);
+        assert_eq!(
+            s.state,
+            DeviceState::WaitingForDevice {
+                cannot_reach_home: true
+            }
+        );
+    }
+    // A failure before the launch got that far, and a closed prompt, leave it there too.
+    for fault in [Fault::Offline, Fault::PasskeyCancelled] {
+        let s = m.step(DeviceEvent::Failed { fault }, NOW);
+        assert!(matches!(s.state, DeviceState::WaitingForDevice { .. }));
+    }
+    // What the home itself says ends the wait.
+    launch(&mut m, facts(None, Some(note("L", true))));
+    let s = m.step(DeviceEvent::Failed { fault: Fault::HomeGone }, NOW);
+    assert_eq!(
+        s.state,
+        DeviceState::CannotOpen {
+            reason: Reason::HomeGone
+        }
+    );
+}
+
+#[test]
 fn a_new_library_declares_the_catalog_and_a_passkey_open_welcomes_back() {
     let mut m = Device::default();
     launch(&mut m, facts(None, None));

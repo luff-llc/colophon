@@ -124,13 +124,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("This is your library from another device", lines)
     }
-    func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func removed(_ removed: RemovedDevice) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from your library"
         if let since = removed.since { title += " \(Self.onDay(since))" }
         var lines: [String] = []
         if removed.canUsePasskey {
             lines.append("If that was a mistake, use your library’s passkey to come back: \(thisDevice) gets a new key, and the passkey lets it in.")
-        } else if canAskAnotherDevice {
+        } else if removed.canAskAgain {
             lines.append("You can ask a device that has your library to let \(thisDevice) back in.")
         }
         let stays = removed.canStillRead ? "What is already here stays on \(thisDevice). " : ""
@@ -325,6 +325,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changedMeanwhile: "The libraries changed while this ran. Try again."
         case .homeUnreachable: "Your home couldn’t be reached. Check the connection and try again."
         case .iCloudStopped: "iCloud hasn’t sent all of your library yet. Check that \(thisDevice) is online, is signed in to iCloud and has free storage, then try again. Your items are still in iCloud."
+        case .historyUnclear: "The records on \(thisDevice) are incomplete, so it can’t ask again from here. Leave the library on \(thisDevice), then ask with the library’s address."
         case .earlierHomeUnreachable: "The home of \(appName)’s earlier library couldn’t be reached. Check the connection and try again."
         }
     }

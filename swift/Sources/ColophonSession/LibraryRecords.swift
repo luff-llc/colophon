@@ -2,6 +2,10 @@ import ColophonKit
 import CryptoKit
 import Foundation
 
+/// The records here don't tell how much of its history the library's home had. This device then can't ask from them; once
+/// it left the library, it asks as any new device does.
+struct HistoryUnclear: Error {}
+
 struct LibraryRecords: Sendable {
     let account: String?
     let verifiedHead: String?
@@ -31,6 +35,33 @@ struct LibraryRecords: Sendable {
         let records = Self(account: report?.account, verifiedHead: head, hasRecords: hasRecords, unsentItems: localOnly ? items : 0,
                            unsentItemsKnown: localOnly || (report?.account != nil && items == 0), localOnly: localOnly)
         return (records, entries)
+    }
+
+    /// How far the history here went at its home, by what the home itself said: the furthest entry it acknowledged to an
+    /// app here (`DeviceKeychain.historyMark`) or gave a receipt for, whoever signed it. Who signed an entry says nothing:
+    /// one kept while the home was away may never have reached it. A home that serves less of the history, or another one,
+    /// isn't believed. Where no app here noted what the home had, it is all of the history here: the home has to have the
+    /// rest of it before it is believed, what this device signed while the home was away included. It throws when that can't
+    /// be told, and when the history here isn't the one the home had.
+    @concurrent static func knownHead(_ location: StorageLocation, account: String, keychain: DeviceKeychain, now: Date) async throws -> KnownHead? {
+        let kept = try keychain.historyMark(of: account)
+        let medium = try location.resolve()
+        let files = try DeviceAuthorityCopy.files(in: medium, entries: medium.listing())
+        guard let report = try DeviceAuthorityCopy.verify(files, now: now), report.kind == .ok, report.account == account else {
+            if let kept { return kept }
+            throw HistoryUnclear()
+        }
+        guard let kept else {
+            // An entry that doesn't go on from the others is left out of the history, and nobody knows what the home had of it.
+            let last = files.keys.compactMap(DeviceAuthorityCopy.entrySeq).max() ?? 0
+            guard !report.rollback, last <= UInt64(report.branch.count) else { throw HistoryUnclear() }
+            return report.branch.last.map { KnownHead(seq: UInt64(report.branch.count), digest: $0) }
+        }
+        if kept.seq > 0, kept.seq <= UInt64(report.branch.count), report.branch[Int(kept.seq) - 1] != kept.digest { throw HistoryUnclear() }
+        let receipted = Set(files.filter { $0.key.hasPrefix("receipts/") }.values.compactMap { body($0)?["object"] as? String })
+        guard let index = report.branch.lastIndex(where: receipted.contains) else { return kept }
+        let served = KnownHead(seq: UInt64(index) + 1, digest: report.branch[index])
+        return KnownHead.further(kept, served)
     }
 
     /// The credential IDs of the passkeys of `rp` that this device's copy of the library history names as current

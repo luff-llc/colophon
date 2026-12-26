@@ -511,6 +511,10 @@ actor SessionWorker {
                     }
                     waits.append((HomeIssue(home: request.home, problem: problem), seconds))
                 }
+                if answer?.status == 200, let taken = KnownHead(sent: request.body) {
+                    // The home has it from here on, whatever it says before the next sync.
+                    do { try deviceKeychain?.raiseHistoryMark(of: owner.account, to: taken) } catch { await DeviceLibraryFlow.trace(error) }
+                }
                 try offer.answered(answer: answer)
             }
             let result = try offer.end()
@@ -4351,6 +4355,28 @@ actor SessionWorker {
     /// Tests only: answers `exchange_next` for a home instead of the engine when it returns a step.
     private var nextStepOverride: (@Sendable (String) -> ExchangeStep?)?
     func setNextStepOverride(_ override: (@Sendable (String) -> ExchangeStep?)?) { nextStepOverride = override }
+
+    /// Notes how far the library's history goes at its homes, as they told the engine (`DeviceKeychain.historyMark`). Every sync does
+    /// this, so a device that is removed one day knows what its home had, also when it signed all of it itself.
+    func keepKnownHistory() async {
+        guard let deviceKeychain else { return }
+        do {
+            try await gated {
+                guard let engine, let account = accountID else { return }
+                let (seq, digest, known) = try await engine.run { (try $0.headSeq(), try $0.headDigest(), try $0.homesHold().map(\.seq).max()) }
+                guard let known, known > 0 else { return }
+                var head = KnownHead(seq: seq, digest: digest)
+                if known < seq {
+                    guard let entry = try KnownHead(entry: storage().read(String(format: "authority/%08llu.json", known))) else { throw SessionError.notReady }
+                    head = entry
+                }
+                guard head != keptHistory else { return }
+                try deviceKeychain.raiseHistoryMark(of: account, to: head)
+                keptHistory = head
+            }
+        } catch { await DeviceLibraryFlow.trace(error) }
+    }
+    private var keptHistory: KnownHead?
 
     private static func signingInputs(_ entries: [MediumEntry]) throws -> Set<MediumEntry> {
         try Set(entries.filter { entry in
