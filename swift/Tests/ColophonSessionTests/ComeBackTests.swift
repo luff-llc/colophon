@@ -539,13 +539,17 @@ final class MembersOnly: HomeTransport, @unchecked Sendable {
         if breaksOff { throw URLError(.cannotParseResponse) }
         if ["/authority", "/records", "/changes"].contains(where: request.url.contains) {
             let call = request.headers.first { $0.name.lowercased() == "authorization" }?.value
-            var caller = SimHome.caller(call).map { String($0.dropFirst("member:".count)) }
-            if caller == nil { caller = try await KeyCustody.keyID(of: keys) }
-            if let caller, lock.withLock({ gone.contains(caller) }) {
+            if let call {
+                if let caller = SimHome.caller(call).map({ String($0.dropFirst("member:".count)) }), lock.withLock({ gone.contains(caller) }) {
+                    let body = try JSONSerialization.data(withJSONObject: ["result": "refused:revoked"])
+                    return HttpAnswer(status: 403, headers: [], body: body)
+                }
+            } else {
                 // A request without a call is asked for one first, as every home does.
-                if call == nil { return HttpAnswer(status: 401, headers: [Header(name: "WWW-Authenticate", value: "Colophon")], body: Data()) }
-                let body = try JSONSerialization.data(withJSONObject: ["result": "refused:revoked"])
-                return HttpAnswer(status: 403, headers: [], body: body)
+                let own = try await KeyCustody.keyID(of: keys)
+                if lock.withLock({ gone.contains(own) }) {
+                    return HttpAnswer(status: 401, headers: [Header(name: "WWW-Authenticate", value: "Colophon")], body: Data())
+                }
             }
         }
         return try await home.send(request)
