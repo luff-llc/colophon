@@ -75,7 +75,7 @@
     js:
       status: implemented
       source: [js/src/session/library-problem.ts#libraryProblem, js/src/session/library-problem.ts#problemFor, js/src/session/library-words.ts#cannotOpen, js/src/session/web-library.ts#unreachable]
-      tests: ["js/test05/library-problem.test.ts#what the home answers for the library is told apart: gone, busy, no answer, refused", "js/test05/browser/main.ts#a home that no longer has the library says so, with Leave This Library, and one that never answered for it is an address to check", "js/test05/browser/main.ts#a page that opens offline says that it can’t reach the library, and opens by itself once online"]
+      tests: ["js/test05/library-problem.test.ts#what the home answers for the library is told apart: gone, busy, no answer, refused", "js/test05/browser/main.ts#a home that no longer has the library says so, with Leave This Library, and one that never answered for it is an address to check", "js/test05/browser/main.ts#a page that can’t open its library says that the home no longer has it only when that home answered for it before", "js/test05/browser/main.ts#a page that opens offline says that it can’t reach the library, and opens by itself once online"]
   acceptance:
     - given: A library whose home answers 404 for it
       when: The app launches

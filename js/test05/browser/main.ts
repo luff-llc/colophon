@@ -5,6 +5,7 @@ import {
   ColophonSession, FetchHomeTransport, glue, IndexedDBMedium, IndexedDBPrivateStore, init, keyIdOf, Library, LibraryFlow, LibraryOutbox, MemoryMedium, mountWebLibrary, PasskeyProvider, requestCheck,
   WebCryptoDeviceSecrets, WebCryptoKeyProvider, WebCryptoKeyStore, type HomeConfiguration, type KeyDescriptor, type PurchaseProof, type WebLibraryScreen,
 } from '../../src/session/index.js';
+import { withHomeStatus } from '../../src/session/errors.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
 import { LIBRARY_TAB, LibraryTab, libraryTab } from './library-tabs.ts';
@@ -432,6 +433,32 @@ async function main(): Promise<void> {
       gone.actions[0]!.run();
       await until('it has it again', v => v.id === 'join.waiting');
     } finally { globalThis.fetch = real; Library.shared?.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a page that can’t open its library says that the home no longer has it only when that home answered for it before', async () => {
+    for (const reached of [false, true]) {
+      const prefix = `failed-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [];
+      localStorage.setItem(`${prefix}.library`, JSON.stringify({ id: crypto.randomUUID(), account: 'cd'.repeat(32), home: `${location.origin}/nobody`, ...(reached ? { reached } : {}) }));
+      try {
+        await mountWebLibrary(document.createElement('main'), {
+          appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+          renderer: { screen: view => {
+            // The first read of the library gets a 404.
+            if (view.id === 'join.opening') throw withHomeStatus(new Error('nothing there'), { status: 404 });
+            views.push(view); return document.createElement('div');
+          }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+          content: () => { throw new Error('nothing was let in'); },
+        });
+        const { id, title, lines, actions } = views.at(-1)!;
+        equal(id, 'join.failed', 'it did not open');
+        if (reached) equal(title, 'Your library’s home no longer has it', 'the home had it');
+        else {
+          equal(title, 'Sepia couldn’t open your library', 'the title');
+          assert(lines.join().includes('Check that you copied the whole line'), () => lines.join());
+          equal(actions.map(a => a.id).join(), 'join.retry,join.startOver', 'the ways on');
+        }
+      } finally { localStorage.removeItem(`${prefix}.library`); }
+    }
   });
 
   await run('a page that opens offline says that it can’t reach the library, and opens by itself once online', async () => {

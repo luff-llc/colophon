@@ -475,6 +475,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         if (state.kind !== 'admitted') return draw();
         admitted = true;
         changedElsewhere = undefined;
+        // Its home answered for it, whether or not a check before this one did.
+        if (!locator.reached) try { locator = note(locator, { reached: true }) ?? locator; } catch { /* a later 404 then asks to check the address */ }
         wait.stop();
         library.scheduler.remove(job);
         session.requestSync();
@@ -854,6 +856,11 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     }
     const problem = problemFor(cause);
     if (triesAgain(problem)) return void unreachable(problem, () => open(locator)).catch(error => failed(locator, error));
+    // A home that never answered for this library may not be its home: the address is what to check.
+    if (problem.kind === 'homeGone' && !(here?.id === locator.id ? here : locator).reached) {
+      return screen({ id: 'join.failed', tone: 'problem', title: flowWords.cannotOpen({ kind: 'other' }).title, lines: [words.notAtAddress],
+        actions: [action(words.tryAgain, () => location.reload(), 'prominent', 'join.retry'), way] });
+    }
     screen({ id: 'join.failed', tone: 'problem', ...flowWords.cannotOpen(problem),
       actions: problemActions(problem, action(words.tryAgain, () => location.reload(), 'prominent', 'join.retry'), locator, () => failed(locator, cause)) });
   }
