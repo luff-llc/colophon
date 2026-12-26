@@ -713,6 +713,9 @@ export class SessionWorker {
     });
   }
 
+  /** The request `requestJoin` keeps for `account`, as it is: nothing is signed, and no turn of the gate is waited for. */
+  keptRequest(account: string): Promise<Uint8Array | undefined> { return this.configuration.privateStore.read(`join-${account}.request`); }
+
   /** The same signed history read and genesis pin as the native join flow. */
   join(account: string, signal: AbortSignal): Promise<SessionSnapshot> {
     return this.gated(async () => {

@@ -464,8 +464,12 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     });
     try {
       const session = await library.start();
-      // The answer to the check counts only for the request that is kept now.
-      const answered = async (): Promise<boolean> => !locator.byCode || locator.compared === requestCheck(await session.requestJoin(locator.account, options.records));
+      // The answer to the check counts only for the request that is kept now. Only read: an open library waits for nothing else.
+      const answered = async (): Promise<boolean> => {
+        if (!locator.byCode) return true;
+        const asked = await session.worker.keptRequest(locator.account);
+        return asked !== undefined && locator.compared === requestCheck(asked);
+      };
       if (session.libraryId === locator.account && await answered()) return show(library, session, locator);
       if (session.libraryId && session.libraryId !== locator.account) { library.close(); return failed(locator, 'otherLibrary'); }
       const request = await session.requestJoin(locator.account, options.records);

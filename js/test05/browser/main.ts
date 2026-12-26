@@ -485,7 +485,7 @@ async function main(): Promise<void> {
     finally { frame.remove(); }
   });
 
-  await run('a browser with no address shows a short code, and the device that types it lets it in after the check', async () => {
+  await run('a browser with no address shows a short code, and the device that types it lets it in after the check; it opens again offline', async () => {
     const port = await host.freePort();
     const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
     const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
@@ -495,7 +495,7 @@ async function main(): Promise<void> {
     const prefix = `code-${crypto.randomUUID().slice(0, 8)}`;
     const views: WebLibraryScreen[] = [];
     let opened = false;
-    await mountWebLibrary(document.createElement('main'), {
+    const mount = () => mountWebLibrary(document.createElement('main'), {
       appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin,
       wasm: new URL('/colophon_wasm_bg.wasm', location.href),
       renderer: {
@@ -504,6 +504,7 @@ async function main(): Promise<void> {
       },
       content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
     });
+    await mount();
     views.at(-1)!.actions.find(a => a.id === 'join.anotherDevice')!.run();
     for (let n = 0; n < 200 && !views.at(-1)!.shortCode; n++) await sleep(25);
     const flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
@@ -526,6 +527,17 @@ async function main(): Promise<void> {
     for (let n = 0; n < 400 && !opened; n++) await sleep(50);
     assert(opened, 'it opens after They Match');
     await flow.close();
+    Library.shared!.close();
+
+    // The next load, with no network and a session that is busy from the start: what this browser keeps is enough.
+    const online = globalThis.fetch, { requestJoin } = ColophonSession.prototype;
+    opened = false;
+    globalThis.fetch = Object.assign(() => Promise.reject(new TypeError('Failed to fetch')), { preconnect: () => {} });
+    ColophonSession.prototype.requestJoin = () => new Promise(() => {});
+    try {
+      await Promise.race([mount(), sleep(10_000)]);
+      assert(opened, () => `it opens again offline, not ${views.at(-1)!.id}`);
+    } finally { globalThis.fetch = online; ColophonSession.prototype.requestJoin = requestJoin; }
     Library.shared!.close(); owner.close();
     localStorage.removeItem(`${prefix}.library`);
   });
