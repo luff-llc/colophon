@@ -983,6 +983,13 @@ impl Call {
             unknown,
         })
     }
+    /// Whether a passkey or security key made this call, and if so whether it also checked who
+    /// touched it (a fingerprint, a face or a PIN) and not only that someone did. A call
+    /// whose authenticator says that nobody touched it has none, and is refused anyway (§4.3).
+    pub fn user_verified(&self) -> Option<bool> {
+        let flags = *self.assertion.as_ref()?.0.get(32)?;
+        (flags & 0x01 != 0).then_some(flags & 0x04 != 0)
+    }
     fn assertion_bytes(&self) -> Option<AssertionBytes<'_>> {
         self.assertion.as_ref().map(|(d, c)| AssertionBytes {
             authenticator_data: d,
