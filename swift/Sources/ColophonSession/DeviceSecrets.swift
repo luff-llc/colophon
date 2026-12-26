@@ -87,6 +87,8 @@ protocol KeychainItemStore: Sendable {
     func read(_ item: KeychainItem) throws -> SecretBytes?
     func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus
     func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus
+    /// Puts `secret` in the place of what the item holds. The item keeps everything else.
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws
     func remove(_ item: KeychainItem) throws
     func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus
 }
@@ -133,6 +135,15 @@ struct KeychainSecret: KeychainItemStore {
         var query = item.query
         query[kSecAttrGeneric as String] = matchingTag
         return SecItemUpdate(query as CFDictionary, [kSecValueData as String: data, kSecAttrGeneric as String: newTag] as CFDictionary)
+    }
+    /// The secret is lent without a copy for the duration of the call.
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws {
+        let status = secret.withUnsafeBytes { buffer -> OSStatus in
+            guard let base = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                  let data = CFDataCreateWithBytesNoCopy(kCFAllocatorDefault, base, buffer.count, kCFAllocatorNull) else { return errSecParam }
+            return SecItemUpdate(item.query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        }
+        guard status == errSecSuccess else { throw StorageError.unavailable("Keychain: \(status)") }
     }
     func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus {
         var query = item.query

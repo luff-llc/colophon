@@ -102,7 +102,7 @@ class LibraryFlowWords(
             listOfNotNull(
                 "What is already here stays on $thisDevice.",
                 "You can ask a device that has your library to let $thisDevice back in, or leave and start again.",
-                state.unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here never reached your library’s home. Leaving removes them from $thisDevice." }))
+                state.unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here never reached your library’s home. They stay on $thisDevice, and your library doesn’t get them." }))
         is LibraryFlowState.TestLibraryEnded -> Screen(
             state.endedMs?.let { "This test library ended ${onDay(it, nowMs)}" } ?: "This test library has ended",
             listOf("What is on $thisDevice stays here, but it no longer syncs. Leave it to start a new library; nothing else is deleted."))
@@ -197,7 +197,7 @@ class LibraryFlowWords(
         const val copyRequest = "Copy Request"
         const val checkAgain = "Check Now"                     // checkAgain()
         const val startOver = "Start Over"                     // stopAsking()
-        const val askAgain = "Ask to Be Let Back In"           // askAgain()
+        const val askAgain = "Ask to Be Let Back In"           // askToBeLetInAgain()
         const val leave = "Leave Library"                      // leave()
         const val tryAgain = "Try Again"                       // start()
         const val dismiss = "Dismiss"                          // dismissNotice()
@@ -328,6 +328,7 @@ class LibraryFlowWords(
         is LibraryFlowNotice.NoPasskeyYet -> if (kind.apps.isEmpty()) "Your library has no passkey yet. Add one in the app that made it, then try again."
             else "Open ${names(kind.apps)} and add a passkey to your library in Library. Then come back here."
         LibraryFlowNotice.NotAnAddress -> "That isn’t a whole library address. Copy the full line from Library on a device that has your library."
+        LibraryFlowNotice.LeaveOneLibraryFirst -> "$appName has two libraries on $thisDevice. Leave one of them, and then ask to be let back in to the other."
         LibraryFlowNotice.NotLetInYet -> "Not let in yet. Allow the request on a device that has your library."
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
@@ -742,7 +743,7 @@ class LibraryFlowWords(
     fun confirmLeave(unsentItems: Int?): Screen = Screen("Leave your library on $thisDevice?", listOfNotNull(
         "$appName stops opening your library here. Your other devices and apps keep it.",
         "Leaving doesn’t end this app’s access: to do that, remove it on another of your devices.",
-        unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. Leaving removes them from $thisDevice." }))
+        unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. They stay on $thisDevice, but your other devices don’t get them." }))
 
     companion object {
         /** What a part of the library is called, mid-sentence. One not known here: its last word, never the dotted name. */

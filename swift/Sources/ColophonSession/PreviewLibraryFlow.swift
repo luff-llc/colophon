@@ -406,6 +406,15 @@ import Observation
         protection = .thisDeviceOnly
     }
 
+    public func askToBeLetInAgain(withPasskey: Bool) async {
+        calls.append("askToBeLetInAgain")
+        if withPasskey { return letIn(743) }
+        var waiting = WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
+                                       approvers: ["Sam’s iPad"], canUsePasskey: passkeyHere)
+        waiting.check = Self.sampleCheck
+        state = .waiting(waiting)
+    }
+
     /// Items moved aside by `setAsideAndContinue()`, never deleted.
     var itemsSetAside: Int { setAside }
 
