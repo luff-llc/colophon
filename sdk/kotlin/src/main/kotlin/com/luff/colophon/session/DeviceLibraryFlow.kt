@@ -369,6 +369,11 @@ class DeviceLibraryFlow(
     /**
      * Finds the library the person's purchase or [setupCode] pays for and asks to join it, as by its address. Nothing
      * changes when none is found: the notice says why. Cancelling the caller stops the lookup.
+     *
+     * Trust: this join asks for no comparison of the check, as on Apple (`findHostedLibrary` there passes the address on as
+     * one the person gave). The person's own purchase proof or setup code picks the library, and the answer comes over https
+     * from the origin the app is configured with, so that service is trusted to name the right library. A home's meeting
+     * place, which anybody can answer at, is not: a library it names is compared first.
      */
     suspend fun findHostedLibrary(setupCode: String? = null) = act {
         val find = settings.findHosted ?: throw SessionError.InvalidCommand()
@@ -378,7 +383,7 @@ class DeviceLibraryFlow(
             is HostedLookup.Found -> { requests.codes.drop(); askFound(found.address) }
         }
     }
-    /** Asks the library at [target]: as this app's first, or beside the one it has. [comparesCheck]: a home's meeting place named it. */
+    /** Asks the library at [target]: as this app's first, or beside the one it has. [comparesCheck]: a home's meeting place named it, not the person's purchase. */
     private suspend fun askFound(target: LibraryAddress, comparesCheck: Boolean = false) = when (state.value) {
         is LibraryFlowState.FirstOpen, is LibraryFlowState.AppsNotAnswering -> ask(target, comparesCheck)
         else -> askBeside(secondLibrary(target.toString()) ?: throw SessionError.DestinationChanged(), comparesCheck)

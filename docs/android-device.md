@@ -94,7 +94,14 @@ flow.askAnotherDevice(address)        // ADDRESS, from the first choice; askForE
 
 `HomeLocator(origin, purchase = …)` asks the app's service where a library it hosts lives; give the settings
 `locate = locator::locate` and, where the app sells access, `findHosted = locator::find`. The answer is a location only: the
-history read there is checked with the person's key. The library here stays open until the other one let this app in. A join
+history read there is checked with the person's key.
+
+A library that a purchase or a setup code finds is joined without comparing the check, as on Apple. That is a decision about
+trust: the person's own purchase proof picks the library, and the answer comes over https from the origin the app is configured
+with, so the app's service is trusted to name the right one. Give `HomeLocator` only an origin your app is built with, never one
+from a person's input or a link. A library that a home's meeting place names (a short code) is always compared first.
+
+The library here stays open until the other one let this app in. A join
 that fails says why (`JoinFailed`), and `stopAskingForExistingLibrary()` says `JoinStopped`; nothing here changed. A home that
 doesn't hold the library is not waited for. Once in, `flow.journey` asks what to do with what is here.
 
