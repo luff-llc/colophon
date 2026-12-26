@@ -11,7 +11,8 @@ pub fn valid_namespace(s: &str) -> bool {
     grants::is_namespace(s)
 }
 /// Record kind grammar (§10.1): 1–128 bytes of `A–Z a–z 0–9 . _ -`, each part between two dots
-/// starting with a letter or a digit.
+/// starting with a letter, a digit or `_`. A tool's name joins a namespace and a kind with `__`, and the
+/// first one is where the kind begins, because no namespace has that in it or ends with `_`.
 pub fn valid_kind(s: &str) -> bool {
     byte_len_in(s, 1, 128)
         && s.bytes()
@@ -740,13 +741,13 @@ mod tests {
         assert!(
             valid_namespace("reading.books") && !valid_namespace("Notes") && !valid_namespace("")
         );
-        for bad in [".", "..", "a..b", ".a", "a.", "_a", "a._b"] {
+        for bad in [".", "..", "a..b", ".a", "a.", "-a", "a.-b"] {
             assert!(!valid_namespace(bad) && !valid_kind(bad), "{bad}");
         }
-        for bad in ["a__b", "a_", "a_.b"] {
-            assert!(!valid_namespace(bad), "{bad}");
+        for kind in ["_a", "a._b", "a__b", "a_", "a_.b"] {
+            assert!(!valid_namespace(kind) && valid_kind(kind), "{kind}");
         }
-        assert!(valid_namespace("0a.b_c") && valid_kind("Note-1.b") && !valid_kind("-a"));
+        assert!(valid_namespace("0a.b_c") && valid_kind("Note-1.b"));
     }
 
     #[test]

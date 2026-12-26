@@ -1287,9 +1287,12 @@ reached or asked to wait (retry later, after `retryAfter` seconds when given).
 nothing was read, and the reason says why: `notGranted` when this key may not read the part or the
 library has no such part, `notReadable` when the key that opens the part has not reached this
 computer, `malformed` when there is no such query or it doesn't take that input. Input that isn't a
-JSON object is a usage mistake (`1`). With `3` this key's access has ended: `expired`, `revoked`, or
-`notGranted` when the library's home turned the key away before this computer learned why. So
-`notGranted` comes with `2` or `3`, and a script that has to tell them apart looks at the exit code.
+JSON object is a usage mistake (`1`). With `3` this key is out: `expired` when its access ended,
+`revoked` when it was removed, by its home's word where this computer can't learn it any more, or
+`notGranted` when the home gave no reason or this key is not a member in the history here. So `notGranted` comes with `2` or `3`, and a script that
+has to tell them apart looks at the exit code. Update a home before the `colophon` commands that use
+it: one from before 0.8 says `revoked` also of an end that the library's rules set, and
+`colophon leave`, the way back it then names, replaces a key that a renewal would have kept.
 In 0.7 and before, `read` printed `"ok": false` and exited `0` when it was refused.
 
 ## A second home

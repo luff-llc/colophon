@@ -117,7 +117,8 @@ pub struct HomeInfo {
     pub status: String,
     /// Its endpoints.
     pub endpoints: Vec<String>,
-    /// The policy's `primaryHome` is this one.
+    /// It is the one that orders the library's changes ([`Account::main_home`]). In a library from before 1.0, the
+    /// one its policy names, if any.
     pub primary: bool,
 }
 
@@ -1173,11 +1174,6 @@ impl Account {
         self.d.auth.state().member_law_end_ms(id)
     }
 
-    /// Whether time alone keeps a member out now: its terms' end or the law's passed, and nobody removed it.
-    pub fn member_ran_out(&self, id: &str) -> bool {
-        self.d.auth.state().member_ran_out(id, self.now_ms)
-    }
-
     /// The home that orders this library's changes: the law's main home while it is current,
     /// else the policy's `primaryHome`, else the first current home.
     pub fn main_home(&self) -> Option<String> {
@@ -1205,7 +1201,8 @@ impl Account {
     }
 
     fn homes_at(&self, st: &crate::v05::history::State) -> Vec<HomeInfo> {
-        let primary = st.keyring().policy.primary_home().map(str::to_string);
+        // A library from before 1.0 shows only the one its policy names, as it always did.
+        let primary = if st.is_v1() { st.main_home() } else { st.keyring().policy.primary_home().map(str::to_string) };
         st.members()
             .iter()
             .filter(|m| {
