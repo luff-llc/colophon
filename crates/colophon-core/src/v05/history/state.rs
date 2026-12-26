@@ -334,8 +334,15 @@ impl CombinedLibrary {
     pub(crate) const KIND: &str = "library.combined";
 
     pub(crate) fn check_address(address: &str) -> Result<()> {
+        Self::check_recorded_address(address, true)
+    }
+
+    /// The same of a record in a history that is of a 1.0 library (`v1`) or an older one, whose homes had
+    /// more addresses ([`crate::v05::terms::older_address`]).
+    fn check_recorded_address(address: &str, v1: bool) -> Result<()> {
+        use crate::v05::terms::{older_address, valid_address};
         crate::v05::require(
-            crate::v05::terms::valid_address(address),
+            if v1 { valid_address(address) } else { older_address(address) },
             "the kept library needs an HTTPS home address",
         )
     }
@@ -4618,7 +4625,7 @@ pub(super) fn other_immediate(s: &State, e: &Entry, signers: &[String], mut unde
             let (at, at_ms) = fields.date("at")?;
             let label = fields.opt_string("label")?;
             fields.finish_closed()?;
-            CombinedLibrary::check_address(&address)?;
+            CombinedLibrary::check_recorded_address(&address, s.is_v1())?;
             CombinedLibrary::check_label(label.as_deref(), s.is_v1())?;
             crate::v05::require(
                 &into != s.account(),
