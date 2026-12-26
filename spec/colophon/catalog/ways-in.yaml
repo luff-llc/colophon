@@ -1202,12 +1202,18 @@
           "js/src/session/short-code.ts#MeetingPlace",
           "js/src/session/short-code.ts#meetingId",
           "js/src/session/let-in.ts#enterCode",
-          "js/src/session/web-library.ts#showCode"
+          "js/src/session/web-library.ts#showCode",
+          "js/src/session/web-library.ts#stillAsked",
+          "js/src/session/session.ts#wasLetIn"
         ],
         "tests": [
+          "js/test05/short-code.test.ts#a code ends after ten minutes, whatever later end the home gives",
+          "js/test05/join-wait.test.ts#let in before the check is compared: it waits for the person, and never past into an end",
           "js/test05/short-code.test.ts#the device that types the code gets the other’s request, and lets it in after the check",
           "js/test05/short-code.test.ts#a code that nobody shows, was answered, or ended says so, and one that is given up closes",
-          "js/test05/browser/main.ts#a browser with no address shows a short code, and the device that types it lets it in after the check"
+          "js/test05/browser/main.ts#a browser with no address shows a short code, and the device that types it lets it in after the check",
+          "js/test05/browser/main.ts#the check of a short code is asked again after a reload and in every tab",
+          "js/test05/browser/main.ts#a code that was cancelled asks no library, also when it is answered while the home is being asked"
         ]
       },
       "cli": {

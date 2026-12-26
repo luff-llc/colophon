@@ -530,6 +530,15 @@ export class ColophonSession {
     return snapshot.libraryId === account && snapshot.phase.kind !== 'waitingForApproval';
   }
 
+  /**
+   * Whether that library let this member in. Only asks its first home: nothing of the library is kept or opened here, for a
+   * library whose address the person hasn't confirmed yet. `requestJoin` comes first, as for `join`.
+   */
+  async wasLetIn(account: string, signal?: AbortSignal): Promise<boolean> {
+    await this.restore();
+    return this.worker.wasLetIn(account, signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal);
+  }
+
   /** A bounded core query (`query_json`), fenced against namespace and identity changes. Returns the value's JSON. */
   async query(namespace: string, name: string, argumentsJson = '{}'): Promise<string> {
     await this.restore();

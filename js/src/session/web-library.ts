@@ -14,6 +14,7 @@ import { HomeInboxError } from './home-inbox.js';
 import { JoinWait, type JoinWaitState } from './join-wait.js';
 import { base64url, WebCryptoKeyProvider } from './keys.js';
 import { Library, type LibraryWriteOptions } from './library.js';
+import { LetInWords } from './library-words.js';
 import { LibraryOutbox, type OutboxItem, type OutboxTicket } from './outbox.js';
 import { reasonWords } from './reasons.js';
 import { ColophonSession } from './session.js';
@@ -123,8 +124,12 @@ export interface WebLibraryOptions {
  *  nothing with the next. `asked` is when the request was made. */
 interface Locator {
   id: string; account: string; home: string; asked?: number;
-  /** A device of the library typed this browser's short code: what it calls itself, and the meeting that still waits for the request. */
-  from?: string; meeting?: string;
+  /** A device of the library typed this browser's short code: what it calls itself, the meeting, and whether the request was sent there. */
+  from?: string; meeting?: string; delivered?: true;
+  /** The library's address came by a short code, through a home: nothing of the library opens before the person compared the check. */
+  byCode?: true;
+  /** The check the person said both devices show. */
+  compared?: string;
 }
 const stores = ['records', 'private', 'keys', 'device'] as const;
 
@@ -148,6 +153,13 @@ export function webLibraryWords(appName: string, items: string) {
     newCode: 'Show a New Code',
     cancel: 'Cancel',
     codeFailed: 'Couldn’t show a code. Check that this device is online, then try again, or paste your library’s address.',
+    checkTitle: 'Do both devices show this?',
+    checkMatches: LetInWords.matches,
+    checkDiffers: LetInWords.differs,
+    compare: (check: string) => `Your other device should show ${check} before it lets this browser in. Choose ${LetInWords.matches} here when it does, and ${LetInWords.differs} when it shows anything else.`,
+    letInCompare: 'A library answered and says it let this browser in. It opens here once you say that your other device shows the same.',
+    letInDiffers: `If your other device shows anything else, or shows nothing like this, choose ${LetInWords.differs}.`,
+    checkDiffered: 'The two devices didn’t show the same, so this browser stopped asking. Don’t let this browser in on the other device. To try again, scan this browser’s code with the other device’s camera.',
     answeredBy: (name: string) => `“${name}” answered this browser’s code.`,
     opening: 'Opening your library…',
     waitingTitle: 'Let this browser in',
@@ -224,8 +236,9 @@ export function requestCheck(bytes: Uint8Array): string {
   return glue.account_request_check(bytes);
 }
 
-/** What the waiting screen says, by what the library's home can tell this browser. */
-export function waitingLines(words: ReturnType<typeof webLibraryWords>, state: JoinWaitState & { kind: 'waiting' }, check: string, askedMs?: number, answeredBy?: string): string[] {
+/** What the waiting screen says, by what the library's home can tell this browser. `compares`: the person hasn't said yet that both devices show `check`. */
+export function waitingLines(words: ReturnType<typeof webLibraryWords>, state: JoinWaitState & { kind: 'waiting' }, check: string, askedMs?: number, answeredBy?: string, compares = false): string[] {
+  if (state.letIn && compares) return [check, words.letInCompare, words.letInDiffers];
   const ends = state.endsMs === undefined ? '' : words.ends(state.endsMs);
   const asked = askedMs === undefined ? '' : words.asked(askedMs);
   const [device = '', ...others] = words.waitingSteps;
@@ -233,7 +246,7 @@ export function waitingLines(words: ReturnType<typeof webLibraryWords>, state: J
   return [
     answeredBy === undefined ? '' : words.answeredBy(answeredBy), state.inbox === 'kept' ? words.waitingStepAtHome : device, ...others,
     ...(state.inbox === 'none' ? [asked, line(words.noRefusal, ends)] : [line(asked, ends)]),
-    words.checkIs(check),
+    compares ? words.compare(check) : words.checkIs(check),
   ].filter(Boolean);
 }
 
@@ -259,6 +272,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   const { renderer } = options;
   const words = webLibraryWords(options.appName, options.itemsWords);
   const locatorKey = `${options.storagePrefix}.library`;
+  /** What the first screen says once after a reload. */
+  const saidKey = `${options.storagePrefix}.said`;
   const discardedKey = `${options.storagePrefix}.discarded`;
   const database = (id: string, store: typeof stores[number]) => `${options.storagePrefix}-${id}-${store}`;
   const notice = document.createElement('p');
@@ -269,17 +284,37 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     notice.textContent = '';
     main.replaceChildren(renderer.screen({ busy: false, actions: [], ...view, lines: view.lines.filter(Boolean), notice }));
   };
+  /** The attempt this page works on. */
+  let here: Locator | undefined;
+  /** Draws the waiting screen again after another tab changed the attempt. */
+  let changedElsewhere: (() => void) | undefined;
   const savedLocator = (): Locator | undefined => {
     try {
       const value = JSON.parse(localStorage.getItem(locatorKey) ?? 'null') as Partial<Locator> | null;
-      if (value && typeof value.id === 'string' && typeof value.account === 'string' && typeof value.home === 'string') {
+      if (value && typeof value.id === 'string' && typeof value.account === 'string' && typeof value.home === 'string' && !discardedAttempts().includes(value.id)) {
         return { id: value.id, account: value.account, home: value.home, asked: typeof value.asked === 'number' ? value.asked : undefined,
-          ...(typeof value.from === 'string' ? { from: value.from } : {}), ...(typeof value.meeting === 'string' ? { meeting: value.meeting } : {}) };
+          ...(typeof value.from === 'string' ? { from: value.from } : {}), ...(typeof value.meeting === 'string' ? { meeting: value.meeting } : {}),
+          ...(value.delivered === true ? { delivered: true as const } : {}), ...(value.byCode === true ? { byCode: true as const } : {}), ...(typeof value.compared === 'string' ? { compared: value.compared } : {}) };
       }
     } catch { /* An unreadable entry is the same as none. */ }
     return undefined;
   };
   const save = (locator: Locator) => localStorage.setItem(locatorKey, JSON.stringify(locator));
+  /** Adds to what is kept of this attempt. Undefined, and nothing kept: another tab ended the attempt. */
+  const note = (locator: Locator, more: Partial<Locator>): Locator | undefined => {
+    const kept = savedLocator();
+    if (kept?.id !== locator.id) return undefined;
+    save(here = { ...kept, ...more });
+    return here;
+  };
+  // Another tab of this site started over, asked again or compared the check: this page shows what is kept now.
+  addEventListener('storage', event => {
+    if (event.key !== locatorKey && event.key !== null || !here) return;
+    const kept = savedLocator();
+    if (kept?.id !== here.id) return location.reload();
+    here = kept;
+    changedElsewhere?.();
+  });
   const discardedAttempts = (): string[] => {
     try {
       const ids: unknown = JSON.parse(localStorage.getItem(discardedKey) ?? '[]');
@@ -302,13 +337,14 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     }));
     saveDiscarded(discardedAttempts().filter(id => !removed.includes(id)));
   };
-  /** Forgets this attempt (its databases are deleted at the next load) and shows the first screen. */
-  const discard = (locator: Locator, stop?: () => void) => {
-    stop?.();
+  /** Forgets this attempt: its databases are deleted at the next load. */
+  const forget = (locator: Locator) => {
+    const kept = savedLocator()?.id === locator.id;
     saveDiscarded([...discardedAttempts(), locator.id]);
-    if (savedLocator()?.id === locator.id) localStorage.removeItem(locatorKey);
-    location.reload();
+    if (kept) localStorage.removeItem(locatorKey);
   };
+  /** Forgets this attempt and shows the first screen. */
+  const discard = (locator: Locator, stop?: () => void) => { stop?.(); forget(locator); location.reload(); };
   /** The changes made in this attempt that have not reached the library, or undefined when they can't be read. */
   const keptChanges = async (locator: Locator): Promise<OutboxItem[] | undefined> => {
     const store = new IndexedDBPrivateStore(database(locator.id, 'private'));
@@ -346,12 +382,19 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   const askAgain = (locator: Locator, back: () => void, stop: () => void) =>
     action(words.askAgain, () => {
       void discardAsking(locator, back, stop, undefined, () => {
-        try { save({ id: crypto.randomUUID(), account: locator.account, home: locator.home }); } catch { notice.textContent = words.savingFailed; return; }
+        // Another tab went on without this one: this page shows what it left.
+        if (savedLocator()?.id !== locator.id) return location.reload();
+        // A check compared before was the earlier request's, so the new one's is compared again.
+        try { save({ id: crypto.randomUUID(), account: locator.account, home: locator.home, ...(locator.byCode ? { byCode: true } : {}) }); } catch { notice.textContent = words.savingFailed; return; }
         discard(locator, stop);
       });
     }, 'prominent', 'join.askAgain');
 
   async function open(locator: Locator) {
+    // As it is kept now. Another tab may have ended it: then this page shows what that one left.
+    const kept = savedLocator();
+    if (kept?.id !== locator.id) return location.reload();
+    here = locator = kept;
     screen({ id: 'join.opening', tone: 'working', title: words.opening, lines: [], busy: true });
     const records = await IndexedDBMedium.open(database(locator.id, 'records'));
     const privateStore = new IndexedDBPrivateStore(database(locator.id, 'private'));
@@ -368,28 +411,34 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     });
     try {
       const session = await library.start();
-      if (session.libraryId === locator.account) return show(library, session, locator);
-      if (session.libraryId) { library.close(); return failed(locator, 'otherLibrary'); }
+      if (session.libraryId === locator.account && (!locator.byCode || locator.compared !== undefined)) return show(library, session, locator);
+      if (session.libraryId && session.libraryId !== locator.account) { library.close(); return failed(locator, 'otherLibrary'); }
       const request = await session.requestJoin(locator.account, options.records);
-      if (locator.asked === undefined) { locator = { ...locator, asked: Date.now() }; save(locator); }
-      waiting(library, session, locator, request);
+      if (locator.asked === undefined) locator = note(locator, { asked: Date.now() }) ?? locator;
+      waiting(library, session, request);
     } catch (error) {
       library.close();
       throw error;
     }
   }
 
-  function waiting(library: Library, session: ColophonSession, locator: Locator, signed: Uint8Array) {
-    const request = requestText(signed);
+  function waiting(library: Library, session: ColophonSession, signed: Uint8Array) {
+    const request = requestText(signed), ownCheck = requestCheck(signed);
+    // As it is kept now: another tab may have changed it.
+    let locator = here!;
+    const compares = () => locator.byCode === true && locator.compared !== ownCheck;
+    // While the answer to the check is carried out, nothing is drawn over it.
+    let answering = false;
     let stopped = false;
     let admitted = false;
     let failing = false;
     const wait = new JoinWait({
       home: locator.home, request: signed, transport: new FetchHomeTransport(),
-      join: () => session.join(locator.account),
+      join: async () => !compares() ? await session.join(locator.account) : await session.wasLetIn(locator.account) ? 'letIn' : false,
       changed: state => {
         if (state.kind !== 'admitted') return draw();
         admitted = true;
+        changedElsewhere = undefined;
         wait.stop();
         library.scheduler.remove(job);
         session.requestSync();
@@ -404,20 +453,19 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       const waits = wait.state.kind === 'waiting';
       // Once the wait is over nothing keeps checking, so the words don't say so.
       if (error !== undefined) notice.textContent = waits || isAccountFault(error) ? failureWords(words, error) : words.offline;
-      else if (asked) notice.textContent = waits ? words.notYet : wait.state.kind === 'ended' ? words.notLetIn : '';
+      else if (asked) notice.textContent = wait.state.kind === 'waiting' && wait.state.letIn ? '' : waits ? words.notYet : wait.state.kind === 'ended' ? words.notLetIn : '';
       else if (failing) notice.textContent = '';
       failing = error !== undefined;
     };
     // The device that typed this browser's code waits for the request there, until the code ends.
     const deliver = async () => {
       const { meeting } = locator;
-      if (meeting === undefined || !options.meetingHome) return;
+      if (meeting === undefined || locator.delivered || !options.meetingHome) return;
       try { await new MeetingPlace(options.meetingHome, new FetchHomeTransport()).deliver(meeting, signed); } catch (error) {
         // No answer, or a busy home: sent again at the next check. Any other refusal is final, and the request waits at the home.
         if (!(error instanceof HomeInboxError) || error.status === 429 || error.status >= 500) return;
       }
-      locator = { ...locator, meeting: undefined };
-      try { save(locator); } catch { /* sent once more after a reload, which changes nothing */ }
+      try { locator = note(locator, { delivered: true }) ?? locator; } catch { /* sent once more after a reload, which changes nothing */ }
     };
     // Asked again while the page is shown, less often as time passes, and at once when it is shown or online again.
     const job = library.scheduler.register('join', ['foreground', 'networkChange'], async trigger => {
@@ -428,7 +476,44 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       const next = wait.nextMs;
       return next === undefined ? undefined : { afterMs: next };
     });
-    const stop = () => { stopped = true; wait.stop(); library.close(); };
+    const stop = () => { stopped = true; changedElsewhere = undefined; wait.stop(); library.close(); };
+    changedElsewhere = () => { const asked = compares(); locator = here!; if (asked !== compares()) { draw(); void checkAfter(); } };
+    /** One whole check from now on: one that runs already may have begun before the person's answer. */
+    const checkAfter = async () => { await check(true); if (wait.state.kind === 'waiting' && wait.state.letIn && !compares()) await check(true); };
+    /** An answer to the check counts only for the request on the screen, while it is still the one kept and not answered elsewhere. */
+    const stillAsked = async (): Promise<boolean> => {
+      const kept = requestText(await session.requestJoin(locator.account, options.records));
+      const now = savedLocator();
+      if (now?.id !== locator.id || kept !== request) { location.reload(); return false; }
+      locator = here = now;
+      return compares();
+    };
+    const matches = async () => {
+      try {
+        if (!await stillAsked()) { if (!stopped) { draw(); await checkAfter(); } return; }
+        const noted = note(locator, { compared: ownCheck });
+        if (!noted) return location.reload();
+        locator = noted;
+      } catch { if (!stopped) notice.textContent = words.savingFailed; return; }
+      draw();
+      await checkAfter();
+    };
+    const differs = async () => {
+      if (answering) return;
+      answering = true;
+      const back = () => { answering = false; draw(); };
+      if (!await stillAsked().catch(() => savedLocator()?.id === locator.id && compares())) { if (!stopped) { back(); await checkAfter(); } return; }
+      await discardAsking(locator, back, stop, () => !compares(), () => { void (async () => {
+        stop();
+        forget(locator);
+        try { sessionStorage.setItem(saidKey, words.checkDiffered); } catch { /* the first screen shows without it */ }
+        const { meeting } = locator;
+        if (meeting !== undefined && options.meetingHome) {
+          await Promise.race([new MeetingPlace(options.meetingHome, new FetchHomeTransport()).close(meeting), new Promise(resolve => setTimeout(resolve, 2000))]);
+        }
+        location.reload();
+      })(); });
+    };
     const requestCode = (): Node | undefined => {
       if (!options.requestCode) return undefined;
       try {
@@ -440,8 +525,11 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     const checkNow = () => action(words.check, () => { void check(true); }, 'tinted', 'join.check');
     const again = () => askAgain(locator, draw, stop);
     const over = () => startOver(locator, draw, stop);
+    const comparison = () => compares() ? [action(words.checkMatches, () => { void matches(); }, 'prominent', 'join.check.matches'),
+      action(words.checkDiffers, () => { void differs(); }, 'tinted', 'join.check.differs')] : [];
     const draw = (): void => {
       const { state } = wait;
+      if (answering) return;
       switch (state.kind) {
         case 'admitted': return;
         case 'declined':
@@ -450,17 +538,20 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
           // A scanned request can still be allowed after its week, so a last look stays possible.
           return screen({ id: 'join.ended', tone: 'ended', title: words.endedTitle, lines: [words.endedMessage(state.atMs)], actions: [again(), checkNow(), over()] });
         case 'waiting': {
+          const lines = waitingLines(words, state, ownCheck, locator.asked, locator.from, compares());
+          if (state.letIn && compares()) return screen({ id: 'join.compare', tone: 'waiting', title: words.checkTitle, lines, actions: comparison() });
           const code = requestCode();
           return screen({
-            id: 'join.waiting', tone: 'waiting', title: words.waitingTitle, busy: true, lines: waitingLines(words, state, requestCheck(signed), locator.asked, locator.from),
+            id: 'join.waiting', tone: 'waiting', title: words.waitingTitle, busy: true, lines,
             request: { text: request, label: words.requestLabel, testId: 'join.request', ...(code ? { code } : {}) },
             actions: [
+              ...comparison(),
               action(words.copy, () => {
                 void navigator.clipboard.writeText(request).then(
                   () => { if (!stopped) notice.textContent = words.copied; },
                   () => { if (!stopped) notice.textContent = words.copyFailed; },
                 );
-              }, 'prominent', 'join.copy'),
+              }, compares() ? 'tinted' : 'prominent', 'join.copy'),
               checkNow(), over(),
             ],
           });
@@ -647,7 +738,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
           shortCode: { text: state.code, label: words.shortCodeLabel, spoken: [...state.code.replace('-', '')].join(' ') }, actions: [cancel] });
         case 'answered': {
           end();
-          const locator: Locator = { id: crypto.randomUUID(), account: state.library.libraryId, home: state.library.home, from: state.from, meeting: code.id };
+          const locator: Locator = { id: crypto.randomUUID(), account: state.library.libraryId, home: state.library.home, from: state.from, meeting: code.id, byCode: true };
           try { save(locator); } catch { landing(); notice.textContent = words.savingFailed; return; }
           void open(locator).catch(error => failed(locator, error));
         }
@@ -682,6 +773,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   await init(options.wasm);
   await removeDiscarded();
   const locator = savedLocator();
-  if (locator) await open(locator).catch(error => failed(locator, error));
-  else landing();
+  if (locator) return void await open(locator).catch(error => failed(locator, error));
+  landing();
+  try { notice.textContent = sessionStorage.getItem(saidKey) ?? ''; sessionStorage.removeItem(saidKey); } catch { /* nothing was said */ }
 }

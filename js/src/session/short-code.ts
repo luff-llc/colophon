@@ -10,6 +10,9 @@ import { fields, failure, HomeInboxError } from './home-inbox.js';
 import type { HomeAnswer, HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 
+/** How long a code lasts (core `inbox::MEETING_LIFETIME_MS`), whatever later end a home gives. */
+export const MEETING_LIFETIME_MS = 10 * 60_000;
+
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 /** A new short code, eight characters (40 bits), shown as `K7Q4-MP2X`. */
 export function newShortCode(): string {
@@ -89,9 +92,9 @@ export class ShortCode {
     for (let n = 0; ; n++) {
       const code = newShortCode(), id = (await meetingId(code))!;
       try {
-        const { endsMs } = await this.place.open(id, this.label);
+        const latestMs = this.now() + MEETING_LIFETIME_MS, { endsMs } = await this.place.open(id, this.label);
         this.id = id;
-        this.state = { kind: 'shown', code, endsMs, offline: false };
+        this.state = { kind: 'shown', code, endsMs: Math.min(endsMs, latestMs), offline: false };
         return;
       } catch (error) { if (n >= 2 || !(error instanceof HomeInboxError && error.status === 409)) throw error; }
     }

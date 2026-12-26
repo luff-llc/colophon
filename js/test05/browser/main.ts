@@ -7,6 +7,7 @@ import {
 } from '../../src/session/index.js';
 import { privateClaimStore } from '../../src/hosts/index.js';
 import { journey, journeys } from '../journey.ts';
+import { LIBRARY_TAB, LibraryTab, libraryTab } from './library-tabs.ts';
 import { nowPlayingCases, nowPlayingSecondTab, NOW_PLAYING_TAB } from './now-playing.ts';
 import { admitted, approveByScan, assert, Device, equal, note, RelayHome, sleep, type RelayHost } from '../support.ts';
 
@@ -369,11 +370,99 @@ async function main(): Promise<void> {
     const compared = await flow.letIn.confirm(asking);
     assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
     assert(await settle(owner), () => owner.describe());
-    for (let n = 0; n < 400 && !opened; n++) { if (n % 40 === 0) views.at(-1)!.actions.find(a => a.id === 'join.check')?.run(); await sleep(50); }
-    assert(opened, 'let in');
+    // Let in, and its own person hasn't compared the check: nothing opens.
+    for (let n = 0; n < 400 && views.at(-1)!.id !== 'join.compare'; n++) { if (n % 40 === 0) views.at(-1)!.actions.find(a => a.id === 'join.check')?.run(); await sleep(50); }
+    const compares = views.at(-1)!;
+    equal(compares.id, 'join.compare', 'the browser asks its own person');
+    equal(compares.lines[0], asking.check, 'with the same check');
+    assert(!opened && Library.shared!.session!.libraryId === undefined, 'nothing of the library is open');
+    compares.actions.find(a => a.id === 'join.check.matches')!.run();
+    for (let n = 0; n < 400 && !opened; n++) await sleep(50);
+    assert(opened, 'it opens after They Match');
     await flow.close();
     Library.shared!.close(); owner.close();
     localStorage.removeItem(`${prefix}.library`);
+  });
+
+  for (const match of [true, false]) await run(`the check of a short code is asked again after a reload and in every tab, and ${match ? 'They Match in one opens the library in both' : 'They Don’t Match in one forgets the request in both'}`, async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `tabs-${crypto.randomUUID().slice(0, 8)}`, flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
+    const kept = () => JSON.parse(localStorage.getItem(`${prefix}.library`) ?? 'null') as { id: string; compared?: string; meeting?: string } | null;
+    const one = await LibraryTab.open(control, prefix, 'one');
+    let two: LibraryTab | undefined;
+    try {
+      await one.at('join.landing');
+      one.press('join.anotherDevice');
+      const { shortCode } = await one.at('join.code', view => view.shortCode !== undefined);
+      const asking = await flow.letIn.enterCode(shortCode!);
+      assert(asking, () => JSON.stringify(flow.state));
+      const first = await one.at('join.waiting', view => view.actions.includes('join.check.matches'));
+      assert(first.lines.some(line => line.includes(asking.check!) && line.includes('Choose They Match here')), () => first.lines.join(' | '));
+      // Another tab, as after a reload: it asks about the same request.
+      two = await LibraryTab.open(control, prefix, 'two');
+      equal((await two.at('join.waiting', view => view.actions.includes('join.check.matches'))).request, first.request, 'one request in both tabs');
+      const compared = await flow.letIn.confirm(asking);
+      assert(compared && await flow.letIn.allow(compared), () => JSON.stringify(flow.state));
+      assert(await settle(owner), () => owner.describe());
+      two.press('join.check');
+      equal((await two.at('join.compare')).lines[0], asking.check, 'let in, and still asked');
+      const attempt = kept()!, before = one.load;
+      const databases = async () => (await indexedDB.databases()).filter(d => d.name?.startsWith(`${prefix}-${attempt.id}`)).map(d => d.name);
+      const records = await IndexedDBMedium.open(`${prefix}-${attempt.id}-records`);
+      equal(records.listing().length, 0, 'nothing of the library is kept');
+      records.close();
+      if (match) {
+        two.press('join.check.matches');
+        await two.at('content');
+        await one.at('content');
+        equal(kept()?.compared, asking.check, 'the answer is kept with the check it was for');
+      } else {
+        two.press('join.check.differs');
+        assert((await two.at('join.landing')).said.startsWith('The two devices didn’t show the same'), () => JSON.stringify(two!.view));
+        await one.at('join.landing');
+        assert(one.load !== before, 'the other tab shows what is kept now');
+        equal(kept(), null, 'the request is forgotten');
+        for (const tab of [one, two]) assert(!tab.shown.includes('content'), 'nothing opened');
+        // Deleted at the first load that finds no other tab holding them.
+        const again = await LibraryTab.open(control, prefix, 'three');
+        try { await again.at('join.landing'); equal((await databases()).join(), '', 'its key and all it kept are gone'); } finally { await again.close(); }
+      }
+    } finally { await one.close(); await two?.close(); await flow.close(); owner.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a code that was cancelled asks no library, also when it is answered while the home is being asked', async () => {
+    const prefix = `cancel-${crypto.randomUUID().slice(0, 8)}`, views: WebLibraryScreen[] = [], real = globalThis.fetch;
+    let answered: (() => void) | undefined, asked = 0;
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input instanceof Request ? input.url : input), method = init?.method ?? 'GET';
+      if (!url.includes('/v1/meetings/')) return real(input, init);
+      const meeting = { label: 'Sepia on the web', endsMs: Date.now() + 600_000 };
+      if (method === 'PUT') return new Response(JSON.stringify(meeting), { status: 201 });
+      if (method !== 'GET') return new Response('{}');
+      asked++;
+      await new Promise<void>(resolve => { answered = resolve; });
+      return new Response(JSON.stringify({ ...meeting, answer: { account: 'ab'.repeat(32), home: location.origin, from: 'Someone' } }));
+    }, { preconnect: () => {} });
+    try {
+      await mountWebLibrary(document.createElement('main'), {
+        appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin, wasm: new URL('/colophon_wasm_bg.wasm', location.href),
+        renderer: { screen: view => { views.push(view); return document.createElement('div'); }, status: () => document.createElement('div'), page: () => document.createElement('div') },
+        content: () => { throw new Error('nothing was let in'); },
+      });
+      views.at(-1)!.actions.find(a => a.id === 'join.anotherDevice')!.run();
+      for (let n = 0; n < 400 && asked === 0; n++) await sleep(25);
+      equal(asked, 1, 'the home is being asked');
+      views.at(-1)!.actions.find(a => a.id === 'join.code.cancel')!.run();
+      answered!();
+      await sleep(200);
+      equal(views.at(-1)!.id, 'join.landing', 'the first screen stays');
+      equal(localStorage.getItem(`${prefix}.library`), null, 'no library is asked');
+    } finally { globalThis.fetch = real; }
   });
 
   await run('a passkey without PRF is refused: there is no fallback secret', async () => {
@@ -400,4 +489,5 @@ async function main(): Promise<void> {
 // The same page opened as a second tab by the now-playing case runs only that tab's part.
 const role = new URLSearchParams(location.search).get('role') ?? '';
 if (role.startsWith(`${NOW_PLAYING_TAB}.`)) void nowPlayingSecondTab(role.slice(NOW_PLAYING_TAB.length + 1));
+else if (role.startsWith(`${LIBRARY_TAB}.`)) void libraryTab(role.slice(LIBRARY_TAB.length + 1));
 else main().catch(error => { failures.push('main'); log(`FAIL main: ${error instanceof Error ? error.stack ?? error.message : String(error)}`); }).finally(() => { report.done = true; });

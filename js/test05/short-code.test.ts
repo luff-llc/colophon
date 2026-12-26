@@ -50,7 +50,32 @@ test('the device that types the code gets the other’s request, and lets it in 
   expect(owner.session.members.some(m => m.id === asking.id)).toBe(false);
   expect(await flow.letIn.allow((await flow.letIn.confirm(asking))!)).toBe(true);
   expect(owner.session.members.some(m => m.id === asking.id)).toBe(true);
+  // The other side only asks whether it was let in until its own person has compared the check: nothing is kept or opened.
+  const account = owner.session.libraryId!;
+  expect(await browser.session.wasLetIn(account)).toBe(true);
+  expect(browser.medium.listing()).toEqual([]);
+  expect([browser.session.libraryId, browser.session.hasUsableContent]).toEqual([undefined, false]);
+  expect(await browser.session.join(account)).toBe(true);
   owner.close(); browser.close();
+}, 60_000);
+
+test('a code ends after ten minutes, whatever later end the home gives', async () => {
+  const { owner, flow, clock, later } = await library(home => ({ send: async (request, signal) => {
+    const answer = await home.send(request, signal);
+    if (!request.url.includes('/v1/meetings/') || answer.status >= 300) return answer;
+    const said = JSON.parse(new TextDecoder().decode(answer.body)) as object;
+    return { ...answer, body: new TextEncoder().encode(JSON.stringify({ ...said, endsMs: clock() + 86_400_000 })) };
+  } }));
+  const code = new ShortCode(flow.meetingPlace!, 'Notes on the web', clock), opened = clock();
+  await code.open();
+  if (code.state.kind !== 'shown') throw new Error(code.state.kind);
+  expect(code.state.endsMs).toBe(opened + 10 * 60_000);
+  const entering = flow.letIn.enterCode(code.state.code);
+  for (let n = 0; n < 200 && !flow.state.awaitingCodeFrom; n++) await sleep(10);
+  later(10 * 60_000);
+  expect(await entering).toBeUndefined();
+  expect(flow.state.letInProblem).toEqual({ kind: 'codeNotFound' });
+  owner.close();
 }, 60_000);
 
 test('a code that nobody shows, was answered, or ended says so, and one that is given up closes', async () => {

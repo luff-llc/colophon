@@ -10,9 +10,10 @@ import type { HomeTransport } from './transport.js';
 export type JoinWaitState =
   /**
    * `kept`: the home holds the request, so a "Don't Allow" reaches this browser. `none`: the home answered that it can't
-   * (it keeps no inbox, or takes no app's request), so nothing can. `unknown`: it hasn't said yet.
+   * (it keeps no inbox, or takes no app's request), so nothing can. `unknown`: it hasn't said yet. `letIn`: the library let
+   * this browser in, and it opens once the person has compared the check (`join` answered `letIn`); it ends no more.
    */
-  | { kind: 'waiting'; inbox: 'unknown' | 'kept' | 'none'; endsMs?: number }
+  | { kind: 'waiting'; inbox: 'unknown' | 'kept' | 'none'; endsMs?: number; letIn?: true }
   | { kind: 'declined'; atMs: number }
   | { kind: 'ended'; atMs: number }
   | { kind: 'admitted' };
@@ -22,8 +23,11 @@ export interface JoinWaitOptions {
   home: string;
   request: Uint8Array;
   transport: HomeTransport;
-  /** Whether the library let this browser in (`ColophonSession.join`). */
-  join(): Promise<boolean>;
+  /**
+   * Whether the library let this browser in (`ColophonSession.join`). `letIn`: it did, and nothing of it was kept or opened,
+   * as its check isn't compared yet (`ColophonSession.wasLetIn`).
+   */
+  join(): Promise<boolean | 'letIn'>;
   /** The state changed. */
   changed(state: JoinWaitState): void;
   now?: () => number;
@@ -69,7 +73,7 @@ export class JoinWait {
     if (this.stopped || this.state.kind !== 'waiting') return undefined;
     const now = this.now();
     const wait = checkDelayMs(now - this.lookingSince);
-    return this.endsMs === undefined ? wait : Math.min(wait, Math.max(0, this.endsMs - now));
+    return this.endsMs === undefined || this.state.letIn ? wait : Math.min(wait, Math.max(0, this.endsMs - now));
   }
 
   /** One check: whether the library let this browser in, then what its home says of the request. Throws when the
@@ -84,11 +88,14 @@ export class JoinWait {
       // Let in comes first: a request allowed late, or after a decline, is still an open library.
       const admitted = await this.options.join();
       if (this.stopped) return;
-      if (admitted) return this.become({ kind: 'admitted' });
+      if (admitted === true) return this.become({ kind: 'admitted' });
+      // The home lists it no more: asking there again would only list it once more.
+      if (admitted === 'letIn') return this.become({ kind: 'waiting', inbox: 'unknown', letIn: true });
+      if (this.state.kind === 'waiting' && this.state.letIn) this.become({ kind: 'waiting', inbox: 'unknown', endsMs: this.endsMs });
       // Only a home that just answered for this library is asked about its inbox: its 404 then means "no inbox".
       await this.askInbox();
     } finally {
-      if (!this.stopped && this.state.kind === 'waiting' && this.endsMs !== undefined && this.now() >= this.endsMs) {
+      if (!this.stopped && this.state.kind === 'waiting' && !this.state.letIn && this.endsMs !== undefined && this.now() >= this.endsMs) {
         this.become({ kind: 'ended', atMs: this.endsMs });
       }
     }

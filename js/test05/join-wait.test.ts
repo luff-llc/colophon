@@ -15,7 +15,7 @@ const answer = (status: number, body: unknown = {}, headers: HomeAnswer['headers
   ({ status, headers, body: new TextEncoder().encode(JSON.stringify(body)) });
 const held = (declinedMs: number | null = null) => ({ id: ID, state: declinedMs === null ? 'waiting' : 'declined', askedMs: MADE, endsMs: MADE + REQUEST_LIFETIME_MS, declinedMs });
 
-function world(home: (r: HomeRequest) => HomeAnswer | Promise<HomeAnswer>, join: () => Promise<boolean> = async () => false) {
+function world(home: (r: HomeRequest) => HomeAnswer | Promise<HomeAnswer>, join: () => Promise<boolean | 'letIn'> = async () => false) {
   const w = { now: MADE, sent: [] as string[], states: [] as JoinWaitState[], home, join };
   const transport: HomeTransport = { send: async r => { w.sent.push(`${r.method} ${r.url.slice(HOME.length)}`); return w.home(r); } };
   const wait = new JoinWait({ home: HOME, request, transport, now: () => w.now, join: () => w.join(), changed: s => { w.states.push(s); } });
@@ -47,6 +47,20 @@ describe('a browser waiting to be let in', () => {
     expect(w.states).toEqual([{ kind: 'admitted' }]);
     expect(w.sent).toEqual([]);
     expect(wait.nextMs).toBeUndefined();
+  });
+
+  test('let in before the check is compared: it waits for the person, and never past into an end', async () => {
+    let outcome: boolean | 'letIn' = 'letIn';
+    const { w, wait, tick } = world(() => answer(201, held()), async () => outcome);
+    await wait.check();
+    expect(wait.state).toEqual({ kind: 'waiting', inbox: 'unknown', letIn: true });
+    expect(w.sent).toEqual([]);
+    w.now = MADE + REQUEST_LIFETIME_MS + 1;
+    await tick();
+    expect(wait.state).toMatchObject({ kind: 'waiting', letIn: true });
+    outcome = true;
+    await wait.check();
+    expect(wait.state).toEqual({ kind: 'admitted' });
   });
 
   test('a home with no inbox, or one that takes no app request, says so and the request still ends', async () => {
@@ -112,4 +126,8 @@ test('the waiting screen says how it ends, whether a refusal can reach this brow
     expect(lines(inbox)).toContain(words.checkIs('ABCD-EFGH-JKMN'));
   }
   expect(lines('kept')[0]).toBe(words.waitingStepAtHome);
+  const comparing = (letIn?: true) => waitingLines(words, { kind: 'waiting', inbox: 'kept', ...(letIn ? { letIn } : {}) }, 'ABCD-EFGH-JKMN', MADE, 'Ana’s iPhone', true);
+  expect(comparing()).toContain(words.compare('ABCD-EFGH-JKMN'));
+  expect(comparing()).not.toContain(words.checkIs('ABCD-EFGH-JKMN'));
+  expect(comparing(true)).toEqual(['ABCD-EFGH-JKMN', words.letInCompare, words.letInDiffers]);
 });

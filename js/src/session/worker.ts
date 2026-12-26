@@ -695,64 +695,77 @@ export class SessionWorker {
         if (this.accountId !== account) throw new SessionError('destinationChanged');
         return this.build();
       }
-      const request = await this.configuration.privateStore.read(`join-${account}.request`);
-      if (!request || this.lockedFlag || !['noLibrary', 'waitingForApproval'].includes(this.lastPhase.kind)) throw new SessionError('notReady');
-      const [home] = this.homes;
-      if (!home) throw new SessionError('noHome');
-      if (!home.isAllowed) throw new SessionError('insecureHome');
-      const endpoint = base(home.endpoint);
-      const waiting = AbortSignal.any([this.waiting(signal), AbortSignal.timeout(this.exchangeTimeMs)]);
-      const { signing } = await this.memberKeys.publicKeys();
-      const member = glue.account_key_id(signing);
-      const get = async (path: string, authorization?: string): Promise<HomeAnswer> => {
-        throwIfAborted(waiting);
-        return raceAbort(home.transport.send({ method: 'GET', url: endpoint + path, body: NOTHING,
-          headers: authorization ? [{ name: 'Authorization', value: authorization }] : [] }, waiting), waiting);
-      };
-      const read = async (path: string): Promise<HomeAnswer> => {
-        const prepared = withEntropy(32, id => glue.AccountHistoryRead.prepare(new glue.HistoryReadSpec(account, 1n, account, signing,
-          endpoint, path, id, glue.account_format_date(BigInt(this.nowMs)))));
-        try {
-          const step = plain<SigningStep>(prepared.step());
-          const signature = await raceAbort(this.memberKeys.sign(step.body, waiting), waiting);
-          const { authorization } = plain<{ authorization: string }>(prepared.finish(new glue.Signature(signature, undefined, undefined)));
-          return get(path, authorization);
-        } finally { prepared.free(); }
-      };
-      const check = (answer: HomeAnswer): Uint8Array => {
-        if (answer.status !== 200) {
-          throw makeFault('Refused', homeRefusal(answer)?.code ?? 'unavailable', `Home history returned HTTP ${answer.status}.`);
-        }
-        return answer.body;
-      };
-      const pending = (): SessionSnapshot => {
+      const { member, stores } = await this.admission(account, signal);
+      if (!stores) {
         this.memberId = member;
         return this.snapshot({ kind: 'waitingForApproval' });
-      };
-      retry: for (let attempt = 1; ; attempt++) {
-        const history = new HistoryPages();
-        for (;;) {
-          const answer = await read(history.path());
-          if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return pending();
-          if (!history.append(check(answer))) continue;
-          let result: { admitted: boolean; stores: Store[] };
-          try {
-            const head = check(await get('/head'));
-            result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
-              history.envelopes(), BigInt(this.nowMs)));
-          } catch (error) {
-            if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
-            throw error;
-          }
-          if (result.admitted) {
-            throwIfAborted(waiting);
-            await this.persist(result.stores);
-            return this.reconcile(signal);
-          }
-          return pending();
-        }
       }
+      await this.persist(stores);
+      return this.reconcile(signal);
     });
+  }
+  /** `join`'s question alone: its home is read and checked the same way, and nothing of the library is stored or opened. */
+  wasLetIn(account: string, signal: AbortSignal): Promise<boolean> {
+    return this.gated(async () => {
+      if (!/^[0-9a-f]{64}$/.test(account)) throw new SessionError('invalidCommand');
+      if (this.accountId !== undefined) throw new SessionError('destinationChanged');
+      return (await this.admission(account, signal)).stores !== undefined;
+    });
+  }
+  /** What the library's first home holds of it, checked, once it let this member in; no `stores` until then. */
+  private async admission(account: string, signal: AbortSignal): Promise<{ member: string; stores?: Store[] }> {
+    const request = await this.configuration.privateStore.read(`join-${account}.request`);
+    if (!request || this.lockedFlag || !['noLibrary', 'waitingForApproval'].includes(this.lastPhase.kind)) throw new SessionError('notReady');
+    const [home] = this.homes;
+    if (!home) throw new SessionError('noHome');
+    if (!home.isAllowed) throw new SessionError('insecureHome');
+    const endpoint = base(home.endpoint);
+    const waiting = AbortSignal.any([this.waiting(signal), AbortSignal.timeout(this.exchangeTimeMs)]);
+    const { signing } = await this.memberKeys.publicKeys();
+    const member = glue.account_key_id(signing);
+    const get = async (path: string, authorization?: string): Promise<HomeAnswer> => {
+      throwIfAborted(waiting);
+      return raceAbort(home.transport.send({ method: 'GET', url: endpoint + path, body: NOTHING,
+        headers: authorization ? [{ name: 'Authorization', value: authorization }] : [] }, waiting), waiting);
+    };
+    const read = async (path: string): Promise<HomeAnswer> => {
+      const prepared = withEntropy(32, id => glue.AccountHistoryRead.prepare(new glue.HistoryReadSpec(account, 1n, account, signing,
+        endpoint, path, id, glue.account_format_date(BigInt(this.nowMs)))));
+      try {
+        const step = plain<SigningStep>(prepared.step());
+        const signature = await raceAbort(this.memberKeys.sign(step.body, waiting), waiting);
+        const { authorization } = plain<{ authorization: string }>(prepared.finish(new glue.Signature(signature, undefined, undefined)));
+        return get(path, authorization);
+      } finally { prepared.free(); }
+    };
+    const check = (answer: HomeAnswer): Uint8Array => {
+      if (answer.status !== 200) {
+        throw makeFault('Refused', homeRefusal(answer)?.code ?? 'unavailable', `Home history returned HTTP ${answer.status}.`);
+      }
+      return answer.body;
+    };
+    retry: for (let attempt = 1; ; attempt++) {
+      const history = new HistoryPages();
+      for (;;) {
+        const answer = await read(history.path());
+        if (answer.status === 403 && homeRefusal(answer)?.code === 'refused:revoked') return { member };
+        if (!history.append(check(answer))) continue;
+        let result: { admitted: boolean; stores: Store[] };
+        try {
+          const head = check(await get('/head'));
+          result = plain(glue.account_verify_at_head(account, 1n, account, member, request, endpoint, head,
+            history.envelopes(), BigInt(this.nowMs)));
+        } catch (error) {
+          if (attempt < 3 && isAccountFault(error) && ['unavailable', 'refused:rollback'].includes(error.code)) continue retry;
+          throw error;
+        }
+        if (result.admitted) {
+          throwIfAborted(waiting);
+          return { member, stores: result.stores };
+        }
+        return { member };
+      }
+    }
   }
   private pendingRequests(members: readonly AccountMember[]): AccessRequest[] {
     const known = new Set(members.map(m => m.id));

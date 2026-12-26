@@ -360,6 +360,14 @@ name it with `LibraryFlowOptions.meetingHome` when the library is kept elsewhere
 `mountWebLibrary` has `meetingHome` (From Another Device on the first screen); its renderer draws `shortCode`. The web
 app's origin has to be in that home's CORS list. `ShortCode` is the same without a page.
 
+A library that a short code named was named through a home, so the browser asks its own person too: `mountWebLibrary` shows
+the check with They Match (`join.check.matches`) and They Don't Match (`join.check.differs`), on `join.waiting` and, once
+the library let it in, on `join.compare`. Until They Match it calls only `session.wasLetIn(account)`, which asks the home
+and stores and opens nothing; then `session.join`. The answer is kept in this browser with the check it was for, so it
+counts after a reload and in every tab of the site, and a new request is compared again. They Don't Match closes the
+meeting, forgets the request with its key and goes back to the first screen. An address the person typed or pasted, or one
+from a purchase, is not asked about. An app that uses `ShortCode` without these screens does the same.
+
 ## Services and calls: provisioning a test rig by grant
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [{ audience, purposes }]` in

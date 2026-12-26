@@ -9,7 +9,7 @@ import { HomeInboxError, REQUEST_LIFETIME_MS } from './home-inbox.js';
 import { base64url } from './keys.js';
 import type { LibraryFlow } from './library-flow.js';
 import type { RequestInfo } from './records.js';
-import { meetingId, type Meeting } from './short-code.js';
+import { MEETING_LIFETIME_MS, meetingId, type Meeting } from './short-code.js';
 import type { AccessRequest, ServiceTerms } from './types.js';
 import { glue, isAccountFault, plain } from './wasm.js';
 import { canonicalJson, narrowedTerms, requestedServices } from './worker.js';
@@ -152,11 +152,13 @@ export class LetIn {
     const { flow } = this, { session } = flow, { context, libraryId } = session;
     const id = await meetingId(shortCode), place = flow.meetingPlace, [home] = session.worker.configuration.homes ?? [];
     if (id === undefined || !place || !home || libraryId === undefined) return undefined;
+    const latestMs = flow.now + MEETING_LIFETIME_MS;
     let meeting: Meeting = await place.answer(id, { account: libraryId, home: home.endpoint.replace(/\/+$/, '') }, session.worker.configuration.memberLabel, signal);
     try {
       flow.set({ awaitingCodeFrom: glue.account_shown_name(meeting.label) });
+      const endsMs = Math.min(meeting.endsMs, latestMs);
       while (!meeting.request) {
-        if (meeting.endsMs <= flow.now) return undefined;
+        if (endsMs <= flow.now) return undefined;
         await pause(LOOK_AGAIN_MS, signal);
         try { meeting = await place.read(id, signal); } catch (error) {
           // A home that is busy or away for a moment is asked again until the code ends.
