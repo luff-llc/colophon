@@ -3686,7 +3686,8 @@ import os
         var admitted: (history: PasskeyHistory, descriptor: KeyDescriptor, owner: PasskeyProvider, member: String,
                        accepted: AdmittedHistory, deviceOwns: Bool)?
         // How far the history went is known of the library, wherever the address came from.
-        let known = asking.flatMap { $0.account == account ? $0.knownHead : nil }
+        let notes = [asking, try app.keychain.selected(), try app.keychain.savedLibrary(account)]
+        let known = notes.first { $0?.account == account }??.knownHead
         var anchor = (seq: known?.seq ?? 1, digest: known?.digest ?? account)
         while admitted == nil {
             attempt += 1

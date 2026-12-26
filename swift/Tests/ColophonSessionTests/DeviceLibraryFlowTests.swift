@@ -1998,6 +1998,32 @@ import ColophonHosts
         await owner.lock()
     }
 
+    /// The device knows how far this library's history went, and a home that serves another one gets no signature.
+    @Test(arguments: [true, false]) func thePasskeyHoldsToTheHistoryTheDeviceKnew(asking: Bool) async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        var note = DeviceAccount(account: account, home: URL(string: home.base), homeLabel: "Home")
+        note.knownHead = KnownHead(seq: 1, digest: String(repeating: "ab", count: 32))
+        note.comparesCheck = asking ? true : nil
+        try app.keychain.setAccountForOpening(note)
+        // Not asked for any more, the library is still known.
+        if !asking { try app.keychain.deselect(account) }
+        await flow.signInWithPasskey()
+        #expect(flow.session?.libraryID != account, "\(flow.state)")
+        #expect(!home.holds(prefix: "authority/").isEmpty)
+
+        note.knownHead = KnownHead(seq: 1, digest: account)
+        if !asking { try app.keychain.clearAccount() }
+        try app.keychain.setAccountForOpening(note)
+        if !asking { try app.keychain.deselect(account) }
+        await flow.signInWithPasskey()
+        #expect(flow.session?.libraryID == account, "\(flow.state) \(String(describing: flow.lastFailure))")
+        await flow.session?.lock()
+    }
+
     @Test func cancellingThePasskeySheetKeepsThePreviousState() async throws {
         let fixture = try Fixture()
         let app = fixture.app("New")

@@ -312,6 +312,39 @@ class ComeBackTest {
         assertEquals(library, asker.open().libraryId)
     }
 
+    /** The file that says a key is owed can't be read: the app is never stuck, and asks no library with a key that may be removed. */
+    @Test(timeout = 300_000)
+    fun aNoteThatCannotBeReadKeepsNobodyOut() = inWorld {
+        val first = asker.keys.id
+        val owed = File(asker.dir, "session/library-key-removed.json")
+        owed.writeText("{\"mem")
+        asker.restart()
+        assertFalse(owed.exists())
+        assertEquals(first, asker.keys.id, "nothing says that this key was removed")
+        assertEquals(library.libraryId, asker.open().libraryId)
+
+        library.revoke(first)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.keys.stops = 1
+        asker.flow.askToBeLetInAgain()
+        assertEquals(first, asker.keys.id)
+        assertTrue(owed.exists())
+        owed.writeText("")
+        asker.restart()
+        assertFalse(owed.exists())
+        val second = asker.keys.id
+        assertNotEquals(first, second)
+        assertEquals(listOf(first), asker.flow.earlierMembers)
+
+        // In no library: the key may be the removed one, so nothing is asked with it.
+        assertEquals(null, asker.device.notes.read())
+        owed.writeText("{")
+        asker.restart()
+        assertNotEquals(second, asker.keys.id)
+        assertEquals(listOf(first, second), asker.flow.earlierMembers)
+    }
+
     /** The app holds two libraries, and the other one opens with the key it has now. */
     @Test(timeout = 300_000)
     fun anAppWithTwoLibrariesKeepsItsKey() = inWorld {

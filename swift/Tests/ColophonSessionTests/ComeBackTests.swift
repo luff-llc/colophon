@@ -1,5 +1,6 @@
 import ColophonKeys
 import Foundation
+import Security
 import Testing
 @testable import ColophonSession
 
@@ -47,7 +48,7 @@ import Testing
     /// it: both end with that key, and the note names a key that is there.
     @Test func twoAppsMakeTheSameNewKey() async throws {
         let shared = MemoryKeychainItems()
-        let slow = SlowReplace(shared)
+        let slow = SlowKeychain(shared, at: .replacing)
         let first = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: slow)
         let second = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: shared)
         let removed = try await KeyCustody.keyID(of: second.keys)
@@ -71,6 +72,48 @@ import Testing
         #expect(try await KeyCustody.keyID(of: try second.keys(of: "joined")) == new)
         #expect(try await KeyCustody.keyID(of: try second.keys(of: "library")) == removed)
         #expect(try second.earlierMembers() == [removed])
+    }
+
+    /// The other app finished, joined, was removed again and made another key meanwhile: the slow app leaves that one.
+    @Test func aSlowAppPutsNoOlderKeyBack() async throws {
+        let shared = MemoryKeychainItems()
+        let slow = SlowKeychain(shared, at: .madeTheNewKey)
+        let first = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: slow)
+        let second = DeviceKeychain(accessGroup: "test.come-back", backend: .software, items: shared)
+        var library = DeviceAccount(account: "library", home: nil, homeLabel: "")
+        let removed = try await KeyCustody.keyID(of: second.keys)
+        library.memberID = removed
+        try second.setAccount(library)
+        try second.deselect("library", removed: removed)
+
+        let behind = Task.detached { try await first.finishReplacingKey() }
+        for _ in 0..<1000 where !slow.isWaiting { try await Task.sleep(for: .milliseconds(5)) }
+        try #require(slow.isWaiting)
+        try await second.finishReplacingKey()
+        let next = try await KeyCustody.keyID(of: second.keys)
+        library.memberID = next
+        try second.setAccount(library)
+        try second.deselect("library", removed: next)
+        try await second.finishReplacingKey()
+        let last = try await KeyCustody.keyID(of: second.keys)
+        #expect(Set([removed, next, last]).count == 3)
+        slow.goOn()
+        try await behind.value
+        #expect(try await KeyCustody.keyID(of: second.keys) == last, "a removed key came back")
+        #expect(try second.earlierMembers() == [removed, next])
+    }
+
+    /// The new key's item is kept as the first one is: on this device only, and never overwritten by another `add`.
+    @Test func theFirstNewKeyMadeIsTheOne() async throws {
+        let shared = MemoryKeychainItems()
+        let one = KeychainKeys(service: "test.later", account: "key", accessGroup: "test.come-back", backend: .software, items: shared)
+        let two = KeychainKeys(service: "test.later", account: "key", accessGroup: "test.come-back", backend: .software,
+                               items: MissesOnce(shared))
+        let first = try await KeyCustody.keyID(of: one)
+        #expect(try await KeyCustody.keyID(of: two) == first, "it found none, made its own, and takes the one that is there")
+        let item = KeychainItem(service: "test.later", account: "key", accessGroup: "test.come-back")
+        #expect(item.query[kSecAttrSynchronizable as String] as? Bool == false)
+        #expect(item.query[kSecAttrAccessGroup as String] as? String == "test.come-back")
     }
 
     /// Leaving is this device's own choice: the library still lists it, so it opens again with nobody's yes.
@@ -415,24 +458,53 @@ import Testing
     }
 }
 
-/// The shared keychain as an app sees it that stops right before it puts the new key in place, until `goOn`.
-private final class SlowReplace: KeychainItemStore, @unchecked Sendable {
+/// A shared keychain where the first look finds nothing, as when another app adds the item right after it.
+private final class MissesOnce: KeychainItemStore, @unchecked Sendable {
+    private let inner: MemoryKeychainItems
+    private let lock = NSLock()
+    private var looked = false
+    init(_ inner: MemoryKeychainItems) { self.inner = inner }
+    func read(_ item: KeychainItem) throws -> SecretBytes? {
+        let first = lock.withLock { defer { looked = true }; return !looked }
+        return first ? nil : try inner.read(item)
+    }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { inner.add(item, secret: secret, tag: tag) }
+    func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
+        inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
+    }
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws { try inner.replace(item, with: secret) }
+    func remove(_ item: KeychainItem) throws { try inner.remove(item) }
+    func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
+}
+
+/// The shared keychain as an app sees it that stops while it makes a new key, until `goOn`.
+private final class SlowKeychain: KeychainItemStore, @unchecked Sendable {
+    /// Right after the new key is there, or right before it is put in the place of the removed one.
+    enum Stop { case madeTheNewKey, replacing }
+    private let stop: Stop
     private let inner: MemoryKeychainItems
     private let gate = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var waits = false
     var isWaiting: Bool { lock.withLock { waits } }
 
-    init(_ inner: MemoryKeychainItems) { self.inner = inner }
+    init(_ inner: MemoryKeychainItems, at stop: Stop) { self.inner = inner; self.stop = stop }
     func goOn() { gate.signal() }
-
-    func replace(_ item: KeychainItem, with secret: SecretBytes) throws {
+    private func wait() {
         lock.withLock { waits = true }
         gate.wait()
+    }
+
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws {
+        if stop == .replacing { wait() }
         try inner.replace(item, with: secret)
     }
     func read(_ item: KeychainItem) throws -> SecretBytes? { try inner.read(item) }
-    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus { inner.add(item, secret: secret, tag: tag) }
+    func add(_ item: KeychainItem, secret: SecretBytes, tag: Data?) -> OSStatus {
+        let status = inner.add(item, secret: secret, tag: tag)
+        if stop == .madeTheNewKey, item.service.hasSuffix(".later") { wait() }
+        return status
+    }
     func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
         inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
     }

@@ -165,8 +165,9 @@ public struct DeviceKeychain: Sendable {
             _ = try await KeychainKeys(service: Self.laterKeys, account: member, accessGroup: accessGroup, backend: backend,
                                        items: items).publicKeys()
             guard let next = try items.read(later) else { throw SessionError.staleRevision }
-            // Another app that is as far writes the same key, and the item is never missing meanwhile.
-            try items.replace(current, with: next)
+            // Another app that is as far writes the same key, and the item is never missing meanwhile. One that finished
+            // and was removed again since has a third key there, which stays.
+            if try await KeyCustody.keyID(of: keys) == member { try items.replace(current, with: next) }
         }
         let new = try await KeyCustody.keyID(of: keys)
         guard new != member else { throw SessionError.staleRevision }

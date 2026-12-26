@@ -119,7 +119,6 @@ class DeviceApp(
     private var first: DeviceApp? = null
     /** The app itself, also when this is that app [over] another library's records: they have one key. */
     internal val own: DeviceApp get() = first ?: this
-    internal val settling = Mutex()
 
     /** This app's member key's ID: what the library knows this app by. */
     internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
@@ -400,9 +399,12 @@ object ColophonDevice {
     private fun owedFile(app: DeviceApp) = File(app.own.privateDirectory, "library-key-removed.json")
     private fun owed(app: DeviceApp): OwedKey? {
         if (!owedFile(app).isFile) return null
-        val o = Json.obj(owedFile(app).readText())
-        return OwedKey(o?.string("member") ?: throw SessionError.NotReady(), o.string("account"), o.string("home"))
+        val o = runCatching { Json.obj(owedFile(app).readText()) }.getOrNull()
+        return o?.string("member")?.let { OwedKey(it, o.string("account"), o.string("home")) }
     }
+    private fun File.gone() { if (!delete() && exists()) throw StorageException.Unavailable("cannot remove $name") }
+    /** One at a time, however many [DeviceApp]s this process has over the same files. */
+    private val settling = Mutex()
 
     /** The keys this app had before the one it has now, oldest first: what they wrote is this app's own. */
     private fun earlierKeysFile(app: DeviceApp) = File(app.own.privateDirectory, "library-earlier-keys.json")
@@ -430,13 +432,20 @@ object ColophonDevice {
     internal suspend fun settleRemoval(anyApp: DeviceApp) {
         val app = anyApp.own
         if (!owedFile(app).isFile) return
-        app.settling.withLock {
-            val owed = owed(app) ?: return
-            if (app.memberKeyId() == owed.member) {
-                if (app.notes.read()?.account == owed.account) leaveLibrary(app)
+        settling.withLock {
+            if (!owedFile(app).isFile) return
+            // A note that can't be read says only that a key was owed. Outside a library, or once the key is noted as an
+            // earlier one, a new one is made. Else nothing was begun: the library is still open here, and its home says
+            // again that this key was removed before anything is asked with it.
+            val member = app.memberKeyId()
+            val owed = owed(app) ?: app.notes.read().let { note ->
+                OwedKey(member, note?.account, null).takeIf { note == null || member in earlierMembers(app) }
+            } ?: return owedFile(app).gone()
+            if (member == owed.member) {
                 AtomicFile.write(earlierKeysFile(app),
                     Json.write(mapOf("members" to earlierMembers(app) - owed.member + owed.member)).toByteArray())
-                for (kept in listOf(PASSKEY_FILE, WAITING_KEY_FILE)) File(app.privateDirectory, kept).delete()
+                if (app.notes.read()?.account == owed.account) leaveLibrary(app)
+                for (kept in listOf(PASSKEY_FILE, WAITING_KEY_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()
             }
             if (owed.account != null && owed.home != null) {
@@ -450,7 +459,7 @@ object ColophonDevice {
                     keepAsking(app, ask(app, target), target)
                 }
             }
-            owedFile(app).delete()
+            owedFile(app).gone()
         }
     }
 
