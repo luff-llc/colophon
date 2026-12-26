@@ -834,7 +834,7 @@ impl Through {
             },
             Some("resources/read") => {
                 let of = self.pages.iter().filter(|(_, address)| asked["params"]["uri"] == address.as_str());
-                of.map(|(tool, _)| said(tool).flatten()).collect()
+                Some(of.filter_map(|(tool, _)| said(tool).flatten()).collect::<Vec<_>>()).filter(|all| !all.is_empty())
             }
             _ => None,
         }

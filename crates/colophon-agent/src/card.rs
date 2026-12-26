@@ -259,7 +259,7 @@ fn whole(place: &str, parts: &[(&str, &Value)], kinds: &[Value], remove: &str) -
     if head["quiet"] == true {
         return Err(("quiet", String::new()));
     }
-    if parts.iter().enumerate().any(|(n, (_, a))| parts[..n].iter().any(|(_, b)| at_odds(a, b, remove))) {
+    if head["form"] == "offer" && parts.iter().enumerate().any(|(n, (_, a))| parts[..n].iter().any(|(_, b)| contradict(a, b))) {
         return Err(("twice", String::new()));
     }
     let part = |c: &Value| -> Value {
@@ -349,7 +349,7 @@ pub fn changes_card(card_id: &Value, changes: &Value, kinds: &[Value], touch: Op
         match item {
             Ok(item) if item["form"] == "offer" && !said.waits(&place) => {}
             Ok(item) if item["form"] != "offer" && said.to(&place).is_some() => {}
-            Err(_) if !said.waits(&place) => {}
+            Err(_) if said.to(&place).is_some() && !(changes[&place]["form"] == "offer" && said.waits(&place)) => {}
             Ok(item) if item["form"] == "refused" => {}
             Ok(item) if !brings(&item, kinds, touch) => left.push(left_out(&place, ("notCovered", String::new()))),
             Ok(item) if size(&item) > limit("bytes") => left.push(left_out(&place, ("bytes", String::new()))),
@@ -380,17 +380,23 @@ pub fn changes_card(card_id: &Value, changes: &Value, kinds: &[Value], touch: Op
     })
 }
 
-/// Whether two changes can't both stand: they are of one record, and write other values in the same field, put it away
-/// in one of them only, or make it in different ways.
-pub(crate) fn at_odds(a: &Value, b: &Value, remove: &str) -> bool {
+/// Whether two parts of one item contradict each other: they are of one record, and write other values in the same field or make it in
+/// different ways. One may put away what another changes: that is what the person sees as one.
+pub(crate) fn contradict(a: &Value, b: &Value) -> bool {
     let (one, other) = (&a["set"], &b["set"]);
-    let away = |set: &Value| set[remove] == true;
     let differ = |(f, v): (&String, &Value)| other.get(f).is_some_and(|there| there != v);
-    a["kind"] == b["kind"]
-        && a["id"] == b["id"]
-        && (one.as_object().is_some_and(|m| m.iter().any(differ))
-            || away(one) != away(other)
-            || (a.get("was").is_none() || b.get("was").is_none()) && one != other)
+    same_record(a, b)
+        && (one.as_object().is_some_and(|m| m.iter().any(differ)) || (a.get("was").is_none() || b.get("was").is_none()) && one != other)
+}
+
+/// Whether two changes of different items can't both stand: they contradict each other, or one puts away what the other writes.
+fn at_odds(a: &Value, b: &Value, remove: &str) -> bool {
+    let away = |c: &Value| c["set"][remove] == true;
+    contradict(a, b) || same_record(a, b) && (away(a) || away(b)) && a["set"] != b["set"]
+}
+
+fn same_record(a: &Value, b: &Value) -> bool {
+    a["kind"] == b["kind"] && a["id"] == b["id"]
 }
 
 /// The answer for a card that is refused.
@@ -464,7 +470,8 @@ pub fn accept(
     }
     // In the order of the card, each on what those before it leave.
     let mut left: BTreeMap<(String, String), Value> = BTreeMap::new();
-    let mut made: Vec<&Value> = vec![];
+    // Each change with whether its own item puts the record away.
+    let mut made: Vec<(&Value, bool)> = vec![];
     for place in on_card.iter().filter_map(|i| i["place"].as_str()).filter(|p| places.contains(p)) {
         let then = |kind: &str, id: &str| left.get(&(kind.to_string(), id.to_string())).cloned().or_else(|| record(kind, id));
         let Some(writes) = take(changes, place, &then, kinds, remove) else {
@@ -483,8 +490,17 @@ pub fn accept(
             let (kind, id) = (c["kind"].as_str().unwrap_or_default(), c["id"].as_str().unwrap_or_default());
             left.get(&(kind.to_string(), id.to_string())).cloned().or_else(|| record(kind, id))
         };
-        made.extend(item(changes, place).into_iter().map(|(_, c)| c));
-        if !made.iter().all(|c| stands(c, there(c).as_ref(), remove)) {
+        let parts = item(changes, place);
+        let away = |c: &Value| parts.iter().any(|(_, p)| same_record(p, c) && p["set"][remove] == true);
+        made.extend(parts.iter().map(|(_, c)| (*c, away(c))));
+        let holds = |c: &Value, away: bool| {
+            let mut now = there(c);
+            if let Some(now) = now.as_mut().and_then(Value::as_object_mut).filter(|_| away && c["set"][remove] != true) {
+                now.remove(remove);
+            }
+            stands(c, now.as_ref(), remove)
+        };
+        if !made.iter().all(|(c, away)| holds(c, *away)) {
             return Ok(json!({"ok": false, "why": "clash", "place": place}));
         }
     }

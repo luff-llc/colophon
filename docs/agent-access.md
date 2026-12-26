@@ -283,7 +283,7 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   `{"pairing": "…", "name": "Chat", "allowed": {"propose": true}}`. Keep state (an undo list, say) under
   `pairing`, never `name`, which the chat app chose. `propose` is true where that chat app may suggest and the
   server's own key can. The tools may differ for each caller. Colophon's own `tools/list` has the pairing
-  `colophon`: give it every tool, in one page. Refuse a message with no caller: it didn't come through here.
+  `colophon`: give it every tool, in one page. One that no list has shown since the server started gets nothing from the library. Refuse a message with no caller: it didn't come through here.
   Other `colophon/…` keys of a chat app are dropped, except `colophon/requestId`.
 - A tool's name is `section__tool`: the section in small letters and digits and the app's own (`kitchen__add_to_list`), the tool in
   letters, digits and `_`, each beginning with a small letter, 64 characters in all. Relays and chat apps take no others. Other names, and the shared sections (`library`, `notes`, `reading`, …), are left

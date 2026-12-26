@@ -36,6 +36,7 @@ async function answer({ id, method, params }) {
   }
   if (method === "resources/read") {
     if (params.uri === "ui://shed/deaf") return null;
+    if (params.uri === "ui://shed/asks") return { contents: [{ uri: params.uri, mimeType: html, text: JSON.stringify([await library(id, "garden__get", { kind: "plant", id: "p1" }), await library(id, "notes__get")]) }] };
     if (params.uri === "ui://shed/two") return { contents: [1, 2].map(() => ({ uri: params.uri, mimeType: html, text: "<p>" })) };
     return { contents: [{ uri: params.uri, mimeType: html, ...pages[params.uri] }], _meta: { kept: true } };
   }
@@ -45,7 +46,7 @@ async function answer({ id, method, params }) {
     const rest = ["who", "ask", "die", "sleep", "noise", "deaf"].map((n) => tool(`shed__${n}`, {}));
     if (process.env.SHED_HIDES) return { tools: rest.slice(2) };
     rest[0]._meta = page("ui://garden/look.html");
-    rest[1]._meta = { ...page("ui://shed/big"), ...(section && { "colophon/section": section }) };
+    rest[1]._meta = { ...page(process.env.SHED_SECTION ? "ui://shed/asks" : "ui://shed/big"), ...(section && { "colophon/section": section }) };
     return { tools: [tool("shed__look", page(look)), ...(caller.allowed.propose ? [tool("shed__water", page("ui://shed/water", "ui://garden/water")), tool("add_to_list", {}), tool("notes__add", {})] : []), ...rest, ...(process.env.SHED_MORE ? [tool("shed__more", {})] : [])] };
   }
   const { name, arguments: a = {} } = params;
