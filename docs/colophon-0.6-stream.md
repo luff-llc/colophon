@@ -346,7 +346,7 @@ over.
   recover-only and suspended included, and to members with their own key or through links
   granted `colophon.home.write` (or `colophon.home.read` to list) at `{base}`.
 - Routes of a principal that is no longer one (a removed controller, a revoked or expired
-  member) are dropped on the next authority commit. Each change is pushed as a `route` frame.
+  member) are dropped on the next authority commit, and before a push. Each change is pushed as a `route` frame.
 - Not enforced: 0.5 §17.5's deferred idea of requiring two routes on different devices or
   services.
 
@@ -357,7 +357,8 @@ token in hex>`. A `push` address in any other form than this and the browser's b
 
 - **What is pushed:** a change that waits, `transition` or `proposal`. Not a `veto`, which counts
   only once enough homes have it, nor a `suspend`, which is already in effect.
-- **To whom:** the routes that were registered when the notice was queued and still are.
+- **To whom:** the routes that were registered when the notice was queued and still are. Before a push the home drops the
+  routes of principals that no longer have access, an expired member's too.
 - **How long:** until the notice's deadline. A dead address drops its route.
 - **One notice per change.** The push's collapse identifier (`apns-collapse-id`) is the change's
   digest in lowercase hex, the notice's `object`. An app that shows its own local notification of a
@@ -372,21 +373,25 @@ token in hex>`. A `push` address in any other form than this and the browser's b
   the route, its address and label, and the change's digest and time.
 
 **Pushing to a browser** (`relay/push-web.js`), by the Web Push standard. A home whose settings hold a key for
-it gives the public key in `GET {base}`, as `"push":{"web":"<P-256 point, uncompressed, unpadded base64url>"}`,
-beside or without `apns`. A browser subscribes with that key and registers a `push` route with the address
+it gives the public key in `GET {base}`, with the push services it sends to, as `"push":{"web":"<P-256 point, uncompressed,
+unpadded base64url>","services":["<host>","*.<host>",…]}`, beside or without `apns`. `*.` stands for one or more labels. The
+answer is not signed. A client whose endpoint is at none of these hosts registers nothing there, and says so. A browser subscribes with that key and registers a `push` route with the address
 `web:<endpoint URL>`. What is pushed, to whom and until when is as for an Apple device. Besides:
 
 - **Where to.** `https` on port 443, no user information and no fragment, to a host on the home's list of push
-  services. A member chooses the address, so without the list it could have the home send requests anywhere. An
-  address elsewhere is kept and never sent to. A redirect is a failed delivery, and at most 4 KiB of an answer
+  services. A member chooses the address, so without the list it could have the home send requests anywhere. At
+  `fcm.googleapis.com` the path must begin with `/fcm/send/` or `/wp/`. An address elsewhere is kept and never sent to. A redirect is a failed delivery, and at most 4 KiB of an answer
   are read.
 - **No payload.** The push says only that something waits. The app's service worker shows the same fixed words
   as on an Apple device, always under one tag, so the person sees one notification.
-- **The request** (RFC 8030): `TTL` up to the deadline, four weeks at most; `Urgency: high`; `Topic` the first
-  24 bytes of the change's digest in base64url, so a later push of the change replaces one that still waits.
+- **The request** (RFC 8030): `TTL` the time to the deadline rounded up to a whole hour, four weeks at most; `Urgency: high`;
+  `Topic` the first 24 bytes, in base64url, of the HMAC-SHA256 of `<digest in hex>\n<endpoint URL>` under a secret derived from the
+  home's push key. A later push of the change replaces one that still waits, and topics of two endpoints can't be matched.
+- **How often.** At most one push a minute to an endpoint. Notices that wait for it together are one push.
   `Authorization` is a VAPID token (RFC 8292) for the endpoint's origin that lives 12 hours.
-- **The answer.** 404 and 410 drop the route. 429 and 5xx are tried again, after `Retry-After` up to an hour;
-  401 and 403, about the home's own key, after 20 minutes. Anything else is not tried again.
+- **The answer.** 404 and 410 drop the route. 429, 5xx and no answer are tried again after growing waits from 5 seconds, or
+  after `Retry-After` up to an hour. 401 and 403 are tried four times more, over 13 hours; a route refused with 403 five times in a row
+  is dropped, if the same service took a push of this home for another route meanwhile. Anything else is not tried again.
 - **Who learns what.** The push service gets the endpoint it made, the home's network address and contact, the
   expiry and the topic, and no word about the library or the kind of event.
 

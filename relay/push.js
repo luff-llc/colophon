@@ -23,6 +23,13 @@ const SEND_MS = 10_000;
 const RETRY_MS = [5_000, 30_000, 120_000, 600_000, 1_800_000];
 /** Deliveries a home holds before it leaves further notices in the queue file until some are done. */
 const MAX_WAITING = 1024;
+/** Waits after a browser's push service refused the home's key; past the last, the notice is given up. A setting
+ * corrected within half a day still sends what waits. */
+const KEY_WAITS_MS = [1, 3, 9, 27].map((n) => n * 20 * 60_000);
+/** A route refused with 403 this many times in a row is dropped, once the service took a push for another. */
+const REFUSALS = 5;
+/** A push to a browser has no content, so one is enough for what waits: the next follows this much later at the earliest. */
+const WAKE_MS = 60_000;
 /** Deliveries under way at once. */
 const AT_ONCE = 16;
 /** Refusals that say the device's address is dead (the app was deleted, or the token replaced). */
@@ -70,9 +77,10 @@ export class PushSender {
     this.browsers = config.web && new WebPushSender(config.web, { clock, standIn: hosts.web });
   }
 
-  /** What `GET {base}` says of push: the apps this home can push to, and the key a browser subscribes with. */
+  /** What `GET {base}` says of push: the apps this home can push to, the key a browser subscribes with, and the push
+   * services (hosts, `*.` for every name under one) it sends to. */
   published() {
-    return { ...(this.topics.size ? { apns: [...this.topics] } : {}), ...(this.browsers ? { web: this.browsers.publicKey } : {}) };
+    return { ...(this.topics.size ? { apns: [...this.topics] } : {}), ...(this.browsers ? { web: this.browsers.publicKey, services: this.browsers.services } : {}) };
   }
 
   can(address) {
@@ -105,7 +113,7 @@ export class PushSender {
   }
 
   /** One delivery: `sent`, `gone` (forget the address), `refused` (never retry) or `later` (after at
-   * least `wait`). The collapse identifier is the change's digest, so every push of one change, from
+   * least `wait`); for a browser also `unauthorized` (WebPushSender.send). The collapse identifier is the change's digest, so every push of one change, from
    * whichever home, and the app's own notification of it replace one another on the device. */
   async send(address, { kind, object, deadline }, signal) {
     if (address.endpoint) return this.browsers.send(address, { object, deadline }, signal);
@@ -182,6 +190,10 @@ export class PushQueue {
     this.home = home; this.sender = sender;
     this.after = 0;
     this.waiting = [];
+    /** By route: how many 403s in a row, and since when. */
+    this.refusals = new Map();
+    /** By route: when a browser was last sent a push. */
+    this.woken = new Map();
     this.running = null;
     this.max = MAX_WAITING;
     /** The queue file may hold notices after the cursor. */
@@ -197,14 +209,33 @@ export class PushQueue {
     if (!Number.isSafeInteger(held.after) || !Array.isArray(held.waiting)) throw new Error('push.json is damaged');
     this.after = held.after;
     this.waiting = held.waiting;
+    this.refusals = new Map(held.refusals ?? []);
   }
 
-  save() { return this.home.writeJson('push.json', { after: this.after, waiting: this.waiting }); }
+  save() {
+    const refusals = [...this.refusals].filter(([route]) => this.home.routes.has(route));
+    return this.home.writeJson('push.json', { after: this.after, waiting: this.waiting, ...(refusals.length ? { refusals } : {}) });
+  }
 
   /** The queue file grew. */
   wake() { this.unread = true; this.run(); }
 
   due() { const now = this.home.clock(); return this.waiting.filter((d) => d.at <= now); }
+
+  /** What is due, as the pushes to send: everything for one browser is one push, and waits while its last one is recent. */
+  batches() {
+    const now = this.home.clock();
+    for (const [route, at] of this.woken) if (!(now >= at && now - at < WAKE_MS)) this.woken.delete(route);
+    const out = [], browsers = new Map();
+    for (const delivery of this.due()) {
+      const { route } = delivery;
+      if (!this.address(route)?.endpoint) { out.push([delivery]); continue; }
+      if (this.woken.has(route)) { delivery.at = this.woken.get(route) + WAKE_MS; this.unsaved = true; continue; }
+      if (browsers.has(route)) browsers.get(route).push(delivery);
+      else { const batch = [delivery]; browsers.set(route, batch); out.push(batch); }
+    }
+    return out;
+  }
 
   /** Sends what is due. One pass at a time; a call during a pass is answered by another pass. */
   run() {
@@ -222,9 +253,11 @@ export class PushQueue {
     do {
       this.again = false;
       const read = await this.take();
-      const next = this.due().values();
+      // Whoever registered a route may have been removed, or have expired, since. Unknown is not sent: the next pass asks again.
+      const known = this.due().length === 0 || await this.home.checkRoutes();
+      const next = (known ? this.batches() : []).values();
       await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-        for (const delivery of next) { if (stopping.aborted) return; await this.deliver(delivery, stopping); }
+        for (const batch of next) { if (stopping.aborted) return; await this.deliver(batch, stopping); }
       }));
       if (this.unsaved) {
         // Under the home's lock, so never after a release: the slot's name may be another's by then.
@@ -265,25 +298,54 @@ export class PushQueue {
     return this.sender.can(to) ? to : null;
   }
 
-  async deliver(delivery, stopping) {
-    const done = () => { this.waiting.splice(this.waiting.indexOf(delivery), 1); this.unsaved = true; };
-    const address = this.address(delivery.route);
-    if (!address || !(Date.parse(delivery.deadline) > this.home.clock())) { done(); return; }
-    const route = this.home.routes.get(delivery.route);
-    const { outcome, why, wait = 0 } = await this.sender.send(address, delivery, stopping);
+  /** Sends one push for `batch`: deliveries of one route. */
+  async deliver(batch, stopping) {
+    const id = batch[0].route;
+    const done = (some) => { this.waiting = this.waiting.filter((d) => !some.includes(d)); this.unsaved = true; };
+    const address = this.address(id);
+    const live = batch.filter(({ deadline }) => address && Date.parse(deadline) > this.home.clock());
+    if (live.length < batch.length) done(batch.filter((d) => !live.includes(d)));
+    if (!live.length) return;
+    const route = this.home.routes.get(id);
+    const longest = live.reduce((a, b) => (Date.parse(b.deadline) > Date.parse(a.deadline) ? b : a));
+    const { outcome, why, wait = 0, status } = await this.sender.send(address, longest, stopping);
     if (outcome === 'later') {
       if (stopping.aborted) return; // this home cut it short: it is sent after the restart
-      // From the answer, not from when the try began.
-      delivery.at = this.home.clock() + Math.max(wait, RETRY_MS[Math.min(delivery.tries, RETRY_MS.length - 1)]);
-      delivery.tries += 1;
-      this.unsaved = true;
-      this.home.note('push', `a notice waits to be sent again: ${why}`);
+      const tries = Math.max(...live.map((d) => d.tries));
+      this.later(live, Math.max(wait, RETRY_MS[Math.min(tries, RETRY_MS.length - 1)]), { tries: tries + 1 }, why);
       return;
     }
-    done();
-    this.home.note('push', outcome === 'sent' ? '' : `a notice was not delivered: ${why}`);
-    if (outcome === 'gone') {
-      try { await this.home.dropRoute(delivery.route, route); } catch (error) { this.home.note('push', `a dead push address could not be forgotten: ${error.message}`); }
+    if (outcome === 'unauthorized') {
+      if (status === 403 && this.refusedByRoute(id, address)) { done(live); await this.drop(id, route, why); return; }
+      const refused = Math.max(...live.map((d) => d.refused ?? 0));
+      if (refused < KEY_WAITS_MS.length) { this.later(live, KEY_WAITS_MS[refused], { refused: refused + 1 }, why); return; }
     }
+    done(live);
+    if (outcome === 'sent' && address.endpoint) { this.woken.set(id, this.home.clock()); this.refusals.delete(id); }
+    if (outcome === 'gone') { await this.drop(id, route, why); return; }
+    this.home.note('push', outcome === 'sent' ? '' : `a notice was not delivered: ${why}`);
+  }
+
+  later(batch, wait, counted, why) {
+    // From the answer, not from when the try began.
+    const at = this.home.clock() + wait;
+    for (const delivery of batch) Object.assign(delivery, { at }, counted);
+    this.unsaved = true;
+    this.home.note('push', `a notice waits to be sent again: ${why}`);
+  }
+
+  /** Counts a 403, and whether it is now known to be about this route: its browser subscribed with another key. While the
+   * service takes no push of this home at all, it is about the home's key, and no route is dropped for that. */
+  refusedByRoute(id, { endpoint }) {
+    const held = this.refusals.get(id) ?? { count: 0, since: this.home.clock() };
+    held.count += 1;
+    this.refusals.set(id, held);
+    this.unsaved = true;
+    return held.count >= REFUSALS && this.sender.browsers.accepted.get(endpoint.origin) >= held.since;
+  }
+
+  async drop(id, route, why) {
+    this.home.note('push', `a notice was not delivered: ${why}`);
+    try { await this.home.dropRoute(id, route); } catch (error) { this.home.note('push', `a dead push address could not be forgotten: ${error.message}`); }
   }
 }
