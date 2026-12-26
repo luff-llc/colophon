@@ -2349,6 +2349,22 @@ fn approve(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
     let now = s.engine.account().now_ms();
+    // A key that is in the library keeps its place there, also past its end: a new request can't let it in twice.
+    if let Some(m) = s.engine.members().into_iter().find(|m| m.member.id == info.member && m.member.revoked_at.is_none()) {
+        let label = crate::words::name(&m.member.label);
+        let (state, next) = match m.expires_ms.filter(|end| *end < now) {
+            Some(end) => (format!("its access ended {}", crate::words::when(end)), "Give it a later end"),
+            None => ("its access has not ended".to_string(), "Change what it may do or when that ends"),
+        };
+        return Err(CliError::refused(
+            "conflict",
+            &format!(
+                "\"{label}\" is already in the library, and {state}. {next} with `colophon access {} --until 30d`, \
+                 then run `colophon sync` where it runs. It needs no new request",
+                &m.member.id[..m.member.id.len().min(16)]
+            ),
+        ));
+    }
     // A key that holds only an approver's grant gives no more than the grant says.
     let limits = crate::second_key::approver_grant(s.engine.account(), s.id());
     let (expires_ms, unending) = approval_end(&info.kind, &info.terms, o.get("--expires"), limits.as_ref(), now)?;

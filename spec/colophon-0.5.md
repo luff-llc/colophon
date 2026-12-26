@@ -1704,7 +1704,7 @@ A verifier MUST, in order (the pipeline of §1):
 9. Otherwise `ok`, recorded in the replay store as §12.4 says.
 
 **The signer's own check.** A host judges every call it builds by these steps before it sends
-it, with a replay store of its own, and sends nothing that fails. Three things differ, and nothing
+it, with a replay store of its own, and sends nothing that fails. These things differ, and nothing
 else. The first two are for a call to a home whose fresh head it holds and verifies but that names
 an entry beyond its own history (the signer is behind that home):
 - Step 4: such a head counts as covering through the signer's highest held seq, not refused
@@ -1719,8 +1719,12 @@ an entry beyond its own history (the signer is behind that home):
 - Likewise a host that holds no history and asks with a WebAuthn controller's key (§13.4, "A
   device with a passkey") may sign `colophon.history.read`, and nothing else, as that
   controller, naming as `asOf` the entry it was given or the genesis `(1, account ID)`.
+- Step 5: a member whose time ran out in the history it holds, by its terms or by the law, and that
+  was not removed there, may still sign `GET /authority` to a home it is behind, with its own key and
+  no links (it may have been given a later end it has not fetched). The home, which holds the
+  history, decides. It may sign nothing else, and nothing to a home it is not behind.
 
-A signer that holds its own revocation, expiry, ended session or removal builds nothing. A
+Otherwise a signer that holds its own revocation, expiry, ended session or removal builds nothing. A
 verifier, and so a home, never applies this leniency: it fetches first (step 4).
 
 ### 12.4 Replay store
