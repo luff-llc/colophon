@@ -25273,7 +25273,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() != 3767) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() != 49673) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() != 22606) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_check_json() != 7767) {
