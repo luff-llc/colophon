@@ -152,15 +152,24 @@ test('a passkey that had to wait is finished after a reload, asked for once, and
   again.close(); second.device.close();
 }, 90_000);
 
-test('a browser that holds no key of the library adds no passkey, and says who does', async () => {
+test('a browser that was let in to use the library, not to change its keys, offers no key and says who does', async () => {
   const { device, flowOf, made, homes, clock } = await library();
   const guest = await Device.make({ now: clock, homes, medium: device.medium });
   await guest.session.restore();
   guest.session.stopSync();
-  const flow = await flowOf(guest);
+  await approveByScan(guest.session, device.session);
+  await guest.session.refresh();
+  const flow = await flowOf(guest), owner = await flowOf(device);
+  expect(guest.session.phase.kind).toBe('ready');
+  expect([flow.canChangeKeys, owner.canChangeKeys]).toEqual([false, true]);
+  const head = guest.session.state.namespaceRevisions['colophon.authority'];
   expect(await flow.passkeys.add()).toBeUndefined();
   expect(flow.state.notice).toEqual({ kind: 'ownerAddsPasskeys' });
+  expect(flow.words.notice(flow.state.notice!)).toBe('Passkeys are added from a device that can change your library’s keys, such as the one that made it.');
+  await flow.keys.remove(await keyIdOf(device.owner));
+  expect(flow.state.notice?.kind).toBe('lastKey');
   expect(made).toEqual([]);
+  expect(guest.session.state.namespaceRevisions['colophon.authority']).toBe(head!);
   expect(guest.session.libraryKeys.every(k => k.form === glue.SignForm.Raw)).toBe(true);
   device.close(); guest.close();
 }, 60_000);

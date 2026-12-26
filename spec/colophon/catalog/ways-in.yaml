@@ -776,9 +776,14 @@
         "tests": []
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-flow.ts#canChangeKeys",
+          "js/src/session/library-passkeys.ts#add"
+        ],
+        "tests": [
+          "js/test05/library-passkeys.test.ts#a browser that was let in to use the library, not to change its keys, offers no key and says who does"
+        ]
       },
       "cli": {
         "status": "missing",

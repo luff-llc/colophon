@@ -410,6 +410,10 @@ browser signed and kept. If another one adds the key, `pending.canFinish` stays 
 read that change whole and finish it (`flow.keys.finish`); Finish Adding goes on after that. `session.appointKey(key, label)`
 is the same without a flow: keep the `change` it answers with, and pass it again as `made`.
 
+Ask `flow.canChangeKeys` before offering anything that changes keys, devices or access: it is false for a browser that was
+let in only to use the library, and turns true without a reload. Say who does it instead:
+`flow.words.notice({ kind: 'ownerAddsPasskeys' })`. A step that is asked for anyway signs nothing and says the same.
+
 A browser that was only let in can change the library with a passkey that is already one of its keys: `flow.passkeys.usable`
 lists those that may sign from this page's address and open the library by themselves, and `flow.passkeys.use(id)` asks for
 one once, to know that the person has it here: the core checks its answer against the library's own record of the key. From
