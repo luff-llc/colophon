@@ -247,6 +247,9 @@ public struct HomeFault: Equatable, Sendable {
     var stopsAtHistory: Bool { fault.kind == .noProgress && fault.feed == "authority" }
     /// It stops there because this version can't read an entry that the library's own keys signed: an update may.
     var cannotReadHistory: Bool { stopsAtHistory && fault.code == "newerFormat" }
+    /// The home's signed head can't be taken, so nothing after it was exchanged. The two other codes are about one record,
+    /// which is left out while the rest goes on.
+    var headNotTaken: Bool { fault.kind == .badObject && !["notARecord", "notALiveValue"].contains(fault.code) }
 }
 
 /// Words a host may show for a home's state.

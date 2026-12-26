@@ -4206,7 +4206,7 @@ actor SessionWorker {
         var readRefused = false
         var failed: Bool {
             // Nothing was sent, or an answer could not be read, so the pass is no sync.
-            faults.contains { $0.stopsAtHistory || $0.fault.kind == .malformed || $0.fault.kind == .redirect } || issues.contains { issue in
+            faults.contains { $0.stopsAtHistory || $0.headNotTaken || $0.fault.kind == .malformed || $0.fault.kind == .redirect } || issues.contains { issue in
                 switch issue.problem {
                 case .stillWaiting, .responseTooLarge, .tooManySteps, .insecureEndpoint, .callNotBound: true
                 default: false
