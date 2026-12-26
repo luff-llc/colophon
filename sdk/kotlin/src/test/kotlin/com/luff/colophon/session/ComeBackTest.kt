@@ -81,8 +81,8 @@ class ComeBackTest {
         lateinit var address: String
         val library: ColophonSession get() = owner.open()
 
-        /** The owner reads the code that [asker] shows, compares the check and lets it in. */
-        suspend fun letIn() {
+        /** The owner reads the code that [asker] shows, compares the check and lets it in, until [endsMs] if given. */
+        suspend fun letIn(endsMs: Long? = null) {
             val waiting = assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}")
             val asking = assertNotNull(owner.flow.read(waiting.code, RequestSource.RELAYED), "${owner.flow.letInProblem.value}")
             assertEquals(waiting.check, asking.check)
@@ -90,7 +90,7 @@ class ComeBackTest {
             val shown = assertNotNull(LibraryFlowWords("Sepia", "notes").screen(waiting)).lines
             assertTrue(shown.any { check in it }, "$shown")
             assertTrue(owner.flow.confirmCheck(asking))
-            owner.flow.allow(asking)
+            owner.flow.allow(asking.copy(endsMs = endsMs))
             assertNull(owner.flow.notice.value)
         }
         fun member(id: String) = library.state.value.members.single { it.id == id }
@@ -164,6 +164,38 @@ class ComeBackTest {
         asker.flow.checkAgain()
         assertEquals(library.libraryId, asker.open().libraryId)
         assertNull(member(asker.keys.id).revokedAt)
+    }
+
+    /** An app whose time only ran out was not removed: it keeps its key, and a renewal brings it back. */
+    @Test(timeout = 300_000)
+    fun anAppWhoseTimeRanOutKeepsItsKey() = inWorld {
+        library.revoke(asker.keys.id)
+        settled(library)
+        asker.open().syncNow()
+        asker.flow.askToBeLetInAgain()
+        val ends = System.currentTimeMillis() / 1000 * 1000 + 15_000
+        letIn(ends)
+        settled(library)
+        asker.flow.checkAgain()
+        val key = asker.keys.id
+        settled(asker.open())
+        delay(ends + 1_500 - System.currentTimeMillis())
+        asker.open().syncNow()
+        asker.flow.noticeRemoved()
+        assertFalse(asker.flow.state.value is LibraryFlowState.Removed)
+        asker.flow.askToBeLetInAgain()
+        assertEquals(key, asker.keys.id)
+        asker.restart()
+        assertFalse(asker.flow.state.value is LibraryFlowState.Removed)
+        assertFalse(asker.flow.state.value is LibraryFlowState.Open)
+        asker.flow.askToBeLetInAgain()
+        assertEquals(key, asker.keys.id)
+
+        library.renewAccess(key, System.currentTimeMillis() + 3_600_000)
+        settled(library)
+        asker.restart()
+        assertEquals(library.libraryId, asker.open().libraryId)
+        assertEquals(key, asker.keys.id)
     }
 
     /** One call from the open library, once its home says that this app was removed. */

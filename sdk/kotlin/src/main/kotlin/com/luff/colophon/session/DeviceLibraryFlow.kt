@@ -537,7 +537,7 @@ class DeviceLibraryFlow(
             SessionPhase.UpdateRequired -> "updateRequired"
             else -> "other"
         }
-        val removed = if (session.phase == SessionPhase.Denied && session.combinedInto == null) {
+        val removed = if (session.readItsRemoval) {
             val seq = session.state.value.members.firstOrNull { it.id == session.memberId }?.revokedAt?.toLong()
             DeviceMachine.Removal(seq?.let { _entryDates.value[it] })
         } else null
@@ -730,13 +730,13 @@ class DeviceLibraryFlow(
         if (!app.canReplaceMemberKey) throw KeyCustodyException.Unsupported()
         val note = app.notes.read()?.takeIf { it.account == removed.libraryId } ?: throw SessionError.DestinationChanged()
         val home = note.home ?: throw SessionError.NoHome()
-        if (removed.phase != SessionPhase.Denied) {
+        if (!removed.readItsRemoval) {
             // Only the home's word so far: it must say so again now. After an exchange that broke off, the state still
             // holds the refusal of the one before.
             removed.syncNow()
             val now = removed.state.value
             (now.syncState as? HomeSyncState.Offline)?.let { throw HomeTransportException.Offline(it.reason) }
-            if (removed.phase != SessionPhase.Denied && (now.syncState != HomeSyncState.Unauthorized || !now.removedAtHome))
+            if (!removed.readItsRemoval && (now.syncState != HomeSyncState.Unauthorized || !now.removedAtHome))
                 throw SessionError.DestinationChanged()
         }
         ColophonDevice.owe(app, note.account, LibraryAddress(note.account, home))
@@ -750,13 +750,19 @@ class DeviceLibraryFlow(
     }
 
     /**
-     * Call when the open session's phase turns [SessionPhase.Denied]: this app was removed from the library. The flow
-     * shows [LibraryFlowState.Removed] (also at the next [start]).
+     * Call when the open session's phase turns [SessionPhase.Denied]: if this app was removed from the library, the flow
+     * shows [LibraryFlowState.Removed] (also at the next [start]). An app whose time only ran out was not removed: it
+     * keeps its key, and works again once its access is renewed.
      */
     fun noticeRemoved() {
         val open = state.value as? LibraryFlowState.Open ?: return
-        if (open.session.phase == SessionPhase.Denied) _state.value = removed(open.session)
+        if (open.session.readItsRemoval) _state.value = removed(open.session)
     }
+
+    /** The library's own history says that this app was removed. */
+    private val ColophonSession.readItsRemoval: Boolean
+        get() = phase == SessionPhase.Denied && combinedInto == null &&
+            state.value.members.any { it.id == memberId && it.revokedAt != null }
 
     /** The removed state, dated by the entry that removed this app when the history dates it. */
     private fun removed(session: ColophonSession): LibraryFlowState.Removed {
@@ -912,7 +918,7 @@ class DeviceLibraryFlow(
         deviceOwnerId = try { KeyCustody.keyId(deviceOwner) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         signingKeyId = session.worker.signingKeyId()
         refreshDates(session)
-        _state.value = if (session.phase == SessionPhase.Denied) removed(session)
+        _state.value = if (session.readItsRemoval) removed(session)
             else LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
     }
 
