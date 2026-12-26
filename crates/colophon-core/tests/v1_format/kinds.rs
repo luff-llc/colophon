@@ -12,6 +12,8 @@ fn adds(c: &Case, kinds: Value) -> Value {
 const ONCE: &str = "A section is made once, by the entry namespace.add that names it. Nothing makes it again, with the same kinds or with others, and one made without kinds never gets any. So whether a section has kinds holds from its first record to its last, and with it whether a suggestion in it may say what it was made against (was) or what is to happen if a record is there (ifThere).";
 const UPDATE: &str = "kind.update replaces one document of a section made with kinds, or adds one, up to 64. What replaces a document takes every record that one took: it has a higher version, no earlier language, the same merge and required fields, no smaller maxBytes, and every field there was with its type, its items' type and no smaller max. Every step between values stays, whoever may write a field still may, the basis is the same and the fields free of it stay free, the fields written once stay so, and the fields a value requires are the same. A field that was there before gets no steps, writers, once or requirement it had not; a new field may have them from the start. Anything else is malformed. Of a document in a later language only the version and the language are compared.";
 
+const NAMES: &str = "A kind's name is 1 to 128 ASCII letters, digits, `.`, `_` and `-`, and each part between two dots starts with a letter, a digit or `_`. Names that start with colophon. are the engine's own. A tool's name joins the section's name and the kind's with `__`: no section has that in its name or ends with `_`, so the first one says where the kind begins.";
+
 pub fn cases(out: &mut Out) {
     updates(out);
     once(out);
@@ -182,6 +184,19 @@ fn updates(out: &mut Out) {
     let env = update(&c, &with(&named(5), json!({"version": 2})), 132);
     c.accept(env);
     c.write(out, "kind-update-most");
+
+    let called = |name: &str| with(&named(0), json!({"name": name}));
+    let longest = "a".repeat(128);
+    let mut c = section("The names a kind may have", NAMES, json!([called("_action"), called("_view"), called("note")]));
+    for (i, name) in ["_", "0", "Note-1.b", "a__b", "a_", "a-", "a._b", &longest].iter().enumerate() {
+        let env = update(&c, &called(name), 130 + i as i64);
+        c.accept(env);
+    }
+    for name in ["", ".", "..", ".a", "a.", "a..b", "-a", "a.-b", "a b", "a/b", "@a", "\u{e9}", "colophon.a", &format!("{longest}a")] {
+        let env = update(&c, &called(name), 140);
+        c.refuse(env, "malformed");
+    }
+    c.write(out, "kind-names");
 }
 
 fn once(out: &mut Out) {
