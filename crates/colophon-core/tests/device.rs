@@ -593,6 +593,23 @@ fn the_device_decisions_kinds_are_in_the_catalog() {
 }
 
 #[test]
+fn a_join_that_kept_the_earlier_records_still_waits_after_a_relaunch() {
+    for (records, waits) in [("E", true), ("X", false)] {
+        let mut m = Device::default();
+        let mut joining = note("L", true);
+        joining.joining_kept_from = Some("E".into());
+        launch(&mut m, facts(Some(records), Some(joining)));
+        let s = m.step(DeviceEvent::WaitingForApproval, NOW);
+        assert_eq!(
+            matches!(s.state, DeviceState::WaitingForDevice { .. }),
+            waits,
+            "{:?}",
+            s.state
+        );
+    }
+}
+
+#[test]
 fn a_waiting_device_keeps_its_code_up_when_the_home_is_away() {
     let mut m = Device::default();
     launch(&mut m, facts(None, Some(note("L", true))));
