@@ -303,6 +303,11 @@ reserved). A device that asked to join and holds no grant for itself (its standi
 check's `refused:revoked` as the issue `waitingForApproval`, not as revoked; its phase is `waitingForApproval`. A device
 that holds its own verified revocation is `denied`, as before.
 
+**Ended or removed.** A device whose access ended or was taken away learns which from its home's word: `refused:expired` is
+an end, its own or one that the library's rules set, and `refused:revoked` a removal (`removedAtHome`). Update the home
+before any app built from this version: an older home says `refused:revoked` of an end by the rules too, so the app shows
+it as removed, and Ask Again then replaces the key.
+
 `lock()` is synchronous and immediate: it overwrites the engine's keys and opened plaintext, locks any owner engine
 open for an operation, frees every blob writer in use (each holds an epoch key; no chunk is encrypted after `lock`),
 and aborts every key ceremony and exchange pass in flight. It does not wait for the operation

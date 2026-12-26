@@ -147,8 +147,8 @@ pub fn span(secs: u64) -> String {
 /// sentence of its own. Codes stay in `--json`; this is what a terminal shows.
 pub fn reason(code: &str) -> Option<&'static str> {
     Some(match code.trim_start_matches("refused:") {
-        "revoked" => "This key's access to the library was removed. Ask the person who keeps \
-                      the library to let it in again.",
+        "revoked" => "This key's access to the library was removed. To come back, \
+                      delete it with `colophon leave` and ask with a new one (`colophon request`).",
         "expired" | "ended" => "This key's access to the library has ended. Ask the person who \
                       keeps the library to give it a later end (`colophon access <key> --until 30d` \
                       on their computer), then run `colophon sync` here. It needs no new request.",
