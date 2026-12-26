@@ -73,12 +73,13 @@ class LibraryFlowWords(
                 "${names(state.apps).capitalized()} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
             else listOf("${names(state.apps).capitalized()} already uses your library on $thisDevice. Use your passkey once to open it in $appName."))
         is LibraryFlowState.Waiting -> if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
-            "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or start over."))
+            "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or stop asking."))
         else Screen("Let $thisDevice in", listOf(
             "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
             "On a computer that has your library’s key, run colophon approve with the request.",
             "Asked on ${moment(state.askedAtMs)}. The request can be allowed until ${moment(state.endsMs)}.") +
-            listOfNotNull(state.check?.let { "$capitalThisDevice is $it. If your other device shows anything else, don’t allow it there." }))
+            listOfNotNull(state.check?.let { "$capitalThisDevice is $it. If your other device shows anything else, don’t allow it there." },
+                waitingOffline.takeIf { state.cannotReachHome }))
         is LibraryFlowState.ChooseLibrary -> Screen("Choose your library", listOf(
             "The LUFF apps on $thisDevice use different libraries. Choose the one $appName opens.") +
             state.choices.map { choice(it) })
@@ -168,13 +169,22 @@ class LibraryFlowWords(
         const val closeEarlier = "Close the Earlier Library"   // reviewBringIn(), then closeEarlier()
     }
 
+    /** The waiting screen's buttons. */
+    object Waiting {
+        const val stopAsking = "Stop Asking"                   // stopAsking()
+        const val askAgain = "Ask Again"                       // askAgain(), once the request ended
+    }
+
+    /** The waiting line while the library's home can't be reached. */
+    val waitingOffline: String get() = "Not online. $capitalThisDevice keeps asking when it’s back."
+
     fun notice(kind: LibraryFlowNotice): String = when (kind) {
         LibraryFlowNotice.PasskeyCancelled -> "No passkey was used. Nothing changed."
         LibraryFlowNotice.PasskeyNotHere -> "No passkey for your library is on $thisDevice. Use the device where you made it, or ask another device instead."
         is LibraryFlowNotice.NoPasskeyYet -> if (kind.apps.isEmpty()) "Your library has no passkey yet. Add one in the app that made it, then try again."
             else "Open ${names(kind.apps)} and add a passkey to your library in Library. Then come back here."
         LibraryFlowNotice.NotAnAddress -> "That isn’t a whole library address. Copy the full line from Library on a device that has your library."
-        LibraryFlowNotice.NotLetInYet -> "Not let in yet. If the request was turned down, start over to ask again."
+        LibraryFlowNotice.NotLetInYet -> "Not let in yet. Allow the request on a device that has your library."
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
         LibraryFlowNotice.NotSyncing -> "Done on $thisDevice. It reaches your other devices once your library’s home answers; $appName keeps trying."

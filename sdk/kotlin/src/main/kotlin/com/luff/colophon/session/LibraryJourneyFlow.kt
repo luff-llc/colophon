@@ -685,7 +685,10 @@ internal class LibraryJourneyFlow(
 
     suspend fun stopAsking() {
         val request = _asked.value ?: return
-        ColophonDevice.leave(joining(request.address.libraryId))
+        val app = joining(request.address.libraryId)
+        // A request given up on is never the one a later ask shows.
+        app.forgetRequest()
+        ColophonDevice.leave(app)
         askedFile.delete()
         _asked.value = null
     }

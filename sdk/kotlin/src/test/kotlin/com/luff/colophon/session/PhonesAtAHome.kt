@@ -1,0 +1,80 @@
+package com.luff.colophon.session
+
+import com.luff.colophon.HttpRequest
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Phones of one person at one REAL relay, all on one clock ([now]): each is a LUFF app with its own files and the shared
+ * flow. [library] makes the first one's library, with a passkey and this home.
+ */
+class PhonesAtAHome(name: String) {
+    val base = "https://phones.test/v1/accounts/$name"
+    val now = AtomicLong(System.currentTimeMillis())
+    val relay = RelayHome(base, clockSource = now::get)
+    val passkey = TestPasskey()
+    private val phones = ArrayList<Phone>()
+
+    inner class Phone(val name: String) {
+        val dir: File = Files.createTempDirectory("colophon-phone-").toFile()
+        private val memberKeys = SoftwareKeys()
+        private val ownerKeys = SoftwareKeys()
+        private val secrets = MemoryDeviceSecrets()
+        @Volatile var online = true
+        /** What this phone sent, as "METHOD path". */
+        val sent: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+        /** Runs before a request goes out. */
+        @Volatile var before: suspend (HttpRequest) -> Unit = {}
+        lateinit var flow: DeviceLibraryFlow private set
+        init { phones.add(this); launch() }
+
+        /** The app starts anew over the same files, as after the system stopped it. */
+        fun launch(): DeviceLibraryFlow {
+            val home = relay.transport()
+            val plain = HttpHomeTransport(allowingLoopbackHttp = true)
+            val transport = HomeTransport { r ->
+                if (!online) throw HomeTransportException.Offline("offline")
+                sent.add("${r.method} ${r.url.removePrefix("https://phones.test")}")
+                before(r)
+                // The meeting place is the home's own, beside its libraries.
+                if (!r.url.startsWith("https://phones.test/v1/meetings/")) home.send(r) else {
+                    relay.touch()
+                    plain.send(HttpRequest(r.ticket, r.home, r.method, r.url.replace("https://phones.test", "http://127.0.0.1:${relay.port}"), r.headers, r.body))
+                }
+            }
+            val app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = listOf("notes"), medium = FolderMedium(File(dir, "records")),
+                privateDirectory = File(dir, "session"), memberKeys = memberKeys, deviceSecrets = secrets,
+                notes = FileDeviceNote(File(dir, "note.json")), homeTransport = transport, now = now::get)
+            val passkeys = object : LibraryPasskeys {
+                override suspend fun register(account: String, name: String) = RegisteredPasskey(passkey, Json.write(mapOf("form" to "webauthn")).toByteArray())
+                override fun authenticator(): PasskeyAuthenticator = passkey.authenticator()
+                override fun restore(descriptor: ByteArray): AsyncKeyProvider = passkey
+                override fun isCancellation(error: Throwable) = false
+            }
+            flow = DeviceLibraryFlow(app, LibraryFlowSettings(appName = "Taupe", relyingParty = passkey.rp, homeFor = { "$base/" }, homeLabel = "Home",
+                homeRequest = { a, _ -> relay.start(a); relay.memberRequest(a) }, now = now::get), passkeys, ownerKeys)
+            return flow
+        }
+
+        val session: ColophonSession get() = checkNotNull(flow.session) { "${flow.state.value} ${flow.notice.value}" }
+        val waiting: LibraryFlowState.Waiting get() = flow.state.value as? LibraryFlowState.Waiting ?: error("${flow.state.value} ${flow.notice.value}")
+    }
+
+    /** The library's address, once [phone] made it. */
+    suspend fun library(phone: Phone): String {
+        phone.flow.start(); phone.flow.startNewLibrary(); phone.flow.addPasskey()
+        check(phone.session.syncNow()) { "${phone.session.lastError}" }
+        relay.tick()
+        phone.session.syncNow()
+        return checkNotNull(phone.flow.facts(phone.session.state.value).libraryAddress)
+    }
+
+    fun pass(ms: Long) { now.addAndGet(ms) }
+
+    suspend fun close() {
+        phones.forEach { it.flow.session?.shutdown() }
+        relay.stop()
+        phones.forEach { it.dir.deleteRecursively() }
+    }
+}

@@ -40,6 +40,21 @@ went wrong (`PASSKEY_CANCELLED`, `NO_PASSKEY_YET`, `PENDING`, `COULD_NOT_FINISH`
 `ColophonDevice.leave(app)` takes only this app out on this device; the other apps stay in. Removing an app's member
 is done from another device or with the passkey.
 
+## Asking a device that has the library
+
+`flow.askAnotherDevice(address)` shows `Waiting`: its code for the other device, its check and `endsMs`. A request can be
+allowed for seven days.
+
+```kotlin
+flow.checkAgain()   // Open once let in. Not online: Waiting.cannotReachHome, the code stays up and checking goes on
+flow.askAgain()     // once waiting.hasEnded(now): a new request takes the ended one's place
+flow.stopAsking()   // the request is forgotten, and the first choice shows again
+```
+
+A library asked for beside the one here (`askForExistingLibrary`) has the same: `existingLibraryRequest.hasEnded(now)`,
+`checkExistingLibrary()`, `askAgainForExistingLibrary()` and `stopAskingForExistingLibrary()`. The words are
+`LibraryFlowWords.screen(state)` and `LibraryFlowWords.Waiting`.
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, from -> reply }` is the device side

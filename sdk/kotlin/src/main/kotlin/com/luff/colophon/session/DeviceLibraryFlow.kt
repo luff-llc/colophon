@@ -130,14 +130,15 @@ sealed class LibraryFlowState {
     /**
      * This app asked a device that has the library to let it in: show [code] (one base64url line) for Let a Device In
      * or `colophon approve`, with [askedAtMs]. [DeviceLibraryFlow.checkAgain] opens the library once it is let in;
-     * [DeviceLibraryFlow.stopAsking] goes back to [FirstOpen].
+     * [DeviceLibraryFlow.stopAsking] goes back to [FirstOpen]. [cannotReachHome]: the last check didn't reach the
+     * library's home; the code stays up and checking goes on.
      */
-    class Waiting(val code: String, val askedAtMs: Long, val address: LibraryAddress) : LibraryFlowState() {
+    class Waiting(val code: String, val askedAtMs: Long, val address: LibraryAddress, val cannotReachHome: Boolean = false) : LibraryFlowState() {
         /** This app's request's check: the device that lets it in shows the same. */
         val check: String? = runCatching { accountRequestCheck(java.util.Base64.getUrlDecoder().decode(code)) }.getOrNull()
         /** When the request stops being one a device can allow ([DeviceLibraryFlow.REQUEST_LIFETIME_MS] after it was made). */
-        val endsMs: Long get() = askedAtMs + DeviceLibraryFlow.REQUEST_LIFETIME_MS
-        /** Whether the request ended unanswered at [nowMs]: show Ask Again and Start Over, not the code. */
+        val endsMs: Long = DeviceLibraryFlow.requestEnds(code, askedAtMs)
+        /** Whether the request ended unanswered at [nowMs]: show Ask Again ([DeviceLibraryFlow.askAgain]) and Stop Asking, not the code. */
         fun hasEnded(nowMs: Long): Boolean = nowMs >= endsMs
     }
     /** Other LUFF apps on this device are in different libraries: the person picks one ([DeviceLibraryFlow.choose]). */
@@ -330,7 +331,15 @@ class DeviceLibraryFlow(
 
     /** Opens the library [askForExistingLibrary] asked for if this app was let in, else says it is not yet. */
     suspend fun checkExistingLibrary() = act {
+        // Past its end no device allows the request: the screen offers Ask Again and Stop Asking instead.
+        if (existingLibraryRequest.value?.hasEnded(settings.now()) == true) return@act
         if (journeys.checkAsked() == null) _notice.value = LibraryFlowNotice.NotLetInYet else beginJourney()
+    }
+
+    /** Asks for the same second library again once the last request ended: a new request takes its place. */
+    suspend fun askAgainForExistingLibrary() = act {
+        val asked = existingLibraryRequest.value?.takeIf { it.hasEnded(settings.now()) } ?: throw SessionError.DestinationChanged()
+        journeys.ask(asked.address)
     }
 
     suspend fun stopAskingForExistingLibrary() = act { journeys.stopAsking() }
@@ -435,6 +444,8 @@ class DeviceLibraryFlow(
         // A step a screen started is under way, or nothing waits: an open library has nothing to open again.
         if (lock.isLocked || (state.value is LibraryFlowState.Open && _wake.value == null)) return JobNext.Idle
         if (state.value is LibraryFlowState.Starting || state.value is LibraryFlowState.OtherLibrary) return JobNext.Idle
+        // A request past its end stops being checked.
+        if ((state.value as? LibraryFlowState.Waiting)?.hasEnded(settings.now()) == true) return JobNext.Idle
         if (trigger == JobTrigger.FOREGROUND) foreground() else wake()
         return JobNext.Idle
     }
@@ -570,7 +581,7 @@ class DeviceLibraryFlow(
                 val note = app.notes.read()
                 _state.value = when {
                     note == null -> LibraryFlowState.Unavailable
-                    else -> askedFor(note.account) ?: run { needsPasskey(note); return }
+                    else -> askedFor(note.account, state.cannotReachHome) ?: run { needsPasskey(note); return }
                 }
             }
             is DeviceMachine.State.Removed -> {
@@ -588,7 +599,10 @@ class DeviceLibraryFlow(
                 _state.value = LibraryFlowState.AppsNotAnswering(state.apps.filter { it != UNKNOWN_APP })
             is DeviceMachine.State.CannotOpen -> {
                 _reason.value = state.reason
-                _state.value = when (state.reason.code) {
+                val offline = state.reason.code == "offline" || state.reason.code == "homeBusy"
+                // Started again without the home: this app still waits, so its code stays up.
+                val waiting = if (offline) app.notes.read()?.let { askedFor(it.account, cannotReachHome = true) } else null
+                _state.value = waiting ?: when (state.reason.code) {
                     "testLibraryEnded" -> LibraryFlowState.TestLibraryEnded((state.reason.fields["endedMs"] as? Number)?.toLong())
                     "offline", "homeBusy" -> LibraryFlowState.Unreachable
                     else -> LibraryFlowState.Unavailable
@@ -677,16 +691,22 @@ class DeviceLibraryFlow(
         _state.value = LibraryFlowState.Waiting(code, asked, target)
     }
 
-    /** While [LibraryFlowState.Waiting]: opens the library if this app was let in, else says it is not yet. */
+    /**
+     * While [LibraryFlowState.Waiting]: opens the library if this app was let in, else says it is not yet. A request past
+     * its end is not checked ([LibraryFlowState.Waiting.hasEnded]): the screen offers Ask Again and Stop Asking instead.
+     */
     suspend fun checkAgain() = act {
-        if (state.value !is LibraryFlowState.Waiting) throw SessionError.DestinationChanged()
+        val waiting = state.value as? LibraryFlowState.Waiting ?: throw SessionError.DestinationChanged()
+        if (waiting.hasEnded(settings.now())) return@act
         launch()
-        if (state.value is LibraryFlowState.Waiting) _notice.value = LibraryFlowNotice.NotLetInYet
+        // Not online: the screen says so itself.
+        if ((state.value as? LibraryFlowState.Waiting)?.cannotReachHome == false) _notice.value = LibraryFlowNotice.NotLetInYet
     }
 
     /** Stops asking: the request and the note are forgotten, and the first choice shows again. */
     suspend fun stopAsking() = act {
         if (state.value !is LibraryFlowState.Waiting) throw SessionError.DestinationChanged()
+        app.forgetRequest()
         ColophonDevice.leave(app)
         asking.delete()
         machine.reset()
@@ -701,8 +721,18 @@ class DeviceLibraryFlow(
         drive(DeviceMachine.Events.choseLibrary(account))
     }
 
-    /** From [LibraryFlowState.Removed]: this app asks the same library to let it in again. */
+    /**
+     * From [LibraryFlowState.Waiting] once the request ended unanswered: a new one takes its place. From
+     * [LibraryFlowState.Removed]: this app asks the same library to let it in again.
+     */
     suspend fun askAgain() = act {
+        (state.value as? LibraryFlowState.Waiting)?.let { waiting ->
+            if (!waiting.hasEnded(settings.now())) throw SessionError.DestinationChanged()
+            if (!app.forgetRequest()) throw SessionError.DestinationChanged()
+            app.notes.clear()
+            ask(waiting.address)
+            return@act
+        }
         val removed = state.value as? LibraryFlowState.Removed ?: throw SessionError.DestinationChanged()
         val note = app.notes.read() ?: throw SessionError.DestinationChanged()
         val home = note.home ?: throw SessionError.NoHome()
@@ -735,13 +765,13 @@ class DeviceLibraryFlow(
     }
 
     /** The request this app is waiting on for [account], when it asked one. */
-    private fun askedFor(account: String): LibraryFlowState.Waiting? {
+    private fun askedFor(account: String, cannotReachHome: Boolean): LibraryFlowState.Waiting? {
         val o = runCatching { Json.obj(asking.readText()) }.getOrNull() ?: return null
         val code = o.string("code") ?: return null
         val home = o.string("home") ?: return null
         val asked = (o["asked"] as? Number)?.toLong() ?: return null
         if (o.string("account") != account) return null
-        return LibraryFlowState.Waiting(code, asked, LibraryAddress(account, home))
+        return LibraryFlowState.Waiting(code, asked, LibraryAddress(account, home), cannotReachHome)
     }
 
     /** Lets this app into the device's library with the passkey: one system prompt. */
@@ -1463,6 +1493,10 @@ class DeviceLibraryFlow(
             if (value?.string("kind") != "device") null
             else value.string("created")?.let { Instant.parse(it).toEpochMilli() + REQUEST_LIFETIME_MS }
         } catch (_: IllegalArgumentException) { null } catch (_: java.time.format.DateTimeParseException) { null }
+
+        /** The end of the request in [code]; from [askedAtMs] when it doesn't say when it was made. */
+        internal fun requestEnds(code: String, askedAtMs: Long): Long =
+            requestEnvelope(code)?.let(::requestEnd) ?: (askedAtMs + REQUEST_LIFETIME_MS)
 
         /** What a request's envelope signs, as it was signed. */
         private fun requestBody(raw: ByteArray): Map<String, Any?>? {

@@ -35,6 +35,16 @@ internal object OwnRequest {
         return bytes
     }
 
+    /** Forgets the stored request of `memberId`; false when `medium` can't. Records are otherwise never removed. */
+    fun forget(medium: RecordMedium, memberId: String): Boolean {
+        when (medium) {
+            is FolderMedium -> medium.forget(path(memberId))
+            is MemoryMedium -> medium.forget(path(memberId))
+            else -> return false
+        }
+        return true
+    }
+
     /** The account a request envelope names (its body's `account`), or null when it does not parse. */
     fun account(raw: ByteArray): String? = try {
         val body = Json.obj(raw.toString(Charsets.UTF_8))?.string("body") ?: null

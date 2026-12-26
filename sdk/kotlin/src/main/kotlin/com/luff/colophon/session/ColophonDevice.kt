@@ -113,6 +113,9 @@ class DeviceApp(
     /** This app's member key's ID: what the library knows this app by. */
     internal suspend fun memberKeyId(): String = KeyCustody.keyId(memberKeys)
 
+    /** Forgets this app's stored request, so the next one is new: only one it gave up on, or that ended or was turned down. */
+    internal suspend fun forgetRequest() = OwnRequest.forget(medium, memberKeyId())
+
     internal fun configuration(note: DeviceNote?, owner: AsyncKeyProvider, home: HomeConfiguration? = note?.home?.let {
         HomeConfiguration(it, note.homeLabel, transport = homeTransport) }, recoveryKeys: AsyncKeyProvider? = null,
                                additional: List<AdditionalController> = listOf()) =
