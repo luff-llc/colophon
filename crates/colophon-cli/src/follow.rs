@@ -851,7 +851,13 @@ impl Follow {
     // --- What is open -----------------------------------------------------------------------
 
     /// A device said what it has open in `part`, or nothing any more.
+    /// Only a device or an app has something open in front of a person: an agent's word for it isn't taken.
     fn opened(&mut self, part: &str, member: String, told: Option<&[u8]>, now: i64) {
+        use colophon_core::model::MemberKind;
+        let told = told.filter(|_| {
+            self.session.engine.account().members().iter()
+                .any(|m| m.member.id == member && matches!(m.member.kind, MemberKind::Device | MemberKind::App))
+        });
         let slot = (part.to_string(), member);
         match told.and_then(|t| Open::told(part, t, now)) {
             Some(mut new) => {

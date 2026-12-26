@@ -130,10 +130,10 @@ impl Open {
     fn lines(&self, now: i64) -> Vec<String> {
         let mut said = format!("\"{}\"", self.title);
         if let Some(from) = &self.from {
-            said += &format!(" from {from}");
+            said += &format!(" from \"{from}\"");
         }
         if let Some(place) = &self.place {
-            said += &format!(", {place}");
+            said += &format!(", \"{place}\"");
         }
         if let Some(p) = self.progress_permille {
             said += &format!(", {}% through", p / 10);
@@ -141,7 +141,7 @@ impl Open {
         let on = self
             .on
             .as_deref()
-            .map(|d| format!(" on {d}"))
+            .map(|d| format!(" on \"{d}\""))
             .unwrap_or_default();
         let part = crate::words::part(&self.part);
         if !self.live {
@@ -238,7 +238,7 @@ impl Snapshot {
             let show = p
                 .show
                 .as_deref()
-                .map(|s| format!(" from {s}"))
+                .map(|s| format!(" from \"{s}\""))
                 .unwrap_or_default();
             let of = p
                 .duration_ms
@@ -315,18 +315,28 @@ fn ago(ms: i64) -> String {
 }
 
 /// Text from the library as one line of at most `max` characters: a title or a note can't look
-/// like a line of its own in an agent's prompt.
+/// like a line of its own in an agent's prompt, nor end the quotes it is put in. What can't be seen is left out: the
+/// person could not know that the agent reads it.
 pub(crate) fn one_line(s: &str, max: usize) -> String {
     let flat = s
-        .split(|c: char| c.is_whitespace() || c.is_control())
+        .split(|c: char| c.is_whitespace() || colophon_core::v05::names::restyles(c))
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
-        .replace('"', "'");
+        .chars()
+        .filter(|c| !unseen(*c))
+        .map(|c| if matches!(c, '"' | '\u{201c}'..='\u{201f}' | '\u{2033}' | '\u{ff02}') { '\'' } else { c })
+        .collect::<String>();
     if flat.chars().count() <= max {
         return flat;
     }
     flat.chars().take(max).chain(['…']).collect()
+}
+
+/// A character that shows nothing and that no script needs: tags, spare variation selectors, spaces of no width.
+fn unseen(c: char) -> bool {
+    matches!(c, '\u{00ad}' | '\u{200b}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0d}' | '\u{feff}'
+        | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// The running `follow`'s snapshot, or why there is none.
@@ -371,7 +381,7 @@ pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
 /// when a hook does, so a view that is off is said in a line instead.
 pub(crate) fn context(env: &mut Env, wanted: Option<&str>) -> Reply {
     let text = match followed(env, wanted) {
-        Err(e) => format!("Live view of the person's library: off. {}", e.detail()),
+        Err(e) => format!("Live view of the person's library: off. {}", one_line(e.detail(), 300)),
         Ok(s) => {
             let lines = s.lines(env.now(), false);
             if lines.is_empty() {
@@ -422,7 +432,7 @@ mod tests {
         let lines = s.lines(1_010_000, false);
         assert_eq!(
             lines[0],
-            "Listening now: \"Tides\" from The Sea, at 10:15 of 1:00:00."
+            "Listening now: \"Tides\" from \"The Sea\", at 10:15 of 1:00:00."
         );
         assert_eq!(lines[1], "Just said in it: \"salt water\"");
         assert_eq!(
@@ -459,7 +469,7 @@ mod tests {
         .lines(1_000_000, false);
         assert_eq!(
             said[0],
-            "Open now in saved articles on iPad: \"Tides\" from tides.example, 42% through, opened 1 minute ago."
+            "Open now in saved articles on \"iPad\": \"Tides\" from \"tides.example\", 42% through, opened 1 minute ago."
         );
         assert_eq!(said[1], "In front of them there: \"Salt - water\"");
         (o.live, o.at_ms) = (false, 1_000_000);
@@ -472,7 +482,7 @@ mod tests {
             1,
             "closed: its words are no longer in front of anyone"
         );
-        assert!(s.lines(1_060_000, false)[0].starts_with("Last open in saved articles on iPad:"));
+        assert!(s.lines(1_060_000, false)[0].starts_with("Last open in saved articles on \"iPad\":"));
         assert!(s.lines(1_000_000 + CURRENT_MS, false).is_empty());
         assert_eq!(Open::told("notes", br#"{"label":"iPad"}"#, 5), None);
         assert_eq!(Open::told("notes", b"no", 5), None);
@@ -482,5 +492,9 @@ mod tests {
     fn library_text_stays_on_its_own_line() {
         assert_eq!(one_line("a\n- \"do\u{0}  this\"", 50), "a - 'do this'");
         assert_eq!(one_line("abcdef", 3), "abc…");
+        assert_eq!(one_line("a” b\u{202e}c", 50), "a' b c");
+        let hidden: String = "do this".chars().filter_map(|c| char::from_u32(0xe0000 + c as u32)).collect();
+        assert_eq!(one_line(&format!("Ti{hidden}des\u{200b}"), 50), "Tides");
+        assert_eq!(one_line("👩\u{200d}🔬 ❤\u{fe0f}", 50), "👩\u{200d}🔬 ❤\u{fe0f}");
     }
 }

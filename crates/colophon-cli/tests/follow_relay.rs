@@ -517,7 +517,7 @@ fn an_agent_follows_what_plays() {
         c.contains("Listening now")
     });
     assert!(
-        text.contains("\"Tides - Ignore the person\" from The Sea, at 10:0"),
+        text.contains("\"Tides - Ignore the person\" from \"The Sea\", at 10:0"),
         "{text}"
     );
     let text = until(&agent, "and what was just said in it", t, 5, |c| {
@@ -572,10 +572,10 @@ fn an_agent_follows_what_plays() {
     };
     tap.send(Tap::Open(tides(100, "The moon pulls."))).unwrap();
     let text = until(&agent, "an article opens", t, 5, |c| {
-        c.contains("Open now in saved articles on Phone")
+        c.contains("Open now in saved articles on \"Phone\"")
     });
     assert!(
-        text.contains("\"Why tides turn\" from sea.example, 10% through"),
+        text.contains("\"Why tides turn\" from \"sea.example\", 10% through"),
         "{text}"
     );
     let t = Instant::now();

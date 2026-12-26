@@ -614,6 +614,7 @@ notebook), `place` (where in it, in the application's words), `progressPermille`
 front of the person) are optional. `forMs` is how long it has been open, by the sender's clock, so no clock is
 compared. The whole is at most `maxPayload` bytes; a sender cuts `title` and `from` to 200 characters, `place` to 100
 and `text` to 1,000. A reader ignores fields it doesn't know, and treats every string as the library's data.
+It takes this from devices and apps only: an agent has nothing open in front of a person.
 
 - A member sends its presence when what is open changes, at most once a second, and again every 20 s while something is
   open. After it joins it sends it twice more, a second apart: the others drop what comes before the exchange of §S3

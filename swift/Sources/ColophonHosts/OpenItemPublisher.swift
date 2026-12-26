@@ -26,7 +26,8 @@ public struct OpenItem: Sendable, Equatable {
 ///
 /// The app makes one, beside its `Library`, and calls `show(_:on:)` when a screen with a thing on it is up or changes and
 /// `close(_:)` when it goes. It says nothing until the person turns following on (`LibraryFlow.followAlong`), and keeps the
-/// last value until then, so the app never asks.
+/// last value until then, so the app never asks. When the app opens another library, call `show(_:on:)` again for what is
+/// open there: what was shown before belongs to the earlier one.
 @MainActor public final class OpenItemPublisher {
     static let cellName = "open"
     /// §S13: said again this often, and dropped by the others after three times as long.
@@ -42,6 +43,8 @@ public struct OpenItem: Sendable, Equatable {
     private let label: String
     private let clock = ContinuousClock()
     private var home: (session: ColophonSession, stream: HomeStreamHost)?
+    /// The library last told: what is open belongs to it.
+    private var library: String?
     /// What the app's screens show, the one shown or changed last at the end.
     private var shown: [Shown] = []
     private var cell: CellSession?
@@ -85,6 +88,11 @@ public struct OpenItem: Sendable, Equatable {
         }
         cell = nil
         saidOpen = false
+        if let now = session?.libraryID {
+            // Another library: what is open came from the one before, and that one's readers aren't this one's.
+            if let library, library != now { shown = [] }
+            library = now
+        }
         home = session.flatMap { session in stream.map { (session, $0) } }
         wake()
     }
