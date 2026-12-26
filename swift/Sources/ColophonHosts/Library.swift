@@ -60,21 +60,26 @@ public final class Library: Sendable {
     /// way to reach it uses this.
     public static var shared: Library? { current.withLock { $0 } }
 
+    /// `outboxRules`: how the app's kinds follow earlier waiting changes (`PlaybackCompletionRule` for a podcast player).
+    /// Given here, so they hold for what an earlier run of the app left waiting.
     @MainActor
-    public convenience init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies()) {
-        self.init(app: app, settings: settings, ceremonies: ceremonies, showing: { try await WaitingChangesTold.notify($0, $1) { await Host.front.now } })
+    public convenience init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                            outboxRules: [any OutboxRule] = []) {
+        self.init(app: app, settings: settings, ceremonies: ceremonies, outboxRules: outboxRules,
+                  showing: { try await WaitingChangesTold.notify($0, $1) { await Host.front.now } })
     }
 
     /// `showing`: how a waiting change is shown, for a test.
     @MainActor
     package init(app: DeviceApp, settings: LibraryFlowSettings, ceremonies: any WebAuthnCeremonies = SystemWebAuthnCeremonies(),
+                 outboxRules: [any OutboxRule] = [],
                  showing show: @escaping @Sendable (_ identifier: String, WaitingNotification) async throws -> Bool) {
         let scheduler = LibraryScheduler()
         var app = app
         app.scheduler = scheduler
         self.app = app
         self.scheduler = scheduler
-        outbox = LibraryOutbox(folder: app.privateContainer, secrets: app.keychain.secrets)
+        outbox = LibraryOutbox(folder: app.privateContainer, secrets: app.keychain.secrets, rules: outboxRules)
         flow = DeviceLibraryFlow(app: app, settings: settings, ceremonies: ceremonies)
         host = Host(flow: flow, scheduler: scheduler, outbox: outbox,
                     told: WaitingChangesTold(file: app.privateContainer.appendingPathComponent("waiting-changes-told.json"),
