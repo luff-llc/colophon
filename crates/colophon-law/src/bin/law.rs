@@ -25,12 +25,12 @@ use colophon_law::model::{
     AccountId, Because, Grant, KeyId, Law, Level, Proposal, Reason, Signed, Source, Statement, Validator,
     Warning, What, World, nameable,
 };
-use colophon_law::modules::installed::{installed, mark, with_module, without_module, Module};
+use colophon_law::modules::installed::{installed, mark, settings_given, with_module, without_module, Module};
 use colophon_law::modules::without_holder;
 use colophon_law::rules::{
     decided_anew, ruled_speaks, rules_moved, settle, turned, turns_on, Answer, RuleUse, Says,
 };
-use colophon_law::show::{act_text, acts_text, edits, key_text, mermaid, rule_text, set_text, validator_text, word, Names};
+use colophon_law::show::{act_text, acts_text, edits, key_text, mermaid, module_text, powers, rule_text, validator_text, word, Names};
 use colophon_law::store::{now, short, Store};
 
 /// What the rules of a law are asked about when the law itself is to change: one name for each
@@ -695,49 +695,6 @@ fn placed(a: &Args, module: Module) -> Result<Module, FileError> {
     }
 }
 
-/// `--set RULE.FIELD=VALUE`, by rule. A value that reads as JSON is that; anything else is text.
-/// A rule's name may have dots in it, so the longest one the module brings is meant.
-fn settings(
-    a: &Args,
-    module: &Module,
-) -> Result<BTreeMap<String, serde_json::Map<String, serde_json::Value>>, FileError> {
-    let mut out: BTreeMap<String, serde_json::Map<_, _>> = BTreeMap::new();
-    for given in a.flags.get("--set").into_iter().flatten() {
-        let (name, value) = given
-            .split_once('=')
-            .ok_or_else(|| FileError(format!("--set takes RULE.FIELD=VALUE, got {given}")))?;
-        let (rule, field) = module
-            .rules
-            .keys()
-            .filter_map(|rule| Some((rule, name.strip_prefix(rule.as_str())?.strip_prefix('.')?)))
-            .max_by_key(|(rule, _)| rule.len())
-            .ok_or_else(|| {
-                FileError(format!("{} brings no rule that {name} is a setting of", module.name))
-            })?;
-        let value = colophon_law::file::parse_json(value).unwrap_or_else(|_| value.into());
-        out.entry(rule.clone())
-            .or_default()
-            .insert(field.to_owned(), value);
-    }
-    Ok(out)
-}
-
-/// What a grant gives beyond its acts, in words.
-fn powers(reach: Level, pass_on: bool) -> String {
-    let mut out = vec![];
-    if reach != Level::Use {
-        out.push("sensitive acts too");
-    }
-    if pass_on {
-        out.push("may pass it on");
-    }
-    if out.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", out.join(", "))
-    }
-}
-
 /// What a grant names and does not give, now.
 fn beyond(law: &Law, g: &Grant) -> String {
     if !g.live(now()) {
@@ -758,41 +715,6 @@ fn from(due: u64) -> String {
     } else {
         format!("from {due}")
     }
-}
-
-/// What a module brings, and what it asks for.
-fn module_text(m: &Module) -> String {
-    let mut out = format!("{} ({}): {}\n", m.called(), short(&m.digest), m.about);
-    for ns in m.kinds.keys() {
-        out += &format!("  keeps records in {ns}\n");
-    }
-    for (name, t) in &m.translations {
-        let end = |side: &str| {
-            let part = |name: &str| t[side][name].as_str().unwrap_or("?").to_owned();
-            format!("{}/{}", part("namespace"), part("kind"))
-        };
-        out += &format!("  brings the translation {name:?} of {:?} to {:?}, which \"colophon module install\" puts into the library\n", end("from"), end("to"));
-    }
-    if m.agent.is_some() {
-        out += "  brings what its agent is told (see its \"agent\")\n";
-    }
-    for (name, rule) in &m.rules {
-        let readable = rule
-            .check()
-            .map_or_else(|e| format!(", which cannot be run here: {e}"), |()| String::new());
-        out += &format!("  brings the rule {name} ({}){readable}\n", short(rule.digest()));
-    }
-    for ask in &m.asks {
-        let held = if ask.rules.is_empty() {
-            String::new()
-        } else {
-            let rules = ask.rules.iter().map(|(name, settings)| set_text(name, settings));
-            format!(", held to {}", rules.collect::<Vec<_>>().join(" and "))
-        };
-        let more = powers(ask.reach, ask.pass_on);
-        out += &format!("  asks to do {}{more}{held}\n", acts_text(&ask.acts));
-    }
-    out
 }
 
 /// The modules this account has, with the digest of the document each came from if that is known.
@@ -1088,7 +1010,7 @@ fn run(a: &Args) -> Result<(), FileError> {
                 None => return Err(FileError("say who does what it asks for with --for".into())),
             };
             let grants = module
-                .grants(&actor, &settings(a, &module)?)
+                .grants(&actor, &settings_given(&module, a.flags.get("--set").into_iter().flatten())?)
                 .map_err(|e| FileError(e.0))?;
             print!("{}", module_text(&module));
             let there = modules_of(&s, &t, &law).contains_key(&called);

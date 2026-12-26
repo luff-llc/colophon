@@ -22,9 +22,10 @@ keeping a library (in its own --dir):
                       needs for its links to be checked elsewhere; --expires makes a test library
   address             the library's address, for another device to open it
   approve <request> [--read a,b] [--propose a,b] [--write a,b] [--expires 30m|12h|7d|2w|never]
-       [--service <audience> --purposes a,b] [--check <its check>] [--yes] [--dry-run]
+       [--service <audience> --purposes a,b [--no-sessions]] [--check <its check>] [--yes] [--dry-run]
                       let in the app, agent or device that printed <request>: never more than
-                      it asked; --read/--propose/--write give it less, --expires says when it
+                      it asked; --read/--propose/--write/--service give only what they name,
+                      --no-sessions keeps it from starting sessions there, --expires says when it
                       ends (an agent's or server's access ends after 30 days unless you say
                       another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
                       `requests` shows for a device waiting at the library's home:
@@ -240,6 +241,17 @@ commands:
                       (`colophon changes` lists them with their dates). If it ends writing,
                       confirm a check for later edits; --drop-late-writes finishes it as it
                       was signed, without them
+  module list         the modules installed here, who does their work and what each may do
+  module install <file> --for <key> [--into <part>] [--set <rule>.<field>=<value>]...
+                      [--yes] [--dry-run]
+                      put a module in: <key> (as `members` lists it) gets what the module asks
+                      for, held to its rules, and from then on nothing else. --set gives a rule
+                      other settings than the module suggests. Run it again if it stopped
+  module upgrade <file> [--for <key>] [--into <part>] [--set ...] [--yes] [--dry-run]
+                      a later version in place of the one there, done by the same key and set
+                      the same unless you say otherwise
+  module remove <name> [--yes] [--dry-run]
+                      take a module out: its access ends, what it recorded stays
   mcp                 serve this key's tools over MCP on standard input and output; a key
                       still waiting to be let in gets library_status, which says why
   mcp --relay <origin> [--namespaces a,b] [--through <command>]

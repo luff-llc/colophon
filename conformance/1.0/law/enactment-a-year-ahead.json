@@ -21,7 +21,7 @@
       "signature": "wTpC5l+fXx/Z5pNIDJEfcTiwsiIhAWww4wKeRIFv1pkUTCAXn7ZIvPGTqzDRE8HBv0SpEGb/1SX25toT6QZA3w=="
     },
     {
-      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiaXNzdWVkIjoiMjAyNy0xMS0xMVQwODowMDowMFoiLCJraW5kIjoibGF3Iiwib3BlcmF0aW9uIjoiZW5hY3QiLCJwcmV2aW91cyI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm9wb3NhbCI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82IiwicmV2aXNpb24iOjIsInNlcSI6NX0="
+      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiaXNzdWVkIjoiMjAyNy0xMS0xMVQwODowMDowMFoiLCJraW5kIjoibGF3Iiwib3BlcmF0aW9uIjoiZW5hY3QiLCJwcmV2aW91cyI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm9wb3NhbCI6ImIwZjc0YTc2OTgwZmY4Y2MzMTA5MmRjMDM2ZmQ3ZWYzNTdmZmVmNjJiYTA5NDc4MGNlYWE0MjYwZmNkMzFjZjEiLCJwcm90b2NvbCI6ImNvbG9waG9uL2F1dGhvcml0eS82IiwicmVjZWlwdCI6ImV5SmliMlI1SWpvaVpYbEthRmt5VG5aa1Z6VXdTV3B2YVUxdFVUQk9hbWN3VG5wSmVFMXFSWGxaYWtrMVdXMUZkMXB0VlRCUFZHaHJXVEpOTVU5WFdURk5WMFpvVDFkSk5VMVhWWGxOUjBVelRucE9hMDlFYkd4UFJFVjZXVzFHYUU5WFdUUlBSRUV5VFcxT2JGcFRTWE5KYlVvMVNXcHZhVTFIUm1oTmVtdDNUMVJzYlZscVJYbFpWRlY2V1cxUmVFNUhWWGxPUkVsNFdsUnJOVmw2VVROT2FrVnBURU5LZGxsdGNHeFpNMUZwVDJsS2FVMUhXVE5PUjBVelRtcHJORTFIV20xUFIwNXFUWHBGZDA5VVNtdFpla0Y2VG0xYWEwNHlWbTFOZWxVeldtMWFiRnBxV1hsWmJVVjNUMVJSTTA5RVFtcGFWMFpvVGtSSk1rMUhXbXBhUkUxNFdUSlplRWxwZDJsalNFcDJaRWM1YW1JeWQybFBhVXBxWWpKNGRtTkhhSFppYVRsNVdsZE9iR0ZZUWpCTWVsVnBURU5LZVZwWFRteGhXRnBzV2tOSk5rbHFTWGROYWxsMFRWUkZkRTFVUmxWTlJHYzJUVVJKTmsxNlFtRkpiakE5SWl3aWMybG5ibUYwZFhKbElqb2lZMHRRYkV4YWMwYzFXamc1UzNGck9UbEdWa3RDYWt0c1JHMUZRekY1V1hGeE1sVnhObEp4TUdSQ1FVeEhMM2xWZDNCUE1YQnBjWFpxY1ZKVFZqVnFVamhuWm1Sa1N6WjRMMUJ2ZFRaNFVVcFJhSHB4TTNjOVBTSjkiLCJyZXZpc2lvbiI6Miwic2VxIjo1fQ=="
     }
   ],
   "expect": {
@@ -111,7 +111,7 @@
     "owned": {},
     "result": "ok",
     "setAside": {
-      "f010ce904162e2d7cc8b50478ae9cf7f6e2ef9e18f15efc1c9373eb9f637734f": "malformed"
+      "23eb1288868dbfeb598651c4d2ac341a031ba7a2a6cbe131f757a57dbf62d0fa": "malformed"
     },
     "waiting": []
   },
@@ -122,6 +122,6 @@
       "signature": "cKPlLZsG5Z89Kqk99FVKBjKlDmEC1yYqq2Uq6Rq0dBALG/yUwpO1piqvjqRSV5jR8gfddK6x/Pou6xQJQhzq3w=="
     }
   ],
-  "rule": "Nobody signs an enactment, so none can stop the library: one dated ahead is set aside until then, one beside a signed entry counts only where a home's head covers it, and of two the earlier stands.",
+  "rule": "Nobody signs an enactment, so none can stop the library: beside a signed entry it counts only where a home's head covers it.",
   "title": "A change is cancelled though an enactment dated a year ahead is there"
 }

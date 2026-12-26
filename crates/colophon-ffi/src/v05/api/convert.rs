@@ -394,6 +394,9 @@ pub(crate) fn controller_value(c: &ControllerSpec) -> Result<Value, AccountError
     }
     Ok(Value::Object(o))
 }
+pub(crate) fn lost_change(l: &acc::LostChange) -> LostChange {
+    LostChange { id: l.id.clone(), event: l.event.clone(), text: l.text.clone() }
+}
 pub(crate) fn status(s: &acc::Status) -> Status {
     let (kind, reason) = status_parts(&s.code);
     Status {
@@ -677,18 +680,11 @@ pub(crate) fn notices(n: &acc::Notices) -> Notices {
         vault_retiring: n.vault_retiring,
         no_home: n.no_home,
         came_second: n.came_second.as_ref().map(|c| CameSecond {
-            changes: c
-                .changes
-                .iter()
-                .map(|l| LostChange {
-                    id: l.id.clone(),
-                    event: l.event.clone(),
-                    text: l.text.clone(),
-                })
-                .collect(),
+            changes: c.changes.iter().map(lost_change).collect(),
             still_in: c.still_in.clone(),
             held: c.held,
             waiting: c.waiting,
+            again: c.again,
         }),
     }
 }
@@ -763,6 +759,7 @@ pub(crate) fn authority_objects(
         entries: take(o.entries, "an entry")?,
         pending: take(o.pending, "a pending object")?,
         heads: take(o.heads, "a head")?,
+        ..Default::default()
     })
 }
 

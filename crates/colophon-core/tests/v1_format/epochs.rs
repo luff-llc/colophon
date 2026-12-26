@@ -12,7 +12,7 @@ fn seed(label: &str) -> [u8; 32] {
     sha_raw(label.as_bytes()).try_into().unwrap()
 }
 /// The key of an epoch of these libraries. `other` is a key that is not the epoch's.
-fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
+pub(super) fn epoch_key(epoch: u64, other: bool) -> [u8; 32] {
     seed(&format!("v1/epoch/{epoch}/{other}"))
 }
 pub(super) fn check(c: &Case, epoch: u64) -> String {
@@ -23,7 +23,7 @@ fn check_in(c: &Case, ns: &str, epoch: u64) -> String {
     over.extend(epoch_key(epoch, false));
     sha(&over)
 }
-fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
+pub(super) fn sealed(c: &Case, ns: &str, epoch: u64, to: &str, agreement: &[u8], key: [u8; 32]) -> Value {
     let info = format!("colophon/epoch/3\n{}\n{ns}\n{epoch}\n{to}", &c.id()[..32]);
     let mut entropy = Entropy::new(seed(&format!("v1/seal/{to}/{epoch}/{}", hex(&key))));
     let s = SealedKey::seal(agreement, &key, info.as_bytes(), &mut entropy).unwrap();
@@ -320,6 +320,13 @@ fn shares(out: &mut Out) {
         c.refuse(env, code);
         c.write(out, name);
     }
+
+    let mut c = setup("A later end is given by a change of law");
+    for shares in [json!([]), json!([share(&c, 1, false)])] {
+        let env = plain(&c, "renew", with(&renew(shares), json!({"expires": ts(9_000)})), sg![A], 150);
+        c.refuse(env, "malformed");
+    }
+    c.write(out, "renew-with-an-end");
 }
 
 /// Two owners read only together now, and the agent's own grant holds it to another namespace.
@@ -344,6 +351,15 @@ fn shares_the_law_forbids(out: &mut Out, mut c: Case) {
         }
     }
     c.refuse(c.sign(&c.change("amend", &l, sg![A, B], 163)), "malformed");
+    // Only the name of a namespace before .read says what of the library a member may read.
+    for g in l["grants"].as_array_mut().unwrap() {
+        if g["id"] == AGENT_K.id {
+            g["acts"] = json!(["member", "https://a.example#task.read", "a..b.write"]);
+        }
+    }
+    c.amend(&l, sg![A, B], 164);
+    let env = renews(&c, sg![A], 165);
+    c.accept(env);
     for g in l["grants"].as_array_mut().unwrap() {
         if g["id"] == AGENT_K.id {
             g["acts"] = json!(["member"]);

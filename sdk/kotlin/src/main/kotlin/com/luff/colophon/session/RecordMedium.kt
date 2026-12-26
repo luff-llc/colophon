@@ -40,6 +40,8 @@ interface RecordMedium {
     fun listing(): List<MediumEntry>
     /** The exact bytes at `path`. Missing or unreadable throws [StorageException.Unavailable]. */
     fun read(path: String): ByteArray
+    /** Whether `path` is held. Like [listing], a medium that can't answer throws. */
+    fun holds(path: String): Boolean = listing().any { it.path == path }
     /** A blob chunk's ciphertext; empty means "not held here" (the engine fetches it from a home). */
     fun readBlob(path: String): ByteArray
     /**
@@ -278,6 +280,8 @@ class FolderMedium(val root: File) : RecordMedium {
             return out
         }
     }
+
+    override fun holds(path: String): Boolean = synchronized(lock) { settle(); file(path).isFile }
 
     override fun read(path: String): ByteArray = synchronized(lock) {
         settle()

@@ -104,7 +104,7 @@ Query shapes (`Attributed` adds the README authenticated fields):
 
 | Query(arguments) | Result value | Consumer / index |
 | --- | --- | --- |
-| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. |
+| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, removed?:Bool, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. `removed:true` lists the books the person removed instead, so an import can leave them out. |
 | `book(id)` | `{book:Attributed, heads:{metadata,plan,progress,loan,holding?,activity},currentReading,loan?,holding?,extensions}` | Detail/save, no embedded notes/history. |
 | `bookCounts()` | `{total,byStatus:{Text:Int},finishedYears:[{year:Int?,count:Int}],conflicts:Int}` | Sidebar/year headings, maintained counts. |
 | `bookNotes(book,cursor?,limit?,order:oldest\|newest=newest)` | Page of `{id,textPreview,quotePreview?,location?,revision,alternativeCount,authorLabel}` | Notes rows, parent/order index. |

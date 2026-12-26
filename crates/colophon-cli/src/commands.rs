@@ -194,6 +194,9 @@ pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
                     "This library {} into {name}. Anything written here and not sent before that is only on this computer.",
                     if frozen { "was closed" } else { "is closing" },
                 )
+            } else if synced.deferred || !synced.faults.is_empty() {
+                // What it was is said above.
+                "Synced, but not everything went through. `colophon sync` tries again.".to_string()
             } else if synced.changed.is_empty() {
                 "Up to date with the library's home.".to_string()
             } else {
@@ -286,7 +289,7 @@ pub fn call_tool(
         let read = matches!(result, CallResult::Read { .. });
         return Ok(if publish && !read { publish_write(env, s, value) } else { Reply::ok(value) });
     };
-    let kind = tool.rsplit_once("__").map_or(tool, |(_, kind)| kind);
+    let kind = tool.split_once("__").map_or(tool, |(_, kind)| kind);
     if !publish {
         let mut value = value;
         value["published"] = json!(false);

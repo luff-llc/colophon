@@ -23,6 +23,7 @@ fn fixture_objects(fixture: &Fixture) -> Objects {
         entries: objects.entries.clone(),
         pending: objects.pending.clone(),
         heads: objects.heads.clone(),
+        ..Objects::default()
     }
 }
 
@@ -52,6 +53,7 @@ fn sign(f: &Fixture, before: &State, signer: &str, kind: &Kind) -> Entry {
             protocol: before.protocol().into(),
             seq: before.seq() + 1,
             previous: before.history().last().cloned(),
+            recorded: None,
             issued: format_date(ISSUED),
             by: signer.to_owned(),
         })

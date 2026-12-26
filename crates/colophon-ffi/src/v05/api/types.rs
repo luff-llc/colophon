@@ -567,7 +567,7 @@ record! {
     }
 }
 record! {
-    /// One change of the library made here that did not happen.
+    /// One change of the library made here that did not happen, or that did although the homes refused it.
     pub struct LostChange {
         pub id: String,
         /// What it was, as the library's story names it (`revoked`, `granted`, `law`).
@@ -590,6 +590,10 @@ record! {
         /// How many records this device wrote under a change that came second and that the library can't take. No
         /// other device reads them, and this one doesn't show them.
         pub waiting: u64,
+        /// How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+        /// now. Not among them are files, what names one, what the library refuses, and a section where someone
+        /// reads on that a change would have ended.
+        pub again: u64,
     }
 }
 record! {
@@ -716,6 +720,25 @@ record! {
     pub struct HttpAnswer { pub status: u32, pub headers: Vec<Header>, pub body: Vec<u8> }
 }
 record! {
+    /// A home, and the seq up to which it is known to hold this device's history of the library.
+    pub struct HomeHolds { pub home: String, pub seq: u64 }
+}
+record! {
+    /// A change of the library signed here that no home took, so that nothing here kept it. A home
+    /// can have it all the same: keep these, and tell the person when `refused_stands` says so.
+    pub struct RefusedChange { pub seq: u64, pub digest: String }
+}
+record! {
+    /// How an offer ended. `stores` is what to store, whatever became of it. With `refused` (the
+    /// home's code, or `fork` where another device's change came first) the engine holds what
+    /// `dropped` names and the device does not keep it: open the engine again.
+    pub struct OfferResult {
+        pub refused: Option<String>,
+        pub stores: Vec<Store>,
+        pub dropped: Vec<RefusedChange>,
+    }
+}
+record! {
     /// A fault of a home. Which fields are set depends on `kind`: `path` (Mismatch, Conflict,
     /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused), `what` (Refused), `why`
     /// (Malformed), `purpose` and `audience` (Unauthorized), `endpoints` (Redirect), `status`
@@ -809,8 +832,6 @@ record! {
         pub slots: Vec<SlotPlan>,
         pub threshold: Option<u64>,
         pub recover_threshold: Option<u64>,
-        pub add_threshold: Option<u64>,
-        pub count_by_holders: bool,
         pub policy_json: String,
         pub signers: Vec<String>,
         pub rekey_signers: Vec<String>,

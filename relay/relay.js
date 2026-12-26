@@ -1359,7 +1359,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         let parsed;
         try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); } catch { throw new HttpError(400, 'Invalid JSON'); }
         if (!parsed || typeof parsed !== 'object') throw new HttpError(400, 'Invalid JSON');
-        fields = action === 'open' ? { label: String(parsed.label ?? '') }
+        fields = action === 'open' ? { label: String(parsed.label ?? ''), caller: clientAddress(req) }
           : { account: String(parsed.account ?? ''), home: String(parsed.home ?? ''), from: String(parsed.from ?? '') };
       }
     } else if (!await carriesNoBody(req)) {

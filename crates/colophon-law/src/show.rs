@@ -7,6 +7,8 @@ use serde_json::Value;
 use crate::evidence::canonical;
 use crate::file::grant_json;
 use crate::model::{Grant, Law, Level, Validator, World};
+use crate::modules::installed::Module;
+use crate::store::short;
 use crate::rules::{RuleUse, DOORS, LEAVING, UNLISTED};
 
 /// How ids are shown. Ids are names already; a surface may still show them differently.
@@ -105,6 +107,60 @@ pub fn validator_text(v: &Validator, n: &dyn Names) -> String {
                 .join(", ")
         ),
     }
+}
+
+/// What a grant gives beyond its acts, in words.
+pub fn powers(reach: Level, pass_on: bool) -> String {
+    let mut out = vec![];
+    if reach != Level::Use {
+        out.push("sensitive acts too");
+    }
+    if pass_on {
+        out.push("may pass it on");
+    }
+    if out.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", out.join(", "))
+    }
+}
+
+/// What a module brings, and what it asks for.
+pub fn module_text(m: &Module) -> String {
+    let mut out = format!("{} ({}): {}\n", m.called(), short(&m.digest), m.about);
+    for ns in m.kinds.keys() {
+        out += &format!("  keeps records in {ns}\n");
+    }
+    for (name, t) in &m.translations {
+        let end = |side: &str| {
+            let part = |name: &str| t[side][name].as_str().unwrap_or("?").to_owned();
+            format!("{}/{}", part("namespace"), part("kind"))
+        };
+        out += &format!("  brings the translation {name:?} of {:?} to {:?}\n", end("from"), end("to"));
+    }
+    if m.agent.is_some() {
+        out += "  brings what its agent is told (see its \"agent\")\n";
+    }
+    for (name, rule) in &m.rules {
+        #[cfg(feature = "cedar")]
+        let readable = rule
+            .check()
+            .map_or_else(|e| format!(", which cannot be run here: {e}"), |()| String::new());
+        #[cfg(not(feature = "cedar"))]
+        let readable = ", which cannot be run here";
+        out += &format!("  brings the rule {name} ({}){readable}\n", short(rule.digest()));
+    }
+    for ask in &m.asks {
+        let held = if ask.rules.is_empty() {
+            String::new()
+        } else {
+            let rules = ask.rules.iter().map(|(name, settings)| set_text(name, settings));
+            format!(", held to {}", rules.collect::<Vec<_>>().join(" and "))
+        };
+        let more = powers(ask.reach, ask.pass_on);
+        out += &format!("  asks to do {}{more}{held}\n", acts_text(&ask.acts));
+    }
+    out
 }
 
 /// A Mermaid node id from any name: only letters and digits survive, plus a short digest so

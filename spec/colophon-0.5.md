@@ -1503,7 +1503,9 @@ A `propose` record is admitted like a write and not folded as one.
 
 - `colophon.accept` and `colophon.decline` have payload `{"proposals":["<operation ID>", …]}`
   (1–64). Each is a `write` record in the proposals' namespace and resolves a proposal only if
-  its author may `write` the proposal's kind and **its clock exceeds the proposal's**. A resolution
+  its author may `write` the proposal's kind (to accept, also everything in it: its `conditions` hold
+  for the payload, and each record of a batch is of a kind it may write) and **its clock exceeds the
+  proposal's**. A resolution
   is a record of its own kind, so a resolver whose grant lists `kinds` for the namespace MUST list
   the resolution's kind (`colophon.accept` to accept, `colophon.decline` to decline), or that
   resolution is refused `outOfScope`: there is no implicit right to resolve.
@@ -2639,11 +2641,22 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   on this device signed and the person hasn't seen, with when each home receipted it. A recovery
   key is no exception: a person whose only device was stolen learns of the thief's transitions the
   next time they use any recovery key with any host.
+- **Homes first.** Each entry goes on from the one before, so one that is kept here and that no home
+  takes stops every later one. Before a host stores a new entry it SHOULD send it to a home that has
+  all before it, and store nothing a home refused. A refusal counts only where every home it was sent
+  to gave a definite answer. Where one's answer is lost or unclear that home may have the entry, so
+  the host stores it and sends it later, as where no home answers, or where a home may take it later
+  (`early`, a full window or quota, a format it can't read yet). A home can have an entry it said it
+  refused: the host SHOULD remember the digest of each it did not store, and say so when one stands.
+  What a host makes unasked and the homes refused it SHOULD NOT make again before the history has a new
+  head or a day has passed.
 - **A change that came second.** Where an entry held here lost a conflict (§8.6), it did not happen,
   whoever signed it. Only a history that verifies up to it counts: an envelope alone proves no
   signer. Once the device holds the entry that stands, the host MUST say which change did not
   happen, name the members and keys whose reading it ended and who read on, and say how many records
-  of this member the history that stands does not take. It MUST NOT write those again unasked.
+  of this member the history that stands does not take. It MUST NOT write those again unasked. Asked, it
+  writes each once, sealed anew, with the date it had and with the new IDs of what it names. A file is
+  sealed under the key that lost too, so it and what names it are left out unless its chunks are sealed anew.
 - **What is written after a removal that came second.** A record cites a seq, not an entry, so where
   the lost entry made no new epoch the history that stands admits what was written under it, and the
   one it removed holds the key. For each namespace someone reads on in, a session MUST NOT send a home

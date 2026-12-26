@@ -1,12 +1,19 @@
-//! `colophon module read`: everything a module's document brings, checked as a library would
-//! check it. `law module read` cannot do this, because the core that knows kinds is built on it.
-use crate::commands::{ok, Reply};
-use crate::error::{CliError, CliResult};
+//! `colophon module`: read a module's document, install it, upgrade it, take it out, and list what
+//! is in. Reading checks everything a document brings as a library would; `law module read` cannot
+//! do that, because the core that knows kinds is built on it. Putting one in or out is a change of
+//! the library's law, so it is shown, signed, held and co-signed as `law do` is. The kinds of record
+//! it brings go in first, as `namespace add` adds them. Nothing a module brings runs here.
+use crate::commands::{ok, publish_write, Reply};
+use crate::error::{usage, CliError, CliResult};
+use crate::host::{fresh, Env, Session};
+use crate::owners::{catch_up, OwnersDevice, Waits};
+use colophon_core::catalog::TRANSLATIONS;
+use colophon_core::v05::account::Account;
 use colophon_core::v05::kinds::{Kind, Kinds};
+use colophon_core::v05::records::Level;
 use colophon_core::v05::terms::valid_namespace;
-use colophon_law::file::parse_json;
-use colophon_law::modules::installed::Module;
-use colophon_translate::{parts, Installed, KindName, Translation};
+use colophon_law::modules::installed::{settings_given, Module};
+use colophon_translate::check_brought;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -57,7 +64,7 @@ pub fn check(document: &Value, into: Option<&str>) -> Result<Checked, String> {
         }
     }
     for (name, document) in &module.translations {
-        match translation(document, &kinds) {
+        match check_brought(document, &kinds) {
             Ok(None) => {}
             Ok(Some(open)) => unknown.push(format!("translation {name}: {open}")),
             Err(e) => wrong.push(format!("translation {name}: {e}")),
@@ -84,86 +91,275 @@ pub fn check(document: &Value, into: Option<&str>) -> Result<Checked, String> {
     })
 }
 
-/// Check a translation against the kinds the module brings and those of the built-in parts, as far
-/// as it is between them.
-fn translation(document: &Value, kinds: &BTreeMap<&str, Kinds>) -> Result<Option<String>, String> {
-    let t = Translation::read(document).map_err(|e| e.to_string())?;
-    let find = |end: &KindName| -> Result<Option<Kind>, String> {
-        let part = parts().iter().find(|p| p.name == *end);
-        match kinds.get(end.namespace.as_str()) {
-            None => Ok(part.map(|p| p.kind.clone())),
-            Some(brought) => match brought.get(&end.kind) {
-                Some(kind) => Ok(Some(kind.clone())),
-                None => Err(format!(
-                    "the module's {} has no {}",
-                    end.namespace, end.kind
-                )),
-            },
+const DOING: &str = "change translations";
+const USE: &str = "module read <file> [--into <part>] | module list | module install <file> --for <key> [--into <part>] [--set <rule>.<field>=<value>]... \
+                   [--yes | --dry-run] | module upgrade <file> [--for <key>] [--into <part>] [--set <rule>.<field>=<value>]... \
+                   [--yes | --dry-run] | module remove <name> [--yes | --dry-run]";
+
+/// Whether the command signs anything.
+pub fn changes(rest: &[String]) -> bool {
+    matches!(rest.first().map(String::as_str), Some("install" | "upgrade" | "remove"))
+        && !rest.iter().any(|a| a == "--dry-run")
+}
+
+#[derive(Default)]
+struct Given {
+    names: Vec<String>,
+    who: Option<String>,
+    into: Option<String>,
+    set: Vec<String>,
+    yes: bool,
+    dry: bool,
+}
+
+fn given(rest: &[String]) -> CliResult<Given> {
+    let mut out = Given::default();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        let mut value = || it.next().cloned().ok_or_else(|| usage(format!("{a} needs a value")));
+        match a.as_str() {
+            "--for" if out.who.is_some() => return Err(usage("--for is given twice")),
+            "--for" => out.who = Some(value()?),
+            "--into" if out.into.is_some() => return Err(usage("--into is given twice")),
+            "--into" => out.into = Some(value()?),
+            "--set" => out.set.push(value()?),
+            "--yes" | "-y" => out.yes = true,
+            "--dry-run" => out.dry = true,
+            a if a.starts_with("--") => return Err(usage(format!("unknown option `{a}`"))),
+            _ => out.names.push(a.clone()),
         }
-    };
-    if t.can_write() && parts().iter().any(|p| p.name == t.from) {
-        return Err(format!(
-            "{} is written only by its own commands, so this needs \"back\": false",
-            t.from
-        ));
     }
-    let (from, to) = (find(&t.from)?, find(&t.to)?);
-    match (from, to) {
-        (Some(from), Some(to)) => {
-            Installed::new(t, &from, &to).map_err(|e| e.to_string())?;
-            Ok(None)
+    if out.yes && out.dry {
+        return Err(usage("--yes or --dry-run, not both"));
+    }
+    Ok(out)
+}
+
+fn document(path: &str) -> CliResult<Value> {
+    let file = std::fs::File::open(path).map_err(|e| CliError::local(format!("cannot read {path}: {e}")))?;
+    let text = crate::args::read_limited(file, 1 << 20)?;
+    colophon_law::file::parse_json(&text).map_err(|e| usage(format!("{path} is not a module: {}", e.0)))
+}
+
+/// The document, checked as a library would check it, in the section it goes into.
+fn checked(path: &str, document: &Value, into: Option<&str>) -> CliResult<Checked> {
+    let found = check(document, into).map_err(|e| usage(format!("{path}: {e}")))?;
+    if !found.wrong.is_empty() {
+        return Err(CliError::local(format!("{path}: {}", found.wrong.join("\n  "))));
+    }
+    Ok(found)
+}
+
+/// The arguments of an act on this module.
+fn placed(document: Value, into: Option<&str>) -> Value {
+    let mut args = json!({ "module": document });
+    if let Some(section) = into {
+        args["into"] = json!(section);
+    }
+    args
+}
+
+pub(crate) fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
+    let (verb, rest) = rest.split_first().ok_or_else(|| usage(USE))?;
+    let g = given(rest)?;
+    let plain = g.who.is_none() && (g.into.is_none() || verb == "read") && g.set.is_empty() && !g.yes && !g.dry;
+    match (verb.as_str(), g.names.as_slice()) {
+        ("read", [path]) if plain => {
+            let document = document(path)?;
+            let unknown = checked(path, &document, g.into.as_deref())?.unknown;
+            let view = Account::module_read(&placed(document, g.into.as_deref()))?;
+            let mut text = view.text;
+            if view.value["anySection"] == true {
+                text.push_str("It fits any part of a library: say which with --into.\n");
+            }
+            for what in &unknown {
+                text.push_str(&format!("Not checked: {what}\n"));
+            }
+            let mut value = view.value;
+            value["ok"] = json!(true);
+            value["notChecked"] = json!(unknown);
+            Ok(ok(value, text.trim_end().to_owned()))
         }
-        (from, _) => {
-            let missing = if from.is_none() { &t.from } else { &t.to };
-            Ok(Some(format!("the module does not bring {missing}")))
+        ("list", []) if plain => {
+            let s = crate::owner::acting(env, wanted)?;
+            let view = s.engine.account().module_list();
+            Ok(ok(view.value, view.text))
         }
+        ("install" | "upgrade", [path]) => {
+            let document = document(path)?;
+            let module = checked(path, &document, g.into.as_deref())?.module;
+            if g.into.is_none() && module.section.is_some() {
+                return Err(usage(format!("{} fits any part of the library: say which one it goes into with --into", module.name)));
+            }
+            if verb == "install" && g.who.is_none() && !module.asks.is_empty() {
+                return Err(usage(format!(
+                    "say who does what {} asks for with --for: an app, agent or device let in to the library (`colophon members`)",
+                    module.name
+                )));
+            }
+            let settings = settings_given(&module, &g.set).map_err(|e| usage(e.0))?;
+            let mut args = placed(document, g.into.as_deref());
+            if !settings.is_empty() {
+                args["settings"] = json!(settings);
+            }
+            change(env, wanted, &g, &format!("module.{verb}"), &module.called(), args)
+        }
+        ("remove", [name]) if g.who.is_none() && g.into.is_none() && g.set.is_empty() => {
+            change(env, wanted, &g, "module.remove", name, json!({ "name": name }))
+        }
+        _ => Err(usage(USE)),
     }
 }
 
-/// `module read FILE [--into SECTION]`.
-pub(crate) fn read(path: &str, into: Option<&str>) -> CliResult<Reply> {
-    let at = |e: String| CliError::local(format!("{path}: {e}"));
-    let text = std::fs::read_to_string(path).map_err(|e| at(e.to_string()))?;
-    let document = parse_json(&text).map_err(|e| at(e.0))?;
-    let Checked {
-        module,
-        wrong,
-        unknown,
-    } = check(&document, into).map_err(at)?;
-    if !wrong.is_empty() {
-        return Err(at(wrong.join("\n  ")));
+/// Who does a module's work: a key let in, or an account the library's law knows already.
+fn name_actor(s: &Session, args: &mut Value, who: &str) -> CliResult<()> {
+    let (me, world) = s.engine.account().law_world();
+    if who != me && world.accounts.contains_key(who) {
+        args["holder"] = json!({ "account": who, "level": "use" });
+    } else {
+        args["keys"] = json!([crate::owner::member_with_access(s, who)?.member.id]);
     }
-    let open = into.is_none() && module.section.is_some();
-    let mut lines = vec![format!(
-        "{} ({}): {}",
-        module.name, module.digest, module.about
-    )];
-    if open {
-        lines.push(format!("  fits any section, shown here as {ANYWHERE:?}"));
+    Ok(())
+}
+
+/// Writes what an act leaves to be written of a module's translations, once the library's law has the
+/// change. Whatever is left is done by the same command again.
+fn translate(env: &mut Env, wanted: Option<&str>, act: &str, args: &Value) -> CliResult<Reply> {
+    let (owner_dir, device_dir) = crate::owner::dirs(env, wanted)?;
+    let mut owner = Session::open(env, owner_dir.clone())?;
+    catch_up(&mut owner, env)?;
+    let device = OwnersDevice::look(&owner, &device_dir, TRANSLATIONS.namespace, DOING)?;
+    drop(owner);
+    if let Some(Waits::ForPart(mut reply) | Waits::ForLink(mut reply)) = device.make_ready(env, wanted, &owner_dir, DOING)? {
+        reply.text = reply.text.map(|text| format!("{text}\nThe module's translations are not changed yet. Once that is done, run this again (with `upgrade`, if this was `install`)."));
+        return Ok(reply);
     }
-    for (ns, documents) in &module.kinds {
-        for name in documents.as_array().into_iter().flatten() {
-            lines.push(format!(
-                "  kind {ns}/{}",
-                name["name"].as_str().unwrap_or("")
-            ));
+    let mut s = Session::open(env, device_dir)?;
+    catch_up(&mut s, env)?;
+    let mut names = Vec::new();
+    for record in s.engine.account().module_translations(act, args)? {
+        names.push(record["id"].clone());
+        match s.engine.begin_write(TRANSLATIONS.namespace, "translation", record, Level::Write, fresh()?)? {
+            Ok(action) => s.act(action)?,
+            Err(denial) => return Err(CliError::refused(&denial.reason, &denial.detail)),
+        };
+    }
+    Ok(publish_write(env, &mut s, json!({"ok": true, "translations": names})))
+}
+
+/// The answer to a change that is made, with its translations.
+fn translated(env: &mut Env, wanted: Option<&str>, act: &str, args: &Value, mut value: Value, text: String) -> CliResult<Reply> {
+    let again = if act == "module.install" { "Run this with `upgrade` in place of `install` to finish" } else { "Run this again to finish" };
+    let done = translate(env, wanted, act, args)
+        .map_err(|e| CliError::refused(e.reason(), &format!("{text}\nIts translations are not all changed: {}. {again}", e.detail().trim_end_matches('.'))))?;
+    let waits = done.value["held"] == true;
+    for (key, given) in done.value.as_object().into_iter().flatten().filter(|(key, _)| *key != "ok") {
+        value[key] = given.clone();
+    }
+    let more = done.text.filter(|_| waits || done.exit != 0).map(|t| format!("\n{t}")).unwrap_or_default();
+    Ok(Reply { value, text: Some(format!("{text}{more}")), ..done })
+}
+
+fn change(env: &mut Env, wanted: Option<&str>, g: &Given, act: &str, name: &str, mut args: Value) -> CliResult<Reply> {
+    let (owner, device) = crate::owner::dirs(env, wanted)?;
+    // A preview sends nothing, not even what waits here to be published.
+    let mut s = if g.dry { Session::open_snapshot(env, owner)? } else { Session::open(env, owner)? };
+    if !g.dry {
+        s.sync_required(env)?;
+    }
+    if let Some(who) = &g.who {
+        name_actor(&s, &mut args, who)?;
+    }
+    let account = s.engine.account();
+    let seen = account.head();
+    let mut plan = account.module_preview(act, &args)?;
+    if g.dry {
+        let mut value = plan.value;
+        value["ok"] = json!(true);
+        value["dryRun"] = json!(true);
+        return Ok(ok(value, format!("{}\nNothing changed (dry run).", plan.text)));
+    }
+    let (law, kinds) = (plan.value["changesLaw"] == true, plan.value["kinds"].clone());
+    let (ask, done, doing) = match act {
+        "module.install" => ("Install", "Installed", "installing"),
+        "module.upgrade" => ("Upgrade", "Upgraded", "upgrading"),
+        _ => ("Remove", "Removed", "removing"),
+    };
+    let translates = plan.value["translations"].as_array().is_some_and(|t| !t.is_empty());
+    if translates {
+        // Refused before anything is signed, where this computer's device can't write them.
+        let device = OwnersDevice::look(&s, &device, TRANSLATIONS.namespace, DOING)?;
+        if device.links {
+            plan.text.push_str(
+                "\nThis computer's device is not marked as yours yet, and only an owner's device may write \
+                 a translation. This marks it, once. An owner's device can also set access tiers.",
+            );
         }
     }
-    lines.extend(
-        module
-            .translations
-            .keys()
-            .map(|t| format!("  translation {t}")),
-    );
-    lines.extend(module.rules.keys().map(|r| format!("  rule {r}")));
-    for ask in &module.asks {
-        lines.push(format!("  asks {}: {}", ask.id, ask.acts.join(", ")));
+    if !law && !translates && kinds == json!([]) {
+        let text = format!("{}\nNothing to change: the library has {name} like this already.", plan.text);
+        return Ok(ok(json!({"ok": true, "module": name, "changed": false}), text));
     }
-    lines.extend(unknown.iter().map(|u| format!("  not checked: {u}")));
-    let value = json!({"ok": true, "name": module.name, "digest": module.digest,
-        "section": if open { None } else { module.section }, "anySection": open,
-        "notChecked": unknown});
-    Ok(ok(value, lines.join("\n")))
+    // Where it ends someone's writing, the same words are shown and asked about before the last sync.
+    if plan.value["endsWriting"].as_array().is_none_or(Vec::is_empty) {
+        env.say(&plan.text);
+        let question = format!("{ask} {name}? [y/N] ");
+        crate::owner::agree(env, &mut s, g.yes, &question, "nothing changed")?;
+    }
+    let sync = crate::law::sync_before_change(env, &mut s, device, g.yes, plan)?;
+    if s.engine.account().head() != seen {
+        return Err(CliError::refused(
+            "conflict",
+            "the library changed while this was prepared. Nothing was signed: look at it again, then repeat this",
+        ));
+    }
+    if kinds != json!([]) {
+        while let Some(needs) = s.engine.account().module_kinds_act(&args)? {
+            let me = [s.id().to_owned()];
+            if !s.engine.account().keys_may(needs, &me)? {
+                return Err(crate::cosign::ask_kinds(&s, needs, &args)?);
+            }
+            let action = s.engine.account().begin_module_kinds(&args, &me, fresh()?)?;
+            s.change(env, action.ok_or_else(|| CliError::local("the module's kinds are in place already"))?)?;
+        }
+        // The library's key opens the new parts with this sync, or with the next one if it stops here.
+        s.sync_required(env)?;
+    }
+    let new: Vec<&str> = kinds
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|k| k["new"] == true)
+        .filter_map(|k| k["namespace"].as_str())
+        // This computer's device gets it with the translations.
+        .filter(|part| *part != TRANSLATIONS.namespace)
+        .collect();
+    let mut more = String::new();
+    for part in &new {
+        more.push_str(&format!("\nTo use {part} on this computer too: `colophon namespace add {part}`"));
+    }
+    let mut value = json!({"ok": true, "module": name, "changed": true, "kinds": kinds, "held": false});
+    if !law {
+        value["revision"] = json!(s.engine.account().law_revision());
+        let text = format!("{done} {name}. The library's rules stay as they are.{more}");
+        drop((s, sync));
+        return if translates { translated(env, wanted, act, &args, value, text) } else { Ok(ok(value, text)) };
+    }
+    let seen = s.engine.account().head();
+    let result = crate::law::named(env, &mut s, act, &args, &seen, Some(&sync))?;
+    value["revision"] = json!(result.revision);
+    value["endsReading"] = json!(result.ends);
+    value["rekeyed"] = json!(result.rekeyed);
+    if let Some(id) = result.proposal {
+        let mut reply = crate::owner::held(&s, value, &format!("{doing} the module {name}"), &id);
+        let later = if translates { "\nIts translations are changed once that is done: then run this again (with `upgrade`, if this was `install`)." } else { "" };
+        reply.text = reply.text.map(|text| format!("{text}{later}{more}"));
+        return Ok(reply);
+    }
+    let after = if act == "module.remove" { "What it recorded stays." } else { "`colophon module list` shows what it may do." };
+    let text = format!("{done} {name}. The library's rules are at revision {}. {after}{more}", result.revision);
+    drop((s, sync));
+    if translates { translated(env, wanted, act, &args, value, text) } else { Ok(ok(value, text)) }
 }
 
 #[cfg(test)]

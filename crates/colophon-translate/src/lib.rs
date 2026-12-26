@@ -6,12 +6,14 @@
 //! the original record. `conformance/translation/README.md` says what every reader has to answer,
 //! and `conformance/translation/cases.json` holds examples.
 
+mod brought;
 mod document;
 mod part;
 mod row;
 
 use std::fmt;
 
+pub use brought::check_brought;
 pub use document::{KindName, Translation, ENGINE, FORMAT};
 pub use part::{parts, Part};
 pub use row::{way, Installed, Read, Record, Removal, Row, View, Way, MOST_STEPS};

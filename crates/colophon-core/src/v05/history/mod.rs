@@ -20,12 +20,12 @@ pub use state::{
     check_pending_transition, check_pending_veto, Activation, Claim, CombinedLibrary, HomeStatus,
     MemberRecord, NotCurrent, Principal, State, Suspension,
 };
-pub(crate) use state::{check_pending_veto_with, check_transition, TCheck};
+pub(crate) use state::{awaits_recording, check_pending_veto_with, check_transition, descendants, TCheck};
 
 use crate::v05::{Failure, Unknown};
 use envelope::AuthEnvelope;
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -121,6 +121,10 @@ pub struct Objects {
     pub pending: Vec<Vec<u8>>,
     /// Head envelopes.
     pub heads: Vec<Vec<u8>>,
+    /// The laws of other libraries this verifier checked itself and judges these entries by, so
+    /// whoever writes over these objects judges as whoever reads them. Never taken from a peer.
+    #[serde(skip)]
+    pub libraries: law::VerifiedLibraries,
 }
 
 /// Locally trusted verifier state (§17.2). Persist atomically; never accept a checkpoint
@@ -166,7 +170,12 @@ pub struct Persisted {
 /// 24: writing whose time limit ran out before a change of law keeps what was written in time.
 /// 25: the documents of the rules a law names, and records held by one.
 /// 26: kinds with a `basis` or a `maker`, which an earlier build refused.
-const CHECKPOINT_VERSION: u32 = 26;
+/// 27: a 1.0 library settles a fork by a law entry, and what a member signs for itself alone gives
+/// way to an entry judged by the law.
+/// 28: what an owner's device wrote is closed when it stops being one, and writing that ran out by the
+/// next change of law.
+/// 29: an entry names the recording of the entry before it, and a device's own ends of sessions count.
+const CHECKPOINT_VERSION: u32 = 29;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()
@@ -324,7 +333,7 @@ impl Persisted {
 
     /// Pair a verifier result with the exact objects and clock it used.
     fn from_verdict(
-        all: Objects,
+        mut all: Objects,
         previous: &Self,
         now_ms: i64,
         verdict: Verdict,
@@ -340,14 +349,16 @@ impl Persisted {
                     .last()
                     .map(|d| (verdict.branch.len() as u64, d.clone()))
             });
+        all.libraries.0.extend(&previous.libraries);
+        let libraries = all.libraries.0.clone();
         Self {
-            libraries: previous.libraries.clone(),
+            libraries: libraries.clone(),
             high_water: high_water.clone(),
             head_marks: previous.head_marks.clone(),
             stop_floor: previous.stop_floor,
             folded_here: !resumed || previous.folded_here,
             checkpoint: Some(SharedCheckpoint(Arc::new(Checkpoint {
-                libraries: previous.libraries.clone(),
+                libraries,
                 version: CHECKPOINT_VERSION,
                 now_ms,
                 state: verdict.state,
@@ -430,7 +441,7 @@ impl Persisted {
 
     /// Restore bytes from the caller's trusted storage, never from the network.
     pub fn from_bytes(bytes: &[u8]) -> crate::v05::Result<Self> {
-        let cp: Checkpoint =
+        let mut cp: Checkpoint =
             serde_json::from_slice(bytes).map_err(|e| crate::v05::malformed(e.to_string()))?;
         crate::v05::require(
             cp.version == CHECKPOINT_VERSION,
@@ -440,6 +451,7 @@ impl Persisted {
             state.check_checkpoint_shape()?;
         }
         check_head_marks(&cp.head_marks)?;
+        cp.objects.libraries.0 = cp.libraries.clone();
         Ok(Self {
             libraries: cp.libraries.clone(),
             high_water: cp.high_water.clone(),
@@ -456,8 +468,12 @@ impl Persisted {
     pub fn rebuild(objects: &Objects, bytes: &[u8], now_ms: i64) -> Self {
         let saved: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         if saved["version"].as_u64() != Some(u64::from(CHECKPOINT_VERSION)) {
+            // The entry that stopped the reader is on no verified branch, so the store may not
+            // have it. The checkpoint does, and reading it again stops this version or doesn't.
             let previous = Self { libraries: saved_libraries(&saved), ..Self::default() };
-            return Self::checkpoint(objects, &previous, now_ms);
+            let kept = serde_json::from_value(saved["objects"].clone()).unwrap_or_default();
+            let all = with_objects(objects.clone(), &kept);
+            return Self::checkpoint(&all, &previous, now_ms);
         }
         let marks = saved
             .get("head_marks")
@@ -529,9 +545,14 @@ impl Persisted {
     /// Run the normal candidate fold over just the new entry. The caller has
     /// established that this entry extends a complete, locally folded prefix.
     fn judge_home_append(&self, entry: &Entry, now_ms: i64) -> Option<Verdict> {
+        // A `settle` is judged by the law before the entry it keeps too, which takes the whole history.
+        if entry.settles().is_some() {
+            return None;
+        }
         work::verification();
         let mut verdict = resume_unchanged(&Objects::default(), self, now_ms)?;
-        let st = verdict.state.take()?;
+        // Built on another recording than this state is, it finds another state.
+        let st = verdict.state.take().filter(|st| entry.recorded.as_deref() == st.recording())?;
         let prepared = st.prepared.clone();
         let by_seq = BTreeMap::from([(entry.seq, vec![Ok(entry.clone())])]);
         let folder = Folder {
@@ -543,6 +564,7 @@ impl Persisted {
             pending: &state::Pending::default(),
             heads: &state::HeadSet::default(),
             now_ms,
+            before: RefCell::default(),
         };
         let next = folder.run(Some(st), &mut verdict, true);
         finish_verdict(&mut verdict, next, self);
@@ -550,6 +572,55 @@ impl Persisted {
             verdict.required_version = None;
         }
         Some(verdict)
+    }
+
+    /// The state after `entry` right after `s`, by the time in `recording` and no receipt of it. A
+    /// `settle` is judged by the law before the entry it keeps too.
+    fn preview(
+        &self,
+        s: &State,
+        entry: &Entry,
+        recording: Option<i64>,
+        now_ms: i64,
+    ) -> Result<State, state::Outcome> {
+        let recording = recording.map(|at| (entry.env.digest.clone(), at));
+        let heads = state::HeadSet::default();
+        let pending = state::Pending { recording: recording.clone(), ..Default::default() };
+        // Before the history is read for it, it has to hold where it stands.
+        let next = state::apply(s, entry, &pending, &heads, now_ms)?;
+        let Some(held) = self.objects().filter(|_| entry.settles().is_some()) else { return Ok(next) };
+        let mut by_seq: BTreeMap<u64, Vec<Result<Entry, Failure>>> = BTreeMap::new();
+        for e in held.entries.iter().filter_map(|bytes| parse_entry(bytes).ok()) {
+            by_seq.entry(e.seq).or_default().push(Ok(e));
+        }
+        let mut pending = state::Pending::parse(&held.pending);
+        pending.carried(by_seq.values().flatten().flatten());
+        pending.receipts.remove(&entry.env.digest);
+        pending.recording = recording;
+        let folder = Folder {
+            libraries: &self.libraries,
+            prepared: s.prepared.clone(),
+            by_seq: &by_seq,
+            fork_entries: OnceCell::new(),
+            parse_failures: &BTreeMap::new(),
+            pending: &pending,
+            heads: &heads,
+            now_ms,
+            before: RefCell::default(),
+        };
+        folder.step(s, entry)
+    }
+
+    /// Whether the history would end at `entry`, with no fork left, if it were recorded now.
+    fn would_end_at(&self, objects: &Objects, entry: &Entry, now_ms: i64) -> bool {
+        let (verdict, _) = replay_recording(objects, self, now_ms, Some(entry));
+        verdict.stop.is_none() && verdict.branch.last() == Some(&entry.env.digest)
+    }
+
+    /// Whether `entry`, right after `s`, is valid or not by the time its ordering home records it.
+    fn turns_on_recording(&self, s: &State, entry: &Entry, now_ms: i64) -> bool {
+        let awaits = || matches!(self.preview(s, entry, None, now_ms), Err(state::Outcome::Held(_)));
+        state::turns_on_recording(s, entry, now_ms).unwrap_or(false) || (entry.settles().is_some() && awaits())
     }
 }
 
@@ -571,7 +642,12 @@ fn check_head_marks(marks: &BTreeMap<String, (u64, String)>) -> crate::v05::Resu
 }
 
 fn merged_objects(objects: &Objects, persisted: &Persisted) -> Objects {
-    let mut all = persisted.objects().cloned().unwrap_or_default();
+    let mut kept = persisted.objects().cloned().unwrap_or_default();
+    kept.libraries.0.extend(&persisted.libraries);
+    with_objects(kept, objects)
+}
+
+fn with_objects(mut all: Objects, objects: &Objects) -> Objects {
     for (dst, src) in [
         (&mut all.entries, &objects.entries),
         (&mut all.pending, &objects.pending),
@@ -584,6 +660,7 @@ fn merged_objects(objects: &Objects, persisted: &Persisted) -> Objects {
             }
         }
     }
+    all.libraries.0.extend(&objects.libraries.0);
     all
 }
 
@@ -722,6 +799,8 @@ pub(crate) struct Entry {
     pub env: AuthEnvelope,
     pub seq: u64,
     pub previous: Option<String>,
+    /// The recording by which the entry before it is allowed, as [`law::written_receipt`] writes it.
+    pub recorded: Option<String>,
     pub issued: i64,
     pub by: String,
     pub kind: String,
@@ -732,6 +811,10 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    /// The receipt it carries for the entry before it.
+    fn carried(&self) -> Option<Vec<u8>> {
+        crate::v05::encoding::decode_base64(self.recorded.as_deref()?, crate::v05::encoding::bounds::RECEIPT_ENVELOPE).ok()
+    }
     fn is_enactment(&self) -> bool {
         self.is_law() && self.env.value["operation"] == "enact"
     }
@@ -741,6 +824,13 @@ impl Entry {
                 self.env.value["operation"].as_str(),
                 Some("propose" | "proposeRecovery" | "act")
             )
+    }
+
+    /// What a `settle` keeps at a forked place: the place, and the digest of the entry there.
+    fn settles(&self) -> Option<(u64, &str)> {
+        let kept = &self.env.value["kept"];
+        let settle = self.is_law() && self.env.value["operation"] == "settle";
+        settle.then(|| Some((kept["seq"].as_u64()?, kept["digest"].as_str()?))).flatten()
     }
 
     fn is_law_act(&self) -> bool {
@@ -843,6 +933,7 @@ fn entry_from_envelope(env: AuthEnvelope, bytes: &[u8]) -> Result<Entry, Failure
         env,
         seq: h.seq,
         previous: h.previous,
+        recorded: h.recorded,
         issued: h.issued.1,
         by: h.by,
         kind: h.kind,
@@ -891,6 +982,7 @@ fn resume_point<'a>(objects: &Objects, persisted: &'a Persisted, now_ms: i64) ->
         && objects.entries.is_empty()
         && objects.pending.is_empty()
         && objects.heads.is_empty()
+        && persisted.libraries.covers(&objects.libraries.0)
         && !cp.conflicts
         && !cp.law_set_aside
         && cp.held_until.is_none()
@@ -967,6 +1059,11 @@ fn lost_conflict(
 /// The verifier: every held object parsed and the history folded, resuming from the checkpoint
 /// where that is safe. Also says whether it resumed the checkpoint's state.
 fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Verdict, bool) {
+    replay_recording(objects, persisted, now_ms, None)
+}
+
+/// [`replay_resumed`] as it would be with this entry recorded now, for a home about to sign that.
+fn replay_recording(objects: &Objects, persisted: &Persisted, now_ms: i64, entry: Option<&Entry>) -> (Verdict, bool) {
     let incoming = objects;
     let all_objects = merged_objects(objects, persisted);
     let objects = &all_objects;
@@ -1034,7 +1131,9 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
             _ => std::cmp::Ordering::Equal,
         });
     }
-    let pending = state::Pending::parse(&objects.pending);
+    let mut pending = state::Pending::parse(&objects.pending);
+    pending.recording = entry.map(|e| (e.env.digest.clone(), now_ms));
+    pending.carried(by_seq.values().flatten().flatten());
     let heads = state::HeadSet::parse(&objects.heads);
     let mut verdict = Verdict {
         branch: Vec::new(),
@@ -1057,18 +1156,32 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         let retained: std::collections::BTreeSet<&Vec<u8>> = cp.objects.entries.iter().collect();
         // Recreate a proposal's ordering home from its place in the fold on reopen.
         // Newly supplied receipts can also change the earliest authenticated recording.
-        let law_evidence = retained_law || saved.adopted();
+        let law_evidence = retained_law || saved.adopted() || saved.recording().is_some();
+        // An entry that names another recording than the state was built on finds another state, and
+        // the recordings that arriving entries carry count for what is already folded.
+        let next = |e: &Entry| e.previous.as_ref() == saved.history().last();
+        let mut arriving: Vec<Entry> = Vec::new();
+        for bytes in incoming.entries.iter().filter(|b| !retained.contains(b)) {
+            arriving.extend(parse_entry(bytes).ok());
+        }
+        let digests: std::collections::BTreeSet<&str> = arriving.iter().map(|e| e.env.digest.as_str()).collect();
+        let goes_on = |e: &Entry| match (&e.recorded, &e.previous) {
+            (Some(named), _) if next(e) => saved.recording() == Some(named),
+            (Some(_), Some(previous)) => digests.contains(previous.as_str()),
+            _ => true,
+        };
+        let held = by_seq.get(&(saved.history().len() as u64 + 1)).into_iter().flatten().flatten();
         let safe = retained_folded
+            && persisted.libraries.covers(&incoming.libraries.0)
             && (!law_evidence || (persisted.folded_here && incoming.pending.is_empty()))
             && !cp.conflicts
             && !cp.law_set_aside
             && cp.held_until.is_none_or(|t| now_ms < t)
             && now_ms >= cp.now_ms
             && incoming.heads.iter().all(|h| cp.objects.heads.contains(h))
-            && incoming.entries.iter().all(|b| {
-                retained.contains(b)
-                    || parse_entry(b).is_ok_and(|e| e.seq > saved.history().len() as u64)
-            });
+            && incoming.entries.iter().all(|b| retained.contains(b) || parse_entry(b).is_ok())
+            && arriving.iter().all(|e| e.seq > saved.history().len() as u64 && goes_on(e))
+            && !held.filter(|e| next(e)).any(|e| e.recorded.as_ref().is_some_and(|r| saved.also_recorded_by(r)));
         if safe {
             verdict.branch = saved.history().to_vec();
             verdict.required_version = persisted.required_version();
@@ -1087,7 +1200,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         s.prepared = prepared.clone();
     }
     let folder = Folder {
-        libraries: &persisted.libraries,
+        libraries: &objects.libraries.0,
         prepared,
         by_seq: &by_seq,
         fork_entries: OnceCell::new(),
@@ -1095,6 +1208,7 @@ fn replay_resumed(objects: &Objects, persisted: &Persisted, now_ms: i64) -> (Ver
         pending: &pending,
         heads: &heads,
         now_ms,
+        before: RefCell::default(),
     };
     let st = folder.run(st, &mut verdict, true);
     if st.as_ref().is_some_and(State::is_v1) {
@@ -1133,9 +1247,200 @@ struct Folder<'a> {
     pending: &'a state::Pending,
     heads: &'a state::HeadSet,
     now_ms: i64,
+    /// States a `settle` was judged in, by the digest of the entry each stands before.
+    before: RefCell<BTreeMap<String, State>>,
 }
 
 impl Folder<'_> {
+    /// The state after `e` in `s`. A `settle` is signed at the amend level twice over: as the law
+    /// is where it stands, which [`state::apply`] judges, and as it was before the entry it keeps.
+    fn step(&self, s: &State, e: &Entry) -> Result<State, state::Outcome> {
+        let mut next = state::apply(s, e, self.pending, self.heads, self.now_ms)?;
+        let Some((seq, _)) = e.settles() else { return Ok(next) };
+        let s = &*self.found_by(s, e)?;
+        let before = self
+            .before(s, seq)
+            .ok_or_else(|| state::Outcome::Held("the history before the fork is not held".into()))?;
+        let (_, there) = state::judged(s, e, self.pending, self.now_ms, |asked| {
+            let answer = before.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
+            Ok(law::permitted(answer, "the signers could not change the law before the fork")?)
+        })?;
+        let (Some(here), Some(there)) = (&next.recordings, &there) else {
+            let recordings = next.recordings.take().or(there);
+            next.recorded_as(recordings, s, e);
+            return Ok(next);
+        };
+        // One recording allows it under both, and it does what it did at that one's time.
+        let both = |here: &[String], there: &[String]| -> Vec<String> {
+            here.iter().filter(|r| there.contains(r)).cloned().collect()
+        };
+        let mut recordings = state::Recordings { by: both(&here.by, &there.by), ahead: Vec::new() };
+        let any = |r: &state::Recordings| [r.by.clone(), r.ahead.clone()].concat();
+        recordings.ahead = both(&any(here), &any(there)).into_iter().filter(|r| !recordings.by.contains(r)).collect();
+        let Some(first) = recordings.by.first() else {
+            let previewed = self.pending.recording.as_ref().is_some_and(|(digest, _)| *digest == e.env.digest);
+            return match (previewed, recordings.ahead.is_empty()) {
+                (true, _) => Ok(next),
+                (false, true) => Err(crate::v05::malformed("no one recording allows it under both laws").into()),
+                (false, false) => Err(state::Outcome::Held("the entry's recording is in the future".into())),
+            };
+        };
+        let mut next = if next.recording() == Some(first) {
+            next
+        } else {
+            next.by_recording(first, self.heads, self.now_ms)?
+        };
+        next.recordings = Some(recordings);
+        Ok(next)
+    }
+
+    /// The state that `e` finds after `s`.
+    fn found_by<'s>(&self, s: &'s State, e: &Entry) -> Result<Cow<'s, State>, state::Outcome> {
+        s.built_on(e, self.heads, self.now_ms)
+    }
+
+    /// The state that the entry at `seq` of `s`'s own history found.
+    fn before(&self, s: &State, seq: u64) -> Option<State> {
+        let line = s.history().get(..usize::try_from(seq).ok()?)?;
+        let (stands, line) = line.split_last()?;
+        if let Some(st) = self.before.borrow().get(stands) {
+            return Some(st.clone());
+        }
+        // All of these were judged already, a `settle` among them too.
+        let mut st: Option<State> = None;
+        for (at, digest) in (1..).zip(line) {
+            let mut envelopes = self.held(at, digest);
+            st = Some(match &st {
+                None => envelopes.find_map(|e| self.first(e).ok())?,
+                Some(s) => envelopes.find_map(|e| self.step(s, e).ok())?,
+            });
+        }
+        let st = st?;
+        let st = self.found_by(&st, self.held(seq, stands).next()?).ok()?.into_owned();
+        self.before.borrow_mut().insert(stands.clone(), st.clone());
+        Some(st)
+    }
+
+    fn first(&self, e: &Entry) -> Result<State, state::Outcome> {
+        state::genesis(e, self.now_ms, &self.prepared).map(|mut s| {
+            s.libraries = self.libraries.clone();
+            s
+        })
+    }
+
+    /// The envelopes held over one body, in byte order.
+    fn held<'b>(&'b self, seq: u64, digest: &'b str) -> impl Iterator<Item = &'b Entry> {
+        let there = self.by_seq.get(&seq).into_iter().flatten().filter_map(|r| r.as_ref().ok());
+        there.filter(move |e| e.env.digest == digest)
+    }
+
+    /// Every entry held that is valid right after `s`, with the state after it.
+    fn following(&self, s: &State) -> Vec<(&Entry, State)> {
+        let mut out: Vec<(&Entry, State)> = Vec::new();
+        for e in self.by_seq.get(&(s.seq() + 1)).into_iter().flatten().filter_map(|r| r.as_ref().ok()) {
+            let known = out.last().is_some_and(|(last, _)| last.env.digest == e.env.digest);
+            if !known && e.previous.as_ref() == s.history().last() {
+                out.extend(self.step(s, e).ok().map(|next| (e, next)));
+            }
+        }
+        out
+    }
+
+    /// Whether anything the law's keys signed follows `s` on any line. Nobody signs an enactment.
+    fn followed(&self, s: &State) -> bool {
+        let mut open = vec![s.clone()];
+        while let Some(s) = open.pop() {
+            for (e, next) in self.following(&s) {
+                if !e.is_enactment() && !self.for_itself(&s, e) {
+                    return true;
+                }
+                open.push(next);
+            }
+        }
+        false
+    }
+
+    fn for_itself(&self, s: &State, e: &Entry) -> bool {
+        self.found_by(s, e).is_ok_and(|s| state::for_itself(&s, e))
+    }
+
+    /// The last state of every line that goes on from `s`.
+    fn ends(&self, s: &State) -> Vec<State> {
+        let (mut open, mut ends) = (vec![s.clone()], Vec::new());
+        while let Some(s) = open.pop() {
+            let next = self.following(&s);
+            if next.is_empty() {
+                ends.push(s);
+            }
+            open.extend(next.into_iter().map(|(_, s)| s));
+        }
+        ends
+    }
+
+    /// The state `e` stands in, if it is valid at the end of the line that leads to it from `s`.
+    fn leads_to(&self, s: &State, e: &Entry) -> Option<State> {
+        let mut line = vec![e];
+        while let Some(previous) = line.last().filter(|e| e.seq > s.seq() + 1).and_then(|e| e.previous.as_ref()) {
+            let e = self.held(line[line.len() - 1].seq - 1, previous).next()?;
+            line.push(e);
+        }
+        let (mut before, mut st) = (None, s.clone());
+        for e in line.into_iter().rev() {
+            let next = self.held(e.seq, &e.env.digest).find_map(|e| self.step(&st, e).ok())?;
+            before = Some(self.found_by(&st, e).ok()?.into_owned());
+            st = next;
+        }
+        before
+    }
+
+    /// The side of a fork that a `settle` on it keeps, in a 1.0 library. Its signers may change the
+    /// law before the fork and where it stands ([`Folder::step`]), and also at the end of every
+    /// line held on the other sides: a key that any side has taken out does not choose between
+    /// them. Where two sides are kept this way, or none, the fork stays.
+    fn settled(&self, s: &State, valid: &[(&Entry, State)], ctx: &state::Ctx) -> Option<usize> {
+        let seq = s.seq() + 1;
+        let settles: Vec<&Entry> = self
+            .by_seq
+            .range(seq + 1..)
+            .flat_map(|(_, list)| list.iter().filter_map(|r| r.as_ref().ok()))
+            .filter(|e| e.settles().is_some_and(|(at, _)| at == seq))
+            .collect();
+        // Past so many sides nobody settles it: a history costs no more to read than it is long.
+        if settles.is_empty() || valid.len() > MAX_FORK_SIDES {
+            return None;
+        }
+        for ((e, _), from) in valid.iter().zip(ctx.from) {
+            self.before.borrow_mut().insert(e.env.digest.clone(), State::clone(from));
+        }
+        let ends: Vec<OnceCell<Vec<State>>> = valid.iter().map(|_| OnceCell::new()).collect();
+        let kept = |i: usize| {
+            let (entry, after) = &valid[i];
+            // What gives way to another entry is not kept, and what gives way to this one has no say.
+            let others: Vec<_> = (0..valid.len())
+                .filter(|&j| j != i)
+                .map(|j| (j, state::pair(s, valid, i, j, ctx)))
+                .filter(|(_, stands)| *stands != Some(i))
+                .collect();
+            others.iter().all(|(_, stands)| stands.is_none())
+                && settles.iter().any(|e| {
+                    let kept = e.settles().is_some_and(|(_, digest)| digest == entry.env.digest);
+                    kept && self.leads_to(after, e).is_some_and(|stands| {
+                        others.iter().all(|&(j, _)| {
+                            ends[j].get_or_init(|| self.ends(&valid[j].1)).iter().all(|end| {
+                                state::judged(&stands, e, self.pending, self.now_ms, |asked| {
+                                    let answer = end.speaks_at(&e.env.signer_ids(), law::LAW_AMEND, asked);
+                                    Ok(law::permitted(answer, "a side does not let them choose")?)
+                                })
+                                .is_ok()
+                            })
+                        })
+                    })
+                })
+        };
+        let mut sides = (0..valid.len()).filter(|&i| kept(i));
+        sides.next().filter(|_| sides.next().is_none())
+    }
+
     /// Extend `verdict.branch` (the verified prefix, whose folded state is `st`) as far as the
     /// held entries allow. With `lookahead`, an unresolved fork is first offered to the
     /// `resolve` activations on its branches (§8.6 rule 3).
@@ -1191,15 +1496,12 @@ impl Folder<'_> {
                 let mut first_result: Option<(&Entry, state::Outcome)> = None;
                 for e in group {
                     let r = match &mut st {
-                        None => state::genesis(e, now_ms, &self.prepared).map(|mut s| {
-                            s.libraries = self.libraries.clone();
-                            s
-                        }),
-                        Some(s) if groups.len() == 1 && group.len() == 1 => {
+                        None => self.first(e),
+                        Some(s) if groups.len() == 1 && group.len() == 1 && e.settles().is_none() => {
                             state::apply_in_place(s, e, self.pending, self.heads, now_ms)
                                 .map(|()| st.take().expect("a candidate applied to existing state"))
                         }
-                        Some(s) => state::apply(s, e, self.pending, self.heads, now_ms),
+                        Some(s) => self.step(s, e),
                     };
                     // Anyone can write an enactment, for nobody signs it: one that this clock or the
                     // recordings held here do not allow yet stops nothing. It is judged again later.
@@ -1214,6 +1516,10 @@ impl Folder<'_> {
                             Err(state::Outcome::Fail(crate::v05::malformed(why)))
                         }
                         r => r,
+                    };
+                    let from = match (&r, &st) {
+                        (Err(_), Some(s)) => Some(self.found_by(s, e).unwrap_or(Cow::Borrowed(s))),
+                        _ => None,
                     };
                     match r {
                         Ok(next) => {
@@ -1232,12 +1538,12 @@ impl Folder<'_> {
                                 // signs an enactment: what it turns on was read with its proposal.
                                 || (e.is_law() && (e.is_enactment() || !matches!(f, Failure::NewerFormat(_))))
                                 || e.kind == CombinedLibrary::KIND
-                                || st.as_ref().is_some_and(|s| {
+                                || from.as_ref().is_some_and(|s| {
                                     s.is_v1()
                                         && !e.is_law()
                                         && !(matches!(f, Failure::NewerFormat(_)) && state::needs_a_newer_reader(s, e))
                                 })
-                                || st.as_ref().is_some_and(|s| {
+                                || from.as_ref().is_some_and(|s| {
                                     s.protocol() != e.protocol() || state::retired_in_v1(s, e)
                                 }) =>
                         {
@@ -1292,6 +1598,17 @@ impl Folder<'_> {
                     verdict.held_until = Some(verdict.held_until.map_or(t, |h| h.min(t)));
                 }
             }
+            // Past what a later version may do here, the law would not be the one this reader knows.
+            // Another entry at the place takes that away only where the homes went on from it.
+            if let (Some(s), Some((Stop::Failed { failure: Failure::NewerFormat(_), .. }, _))) = (&st, &first_failure) {
+                if s.is_v1() {
+                    let all = self.fork_entries.get_or_init(|| by_seq_all(self.by_seq));
+                    valid.retain(|(e, _)| {
+                        let from = self.found_by(s, e);
+                        from.is_ok_and(|s| state::covering(&s, e, self.heads, all, self.pending).1)
+                    });
+                }
+            }
             let chosen = match valid.len() {
                 0 => {
                     verdict.unverified_suffix = first_failure.is_none() && unverified.is_some();
@@ -1307,16 +1624,29 @@ impl Folder<'_> {
                 1 => valid.pop(),
                 _ => match &st {
                     Some(s) => {
-                        let standing = state::resolve_conflict(
-                            s,
-                            &valid,
-                            self.heads,
-                            self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
-                            self.pending,
+                        let loose: Vec<bool> = valid
+                            .iter()
+                            .map(|(e, next)| {
+                                s.is_v1()
+                                    && (self.for_itself(s, e) || e.is_enactment())
+                                    && !self.followed(next)
+                            })
+                            .collect();
+                        // Each was found valid from the state it finds.
+                        let from: Vec<Cow<State>> =
+                            valid.iter().map(|(e, _)| self.found_by(s, e).unwrap_or(Cow::Borrowed(s))).collect();
+                        let ctx = state::Ctx {
+                            from: &from,
+                            heads: self.heads,
+                            all: self.fork_entries.get_or_init(|| by_seq_all(self.by_seq)),
+                            pending: self.pending,
                             now_ms,
-                        )
-                        .or_else(|| {
-                            if lookahead {
+                            loose: &loose,
+                        };
+                        let standing = state::resolve_conflict(s, &valid, &ctx).or_else(|| {
+                            if s.is_v1() {
+                                self.settled(s, &valid, &ctx)
+                            } else if lookahead {
                                 self.resolved_by_activation(&valid, verdict, seq)
                             } else {
                                 None
@@ -1411,15 +1741,11 @@ impl Folder<'_> {
 }
 
 fn by_seq_all(by_seq: &BTreeMap<u64, Vec<Result<Entry, Failure>>>) -> Vec<&Entry> {
-    // One entry per body: the envelopes over a body are one object (§2.2).
-    let mut seen = std::collections::BTreeSet::new();
-    by_seq
-        .values()
-        .flatten()
-        .filter_map(|r| r.as_ref().ok())
-        .filter(|e| seen.insert(&e.env.digest))
-        .collect()
+    by_seq.values().flatten().filter_map(|r| r.as_ref().ok()).collect()
 }
+
+/// The most entries at one place among which a `settle` chooses, in a 1.0 library.
+pub const MAX_FORK_SIDES: usize = 64;
 
 /// The most namespaces a 0.5 genesis declares (§8.2). The verifier, account creation and
 /// genesis preparation share it, so the writer never creates an account its verifier refuses.
@@ -1817,7 +2143,13 @@ mod tests {
         let objects = entries(&case["entries"]);
         let saved = Persisted::checkpoint(&objects, &Persisted::from_libraries(&others), now);
         let alone = verify_history(&objects, &Persisted::default(), now);
-        assert_ne!(alone.branch, verify_history(&Objects::default(), &saved, now).branch);
+        let read = verify_history(&Objects::default(), &saved, now);
+        assert_ne!(alone.branch, read.branch);
+        // A writer starts from the objects alone, and judges as that reader does.
+        let writer = crate::v05::records::RecordAuthority::from_objects(saved.objects().unwrap(), now).unwrap();
+        let state = read.state.as_ref().unwrap();
+        assert_eq!(writer.state().law_revision(), state.law_revision());
+        assert_eq!(writer.state().law_in_force(), state.law_in_force());
         let mut old: serde_json::Value = serde_json::from_slice(&saved.to_bytes().unwrap()).unwrap();
         old["version"] = serde_json::json!(CHECKPOINT_VERSION - 1);
         let folded = Persisted::refold_other_format(&serde_json::to_vec(&old).unwrap()).unwrap();
@@ -1840,6 +2172,14 @@ mod tests {
         assert_eq!(cp.stopped(), Some(2));
         let back = Persisted::from_bytes(&cp.to_bytes().unwrap()).unwrap();
         assert_eq!(back.stopped(), Some(2));
+        // So does one of another format, where the store never had the entry it stopped at.
+        let mut old: serde_json::Value = serde_json::from_slice(&cp.to_bytes().unwrap()).unwrap();
+        old["version"] = serde_json::json!(CHECKPOINT_VERSION - 1);
+        let mut stored = objects.clone();
+        stored.entries.retain(|raw| parse_entry(raw).is_ok_and(|entry| entry.seq < 2));
+        assert_eq!(verify_history(&stored, &Persisted::default(), NOW).stopped, None);
+        let rebuilt = Persisted::rebuild(&stored, &serde_json::to_vec(&old).unwrap(), NOW);
+        assert_eq!(rebuilt.stopped(), Some(2));
         // Resuming from the checkpoint stops again at the same entry.
         let again = verify_history(&Objects::default(), &back, NOW);
         assert_eq!(again.stopped, Some(2));

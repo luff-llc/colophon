@@ -110,7 +110,7 @@ fn the_law_in_force_is_shown_drawn_checked_and_previewed() {
         let refused = invoke(&owner, p, &["law", "do", act, asked, "--yes"]).unwrap_err();
         assert!(refused.detail().contains("their own request"), "{refused:?}");
     }
-    let agent = r#"{"name": "reader", "holder": {"key": "k-agent"}, "scope": {"notes": "read"},
+    let agent = r#"{"name": "reader", "holder": {"key": "a9e11700000000000000000000000000"}, "scope": {"notes": "read"},
                     "expires": 4102444800, "sessions": false}"#;
     let tried = run(&owner, p, &["law", "try", "agent.add", agent]);
     assert!(tried["changes"].to_string().contains("notes.read"), "{tried}");

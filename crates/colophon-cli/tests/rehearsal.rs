@@ -2002,7 +2002,7 @@ fn an_upgrade_takes_the_shared_kinds_as_they_are_now() {
     rig.owner_ok(&["--as", "app-again", "write", "library", "app", &app("two"), "--propose"]);
 }
 
-/// A version 1 kind reads an accepted suggestion where it was made, not where it was accepted.
+/// An accepted suggestion stands where it was accepted, whatever version its kind has.
 #[test]
 fn an_upgrade_keeps_the_place_of_an_accepted_suggestion() {
     let rig = Rig::new();
@@ -2057,10 +2057,10 @@ fn an_upgrade_keeps_the_place_of_an_accepted_suggestion() {
     for id in [old, moved.value["into"].as_str().unwrap()] {
         let state = |ns: &str| rig.owner_ok(&["--as", &format!("{id}/device"), "read", ns])["value"]["state"].clone();
         let lines = state("work")["records"]["line"].clone();
-        assert_eq!((&lines[0]["value"]["text"], &lines[1]["value"]["text"]), (&json!("suggested first"), &json!("written second")));
+        assert_eq!((&lines[0]["value"]["text"], &lines[1]["value"]["text"]), (&json!("written second"), &json!("suggested first")));
         // A link in another part, read before this one, names the item by the ID it has here.
         let links = state("about")["records"]["link"].clone();
-        assert_eq!((&links[0]["value"]["to"]["id"], &links[1]["value"]["to"]["id"]), (&line, &lines[1]["id"]), "{links:#}");
+        assert_eq!((&links[0]["value"]["to"]["id"], &links[1]["value"]["to"]["id"]), (&line, &lines[0]["id"]), "{links:#}");
     }
 
     // A second library's links, through a key that can't read the lines they name: a line has
@@ -2569,6 +2569,53 @@ fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
         let said = sync(&rig.owner_root);
         assert!(!said.contains("still owes"), "{said}");
     }
+}
+
+/// Refuses every change of the library, and counts them.
+struct RefusesChanges(Box<dyn Transport>, Rc<Cell<usize>>);
+impl Transport for RefusesChanges {
+    fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
+        if req.method == Method::Post && req.url.ends_with("/authority") {
+            self.1.set(self.1.get() + 1);
+            return Ok(Response { status: 422, headers: vec![], body: br#"{"result":"malformed"}"#.to_vec() });
+        }
+        self.0.send(req)
+    }
+}
+
+/// A home that refuses the key the library owes gets it once, not with every sync.
+#[test]
+fn a_key_that_is_owed_and_refused_is_not_made_again_on_every_sync() {
+    let rig = Rig::at(LOOPBACK_ORIGIN);
+    let made = rig.owner_ok(&["create", "--home", LOOPBACK_ORIGIN, "--namespaces", "notes"]);
+    let account = made["account"].as_str().unwrap();
+    let agent = rig.ok(&rig.agent_root.join("agent"), &[
+        "request", "--account", account, "--home", made["home"].as_str().unwrap(), "--label", "Agent", "--read", "notes",
+    ]);
+    rig.owner_ok(&["approve", agent["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
+    let day = 25 * 3_600 * SEC;
+    rig.clock.set(rig.clock.get() + day);
+    let sent = Rc::new(Cell::new(0));
+    let sync = || {
+        let mut env = rig.env(&rig.owner_root);
+        env.transport = Box::new(RefusesChanges(env.transport, sent.clone()));
+        rig.diag.borrow_mut().clear();
+        colophon_cli::commands::run(&mut env, &colophon_cli::args::parse(&["keys".to_owned()]).unwrap()).unwrap();
+        rig.diag.borrow().join("\n").contains("wait for a later sync")
+    };
+    assert_eq!([sync(), sync(), sync()], [true, false, false], "said once");
+    assert_eq!(sent.get(), 1);
+    rig.clock.set(rig.clock.get() + day);
+    assert!(sync() && !sync());
+    assert_eq!(sent.get(), 2, "tried again a day later");
+    let dir = colophon_cli::dir::select_member(&rig.owner_root, Some(&format!("{account}/owner"))).unwrap();
+    assert!(colophon_cli::state::refused_changes(&dir).unwrap().is_empty(), "nobody asked for it");
+    // A change of the library ends the wait.
+    rig.owner_ok(&["namespace", "add", "listening.podcasts"]);
+    rig.owner_ok(&["keys"]);
+    let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap();
+    let me = [session.id().to_owned()];
+    assert!(matches!(session.engine.account().begin_upkeep(&me, [0; 32]), Ok(None)));
 }
 
 /// A change that two owners sign carries the first one's date, and a home takes none that is five minutes old.

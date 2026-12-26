@@ -105,7 +105,8 @@ pub fn prepare_request(spec: &RequestSpec<'_>) -> Result<PreparedRequest> {
     point(spec.signing, "member.signing")?;
     point(spec.agreement, "member.agreement")?;
     date(spec.created, "created")?;
-    crate::v05::names::check_label(spec.label)?;
+    crate::v05::names::check_shown(spec.label, 200)?;
+    spec.operator.map_or(Ok(()), |operator| crate::v05::names::check_shown(operator, 200))?;
     let mut body = json!({
         "protocol": "colophon/request/5",
         "account": account_text(spec.account),

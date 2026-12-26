@@ -387,8 +387,6 @@ fn journey(history: &str, homes: u8) {
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: policy.to_string(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],

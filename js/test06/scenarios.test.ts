@@ -19,7 +19,7 @@ const holderFramesSent = (m: Member, from: number, to = Infinity): string[] => m
 
 test('restart, offline past the timeout, a slow store during a pass, and revocation, over a real home', async () => {
   const w = await world(host);
-  const { a, b } = w;
+  const { a, b, hold } = w;
   const policy = fastPolicy();
   const ask = 300;
   try {
@@ -139,7 +139,9 @@ test('restart, offline past the timeout, a slow store during a pass, and revocat
     //    c. A's own poll brings the revocation in: its endpoint reports the stale view and, with the new one
     //       installed, A is no longer entitled.
     const revoking = performance.now();
+    hold.changes = true;
     await b.device.session.revoke(a.id);
+    hold.changes = false;
     b.cell.host.accountChanged();
     const bAccount = b.log.find(l => l.at >= revoking && l.event.type === 'account');
     expect(bAccount).toBeDefined();

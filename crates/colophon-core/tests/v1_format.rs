@@ -23,9 +23,12 @@ mod damage;
 
 use colophon_core::imports::{read_batch, Written};
 use colophon_core::v05::encoding::{bounds, parse_date};
-use colophon_core::v05::history::law::{enact_body, VerifiedLibraries, OPERATIONS};
+use colophon_core::v05::history::home::{admit, authority_receipts, HomeState};
+use colophon_core::v05::history::law::{enact_body, always_recorded, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
-use colophon_core::v05::records::RecordAuthority;
+use colophon_core::model::Outcome;
+use colophon_core::v05::account::{Account, EpochSecret, Identity};
+use colophon_core::v05::records::{judge_records, operation_path, EpochKeys, HeldRecord, ProposalState, RecordAuthority};
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
 use colophon_law::file;
@@ -100,6 +103,23 @@ fn markers_in(text: &str, out: &mut BTreeSet<String>) {
     }
 }
 
+/// The other libraries a case has, each verified.
+fn held_libraries(held: &Value, now: i64) -> VerifiedLibraries {
+    let mut libraries = VerifiedLibraries::default();
+    for (id, entries) in held.as_object().into_iter().flatten() {
+        let objects = Objects {
+            entries: envelopes(Some(entries)),
+            ..Objects::default()
+        };
+        let verdict = verify_history(&objects, &Persisted::default(), now);
+        assert!(verdict.stop.is_none(), "library {id}: {:?}", verdict.stop);
+        libraries
+            .include(&objects, &Persisted::default(), now)
+            .unwrap_or_else(|e| panic!("library {id}: {e}"));
+    }
+    libraries
+}
+
 #[test]
 fn the_list_names_every_version_marker_the_source_has() {
     let mut found = BTreeSet::new();
@@ -165,8 +185,11 @@ fn reads_kind(genesis: &Chain, kind: &str) -> bool {
 fn an_imported_record_names_its_first_writer_as_the_cases_say() {
     let file = std::fs::read(home().join("import/written.json")).unwrap();
     let file: Value = serde_json::from_slice(&file).unwrap();
+    let batches: Value = serde_json::from_slice(&std::fs::read(home().join("import/batch.json")).unwrap()).unwrap();
     for case in file["cases"].as_array().unwrap() {
-        let read = Written::of(&json!({"written": case["written"]}));
+        let mut batch = batches["cases"][0]["payload"].clone();
+        batch["evidence"]["written"] = case["written"].clone();
+        let read = read_batch("notes", false, &batch);
         let got = if read.is_ok() { "ok" } else { "malformed" };
         assert_eq!(got, case["expect"], "{}", case["why"]);
     }
@@ -189,6 +212,25 @@ fn an_import_batch_is_read_as_the_cases_say() {
             assert_eq!(json!(batch), case["payload"], "{}", case["why"]);
         }
     }
+}
+
+/// A record nobody can read yet keeps what an import brought from being taken back, except where an
+/// agent wrote it in a form of its own making: whoever may only suggest would stop the owner.
+#[test]
+fn an_agents_record_in_a_later_form_holds_up_nothing() {
+    let case: Value = serde_json::from_slice(&std::fs::read(home().join("law/record-later.json")).unwrap()).unwrap();
+    let objects = Objects { entries: envelopes(case.get("entries")), ..Objects::default() };
+    let device = case["reader"]["member"].as_str().unwrap();
+    let verdicts = case["expect"]["records"]["verdicts"].as_array().unwrap();
+    let mut held_up = Vec::new();
+    for (i, record) in held_records(&case).into_iter().enumerate().filter(|(i, _)| verdicts[*i] == "newerFormat") {
+        let header = body_json(&case["records"][i]);
+        if opened(&case, &objects, vec![record]).take_back_plan(&"5".repeat(64)).is_err() {
+            held_up.push((header["author"] == device, header["clock"].clone()));
+        }
+    }
+    // What the section declares in a later language, written and suggested, and the device's own two.
+    assert_eq!(held_up, [(false, json!(7)), (false, json!(8)), (true, json!(10)), (true, json!(12))]);
 }
 
 #[test]
@@ -276,17 +318,22 @@ fn the_bounds_listed_are_the_bounds_read() {
         ("nesting", colophon_core::v05::encoding::MAX_NESTING as u64),
         ("namespaces", colophon_core::v05::history::MAX_NAMESPACES as u64),
         ("foundingKeys", colophon_core::v05::history::keyring::MAX_CONTROLLERS as u64),
+        ("forkSides", colophon_core::v05::history::MAX_FORK_SIDES as u64),
         ("slots", colophon_core::v05::history::keyring::MAX_SLOTS as u64),
     ] {
         assert_eq!(b[name], value, "{name}");
     }
-    use colophon_core::v05::history::law::{DAY_EIGHTHS, IDLE_CANCEL, RENEW};
-    let mut shares = json!({"cancelNothing": IDLE_CANCEL, "renew": RENEW});
+    use colophon_core::v05::history::law::{DAY_EIGHTHS, IDLE_CANCEL, OWN_SESSIONS, OWN_SESSIONS_A_DAY, RENEW};
+    let mut shares = json!({"cancelNothing": IDLE_CANCEL, "ownSessions": OWN_SESSIONS, "renew": RENEW});
     for (operation, eighths) in DAY_EIGHTHS {
         shares[*operation] = json!(eighths);
     }
     assert_eq!(format()["founding"]["rateEighths"], shares);
+    assert_eq!(format()["founding"]["ownSessionsADay"], OWN_SESSIONS_A_DAY);
+    use colophon_law::model::{LATER_KIND, STRUCTURAL};
+    assert_eq!(format()["law"]["unnamed"], json!({"sensitive": STRUCTURAL, "laterKind": LATER_KIND}));
     assert_eq!(format()["law"]["version"], file::LANGUAGE_VERSION);
+    assert_eq!(format()["fork"]["act"], colophon_core::v05::history::law::LAW_SETTLE);
     use colophon_core::v05::suggest;
     let suggestion = &format()["suggestion"];
     assert_eq!(suggestion["kind"], suggest::KIND);
@@ -295,6 +342,7 @@ fn the_bounds_listed_are_the_bounds_read() {
     assert_eq!(rule["format"], rules::RULE_FORMAT);
     assert_eq!(rule["documentBytes"], rules::MAX_DOCUMENT);
     assert_eq!(rule["mostInOneLaw"], colophon_core::v05::history::law::RULES);
+    assert_eq!(rule["mostAsked"], colophon_core::v05::history::law::MOST_ASKED);
     assert_eq!(rule["engines"].as_object().unwrap().keys().collect::<Vec<_>>(), [rules::CEDAR]);
     let operations: serde_json::Map<String, Value> = OPERATIONS
         .iter()
@@ -351,22 +399,12 @@ fn envelopes(v: Option<&Value>) -> Vec<Vec<u8>> {
 /// The core's answer to a case, in the form the case states it.
 fn answer(case: &Value) -> Value {
     let now = parse_date(case["now"].as_str().unwrap()).unwrap();
-    let mut libraries = VerifiedLibraries::default();
-    for (id, entries) in case["libraries"].as_object().into_iter().flatten() {
-        let objects = Objects {
-            entries: envelopes(Some(entries)),
-            ..Objects::default()
-        };
-        let verdict = verify_history(&objects, &Persisted::default(), now);
-        assert!(verdict.stop.is_none(), "library {id}: {:?}", verdict.stop);
-        libraries
-            .include(&objects, &Persisted::default(), now)
-            .unwrap_or_else(|e| panic!("library {id}: {e}"));
-    }
+    let libraries = held_libraries(&case["libraries"], now);
     let objects = Objects {
         entries: envelopes(case.get("entries")),
         pending: envelopes(case.get("receipts")),
         heads: envelopes(case.get("heads")),
+        ..Objects::default()
     };
     let verdict = verify_history(&objects, &Persisted::from_libraries(&libraries), now);
     // The order in which entries arrive never matters.
@@ -380,14 +418,7 @@ fn answer(case: &Value) -> Value {
     );
 
     let state = verdict.state.as_ref().unwrap();
-    let waiting: Vec<String> = objects
-        .entries
-        .iter()
-        .map(|e| sha(&body_of(&serde_json::from_slice(e).unwrap())))
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter(|id| enact_body(state, id, now.max(state.last_issued_ms())).is_ok())
-        .collect();
+    let waiting: Vec<String> = state.waiting_proposals().into_iter().map(|(id, ..)| id).collect();
     let mut members: Vec<String> = state
         .members()
         .iter()
@@ -442,7 +473,191 @@ fn answer(case: &Value) -> Value {
         "epochs": epochs(&verdict.branch, &objects),
         "readers": readers,
         "newerKinds": newer_kinds,
+        "records": case.get("records").map(|_| records(case, &objects)),
     })
+}
+
+/// What the member who reads a case's records gets from its key and the point of a seal.
+fn agreed(case: &Value, point: &[u8]) -> EcdhOutput {
+    let own = p256::SecretKey::from_slice(&unb64(case["reader"]["agreement"].as_str().unwrap())).unwrap();
+    let point = p256::PublicKey::from_sec1_bytes(point).unwrap();
+    let secret = p256::ecdh::diffie_hellman(own.to_nonzero_scalar(), point.as_affine());
+    EcdhOutput::from_host(secret.raw_secret_bytes().as_slice()).unwrap()
+}
+fn held_records(case: &Value) -> Vec<HeldRecord> {
+    let held = |bytes: Vec<u8>| {
+        let h = body_json(&serde_json::from_slice(&bytes).unwrap());
+        let text = |field: &str| h[field].as_str().unwrap_or_default().to_owned();
+        let path = operation_path(&text("author"), &text("namespace"), h["clock"].as_u64().unwrap_or(0), &text("id"));
+        HeldRecord { path, bytes }
+    };
+    envelopes(case.get("records")).into_iter().map(held).collect()
+}
+/// The library of a case as who reads it opens it, with these records.
+fn opened(case: &Value, objects: &Objects, records: Vec<HeldRecord>) -> Account {
+    let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+    let member = Identity::Member(case["reader"]["member"].as_str().unwrap().into());
+    let mut account = Account::open(objects.clone(), records, None, member, now).unwrap();
+    let steps = account.begin_unlock_epochs();
+    let secrets = steps.into_iter().map(|step| EpochSecret { shared: agreed(case, &step.peer), step }).collect();
+    account.finish_unlock_epochs(secrets).unwrap();
+    account
+}
+
+/// What the records of a case are, one by one, and what they make together for who reads them: by
+/// the judge of single records, and by an account that opens the library.
+fn records(case: &Value, objects: &Objects) -> Value {
+    let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+    let member = case["reader"]["member"].as_str().unwrap();
+    let auth = RecordAuthority::from_objects(objects, now).unwrap();
+    let mut keys = EpochKeys::new();
+    let spaces: BTreeSet<String> = auth.state().namespaces().iter().cloned().collect();
+    for space in &spaces {
+        for epoch in 1..=auth.epoch_at(space, auth.authority_seq()).unwrap_or(0) {
+            for request in auth.epoch_seal_requests(space, epoch, member) {
+                keys.insert(auth.open_epoch(space, epoch, member, &agreed(case, &request.enc)).unwrap()).unwrap();
+            }
+        }
+    }
+    let mut held = held_records(case);
+    let judged = judge_records(&auth, &keys, &held);
+
+    // The account gets them the other way round: the order in which records arrive never matters.
+    held.reverse();
+    let account = opened(case, objects, held);
+    let sections: serde_json::Map<String, Value> = spaces
+        .iter()
+        .map(|space| {
+            let read = account.query(space, "read", json!({})).unwrap();
+            let Outcome::Success { value, .. } = read else { panic!("{space} is not read") };
+            let read = value.get("value").unwrap_or(&value);
+            let mut kinds = serde_json::Map::new();
+            for (kind, rows) in ["records", "items"].iter().filter_map(|of| read[of].as_object()).flatten() {
+                let rows: Vec<Value> = rows.as_array().unwrap().iter()
+                    .map(|r| json!({"id": r["id"], "operation": r["updated"]["operation"], "value": r["value"]}))
+                    .collect();
+                if !rows.is_empty() {
+                    kinds.insert(kind.clone(), json!(rows));
+                }
+            }
+            let proposals: BTreeMap<_, _> = judged.proposals.iter().filter(|p| p.namespace == *space).map(|p| (&p.id, match p.state {
+                ProposalState::Pending => "pending",
+                ProposalState::Accepted { .. } => "accepted",
+                ProposalState::Declined { .. } => "declined",
+            })).collect();
+            (space.clone(), json!({"records": kinds, "proposals": proposals, "withoutEffect": read["invalid"]}))
+        })
+        .collect();
+    let verdicts: Vec<String> = judged.records.iter().map(|r| r.outcome.code()).collect();
+    json!({"verdicts": verdicts, "sections": sections})
+}
+
+#[test]
+fn the_operations_a_home_records_are_the_ones_listed() {
+    if writes("vectors") {
+        return;
+    }
+    let entry = &format()["lawEntry"];
+    let recorded = strings(&entry["recorded"]["operations"]);
+    for operation in entry["operations"].as_object().unwrap().keys() {
+        let path = home().join(format!("law/fields-{operation}.json"));
+        let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let last = &case["expect"]["branch"].as_array().unwrap().last().unwrap().clone();
+        let entries = case["entries"].as_array().unwrap();
+        let env = entries.iter().find(|e| json!(sha(&body_of(e))) == *last).unwrap();
+        let always = always_recorded(&env_bytes(env));
+        assert_eq!(always, recorded.contains(operation), "{operation}");
+    }
+}
+
+/// The case's history up to entry `n`, with the receipts beside it.
+fn first(case: &Value, n: usize) -> Objects {
+    let entries = envelopes(case.get("entries")).into_iter().take(n).collect();
+    Objects { entries, pending: envelopes(case.get("receipts")), ..Objects::default() }
+}
+fn at(seconds: i64) -> i64 {
+    parse_date(&ts(seconds)).unwrap()
+}
+fn law_case(name: &str) -> Value {
+    serde_json::from_slice(&std::fs::read(home().join(format!("law/{name}.json"))).unwrap()).unwrap()
+}
+
+/// Whoever writes the enactment writes the same one: from the earliest receipt, with the low
+/// form of its signature, at its one time.
+#[test]
+fn an_enactment_is_written_one_way() {
+    if writes("vectors") {
+        return;
+    }
+    let case = law_case("delay-enacted");
+    let n = case["expect"]["branch"].as_array().unwrap().len();
+    let good = &case["entries"][n - 1];
+    let state = verify_history(&first(&case, n - 1), &Persisted::default(), at(86_400)).state.unwrap();
+    let id = fstr(good, "proposal");
+    let carried: Value = serde_json::from_slice(&unb64(&fstr(good, "receipt"))).unwrap();
+    let key = derived("v1/home");
+    let mut later = body_json(&carried);
+    later["received"] = json!(ts(170));
+    let receipts = [envelope(&later, &key), cases::form(&carried, true)].map(|r| env_bytes(&r));
+    let written = |receipts: &[Vec<u8>], seconds: i64| enact_body(&state, receipts, &id, at(seconds));
+    assert_eq!(written(&receipts, 86_400).unwrap(), body_of(good));
+    assert_eq!(written(&receipts, 250).unwrap(), body_of(good));
+    assert!(written(&receipts, 249).is_err(), "the wait is not over");
+    assert!(written(&[], 86_400).is_err(), "nobody recorded it");
+}
+
+/// An act is read only with its receipt, so a home keeps it, serves it with the entry, and a
+/// home that starts from what a reader was served has it too.
+#[test]
+fn a_home_takes_an_enactment_long_after_its_time_and_passes_receipts_on() {
+    if writes("vectors") {
+        return;
+    }
+    let case = law_case("enactment-beside-a-signed-entry");
+    let n = case["expect"]["branch"].as_array().unwrap().len();
+    let entries = envelopes(case.get("entries"));
+    let act = sha(&body_of(&case["entries"][n - 2]));
+    let now = ts(86_400);
+    let mut held = first(&case, n - 1);
+    for _ in 0..2 {
+        let state = HomeState::new(derived("v1/home").id, &held, vec![], at(86_400)).unwrap();
+        let taken = admit(&state, &entries[n - 1], &now);
+        assert!(taken.result.is_ok(), "{:?}", taken.result);
+        let kept = taken.state.persisted().unwrap().objects().unwrap().clone();
+        let page = authority_receipts(&entries[n - 2..n], &kept.pending);
+        assert!(page.iter().any(|r| fstr(&serde_json::from_slice(r).unwrap(), "object") == act));
+        // A new device has the entries and the receipts served with them, and nothing else.
+        let served = authority_receipts(&entries[..n], &kept.pending).into_iter().cloned().collect();
+        let device = Objects { entries: entries[..n].to_vec(), pending: served, ..Objects::default() };
+        let read = verify_history(&device, &Persisted::default(), at(86_400));
+        assert_eq!(json!(read.branch), case["expect"]["branch"]);
+        held = Objects { entries: entries[..n - 1].to_vec(), ..device };
+    }
+}
+
+/// A home that holds another receipt of the last entry than the next one was built on, as after it
+/// was put back from a backup, takes that one all the same.
+#[test]
+fn a_home_takes_an_entry_built_on_a_receipt_it_does_not_hold() {
+    if writes("vectors") {
+        return;
+    }
+    for (name, now) in [
+        ("recorded-named-and-not-held", 620),
+        ("recorded-named-second-changes-what-it-did-earlier-held", 595),
+        ("recorded-named-first-changes-what-it-did-later-held", 595),
+    ] {
+        let case = law_case(name);
+        let n = case["entries"].as_array().unwrap().len();
+        let state = HomeState::new(derived("v1/home").id, &first(&case, n - 1), vec![], at(now)).unwrap();
+        let next = &case["entries"][n - 1];
+        let taken = admit(&state, &env_bytes(next), &ts(now));
+        assert!(taken.result.is_ok(), "{name}: {:?}", taken.result);
+        let kept = taken.state.persisted().unwrap().objects().unwrap().clone();
+        let read = verify_history(&kept, &Persisted::default(), at(now));
+        assert_eq!(json!(read.branch), case["expect"]["branch"], "{name}");
+        assert_eq!(file::law_json(read.state.unwrap().law_in_force()), case["expect"]["law"], "{name}");
+    }
 }
 
 /// Each epoch the branch makes, by what its entry calls its key.
@@ -491,7 +706,7 @@ fn the_core_answers_every_law_case() {
     let mut paths = Vec::new();
     files(&home().join("law"), &mut paths);
     let results = strings(&format()["results"]);
-    let mut seen = BTreeSet::new();
+    let (mut seen, mut verdicts) = (BTreeSet::new(), BTreeSet::new());
     let mut wrong = Vec::new();
     for path in &paths {
         let name = path.file_stem().unwrap().to_str().unwrap();
@@ -531,6 +746,7 @@ fn the_core_answers_every_law_case() {
             want["setAside"].as_object().unwrap().len() < 60,
             "{name}: split it"
         );
+        verdicts.extend(got["records"]["verdicts"].as_array().into_iter().flatten().map(|v| v.as_str().unwrap().to_owned()));
         seen.insert(want["result"].as_str().unwrap().to_owned());
         seen.extend(
             want["setAside"]
@@ -547,6 +763,69 @@ fn the_core_answers_every_law_case() {
         wrong.join("\n")
     );
     assert_eq!(seen, results, "every listed result has a case");
+    assert_eq!(verdicts, strings(&format()["recordResults"]), "every listed verdict on a record has a case");
+}
+
+/// A reader that kept what it made of a part of the history, and gets the rest later, ends where
+/// one that reads the whole at once does: each entry in turn arrives last, and so does each half.
+#[test]
+fn what_arrives_late_changes_nothing() {
+    if writes("vectors") {
+        return;
+    }
+    let mut paths = Vec::new();
+    files(&home().join("law"), &mut paths);
+    let wrong: Vec<String> = std::thread::scope(|threads| {
+        let parts = paths.chunks(paths.len().div_ceil(8)).map(|part| threads.spawn(|| part.iter().flat_map(|p| read_in_parts(p)).collect::<Vec<_>>()));
+        parts.collect::<Vec<_>>().into_iter().flat_map(|t| t.join().unwrap()).collect()
+    });
+    assert!(wrong.is_empty(), "{} differences:\n{}", wrong.len(), wrong.join("\n"));
+}
+/// Where a case ends otherwise when a part of its entries comes late.
+fn read_in_parts(path: &std::path::Path) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let name = path.file_stem().unwrap().to_str().unwrap();
+    let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+    let fresh = Persisted::from_libraries(&held_libraries(&case["libraries"], now));
+    let all = Objects {
+        entries: envelopes(case.get("entries")),
+        pending: envelopes(case.get("receipts")),
+        heads: envelopes(case.get("heads")),
+        ..Objects::default()
+    };
+    let read = |previous: &Persisted| {
+        let v = verify_history(&all, previous, now);
+        let law = v.state.as_ref().map(|s| canonical(&file::law_json(s.law_in_force())));
+        let stop = v.stop.as_ref().map(|s| match s {
+            Stop::Held { .. } => "held".to_owned(),
+            Stop::Failed { failure, .. } => failure.code(),
+            Stop::Fork { .. } => "fork".to_owned(),
+        });
+        (v.branch, v.set_aside, law, stop)
+    };
+    let whole = read(&fresh);
+    let n = all.entries.len();
+    let mut parts: Vec<(String, Vec<Vec<u8>>)> = (1..n)
+        .map(|late| {
+            let mut kept = all.entries.clone();
+            kept.remove(late);
+            (format!("entry {late} late"), kept)
+        })
+        .collect();
+    parts.push(("the second half late".into(), all.entries[..n.div_ceil(2)].to_vec()));
+    for (why, entries) in parts {
+        for with in [true, false].into_iter().filter(|with| *with || why.contains("half")) {
+            let (pending, heads) = if with { (all.pending.clone(), all.heads.clone()) } else { Default::default() };
+            let part = Objects { entries: entries.clone(), pending, heads, ..Objects::default() };
+            let kept = Persisted::checkpoint(&part, &fresh, now);
+            let got = read(&kept);
+            if got != whole {
+                wrong.push(format!("{name}: {why}, receipts and heads first: {with}: {:?} {:?}, not {:?} {:?}", got.0.len(), got.3, whole.0.len(), whole.3));
+            }
+        }
+    }
+    wrong
 }
 
 #[test]
@@ -560,16 +839,23 @@ fn a_library_starts_with_the_entries_the_cases_say() {
     let file: Value = serde_json::from_slice(&built).unwrap();
     let now = parse_date(file["now"].as_str().unwrap()).unwrap();
     for case in file["cases"].as_array().unwrap() {
-        let objects = Objects { entries: vec![env_bytes(&case["entry"])], ..Objects::default() };
-        let verdict = verify_history(&objects, &Persisted::default(), now);
-        let got = match verdict.stop {
-            None if verdict.state.is_none() => "nothing read".to_owned(),
-            None => "ok".to_owned(),
-            Some(Stop::Held { .. }) => "held".to_owned(),
-            Some(Stop::Failed { failure, .. }) => failure.code(),
-            Some(Stop::Fork { .. }) => "fork".to_owned(),
-        };
+        let got = founds(&case["entry"], now);
+        // The core drops what is no entry at all; the cases say why it is none.
+        let got = if got == "nothing read" { "malformed" } else { &got };
         assert_eq!(got, case["expect"], "{}", case["why"]);
+    }
+}
+
+/// Whether a library may start with this entry: "ok", or what stops it.
+fn founds(entry: &Value, now: i64) -> String {
+    let objects = Objects { entries: vec![env_bytes(entry)], ..Objects::default() };
+    let verdict = verify_history(&objects, &Persisted::default(), now);
+    match verdict.stop {
+        None if verdict.state.is_none() => "nothing read".to_owned(),
+        None => "ok".to_owned(),
+        Some(Stop::Held { .. }) => "held".to_owned(),
+        Some(Stop::Failed { failure, .. }) => failure.code(),
+        Some(Stop::Fork { .. }) => "fork".to_owned(),
     }
 }
 

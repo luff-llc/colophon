@@ -240,6 +240,16 @@ impl Grant {
     }
 }
 
+/// The acts that change a library itself. A law that does not name one gives it no less than the
+/// sensitive level.
+pub const STRUCTURAL: [&str; 10] = [
+    "endSessions", "keyring", "kind.update", "member.access", "member.add", "member.remove", "namespace.add", "rekey",
+    "renew", "vault",
+];
+
+/// How a law names an entry of a kind its readers do not have: `kind:` and the kind's name.
+pub const LATER_KIND: &str = "kind:";
+
 /// An account's law. Lean: `Law`, with `levelOf` written as the law file writes it: a default
 /// level and a table of exceptions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,9 +286,23 @@ impl Law {
         }
     }
 
-    /// Lean: `levelOf`, as `LawFile.parseLaw` builds it: `(levels.lookup act).getD defaultLevel`.
+    /// Lean: `levelOf`, as `LawFile.parseLaw` builds it: `(levels.lookup act).getD defaultLevel`,
+    /// but for the acts of [`Law::unnamed_level`].
     pub fn level_of(&self, act: &str) -> Level {
-        self.levels.get(act).copied().unwrap_or(self.default_level)
+        self.levels.get(act).copied().unwrap_or_else(|| self.unnamed_level(act))
+    }
+
+    /// The level of an act the law does not name. A default for everyday acts is not meant for
+    /// those that change the library itself, and what a later version may let someone do
+    /// ([`LATER_KIND`]) is for whoever changes the law until the law says otherwise.
+    pub fn unnamed_level(&self, act: &str) -> Level {
+        if act.starts_with(LATER_KIND) {
+            Level::Amend
+        } else if self.default_level == Level::Use && STRUCTURAL.contains(&act) {
+            Level::Sensitive
+        } else {
+            self.default_level
+        }
     }
 
     /// A law in which one validator holds every level: the silent start of an account.

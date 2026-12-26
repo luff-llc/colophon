@@ -30,4 +30,22 @@ struct SessionJournalFileTests {
         let again = try JSONDecoder().decode(SessionJournalFile.self, from: JSONEncoder().encode(file))
         #expect(again.signedChanges == ["digest": "change"])
     }
+
+    /// The file is read field by field, so a new field must be read there too: it fails here until it is, and until it
+    /// has a value below.
+    @Test func everyFieldComesBack() throws {
+        let file = SessionJournalFile(account: "a", left: true, shownSeq: 4, shownTransitions: ["t"], seenActivations: [5],
+                                      routes: ["home": true], signedChanges: ["digest": "change"], answeredRemovals: [6],
+                                      refused: [.init(seq: 7, digest: "d")],
+                                      heldOff: [.init(what: "upkeep", head: "h", until: Date(timeIntervalSince1970: 8), code: "c")],
+                                      queued: [UUID(): .init(path: "p", digest: "q", at: Date(timeIntervalSince1970: 9))],
+                                      ingress: [UUID(): "operation"])
+        func fields(_ file: SessionJournalFile) throws -> NSDictionary {
+            try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(file)) as? NSDictionary)
+        }
+        let before = try fields(file)
+        let after = try fields(try JSONDecoder().decode(SessionJournalFile.self, from: JSONEncoder().encode(file)))
+        #expect(before == after)
+        #expect(before.count == Mirror(reflecting: file).children.count)
+    }
 }

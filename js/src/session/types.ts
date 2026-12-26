@@ -1,8 +1,9 @@
+import type { LibraryScheduler } from './scheduler.js';
 import type { SessionError } from './errors.js';
 import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
-import type { AccountMember, CameSecond, ExchangeFault, Home, Notices, Owed, Pending, SeenActivation } from './records.js';
+import type { AccountMember, CameSecond, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 
@@ -44,6 +45,10 @@ export interface ObservedRevision { context: string; revision: number }
 
 /** One write: the namespace, the record kind and the JSON object payload, passed to the engine as written. */
 export interface DomainCommand { namespace: string; kind: string; payloadJson: string }
+
+/** A record someone suggested (`propose`), which waits until a person who may write there accepts or declines it (spec §11.6).
+ * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
+export interface Suggestion { id: string; namespace: string; kind: string; proposer: string; payloadJson: string }
 
 export type WriteReceipt =
   /** The signed record is durable in this device's store. Homes receive it on the next exchange. */
@@ -103,12 +108,14 @@ export class ConfiguredHome {
 export interface ServiceTerms { audience: string; purposes: string[] }
 
 /**
- * What an approver grants of a request that asks for `services`, narrowing it (spec §10.1, §10.3): `services` keeps
- * entries for audiences the request names with purposes it asks (absent: as requested); `expires` (a §2.2 date) and
- * `conditions` (§10.4 predicates, such as `{"prefix":["args.slot","ci-"]}`) are added. Everything else in the request
- * (its `records`) is kept as asked. `narrowedTerms` makes the terms; a grant wider than the request is `invalidCommand`.
+ * What an approver grants of a request, narrowing it (spec §10.1, §10.3). `services` names the services given, each an
+ * audience the request names with purposes it asks; absent: none. `records` names the namespaces given, at the level the
+ * request asks; absent: the records as asked, or none once a service is named. `sessions: false` gives the services without
+ * letting the member start sessions of its own there. `expires` (a §2.2 date) and `conditions`
+ * (§10.4 predicates, such as `{"prefix":["args.slot","ci-"]}`) are added. Importing or serving the library is never given.
+ * A grant wider than the request is `invalidCommand`, and nothing is signed.
  */
-export interface ServiceGrant { services?: ServiceTerms[]; expires?: string; conditions?: unknown[] }
+export interface ServiceGrant { services?: ServiceTerms[]; records?: string[]; sessions?: boolean; expires?: string; conditions?: unknown[] }
 
 /** Who may read an account's history at its homes (`policy.history`, spec §13.4). */
 export type HistoryAccess = 'public' | 'members';
@@ -159,6 +166,10 @@ export interface SessionConfiguration {
   now?: () => number;
   /** The longest one exchange with one home may take (default `HomeLimits.exchangeTimeMs`). */
   exchangeTimeMs?: number;
+  /** The staging home's address prefix (`COLOPHON_STAGING_PREFIX`): besides loopback, the only home that may keep a test library (`create({ expiresMs })`). */
+  stagingPrefix?: string;
+  /** Who runs this session's background work. Default: a scheduler of its own that follows the page. */
+  scheduler?: LibraryScheduler;
 }
 
 /**
@@ -249,9 +260,13 @@ export interface SessionNotices {
   vaultRetiring: boolean;
   /** Changes made on this device that lost to another device's, and what it wrote under them. */
   cameSecond?: CameSecond;
+  /** Changes the homes refused (`ChangeRefused`) that were made after all. Nobody should make them again. Answered as `cameSecond` is. */
+  madeAfterAll: LostChange[];
+  /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, when the library changes, or with `retryHeldOff`. */
+  heldOff?: string;
 }
-export const emptyNotices: SessionNotices = { pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
-export const noticesFrom = (n: Notices, waiting: WaitingChange[]): SessionNotices => ({ pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
+export const emptyNotices: SessionNotices = { madeAfterAll: [], pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
+export const noticesFrom = (n: Notices, waiting: WaitingChange[], madeAfterAll: LostChange[], heldOff?: string): SessionNotices => ({ madeAfterAll, ...(heldOff !== undefined ? { heldOff } : {}), pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
 
 export interface RouteState { home: string; label: string; registered: boolean; detail: string }
 /** The outcome of submitting a veto to every current home (§17.5). */

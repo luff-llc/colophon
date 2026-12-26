@@ -17,6 +17,7 @@ base64.workspace = true
 
 [dev-dependencies]
 colophon-books = { path = "../colophon-books" }
+colophon-law = { path = "../colophon-law", default-features = false }
 colophon-listening = { path = "../colophon-listening" }
 colophon-notes = { path = "../colophon-notes" }
 colophon-saved = { path = "../colophon-saved" }
