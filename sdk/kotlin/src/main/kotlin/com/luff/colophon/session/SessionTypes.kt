@@ -333,6 +333,20 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
                           val heldOff: String? = null) {
     /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
     val pending: List<Pending> get() = notices.pending
+
+    /**
+     * When a waiting change that adds key [id] to the library can take effect; null when none waits, or its time isn't known
+     * yet. A change signed by a version from before libraries had a law waits in [pending], not among the changes of law.
+     */
+    internal fun addsKeyDue(id: String): Long? {
+        val change = waiting.firstOrNull { c -> c.addsKeys.any { it.id == id } }
+        return if (change != null) change.dueMs else pending.firstOrNull { id in it.adds }?.dueMs
+    }
+    /** Whether a waiting change of either form adds key [id]. */
+    internal fun addsKey(id: String): Boolean = waiting.any { c -> c.addsKeys.any { it.id == id } } || pending.any { id in it.adds }
+    /** The change that removes key [id] and was signed before libraries had a law, while it waits. */
+    internal fun earlierRemoval(id: String): Pending? = pending.firstOrNull { id in it.removes }
+
     /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
     val unseenActivations: List<SeenActivation> get() = notices.activations
     /** The account names no home: warn (spec §18). */
