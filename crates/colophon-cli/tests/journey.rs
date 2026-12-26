@@ -227,6 +227,25 @@ fn run_action(
 }
 
 #[test]
+fn a_read_after_the_access_ended_fails_and_says_so() {
+    let rig = Rig::new();
+    let join = [
+        "join", BASE, "--accept-unpinned", "--label", "Assistant", "--ask", "reading.books:write", "--as", "helper",
+    ];
+    let asked = rig.cli(&join).unwrap();
+    rig.later(10 * SEC);
+    rig.approve(asked.value["request"].as_str().unwrap(), "write");
+    rig.later(5 * SEC);
+    rig.ok(&join);
+    let read = ["--as", "helper", "read", NS];
+    rig.ok(&read);
+    // The access was given for seven days.
+    rig.later(8 * 24 * HOUR);
+    let ended = rig.cli(&read).unwrap_err();
+    assert_eq!((ended.reason(), ended.exit_code()), ("expired", 3), "{ended}");
+}
+
+#[test]
 fn an_agent_joins_writes_repeats_and_proposes() {
     let rig = Rig::new();
     let join = [

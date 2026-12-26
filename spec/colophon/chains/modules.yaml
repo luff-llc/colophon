@@ -1,0 +1,102 @@
+# A module is read, tried, installed for an agent, used, held to its rule, upgraded and taken out.
+# The hours are set to a whole day or to none, so the answer does not depend on when this runs.
+- id: modules.scribe
+  proves: [module.read, module.list, module.preview, module.install, module.upgrade, module.remove, account.ask-to-write,
+           account.let-in, account.members, parts.open, parts.list, law.show, records.write, records.read]
+  given: {fixture: ../../../crates/colophon-law/examples/modules}
+  steps:
+    - do: account.create
+      keep: {account: "$.account", home: "$.home"}
+    - do: account.ask-to-write
+      with: {account: "{account}", home: "{home}", label: Notes agent, part: notes}
+      keep: {request: "$.request", agent: "$.memberId"}
+    - do: account.let-in
+      with: {request: "{request}"}
+      expect: {json: {$.approved: "{agent}"}}
+    - do: records.write
+      with: {actor: owner, namespace: notes, kind: createNotebook, payload: '{"id":"b","title":"Field notes"}'}
+      expect: {json: {$.published: true}}
+    - do: module.read
+      with: {file: scribe.json}
+      expect: {json: {$.name: scribe, $.kinds: {notes.tidy: [tidied]}, "$.asks[id=write].acts": [notes.write, notes.tidy.write], $.notChecked: []}}
+
+    # A dry run signs nothing: the law, the parts and what the agent may do are as they were.
+    - do: law.show
+      keep: {before: "$.law.revision"}
+    - do: module.preview
+      with: {file: scribe.json, member: Notes agent}
+      expect: {json: {$.dryRun: true, $.changesLaw: true, $.kinds: [{namespace: notes.tidy, kinds: [tidied], new: true}]}}
+    - do: law.show
+      expect: {json: {$.law.revision: "{before}"}}
+    - do: parts.list
+      expect: {stdout: {not_contains: notes.tidy}}
+    - do: module.list
+      expect: {json: {$.modules: []}}
+
+    - do: module.install
+      with: {file: scribe.json, member: Notes agent, setting: hours.from=0h, also: hours.to=24h}
+      expect: {json: {$.changed: true, $.held: false}}
+    - do: module.list
+      expect: {json: {"$.modules[name=scribe].keys": [{id: "{agent}", label: Notes agent}]}}
+    - do: records.write
+      with: {actor: helper, namespace: notes.tidy, kind: tidied, payload: '{"id":"t1","note":{"namespace":"notes","kind":"notebook","id":"b"},"how":"sorted"}'}
+      expect: {json: {$.published: true}}
+    - do: parts.open
+      with: {part: notes.tidy}
+    - do: records.read
+      with: {actor: owner, namespace: notes.tidy, query: get, payload: '{"kind":"tidied","id":"t1"}'}
+      expect: {json: {$.value.value.how: sorted, $.value.updated.author: "{agent}", $.value.updated.origin: ai}}
+
+    # Hours that never come. The rule refuses the write and leaves reading alone. What the agent wrote
+    # in the wider hours is hidden until they are wide again or the module is out; that is not claimed here.
+    - do: module.upgrade
+      with: {file: scribe.json, setting: hours.to=0h}
+      expect: {json: {$.changed: true}}
+    - do: records.write
+      with: {actor: helper, namespace: notes.tidy, kind: tidied, payload: '{"id":"t2","note":{"namespace":"notes","kind":"notebook","id":"b"}}'}
+      expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: helper, namespace: notes, query: notebooks, payload: '{}'}
+      expect: {json: {"$.value.value.rows[id=b].title": Field notes}}
+
+    # The next version widens its kind. It keeps the hours it finds, until they are set again.
+    - edit: {file: scribe.json, replace: '"version": 1,', with: '"version": 2,'}
+    - edit: {file: scribe.json, replace: '"how": {', with: '"why": {"type": "string", "max": 200}, "how": {'}
+    - do: module.upgrade
+      with: {file: scribe.json}
+      expect: {json: {$.changed: true, "$.kinds[0].namespace": notes.tidy}}
+    - do: records.write
+      with: {actor: helper, namespace: notes.tidy, kind: tidied, payload: '{"id":"t2","note":{"namespace":"notes","kind":"notebook","id":"b"}}'}
+      expect: {exit: 2, refused: true, json: {$.reason: notGranted}}
+    - do: module.upgrade
+      with: {file: scribe.json, setting: hours.to=24h}
+      expect: {json: {$.changed: true}}
+    - do: records.write
+      with: {actor: helper, namespace: notes.tidy, kind: tidied, payload: '{"id":"t3","note":{"namespace":"notes","kind":"notebook","id":"b"},"why":"it was late"}'}
+      expect: {json: {$.published: true}}
+
+    # Taken out, the agent is out too, and everything it recorded stays.
+    - do: module.remove
+      with: {name: scribe}
+      expect: {json: {$.changed: true, $.held: false}}
+    - do: module.list
+      expect: {json: {$.modules: []}}
+    - do: records.write
+      with: {actor: helper, namespace: notes.tidy, kind: tidied, payload: '{"id":"t4","note":{"namespace":"notes","kind":"notebook","id":"b"}}'}
+      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: helper, namespace: notes.tidy, query: list, payload: '{"kind":"tidied"}'}
+      expect: {exit: 3, refused: true, json: {$.reason: notGranted}}
+    - do: records.read
+      with: {actor: owner, namespace: notes.tidy, query: list, payload: '{"kind":"tidied"}'}
+      expect:
+        json:
+          "$.value.items[id=t1].value.how": sorted
+          "$.value.items[id=t3].value.why": it was late
+        stdout: {not_contains: '"t2"'}
+    - do: records.read
+      with: {actor: owner, namespace: notes.tidy, query: get, payload: '{"kind":"tidied","id":"t4"}'}
+      expect: {json: {$.value: null}}
+    - do: records.read
+      with: {actor: owner, namespace: notes, query: notebooks, payload: '{}'}
+      expect: {json: {"$.value.value.rows[id=b].title": Field notes}}

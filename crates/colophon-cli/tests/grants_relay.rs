@@ -142,7 +142,8 @@ fn an_agent_deploys_to_staging_and_is_refused_production() {
     assert!(given["granted"]["records"].is_null(), "{given}");
     assert_eq!(given["asked"]["records"][0]["namespace"], "notes", "{given}");
     assert_eq!(given["notGiven"].as_array().unwrap().len(), 1, "{given}");
-    assert_eq!(run(&greedy, p, &["read", "notes"])["reason"], "notGranted");
+    let shut = try_run(&greedy, p, &["read", "notes"]).unwrap_err();
+    assert_eq!((shut.reason(), shut.exit_code()), ("notGranted", 2), "{shut}");
     // The lead, who opens none of the library, can now give the service such a request asks for.
     let given = give(&both("Greedy too", &tmp.join("a6")), &staging).unwrap();
     assert!(given["granted"]["records"].is_null(), "{given}");
