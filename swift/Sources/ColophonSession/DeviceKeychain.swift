@@ -20,8 +20,11 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     /// same check and the home is asked once.
     var joiningRequest: Data?
     /// The library's address came from a home's meeting place, and the person hasn't said yet that the device that
-    /// answered shows the check of `joiningRequest`. Until then no app here stores or opens anything of this library.
+    /// answered shows the check of `joiningRequest`. Until then no app here stores or opens anything of this library. It is
+    /// true for the library the device's note keeps as asked for (`DeviceKeychain.selected`), whatever is stored here.
     var comparesCheck: Bool?
+    /// The person compared the check of this join: a new request, with a new check, is compared again.
+    var comparedCheck: Bool?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
@@ -85,7 +88,12 @@ public struct DeviceKeychain: Sendable {
         try items.read(KeychainItem(service: Self.service, account: "owner", accessGroup: accessGroup)) != nil
     }
 
+    /// The library this device is in, or was told to join by an address the person gave. One a home's meeting place named
+    /// isn't, until the person has compared its check.
     public func account() throws -> DeviceAccount? { try readNote()?.currentAccount }
+
+    /// `account()`, or the library this device asks for while its check isn't compared (`comparesCheck` is then true).
+    func selected() throws -> DeviceAccount? { try readNote()?.selected }
 
     func savedLibrary(_ id: String) throws -> DeviceAccount? {
         try readNote()?.accounts.first { $0.account == id }
@@ -95,9 +103,19 @@ public struct DeviceKeychain: Sendable {
         var revision: UUID
         var accounts: [DeviceAccount]
         var current: String?
+        /// A library this device asks to join whose check the person hasn't compared yet. It is kept apart, never as
+        /// `current`: an app with an earlier version, which knows nothing of the question, then finds no library to open,
+        /// and one that writes the note without this only ends the join.
+        var asked: DeviceAccount?
         var tag: Data { Data(revision.uuidString.utf8) }
         var currentIndex: Int? { accounts.firstIndex { $0.account == current } }
         var currentAccount: DeviceAccount? { currentIndex.map { accounts[$0] } }
+        var selected: DeviceAccount? {
+            if current != nil { return currentAccount }
+            guard var asked else { return nil }
+            asked.comparesCheck = true
+            return asked
+        }
 
         mutating func select(_ account: DeviceAccount) {
             if let index = accounts.firstIndex(where: { $0.account == account.account }) {
@@ -106,6 +124,7 @@ public struct DeviceKeychain: Sendable {
                 accounts.append(account)
             }
             current = account.account
+            asked = nil
         }
     }
 
@@ -124,7 +143,12 @@ public struct DeviceKeychain: Sendable {
     func setAccountForOpening(_ account: DeviceAccount) throws {
         let old = try readNote()
         if let current = old?.current, current != account.account { throw SessionError.destinationChanged }
-        try storeAccount(account, replacing: old)
+        if old?.current == nil, let asked = old?.asked, asked.account != account.account { throw SessionError.destinationChanged }
+        guard account.comparesCheck == true else { return try storeAccount(account, replacing: old) }
+        guard old?.current == nil else { throw SessionError.destinationChanged }
+        var new = old ?? Note(revision: UUID(), accounts: [], current: nil)
+        new.asked = account
+        try writeNote(new, replacing: old)
     }
 
     func selectSuccessor(_ library: DeviceAccount, replacing id: String) throws {
@@ -134,7 +158,7 @@ public struct DeviceKeychain: Sendable {
 
     func setAccountForAdoption(_ account: DeviceAccount) throws {
         let old = try readNote()
-        guard old?.current == nil else { throw SessionError.destinationChanged }
+        guard old?.selected == nil else { throw SessionError.destinationChanged }
         try storeAccount(account, replacing: old)
     }
 
@@ -145,18 +169,88 @@ public struct DeviceKeychain: Sendable {
     }
 
     func updateAccount(_ id: String, requiringSelection: Bool = true, _ update: (inout DeviceAccount) throws -> Void) throws {
-        for _ in 0..<8 {
-            guard let old = try readNote(), !requiringSelection || old.current == id,
-                  let index = old.accounts.firstIndex(where: { $0.account == id }) else {
+        try changeNote { note in
+            if note.current == nil, var asked = note.asked, asked.account == id {
+                try update(&asked)
+                note.asked = asked
+                return
+            }
+            guard !requiringSelection || note.current == id, let index = note.accounts.firstIndex(where: { $0.account == id }) else {
                 throw SessionError.destinationChanged
             }
+            try update(&note.accounts[index])
+        }
+    }
+
+    /// One change of the note, made again on what another app wrote in the meantime. Nothing is written when `change`
+    /// throws or changes nothing.
+    private func changeNote(_ change: (inout Note) throws -> Void) throws {
+        for _ in 0..<8 {
+            guard let old = try readNote() else { throw SessionError.destinationChanged }
             var new = old
-            try update(&new.accounts[index])
-            guard new.accounts[index] != old.accounts[index] else { return }
+            try change(&new)
+            guard new.accounts != old.accounts || new.current != old.current || new.asked != old.asked else { return }
             do { try writeNote(new, replacing: old); return }
             catch SessionError.staleRevision { continue }
         }
         throw SessionError.staleRevision
+    }
+
+    /// The person compared the check of `request`: the device now joins that library as any other. Refused when another
+    /// app here stopped asking or asked again meanwhile, so an answer only ever counts for the check that was on screen.
+    func confirmAsked(_ id: String, request: Data) throws {
+        try changeNote { note in
+            guard note.current == nil, var asked = note.asked, asked.account == id, asked.joiningRequest == request else {
+                throw SessionError.destinationChanged
+            }
+            asked.comparesCheck = nil
+            asked.comparedCheck = true
+            note.select(asked)
+        }
+    }
+
+    /// Stops asking for `id` with `request`, and selects the library the device had before when there was one. Whether
+    /// there was. Refused once another app here opened the library, stopped asking or asked again: a screen from before
+    /// that decides nothing.
+    func stopAsking(for id: String, request: Data) throws -> Bool {
+        var restored = false
+        try changeNote { note in
+            guard var asked = note.selected, asked.account == id, asked.joiningRequest == request else {
+                throw SessionError.destinationChanged
+            }
+            let back = asked.joiningInsteadOf.flatMap { earlier in note.accounts.contains { $0.account == earlier } ? earlier : nil }
+            if note.current == id {
+                note.accounts.removeAll { $0.account == id }
+                if back == nil {
+                    asked.joiningInsteadOf = nil
+                    asked.joiningRequest = nil
+                    note.accounts.append(asked)
+                }
+            }
+            note.asked = nil
+            note.current = back
+            restored = back != nil
+        }
+        return restored
+    }
+
+    /// `new` takes the place of the request that ended or was declined, for every app here. Another app may have asked
+    /// again already: its request stands. A check compared before was the earlier request's, so it is compared again.
+    func askAgain(for id: String, ended: Data?, new: Data) throws {
+        try changeNote { note in
+            guard var asked = note.selected, asked.account == id else { throw SessionError.destinationChanged }
+            guard asked.joiningRequest == nil || asked.joiningRequest == ended else { return }
+            asked.joiningRequest = new
+            if asked.comparesCheck == true || asked.comparedCheck == true {
+                asked.comparesCheck = true
+                asked.comparedCheck = nil
+                note.accounts.removeAll { $0.account == note.current }
+                note.current = nil
+                note.asked = asked
+            } else {
+                note.select(asked)
+            }
+        }
     }
 
     private func writeNote(_ noteValue: Note, replacing old: Note?) throws {
@@ -177,7 +271,13 @@ public struct DeviceKeychain: Sendable {
     public func clearAccount() throws { try items.remove(note) }
 
     func discardStaleAccount(_ expected: DeviceAccount?) throws {
-        guard let old = try readNote(), let index = old.currentIndex else { return }
+        guard let old = try readNote() else { return }
+        if let expected, old.current == nil, old.selected == expected {
+            var new = old
+            new.asked = nil
+            return try writeNote(new, replacing: old)
+        }
+        guard let index = old.currentIndex else { return }
         if let expected {
             guard old.accounts[index] == expected else { throw SessionError.destinationChanged }
         } else {
@@ -198,10 +298,11 @@ public struct DeviceKeychain: Sendable {
 
     /// Clears this library’s selection while keeping its note and keys for records saved aside.
     func deselect(_ account: String, revision: UUID? = nil) throws {
-        guard let old = try readNote(), old.current == account, revision == nil || old.revision == revision else {
+        guard let old = try readNote(), old.selected?.account == account, revision == nil || old.revision == revision else {
             throw SessionError.destinationChanged
         }
         var new = old
+        new.asked = nil
         new.current = nil
         try writeNote(new, replacing: old)
     }
@@ -210,9 +311,11 @@ public struct DeviceKeychain: Sendable {
     /// (`abandoning`) when it is the current one. Refused when another library has been selected meanwhile.
     func reselect(_ id: String, abandoning target: String?) throws {
         guard let old = try readNote(), old.accounts.contains(where: { $0.account == id }),
-              old.current == nil || (target != nil && old.current == target) else { throw SessionError.destinationChanged }
+              old.selected == nil || (target != nil && old.selected?.account == target) else { throw SessionError.destinationChanged }
         var new = old
-        if let target, target != id { new.accounts.removeAll { $0.account == target } }
+        new.asked = nil
+        // What was kept of the target before this device asked for it stays: only a join of its own is dropped.
+        if let target, target != id, old.current == target { new.accounts.removeAll { $0.account == target } }
         new.current = id
         try writeNote(new, replacing: old)
     }

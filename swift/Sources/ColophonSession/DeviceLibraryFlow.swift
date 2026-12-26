@@ -503,7 +503,7 @@ import os
         else { throw SessionError.destinationChanged }
         let records = try await LibraryRecords.inspect(originalApp.records, now: settings.now())
         guard records.account == pair.source, current(),
-              try originalApp.keychain.account()?.account == pair.kept,
+              try originalApp.keychain.selected()?.account == pair.kept,
               session == nil || session?.libraryID == pair.kept || session?.libraryID == pair.source
         else { throw SessionError.destinationChanged }
         return records
@@ -683,7 +683,7 @@ import os
     private func openKeptReader(_ id: String) async throws -> ColophonSession {
         let kept = try keptApp(id)
         var owner: any AsyncKeyProvider
-        if let descriptor = try kept.keychain.account()?.ownerPasskey {
+        if let descriptor = try kept.keychain.selected()?.ownerPasskey {
             owner = PasskeyProvider(descriptor: try KeyDescriptor(stored: descriptor), ceremonies: ceremonies)
         } else {
             owner = try kept.keychain.hasOwnerKey() ? kept.keychain.ownerKeys : NoOwnerHere()
@@ -1951,7 +1951,7 @@ import os
     private func openEarlier(_ pair: LibraryPair) async throws {
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
-        guard try keychain.account()?.account == pair.kept else { throw SessionError.destinationChanged }
+        guard try keychain.selected()?.account == pair.kept else { throw SessionError.destinationChanged }
         let note = try keychain.savedLibrary(pair.source)
         let candidate: ColophonSession
         let address: URL?
@@ -2070,7 +2070,7 @@ import os
     /// way back). An empty library it had stays beside it, unasked.
     private func raiseFoundAfterAddressJoin() async throws {
         guard case .open = state, let pair = asideLibraries, decisions(pair) == nil,
-              let note = try app.keychain.account(), note.account == pair.kept, note.joiningInsteadOf != nil,
+              let note = try app.keychain.selected(), note.account == pair.kept, note.joiningInsteadOf != nil,
               let parts = try? await LibraryRecords.contents(originalApp.records), !parts.isEmpty else { return }
         try app.keychain.updateAccount(note.account) { $0.joiningKeptFrom = nil; $0.joiningInsteadOf = nil }
         session?.stopSync()
@@ -2320,7 +2320,7 @@ import os
         let earlier = session
         app = try keptApp(id)
         do {
-            guard try app.keychain.account()?.account == id else { throw SessionError.destinationChanged }
+            guard try app.keychain.selected()?.account == id else { throw SessionError.destinationChanged }
             try await launch(tryQuietPasskey: false, expires: nil, selectedLibrary: id)
             guard session?.libraryID == id else { throw SessionError.destinationChanged }
         } catch { app = previous; throw error }
@@ -2406,7 +2406,7 @@ import os
         notice = nil
         defer { isWorking = false }
         do {
-            let note = try app.keychain.account()
+            let note = try app.keychain.selected()
             if let note, note.account != existing.account {
                 // The device belongs to another library, which its other apps use. An app adopts on every launch until
                 // the journey settles, so this runs mid-journey too.
@@ -2447,7 +2447,7 @@ import os
                 guard candidate.members.contains(where: { $0.id == existing.oldMemberID && $0.revokedAt != nil })
                 else { throw SessionError.staleRevision }
             }
-            guard let note = try app.keychain.account(), note.account == existing.account, note.home == existing.home,
+            guard let note = try app.keychain.selected(), note.account == existing.account, note.home == existing.home,
                   candidate.libraryID == note.account, candidate.memberID == note.memberID, candidate.hasUsableContent,
                   ColophonDevice.hasControl(ownerID, in: candidate),
                   let oldMember = candidate.members.first(where: { $0.id == existing.oldMemberID && $0.kind == .app })
@@ -2473,7 +2473,7 @@ import os
                 catch let pending as SessionWorker.PendingRetirement {
                     // Only resume the exact retirement we signed, even if another branch also retired the app.
                     guard let verified = try? await candidate.acceptedAuthorityHead(), verified.digest == pending.digest,
-                          let current = try app.keychain.account(),
+                          let current = try app.keychain.selected(),
                           current.account == note.account, current.home == note.home, current.memberID == note.memberID,
                           candidate.hasUsableContent, candidate.libraryID == current.account, candidate.memberID == current.memberID,
                           ColophonDevice.hasControl(ownerID, in: candidate),
@@ -2618,7 +2618,7 @@ import os
     private func deviceFacts(_ records: LibraryRecords) async throws -> DeviceMachine.Facts {
         launchRecords = records
         let hasKey = try app.keychain.hasMemberKey()
-        let note = try app.keychain.account()
+        let note = try app.keychain.selected()
         let memberID: String? = hasKey ? try await KeyCustody.keyID(of: app.keychain.keys) : nil
         let hasOwner = try app.keychain.hasOwnerKey()
         deviceOwnerID = hasOwner ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
@@ -2695,7 +2695,7 @@ import os
                 if session !== candidate { session = candidate }
             }
             guard session?.libraryID == library else { return }
-            if let note = try? app.keychain.account(), note.account == library, let address = note.home {
+            if let note = try? app.keychain.selected(), note.account == library, let address = note.home {
                 home = libraryHome(address, account: library, label: note.homeLabel)
             }
             if let session { await readTestLibraryEnd(session) }
@@ -2712,7 +2712,7 @@ import os
         case .foundRecords:
             dropPendingCandidate()
             if let records = launchRecords {
-                let note = try? app.keychain.account()
+                let note = try? app.keychain.selected()
                 logFoundRecords(records, hasKey: (try? app.keychain.hasMemberKey()) ?? false, note: note,
                                 memberID: note?.memberID)
                 await foundRecords(records)
@@ -2724,7 +2724,7 @@ import os
             dropPendingCandidate()
             var waiting: WaitingForDevice
             if let request = pendingRequest {
-                waiting = waitingScreen(for: request, note: try? app.keychain.account())
+                waiting = waitingScreen(for: request, note: try? app.keychain.selected())
             } else if case .waiting(let shown) = state {
                 waiting = shown
             } else {
@@ -2740,7 +2740,7 @@ import os
                 return
             }
             dropPendingCandidate()
-            guard let note = try? app.keychain.account(), let member = note.memberID ?? launchMember else {
+            guard let note = try? app.keychain.selected(), let member = note.memberID ?? launchMember else {
                 state = .cannotOpen(.other)
                 return
             }
@@ -2804,7 +2804,7 @@ import os
                 openedNow = true
                 return .created(library: library)
             case .discardStaleNote:
-                try app.keychain.discardStaleAccount(try app.keychain.account())
+                try app.keychain.discardStaleAccount(try app.keychain.selected())
             case .arriveAtPair(let earlier, let kept):
                 guard let records = launchRecords else { throw SessionError.notReady }
                 try await arrive(at: LibraryPair(source: earlier, kept: kept), records: records)
@@ -2880,7 +2880,7 @@ import os
             app = try keptApp(library)
             launchSelected = library
         }
-        guard let note = try app.keychain.account(), note.account == library else { throw SessionError.destinationChanged }
+        guard let note = try app.keychain.selected(), note.account == library else { throw SessionError.destinationChanged }
         let provider: any AsyncKeyProvider
         switch owner {
         case .passkey:
@@ -2899,7 +2899,7 @@ import os
         } catch where !(error is CancellationError) {
             // While the check isn't compared, whatever that home answers or doesn't, the person keeps the check, both
             // answers and Stop Asking: it may not be the home of their library at all.
-            guard let member = launchMember, let request = Self.uncomparedRequest(try app.keychain.account(), member: member, library: library)
+            guard let member = launchMember, let request = Self.uncomparedRequest(try app.keychain.selected(), member: member, library: library)
             else { throw error }
             recordFailure(error)
             opening = .waiting(request)
@@ -3155,7 +3155,7 @@ import os
     /// The core asks for this (`FinishNote`) when the facts say so; this checks the records really are this device's own
     /// before it writes the note. Nil when they aren't: launch then treats them as found records.
     private func finishUnfinishedLibrary(_ account: String) async throws -> ColophonSession? {
-        guard try app.keychain.account() == nil, try app.keychain.hasMemberKey(), try app.keychain.hasOwnerKey() else { return nil }
+        guard try app.keychain.selected() == nil, try app.keychain.hasMemberKey(), try app.keychain.hasOwnerKey() else { return nil }
         let member = try await KeyCustody.keyID(of: app.keychain.keys)
         let ownerID = try await KeyCustody.keyID(of: app.keychain.ownerKeys)
         let candidate = ColophonSession(configuration: app.configuration(home: nil, owner: app.keychain.ownerKeys),
@@ -3414,7 +3414,7 @@ import os
             let key = PasskeyProvider(descriptor: descriptor, ceremonies: ceremonies)
             Self.trace("registered: same context \(session.context == context) usable \(session.hasUsableContent) phase \(session.phase)")
             guard session.context == context, session.hasUsableContent,
-                  let note = try app.keychain.account(), note.account == account, note.home == nil
+                  let note = try app.keychain.selected(), note.account == account, note.home == nil
             else { throw SessionError.destinationChanged }
             let outcome = try await session.appointHomes([configuration], adding: (key, label, Self.ownerRoles))
             Self.trace("appointed: \(outcome) phase \(session.phase) usable \(session.hasUsableContent) keys \(session.libraryKeys.count)")
@@ -3494,7 +3494,7 @@ import os
         if case .removed(let removed) = state { return removed.canUsePasskey }
         // With no library open, a passkey opens a library only on a device that holds no library of its own yet:
         // one that knows its library (offline, or can't open it) opens that one, or leaves it first.
-        guard let session else { return (try? app.keychain.account()) == nil }
+        guard let session else { return (try? app.keychain.selected()) == nil }
         // Only a local library can be set aside for the one the passkey opens.
         return home == nil && session.homes.isEmpty && session.hasUsableContent
     }
@@ -3524,14 +3524,14 @@ import os
         notice = nil
         // While waiting to be let in, the passkey is the other way in: step out of the request, and back into it if the
         // passkey doesn't open a library.
-        var waitingFor: String?
-        if case .waiting = previous, let note = try? app.keychain.account() {
+        var waitingFor: DeviceAccount?
+        if case .waiting = previous, let note = try? app.keychain.selected() {
             do { try app.keychain.deselect(note.account) } catch {
                 isWorking = false
                 notice = failed(error)
                 return
             }
-            waitingFor = note.account
+            waitingFor = note
         }
         if replacing == nil { state = .signingIn }
         defer { isWorking = false }
@@ -3542,8 +3542,8 @@ import os
             Self.trace(error)
             Self.log.notice("passkey sign-in failed: \(Self.kind(of: error), privacy: .public)")
             let kind = Self.notice(for: error)
-            if let waitingFor, (try? app.keychain.account()) == nil {
-                try? app.keychain.reselect(waitingFor, abandoning: nil)
+            if let waitingFor, (try? app.keychain.selected()) == nil {
+                try? app.keychain.setAccountForOpening(waitingFor)
                 state = previous
                 notice = LibraryNotice(kind: kind)
             } else if comingBack {
@@ -3555,7 +3555,7 @@ import os
                 // The old library was already set aside when the last step failed: put it back as it was.
                 var restored = false
                 if let aside = passkeySetAside, let old = replacing?.libraryID {
-                    restored = await putBack(aside, library: old, abandoning: (try? app.keychain.account())?.account,
+                    restored = await putBack(aside, library: old, abandoning: (try? app.keychain.selected())?.account,
                                              discarding: ["authority/", "receipts/", "heads/"])
                 }
                 await performLaunch(quietPasskey: false)
@@ -3613,12 +3613,12 @@ import os
         if let found, found != account { throw PasskeySignInRefusal.anotherLibrary }
 
         if let replacing {
-            guard let old = replacing.libraryID, old != account, try app.keychain.account()?.account == old else {
+            guard let old = replacing.libraryID, old != account, try app.keychain.selected()?.account == old else {
                 throw SessionError.destinationChanged
             }
         } else {
             let records = try await LibraryRecords.inspect(app.records, now: settings.now())
-            guard try app.keychain.account() == nil, !records.hasRecords || records.account == account else {
+            guard try app.keychain.selected() == nil, !records.hasRecords || records.account == account else {
                 throw SessionError.destinationChanged
             }
         }
@@ -3735,7 +3735,7 @@ import os
             pendingApproval = nil
         }
         let latest = try await LibraryRecords.inspect(app.records, now: settings.now())
-        guard try app.keychain.account() == nil, !latest.hasRecords || latest.account == account else {
+        guard try app.keychain.selected() == nil, !latest.hasRecords || latest.account == account else {
             throw SessionError.destinationChanged
         }
         try await ColophonJoin.store(accepted.files, request: accepted.request, member: member, medium: app.records.resolve())
@@ -3812,7 +3812,7 @@ import os
         defer { isWorking = false }
         do {
             let kept = try keptApp(target.account)
-            guard try app.keychain.account()?.account == from else { throw SessionError.destinationChanged }
+            guard try app.keychain.selected()?.account == from else { throw SessionError.destinationChanged }
             // Save the target and the library we came from together. A failed network request
             // or a restart can now resume the ordinary join without moving the old records.
             var note = try app.keychain.savedLibrary(target.account) ??
@@ -3826,6 +3826,7 @@ import os
             // The library's own signed entry names this address: there is nothing to compare.
             note.joiningRequest = nil
             note.comparesCheck = nil
+            note.comparedCheck = nil
             try app.keychain.selectSuccessor(note, replacing: from)
             await dropApproval(in: source)
             await source.lock()
@@ -3958,7 +3959,7 @@ import os
                     throw SessionError.destinationChanged
                 }
             } else {
-                guard try keychain.account()?.account == account else {
+                guard try keychain.selected()?.account == account else {
                     Self.trace("leave: another library is selected")
                     throw SessionError.destinationChanged
                 }
@@ -4000,7 +4001,7 @@ import os
     /// The library this device selected but can't open, when the problem lets the person leave it.
     private var stuckLibrary: String? {
         guard case .cannotOpen(let problem) = state, problem.canLeave else { return nil }
-        return try? app.keychain.account()?.account
+        return try? app.keychain.selected()?.account
     }
 
     func manage(_ action: (ColophonSession) async throws -> Void) async {

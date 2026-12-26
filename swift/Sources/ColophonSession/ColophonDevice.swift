@@ -59,7 +59,7 @@ public struct DeviceRequest: Sendable {
 
     /// `listing`: the app's records as the launch just listed them, when nothing has touched them since.
     static func open(_ app: DeviceApp, owner: any AsyncKeyProvider, listing: [MediumEntry]?) async throws -> DeviceOpening {
-        guard let note = try app.keychain.account() else { return .noAccount }
+        guard let note = try app.keychain.selected() else { return .noAccount }
         let configuration = app.configuration(home: note.home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) }, owner: owner)
         let medium = try app.records.resolve()
         if note.comparesCheck == true {
@@ -85,7 +85,9 @@ public struct DeviceRequest: Sendable {
                 return .waiting(try await sharedRequest(app, note: note, home: home, join: join, medium: medium))
             case .admitted(let history):
                 let member = try accountRequestInfo(raw: history.request).member
-                guard try app.keychain.account() == note else { throw SessionError.destinationChanged }
+                // Another app here may have opened it first, which ends its request.
+                guard let current = try app.keychain.selected(), current.account == note.account, current.home == note.home,
+                      current.comparesCheck != true else { throw SessionError.destinationChanged }
                 try await ColophonJoin.store(history.files, request: history.request, member: member, medium: medium)
             }
             return try await restore(app, note: note, configuration: configuration)
@@ -107,7 +109,7 @@ public struct DeviceRequest: Sendable {
             // Another app may have asked in the meantime: its request stands.
             try app.keychain.updateAccount(note.account) { if usable($0.joiningRequest) == nil { $0.joiningRequest = made } }
         }
-        guard let current = try app.keychain.account(), current.account == note.account, current.home == note.home,
+        guard let current = try app.keychain.selected(), current.account == note.account, current.home == note.home,
               let raw = usable(current.joiningRequest) else { throw SessionError.destinationChanged }
         try OwnRequest.keep(raw, medium: medium, memberID: member)
         return DeviceRequest(account: note.account, home: home.absoluteString, memberID: member, request: raw)
@@ -123,13 +125,18 @@ public struct DeviceRequest: Sendable {
         if note.home == nil, session.hasUsableContent, session.batchTask != nil {
             await session.flushExternalChanges()
         }
-        guard try app.keychain.account()?.account == note.account else {
+        guard try app.keychain.selected()?.account == note.account else {
             session.stopSync()
             throw SessionError.destinationChanged
         }
         if case .failed = session.phase {
             session.stopSync()
             throw SessionError.notReady
+        }
+        // Let in and open: no waiting screen of another app here may still stop this join.
+        if note.joiningRequest != nil {
+            do { try app.keychain.updateAccount(note.account) { $0.joiningRequest = nil } }
+            catch { session.stopSync(); throw error }
         }
         return .opened(session)
     }
@@ -144,7 +151,7 @@ public struct DeviceRequest: Sendable {
     static func create(_ app: DeviceApp, home: HomeConfiguration?, owner: any AsyncKeyProvider,
                        recoveryKeys: (any AsyncKeyProvider)? = nil, additionalControllers: [AdditionalController] = [],
                        expires: Duration?) async throws -> ColophonSession {
-        guard try app.keychain.account() == nil else { throw SessionError.destinationChanged }
+        guard try app.keychain.selected() == nil else { throw SessionError.destinationChanged }
         guard home?.isAllowed != false else { throw SessionError.insecureHome }
         let expiry = try LibraryExpirySpec.checked(expires, home: home, now: app.now())
         let session = ColophonSession(configuration: app.configuration(home: home, owner: owner, recoveryKeys: recoveryKeys,
@@ -186,7 +193,7 @@ public struct DeviceRequest: Sendable {
     /// app finds the join without it.
     static func join(_ app: DeviceApp, account: String, home: URL, homeLabel: String,
                      remembering: (inout DeviceAccount) -> Void) async throws -> DeviceOpening {
-        if let note = try app.keychain.account() {
+        if let note = try app.keychain.selected() {
             guard note.account == account else { throw SessionError.destinationChanged }
             return try await open(app)
         }
@@ -205,7 +212,7 @@ public struct DeviceRequest: Sendable {
     /// Admits the shared member and owner to an existing library. See `ExistingLibrary` for the admission contract.
     public static func adopt(_ app: DeviceApp, account: String, home: URL?, homeLabel: String,
                              admit: @MainActor (_ request: Data, _ deviceOwner: any AsyncKeyProvider) async throws -> Void) async throws -> ColophonSession {
-        guard try app.keychain.account() == nil else { throw SessionError.destinationChanged }
+        guard try app.keychain.selected() == nil else { throw SessionError.destinationChanged }
         let destination = home.map { HomeConfiguration(endpoint: $0, label: homeLabel, transport: app.homeTransport) }
         guard destination?.isAllowed != false else { throw SessionError.insecureHome }
         let configuration = app.configuration(home: destination, owner: app.keychain.ownerKeys)
@@ -264,7 +271,7 @@ public struct DeviceRequest: Sendable {
     }
 
     public static func leave(_ app: DeviceApp) async throws {
-        if let note = try app.keychain.account(),
+        if let note = try app.keychain.selected(),
            try !app.records.resolve().listing(prefix: "authority/").isEmpty {
             let home = note.home.map { HomeConfiguration(endpoint: $0, label: note.homeLabel, transport: app.homeTransport) }
             let session = ColophonSession(configuration: app.configuration(home: home), expectedAccount: note.account)

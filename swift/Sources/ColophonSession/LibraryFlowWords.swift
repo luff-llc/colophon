@@ -175,7 +175,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
                      + (waiting.putsBackLibrary ? " Stopping puts back the library \(thisDevice) had before." : "")])
         }
         if waiting.wasLetIn, let check = waiting.check {
-            return (Check.title, [check, "\(capitalThisDevice) was let in. Your library opens here once you say that both devices show the same."])
+            return (Check.title, [check, "A library answered and says it let \(thisDevice) in. It opens here once you say that your other device shows the same.",
+                                  "If your other device shows anything else, or shows nothing like this, choose \(Check.differ)."])
         }
         // Only a device that can change the library's keys (the one that made it, or one with its passkey) lets another in.
         let on = waiting.approvers.isEmpty ? "a device that can change \(library)’s keys, such as the one that made it" : Self.list(waiting.approvers)
@@ -188,7 +189,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         if let check = waiting.check {
             lines.append(waiting.comparesCheck
-                ? "Your other device shows \(check) before it lets \(thisDevice) in. Choose \(Check.match) here when it does."
+                ? "Your other device shows \(check) before it lets \(thisDevice) in. Choose \(Check.match) here when it does, and \(Check.differ) when it shows anything else."
                 : "\(capitalThisDevice) is \(check). If your other device shows anything else, don’t allow it there.")
         }
         if let ends = waiting.ends { lines.append("This request ends \(Self.when(ends, now: now)).") }
