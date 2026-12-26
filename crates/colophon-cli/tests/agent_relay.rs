@@ -567,6 +567,46 @@ fn a_webhook_answers_or_is_only_woken_and_comes_in_over_mcp() {
     assert_eq!(g.request(&second)["tries"], 2);
 }
 
+/// Kinds that don't fit the brief are no answer's fault: an agent that keeps running asks again more and more seldom,
+/// and claims nothing meanwhile.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn kinds_that_do_not_fit_cost_a_request_nothing() {
+    let g = garden();
+    let mut other: Value = serde_json::from_str(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap();
+    other["see"].as_array_mut().unwrap().push(json!("shed"));
+    other["touch"]["shed"] = json!(["name"]);
+    let other = g.private("other.json", &other.to_string());
+    let id = g.ask("I watered the fern");
+    let before = g.request(&id);
+    let waits = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (slept, told, root, port) = (waits.clone(), said.clone(), g.agent.clone(), g.relay.port);
+    let ended = std::thread::spawn(move || {
+        let mut e = env(&root, port);
+        e.diag = Box::new(move |line| told.lock().unwrap().push(line.to_string()));
+        // Seven pauses are enough to see: then the program is stopped, as a person would.
+        e.sleep = Box::new(move |ms| {
+            let enough = {
+                let mut slept = slept.lock().unwrap();
+                slept.push(ms / 1_000);
+                slept.len() == 7
+            };
+            if enough {
+                std::panic::resume_unwind(Box::new("stopped"));
+            }
+        });
+        let argv = strs(&["agent", "run", "--brief", &other, "--command", &program()]);
+        colophon_cli::commands::run(&mut e, &colophon_cli::args::parse(&argv).unwrap()).map(|r| r.value)
+    })
+    .join();
+    assert_eq!(ended.unwrap_err().downcast_ref::<&str>(), Some(&"stopped"), "it neither ends nor goes round without a pause");
+    assert_eq!(*waits.lock().unwrap(), [40, 80, 160, 320, 600, 600, 600]);
+    let said = said.lock().unwrap();
+    assert_eq!(said.iter().filter(|l| l.contains("has no kind \"shed\"")).count(), 7, "{said:?}");
+    assert_eq!(g.request(&id), before);
+}
+
 /// Whoever may write requests, and nothing else, gets nothing from the agent's wider key.
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
@@ -591,19 +631,6 @@ fn changes_put_into_a_request_by_others_are_never_made() {
     assert_eq!((&g.request(&id)["status"], &g.request(&id)["tries"]), (&json!("new"), &json!(0)));
     g.on(&g.agent, "run", &["--once", "--command", "exit 3"]).unwrap_err();
     assert_eq!(g.request(&id)["tries"], 1);
-
-    // A brief the app's kinds don't fit is no answer's fault: it is said before a request is claimed, however often.
-    let mut other: Value = serde_json::from_str(&std::fs::read_to_string(file("brief.json")).unwrap()).unwrap();
-    other["see"].as_array_mut().unwrap().push(json!("shed"));
-    other["touch"]["shed"] = json!(["name"]);
-    let other = g.private("other.json", &other.to_string());
-    let before = g.request(&id);
-    for _ in 0..3 {
-        let argv = strs(&["agent", "run", "--brief", &other, "--once", "--command", &program()]);
-        let refused = colophon_cli::commands::run(&mut env(&g.agent, g.relay.port), &colophon_cli::args::parse(&argv).unwrap()).unwrap_err();
-        assert_eq!(refused.reason(), "kinds");
-    }
-    assert_eq!(g.request(&id), before);
 
     // An offer that says one thing and writes another, put there by someone else, is not made on a yes.
     let dressed = json!({"0": {"form": "offer", "kind": "allow", "id": "a", "label": "Water the fern", "set": {"agent": agent, "kind": "plant"}}});

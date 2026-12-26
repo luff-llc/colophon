@@ -32,7 +32,8 @@
 //!
 //! An undo takes away what a change put where nothing was, and puts back what was there. The app's kind can rule that out:
 //! a required field and one under `once` or `transitions` can't be taken away, and `transitions` may know no way back; a
-//! record of a kind without the brief's field that puts it away can't be put away. A library refuses such an undo whole, the record's other fields too. So [`judge`] reads the app's kinds, and a change that
+//! new record can't be put away where its kind lacks the field for that, or rules it out; and an owner can't put back a field
+//! that only its maker or a named key may write. A library refuses such an undo whole, the record's other fields too. So [`judge`] reads the app's kinds, and a change that
 //! can't be undone is never done by the agent, whoever asked for it: it is an offer with `lasting` true. An app says so
 //! where the person says yes, and shows no Undo after it ([`undo`] and [`put_back`] give none). Whoever may write a request
 //! can leave `lasting` out of an offer: the library still refuses the undo. An item best holds one such change at most: when the
@@ -253,6 +254,11 @@ impl Brief {
         };
         let within = |v: &Value| v.as_object().is_none_or(|m| m.keys().all(|f| fields.contains(f)));
         change["set"].as_object().is_some_and(|m| !m.is_empty()) && within(&change["set"]) && within(&change["was"])
+    }
+
+    /// The field that puts a record away, and so takes back one that was made: the first of `remove`.
+    pub fn put_away(&self) -> &str {
+        self.remove.first().map_or("removed", String::as_str)
     }
 
     /// Whether these documents say what can be undone in every kind the agent may touch: each is there once, in a
@@ -670,17 +676,27 @@ fn lasting(brief: &Brief, kinds: &[Value], kind: &str, set: &Map<String, Value>,
     let holds = |list: &Value, field: &str| list.as_array().is_some_and(|l| l.iter().any(|f| f == field));
     // A rule names a value by its text: `true`, `2` (a whole number, without a point). An empty text is no value to it.
     let text = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let rules = &kind["rules"];
+    // Who undoes is an owner. What only its maker or a named key may write can't be put back by them.
+    let theirs = |field: &str| rules["writers"].get(field).is_none_or(|w| holds(w, "any") || holds(w, "controllers"));
     let Some(now) = before else {
-        let away = brief.remove.first().map_or("removed", String::as_str);
-        let steps = kind["rules"]["transitions"].get(away);
-        return kind["fields"].get(away).is_none() || steps.is_some_and(|t| !holds(&t[""], "true"));
+        let away = brief.put_away();
+        let from = set.get(away).map(text).unwrap_or_default();
+        let steps = rules["transitions"].get(away);
+        // What the kind asks for once the record is away has to be there by then: the undo writes nothing else.
+        let asks = rules["requiredWhen"].get(format!("{away}=true"));
+        return kind["fields"][away]["type"] != "boolean"
+            || !theirs(away)
+            || steps.is_some_and(|t| !holds(&t[from], "true"))
+            || set.contains_key(away) && holds(&rules["once"], away)
+            || asks.and_then(Value::as_array).into_iter().flatten().any(|f| f.as_str().is_none_or(|f| f != away && !set.contains_key(f)));
     };
     let old = |field: &str| now.get(field).filter(|v| !v.is_null());
     set.iter().any(|(field, new)| {
-        let back = kind["rules"]["transitions"].get(field).is_none_or(|t| {
+        let back = rules["transitions"].get(field).is_none_or(|t| {
             old(field).map(text).filter(|v| !v.is_empty()).is_some_and(|old| holds(&t[text(new)], &old))
         });
-        !back || holds(&kind["rules"]["once"], field) || old(field).is_none() && holds(&kind["required"], field)
+        !back || !theirs(field) || holds(&rules["once"], field) || old(field).is_none() && holds(&kind["required"], field)
     })
 }
 
