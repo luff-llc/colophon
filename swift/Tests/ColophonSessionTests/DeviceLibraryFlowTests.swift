@@ -2089,6 +2089,215 @@ import ColophonHosts
         await later.session?.lock()
     }
 
+    /// The library's passkey lets a removed device in again; another library's doesn't, and closing the prompt leaves it asking.
+    @Test func thePasskeyLetsARemovedDeviceInAgain() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let other = fixture.flow(fixture.app("Other", items: MemoryKeychainItems(), transport: home), named: "Other",
+                                 ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await other.signInWithPasskey()
+        let owner = try #require(other.session, "\(String(describing: other.lastFailure))")
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8))
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        var member = try #require(flow.session?.memberID, "\(String(describing: flow.lastFailure))")
+
+        // The passkey, another library's passkey, and a closed prompt.
+        let foreign = String(repeating: account.first == "a" ? "b" : "a", count: 64)
+        for (handle, notice) in [(account, nil), (foreign, .passkeyForAnotherLibrary), (nil, .passkeyCancelled)]
+            as [(String?, LibraryNotice.Kind?)] {
+            // A device just let in still records work of its own for the library: a removal signed meanwhile is refused as stale.
+            #expect(await flow.session?.syncNow() == true)
+            #expect(await owner.syncNow())
+            try await owner.revoke(memberID: member, publish: true)
+            door.remove(member)
+            _ = await flow.session?.syncNow()
+            try #require(flow.session?.removedAtHome == true)
+            await ceremonies.arrive(handle.map { Data($0.utf8) })
+            await flow.askToBeLetInAgain(withPasskey: true)
+            #expect(flow.notice?.kind == notice)
+            #expect(await ceremonies.allowedRequests.last == [passkey.credential])
+            let new = try await KeyCustody.keyID(of: app.keychain.keys)
+            #expect(new != member)
+            if handle != account {
+                guard case .waiting = flow.state else { Issue.record("expected to go on asking: \(flow.state)"); return }
+                #expect(try app.keychain.account()?.account == account)
+                await ceremonies.arrive(Data(account.utf8))
+                await flow.signInWithPasskey()
+            }
+            #expect(flow.session?.libraryID == account && flow.session?.memberID == new, "\(flow.state)")
+            member = new
+        }
+        await flow.session?.lock()
+        await owner.lock()
+    }
+
+    /// Removed, and asking with the passkey, the device takes no less of the history than its home had.
+    @Test func thePasskeyTakesNoShorterHistoryThanTheDeviceHad() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await flow.signInWithPasskey()
+        let member = try #require(flow.session?.memberID, "\(String(describing: flow.lastFailure))")
+        #expect(await flow.session?.syncNow() == true)
+        door.remove(member)
+        _ = await flow.session?.syncNow()
+        try #require(flow.session?.removedAtHome == true)
+        let entries = UInt64(home.entryCount)
+        // The home has all of it when it confirms the removal, and shows less once the device asks.
+        await flow.askToBeLetInAgain(withPasskey: false)
+        #expect(try app.keychain.account()?.knownHead?.seq == entries, "it knows what its home had")
+        home.showsUpTo = entries - 1
+        await flow.signInWithPasskey()
+        #expect(flow.lastFailure?.hasPrefix("JoinError.rejected") == true, "\(String(describing: flow.lastFailure))")
+        _ = try JoinCheckTests.waiting(flow)
+        #expect(UInt64(home.entryCount) == entries, "nothing was signed over the shorter history")
+        home.showsUpTo = nil
+        await flow.signInWithPasskey()
+        #expect(flow.session?.libraryID == account, "\(flow.state) \(String(describing: flow.lastFailure))")
+        await flow.session?.lock()
+    }
+
+    /// The home shows less already when the device asks: its word that the device was removed isn't taken either. In one
+    /// call, with the passkey, nothing is moved, made or signed.
+    @Test func aHomeThatWentBackRemovesNobody() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let ceremonies = FlowPasskey(passkey: passkey, handle: Data(account.utf8))
+        let flow = fixture.flow(app, named: "Phone", ceremonies: ceremonies)
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))"), member = try #require(session.memberID)
+        #expect(await session.syncNow())
+        door.remove(member)
+        _ = await session.syncNow()
+        try #require(session.removedAtHome)
+        let entries = home.entryCount, asked = await ceremonies.allowedRequests.count
+        home.showsUpTo = UInt64(entries) - 1
+        await flow.askToBeLetInAgain(withPasskey: true)
+        #expect(flow.notice?.kind == .couldNotFinish)
+        #expect(flow.session === session && session.hasUsableContent, "\(flow.state)")
+        let key = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(key == member && home.entryCount == entries)
+        #expect(await ceremonies.allowedRequests.count == asked, "the passkey isn't asked for")
+        await session.lock()
+    }
+
+    /// The home takes a change, and before this device syncs again says that it was removed and shows the history without
+    /// that change: the passkey lets nobody in there.
+    @Test func aChangeThatTheHomeTookIsKnownBeforeTheNextSync() async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))"), member = try #require(session.memberID)
+        #expect(await session.syncNow())
+        let before = UInt64(home.entryCount)
+        #expect(try app.keychain.historyMark(of: account)?.seq == before)
+        door.takesChanges = true
+        door.remove(member)
+        try await session.addController(SoftwareKeys(), label: "Laptop", roles: [.approve])
+        let taken = UInt64(home.entryCount)
+        #expect(taken > before, "the home took it")
+        #expect(try app.keychain.historyMark(of: account)?.seq == taken)
+
+        _ = await session.syncNow()
+        try #require(session.removedAtHome)
+        await flow.askToBeLetInAgain(withPasskey: false)
+        _ = try JoinCheckTests.waiting(flow)
+        home.showsUpTo = before
+        await flow.signInWithPasskey()
+        #expect(flow.lastFailure?.hasPrefix("JoinError.rejected") == true, "\(String(describing: flow.lastFailure))")
+        _ = try JoinCheckTests.waiting(flow)
+        #expect(UInt64(home.entryCount) == taken, "nothing was signed over the shorter history")
+        await flow.stopWaiting()
+        await flow.session?.lock()
+    }
+
+    /// The device left the library, and was removed after that: only the sign-in learns it. The device goes on with a new
+    /// key, which the passkey lets in, and the library it had meanwhile opens with the key that made it.
+    @Test(arguments: [true, false]) func thePasskeyLetsInADeviceRemovedAfterItLeft(membersOnly: Bool) async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let other = fixture.flow(fixture.app("Other", items: MemoryKeychainItems(), transport: home), named: "Other",
+                                 ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await other.signInWithPasskey()
+        let owner = try #require(other.session, "\(String(describing: other.lastFailure))")
+        var app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let door = MembersOnly(home, keys: app.keychain.keys)
+        app.homeTransport = door
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await flow.signInWithPasskey()
+        let removed = try #require(flow.session?.memberID, "\(String(describing: flow.lastFailure))")
+        await flow.leave()
+        #expect(flow.session?.memberID == removed && flow.session?.libraryID != account, "\(flow.state)")
+        #expect(await owner.syncNow())
+        try await owner.revoke(memberID: removed, publish: true)
+        if membersOnly { door.remove(removed) }
+
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(flow.state) \(String(describing: flow.lastFailure))")
+        #expect(session.libraryID == account, "\(flow.state) \(String(describing: flow.notice))")
+        let new = try await KeyCustody.keyID(of: app.keychain.keys)
+        #expect(new != removed && session.memberID == new)
+        #expect(try app.keychain.earlierMembers() == [removed])
+        #expect(await owner.syncNow())
+        #expect(owner.members.contains { $0.id == new && $0.revokedAt == nil })
+        #expect(owner.members.contains { $0.id == removed && $0.revokedAt != nil })
+        await session.lock()
+        await owner.lock()
+    }
+
+    /// The device knows how far this library's history went, and a home that serves another one gets no signature.
+    @Test(arguments: [true, false]) func thePasskeyHoldsToTheHistoryTheDeviceKnew(asking: Bool) async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        var note = DeviceAccount(account: account, home: URL(string: home.base), homeLabel: "Home")
+        if asking {
+            // A device that asks has its key and shows its request.
+            note.comparesCheck = true
+            _ = try await KeyCustody.keyID(of: app.keychain.keys)
+            try app.keychain.setAccountForOpening(note)
+            await flow.start()
+            guard case .waiting = flow.state else { Issue.record("expected to wait: \(flow.state)"); return }
+            note = try #require(try app.keychain.selected())
+        }
+        note.knownHead = KnownHead(seq: 1, digest: String(repeating: "ab", count: 32))
+        try app.keychain.setAccountForOpening(note)
+        // Not asked for any more, the library is still known.
+        if !asking { try app.keychain.deselect(account) }
+        await flow.signInWithPasskey()
+        #expect(flow.session?.libraryID != account, "\(flow.state)")
+        #expect(!home.holds(prefix: "authority/").isEmpty)
+
+        note.knownHead = KnownHead(seq: 1, digest: account)
+        if !asking { try app.keychain.clearAccount() }
+        try app.keychain.setAccountForOpening(note)
+        if !asking { try app.keychain.deselect(account) }
+        await flow.signInWithPasskey()
+        #expect(flow.session?.libraryID == account, "\(flow.state) \(String(describing: flow.lastFailure))")
+        await flow.session?.lock()
+    }
+
     @Test func cancellingThePasskeySheetKeepsThePreviousState() async throws {
         let fixture = try Fixture()
         let app = fixture.app("New")
@@ -2117,6 +2326,70 @@ import ColophonHosts
         let asking = try #require(await flow.read(code: code, from: .camera))
         await flow.allow(asking)
         #expect(flow.devices.contains { $0.id == asking.id && !$0.isThisDevice })
+        await session.lock()
+    }
+
+    /// A key made before keys named their device goes with the device of its name when it was added while the device was in
+    /// and nobody else let in ever had that name. Else it stays, and the row, the question and a notice say so.
+    @Test func anOlderKeyIsNotTakenForTheNextDeviceOfItsName() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Owner")
+        let flow = fixture.flow(app, named: "Owner")
+        await flow.start()
+        let session = try #require(flow.session), account = try #require(session.libraryID)
+        func line(_ label: String, _ kind: AccountMemberKind = .device) async throws -> String {
+            try await requestLine(fixture, account: account, label: label, kind: kind,
+                                  terms: ["records": [["namespace": "reading.saved", "access": "write"]]])
+        }
+        func letIn(_ label: String, _ kind: AccountMemberKind = .device) async throws -> String {
+            let asking = try #require(await flow.read(code: try await line(label, kind), from: .camera))
+            await flow.allow(asking)
+            try #require(session.members.contains { $0.id == asking.id && !$0.provisional }, "\(String(describing: flow.notice))")
+            return asking.id
+        }
+        func row(_ id: String) throws -> LibraryDevice { try #require(flow.devices.first { $0.id == id }) }
+        func addKey(_ label: String) async throws -> String {
+            let before = Set(session.libraryKeys.map(\.id))
+            try await session.addController(SoftwareKeys(), label: label, roles: [.approve, .control])
+            return try #require(session.libraryKeys.first { !before.contains($0.id) && $0.holder == nil }).id
+        }
+        let words = LibraryFlowWords(appName: "Owner", collection: "list", items: "items", device: "iPhone")
+
+        // Its own: one that only asks under that name changes nothing, and it is removed with the device.
+        let phone = try await letIn("Sam’s iPhone")
+        let phoneKey = try await addKey("Sam’s iPhone")
+        _ = try #require(await flow.read(code: try await line("sam’s\u{200B} iphone"), from: .camera))
+        let first = try row(phone)
+        #expect(first.keyID == phoneKey && !first.mayHoldKey)
+        // An agent whose name reads the same is let in after the person was asked: nothing is removed.
+        let agent = try await letIn("sam’s iphone", .agent)
+        let doubted = try row(phone)
+        #expect(doubted.keyID == nil && doubted.mayHoldKey)
+        await flow.removeDevice(first)
+        #expect(flow.notice != nil && flow.devices.contains { $0.id == phone })
+        flow.dismissNotice()
+        #expect(words.deviceLine(doubted).localizedCaseInsensitiveContains("may hold a key of your library"))
+        #expect(words.removeDeviceConfirmation(doubted).message.contains("It may also hold the key named “Sam’s iPhone”"))
+        await flow.removeDevice(doubted)
+        #expect(!flow.devices.contains { $0.id == phone } && session.libraryKeys.contains { $0.id == phoneKey })
+        #expect(flow.notice?.kind == .deviceMayHoldKey(name: "Sam’s iPhone"), "\(String(describing: flow.notice))")
+        flow.dismissNotice()
+        try await session.revoke(memberID: agent, publish: true)
+
+        // The next device of that name doesn't take it along.
+        let next = try row(try await letIn("Sam’s iPhone"))
+        #expect(next.keyID == nil && next.mayHoldKey)
+
+        // A key that was there before the first device of its name, made on the computer for one.
+        let deskKey = try await addKey("Desk")
+        let desk = try row(try await letIn("Desk"))
+        #expect(desk.keyID == nil && desk.mayHoldKey)
+        // And one that is a device's own goes with it.
+        let tablet = try await letIn("Tablet")
+        let tabletKey = try await addKey("Tablet")
+        await flow.removeDevice(try row(tablet))
+        #expect(flow.notice == nil && !session.libraryKeys.contains { $0.id == tabletKey } && session.libraryKeys.contains { $0.id == deskKey },
+                "\(String(describing: flow.notice))")
         await session.lock()
     }
 
@@ -2776,7 +3049,8 @@ import ColophonHosts
         let decisions = await flow.suggestions().rows
         try #require(decisions.count == 1)
         let title = try #require(decisions[0].line)
-        #expect(title.contains(choice.name) && title.localizedCaseInsensitiveContains("podcasts"))
+        #expect(title.hasPrefix("Add an app that calls itself “Bluebird” by “Example”, and open ") && title.localizedCaseInsensitiveContains("podcasts"), "\(title)")
+        #expect(decisions[0].destination == choice && decisions[0].destinationIsClaimed)
         #expect(try await session.defaultApp(for: podcasts) == nil)
         // The registration disappears while the question is visible. Never
         // substitute a new proposal for the one the person saw.
@@ -2812,8 +3086,45 @@ import ColophonHosts
         let change = try #require(await flow.suggestions().rows.first)
         #expect(change.line == "\(choice.name) by \(choice.publisher) changed how it opens items")
         #expect(change.line?.contains(replacement.link) == false)
+        #expect(change.destination == replacement && change.destinationIsClaimed)
         await flow.decline(change)
         #expect(flow.notice == nil)
+        #expect(try await session.defaultApp(for: podcasts) == choice)
+        // Details that aren't the suggester's own, or whose link can't be followed: neither can be accepted, however the
+        // answer is given and whatever the caller's copy of the row says. Each can be declined.
+        await player.refresh()
+        let another = LibraryApp(id: "another", name: "Another", publisher: "Example", link: choice.link)
+        let script = LibraryApp(id: choice.id, name: choice.name, publisher: choice.publisher, link: "javascript://{id}")
+        for details in [another, script] { try await player.propose(.libraryApp(details), observed: player.observedRevision) }
+        await session.refresh()
+        let unshown = await flow.suggestions().rows
+        try #require(unshown.count == 2)
+        func written() throws -> Int { try app.records.resolve().listing().filter { $0.path.hasPrefix("ops/") }.count }
+        let held = try written()
+        for row in unshown {
+            #expect(!row.canAccept && row.destination == nil && row.line == "The suggested app is unavailable.", "\(row)")
+            await flow.accept(row)
+            #expect(flow.notice != nil)
+            #expect(await flow.answer([row], accept: true) == [row.id: .notAnswered(nil)])
+            var dressed = row
+            dressed.destination = choice
+            #expect(dressed.canAccept)
+            await flow.accept(dressed)
+            #expect(flow.notice != nil)
+            #expect(await flow.answer([dressed], accept: true) == [row.id: .notAnswered(nil)])
+        }
+        // A record of a kind Settings doesn't know, which nobody suggested.
+        let later = LibrarySuggestion(id: "made up", namespace: "library", from: "Bluebird", kind: "connection", line: "A title")
+        await flow.accept(later)
+        #expect(await flow.answer([later], accept: true) == [later.id: .notAnswered(nil)])
+        #expect(try written() == held, "nothing was written")
+        #expect(try await session.libraryApp(id: "another") == nil)
+        #expect(try await session.suggestions(in: "library").count == 2)
+        for row in unshown {
+            await flow.decline(row)
+            #expect(flow.notice == nil)
+        }
+        #expect(try await session.suggestions(in: "library").isEmpty)
         #expect(try await session.defaultApp(for: podcasts) == choice)
         await player.lock()
         // The owner should be able to tell a new book from an edit with the same title.
@@ -3714,6 +4025,21 @@ import ColophonHosts
         #expect(again.request == code)
 
         // 7. The Mac approves: the safety period runs, with its date, and the app stays on its own library.
+        await #expect(throws: CombineFailure.pendingAccess) {
+            try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
+        }
+        try #require(await kept.syncNow())
+        await flow.refreshJourney()
+        guard case .waiting = flow.journey?.step else {
+            Issue.record("Expected the safety period, got \(String(describing: flow.journey?.step))"); return
+        }
+        // Stopping what waits on the Mac stops this too: the phone asks again, and doesn't wait for what won't come.
+        #expect(try await kept.cancelAllChanges().isPlain)
+        await flow.refreshJourney()
+        guard case .approval(let asked) = flow.journey?.step else {
+            Issue.record("Expected the approval step again, got \(String(describing: flow.journey?.step))"); return
+        }
+        #expect(asked.request == code)
         await #expect(throws: CombineFailure.pendingAccess) {
             try await kept.worker.approveImportRequest(raw, spaces: review.importAccessNamespaces)
         }
@@ -5037,6 +5363,7 @@ private final class NoteMovesAfterHistoryRead: KeychainItemStore, @unchecked Sen
     }
     func remove(_ item: KeychainItem) throws { try inner.remove(item) }
     func remove(_ item: KeychainItem, matchingTag: Data) -> OSStatus { inner.remove(item, matchingTag: matchingTag) }
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws { try inner.replace(item, with: secret) }
 }
 #endif
 

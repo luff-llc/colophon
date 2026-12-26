@@ -32,6 +32,7 @@ import Observation
     public var waitingRequests: [LibraryJoinRequest] = []
     /// The changes that wait, for a preview of Waiting Changes.
     public var waitingChanges: [LibraryWaitingChange] = []
+    public var stopsBringIn = false
     /// The short code From Another Device shows, for a preview of that screen.
     public var anotherDevice: AnotherDeviceCode?
     public private(set) var awaitingCodeFrom: String?
@@ -225,8 +226,18 @@ import Observation
             }
         }
     }
-    public func stopChanges() async {
+    public func stopChanges(_ shown: [LibraryWaitingChange]) async {
         calls.append("stopChanges")
+        await work {
+            guard !waitingChanges.isEmpty else { show(.changeNoLongerWaits); return }
+            guard LibraryWaitingChange.same(shown, waitingChanges) else { show(.waitingChanged); return }
+            let gone = shown.map(\.id).filter { read in !waitingChanges.contains { $0.id == read } }
+            if !gone.isEmpty { show(.changesStopped(StoppedChanges(gone: gone))) }
+            waitingChanges = []
+        }
+    }
+    public func stopAllChanges() async {
+        calls.append("stopAllChanges")
         await work { waitingChanges = [] }
     }
     /// A sample of a change whose wait is over: it removes one key and lets a tablet in.
@@ -350,9 +361,12 @@ import Observation
                            changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
                            code: "preview-request")
     }
-    public func removeDevice(_ id: String) async {
+    public func removeDevice(_ shown: LibraryDevice) async {
         calls.append("removeDevice")
-        await work { devices.removeAll { $0.id == id && !$0.isThisDevice } }
+        await work {
+            devices.removeAll { $0.id == shown.id && !$0.isThisDevice }
+            if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name)) }
+        }
     }
     public func removeAccess(_ id: String) async {
         calls.append("removeAccess")
@@ -394,6 +408,15 @@ import Observation
         calls.append("leave")
         state = .open(.created)
         protection = .thisDeviceOnly
+    }
+
+    public func askToBeLetInAgain(withPasskey: Bool) async {
+        calls.append("askToBeLetInAgain")
+        if withPasskey { return letIn(743) }
+        var waiting = WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
+                                       approvers: ["Sam’s iPad"], canUsePasskey: passkeyHere)
+        waiting.check = Self.sampleCheck
+        state = .waiting(waiting)
     }
 
     /// Items moved aside by `setAsideAndContinue()`, never deleted.

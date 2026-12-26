@@ -76,6 +76,9 @@ public enum SessionError: Error, Equatable, Sendable {
     /// The library's homes refused the change just made (their code, or `fork` where another device's change came first),
     /// so this device didn't keep it.
     case changeRefused(String)
+    /// Other changes wait than the person read, or none does (`ColophonSession.cancelChanges(only:)`). Nothing was called
+    /// off, and `notices.waiting` has what waits now.
+    case waitingChanged
 }
 
 /// A command is bound to the context and revision observed before the user's action began.
@@ -251,6 +254,9 @@ public struct SessionConfiguration: Sendable {
     /// The process's one owner of background work (`Library` hands its own to every session it opens). A session made
     /// alone gets one of its own.
     public var scheduler = LibraryScheduler()
+    /// The keys this device had before the one it has now, from its own Keychain note: what they wrote is its own.
+    /// `nil` when the note couldn't be read.
+    var earlierMembers: [String]? = []
     /// Every namespace this member opens and reads: the ones it reads or writes, then the ones it proposes in.
     public var openedNamespaces: [String] { namespaces + proposeNamespaces }
     /// Whether the owner key alone is enough to sign the controller's own steps (no other control key).
@@ -460,7 +466,7 @@ public struct RelayedRequest: @unchecked Sendable {
 }
 
 /// A change of law waiting out the library's delay. Whoever may cancel it can until it takes effect
-/// (`ColophonSession.cancelChanges()`).
+/// (`ColophonSession.cancelChanges(only:)`).
 public struct WaitingChange: Equatable, Sendable, Decodable {
     public struct Key: Equatable, Sendable, Decodable {
         public let id: String
@@ -518,6 +524,22 @@ public struct WaitingChange: Equatable, Sendable, Decodable {
     }
 }
 
+/// What became of a stop of the changes that wait. The stop was signed: what it called off no longer waits on this device.
+public struct StoppedChanges: Equatable, Sendable {
+    /// Those the person read that no longer waited: each took effect, or was called off before.
+    public var gone: [String]
+    /// The library's homes have the stop, or there are none. Until then it counts on this device only, and what it called
+    /// off can still take effect.
+    public var isAtHome: Bool
+    /// Something else waits by now, which this stop did not call off: `notices.waiting` has it.
+    public var moreWaits: Bool
+    /// There is nothing more to say than that all of it was stopped.
+    public var isPlain: Bool { gone.isEmpty && isAtHome && !moreWaits }
+    public init(gone: [String] = [], isAtHome: Bool = true, moreWaits: Bool = false) {
+        self.gone = gone; self.isAtHome = isAtHome; self.moreWaits = moreWaits
+    }
+}
+
 extension Pending {
     /// Whether this change, signed before libraries had a law, may still take effect by itself. One that is past its time
     /// and still not in force never will; neither will one whose time no home has said within a week. What it was signed
@@ -545,12 +567,18 @@ public struct SessionNotices: Equatable, Sendable {
     /// The changes in `waiting` that this app's own session signed. One signed elsewhere with a key this device also holds
     /// (a synced passkey) is not among them.
     package let madeHere: Set<String>
-    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [LostChange] = [], heldOff: String? = nil) {
-        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeAfterAll: madeAfterAll, heldOff: heldOff, madeHere: [])
+    /// This app's own permission to bring items in waits too. It is not in `waiting`, and a stop of the changes there stops
+    /// it with them: say so before (`LibraryFlowWords.StopChange.message(bringIn:)`).
+    public let stopsBringIn: Bool
+    public init(notices: Notices, waiting: [WaitingChange] = [], mayCancelWaiting: Bool = false, madeAfterAll: [LostChange] = [], heldOff: String? = nil,
+                stopsBringIn: Bool = false) {
+        self.init(notices: notices, waiting: waiting, mayCancelWaiting: mayCancelWaiting, madeAfterAll: madeAfterAll, heldOff: heldOff,
+                  stopsBringIn: stopsBringIn, madeHere: [])
     }
-    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [LostChange] = [], heldOff: String? = nil, madeHere: Set<String>) {
+    package init(notices: Notices, waiting: [WaitingChange], mayCancelWaiting: Bool, madeAfterAll: [LostChange] = [], heldOff: String? = nil,
+                 stopsBringIn: Bool = false, madeHere: Set<String>) {
         self.notices = notices; self.waiting = waiting; self.mayCancelWaiting = mayCancelWaiting
-        self.madeAfterAll = madeAfterAll; self.heldOff = heldOff; self.madeHere = madeHere
+        self.madeAfterAll = madeAfterAll; self.heldOff = heldOff; self.stopsBringIn = stopsBringIn; self.madeHere = madeHere
     }
     /// Transitions not yet shown or still pending, with signers, first-seen seq, deadline and `vetoable`.
     public var pending: [Pending] { notices.pending }
@@ -604,6 +632,7 @@ extension SessionError: LocalizedError {
         case .ownerRequired: "This step needs the account owner's key."
         case .changeRefused("fork"): "Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it."
         case .changeRefused(let code): "The library’s home didn’t take this change (\(code.hasPrefix("refused:") ? String(code.dropFirst(8)) : code)), so this device didn’t keep it either."
+        case .waitingChanged: "What waits is not what was read, or nothing waits any more, so nothing was called off. See what waits now."
         case .insecureHome: "A home must be reached over HTTPS. This one is not, so it was not used."
         }
     }

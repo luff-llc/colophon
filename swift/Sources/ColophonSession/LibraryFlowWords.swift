@@ -120,13 +120,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("This is your library from another device", lines)
     }
-    func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func removed(_ removed: RemovedDevice) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from your library"
         if let since = removed.since { title += " \(Self.onDay(since))" }
         var lines: [String] = []
         if removed.canUsePasskey {
             lines.append("If that was a mistake, use your library’s passkey to come back: \(thisDevice) gets a new key, and the passkey lets it in.")
-        } else if canAskAnotherDevice {
+        } else if removed.canAskAgain {
             lines.append("You can ask a device that has your library to let \(thisDevice) back in.")
         }
         let stays = removed.canStillRead ? "What is already here stays on \(thisDevice). " : ""
@@ -321,6 +321,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changedMeanwhile: "The libraries changed while this ran. Try again."
         case .homeUnreachable: "Your home couldn’t be reached. Check the connection and try again."
         case .iCloudStopped: "iCloud hasn’t sent all of your library yet. Check that \(thisDevice) is online, is signed in to iCloud and has free storage, then try again. Your items are still in iCloud."
+        case .historyUnclear: "The records on \(thisDevice) are incomplete, so it can’t ask again from here. Leave the library on \(thisDevice), then ask with the library’s address."
         case .earlierHomeUnreachable: "The home of \(appName)’s earlier library couldn’t be reached. Check the connection and try again."
         }
     }
@@ -379,13 +380,18 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "More access for “\(name)” is proposed. It takes effect \(Self.when(until, now: now)), when the computer that made your library enacts it."
         case .keyRemovedWithMore(let name):
             return "“\(name)” is being removed with other changes. Read them all in \(Page.waitingChanges), then finish them there."
+        case .deviceMayHoldKey(let name):
+            return "“\(name)” is removed. A key named “\(name)” is still in your library, and this device may hold it. If you don’t know that key, remove it in Keys: whoever holds it can change your library."
         case .changeWaiting(let until):
             guard let until, until > now else { return "This change takes effect after your library’s waiting period." }
             return "This change can take effect \(Self.when(until, now: now)), after your library’s waiting period."
         case .changeStaysWaiting:
             return "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
         case .changeReadsDifferently: return "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
-        case .changeNoLongerWaits: return "That change isn’t waiting any more: it took effect, or someone stopped it."
+        case .waitingChanged: return NoticeWords.waitingChanged
+        case .changeNoLongerWaits: return NoticeWords.noLongerWaits
+        case .onlyBringInWaits: return NoticeWords.onlyBringInWaits
+        case .changesStopped(let stopped): return NoticeWords.stopped(stopped)
         case .changeNotFinishedHere:
             return "\(capitalThisDevice) can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
@@ -608,6 +614,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let added = device.added { parts.append("added \(Self.day(added, now: now))") }
         if !device.isThisDevice, let seen = device.lastSeen { parts.append("seen \(Self.day(seen, now: now))") }
         if device.keyID != nil { parts.append("a key of your library") }
+        if device.mayHoldKey { parts.append("may hold a key of your library") }
         if let services = device.services {
             parts += services.map { "signs for \(Self.service($0))" }
         } else {
@@ -617,13 +624,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
         return Self.sentenceCase(parts.joined(separator: " · "))
     }
     public static let removeDevice = "Remove"
-    public func removeDeviceConfirmation(_ name: String) -> (title: String, message: String) {
-        removeDeviceConfirmation(name, holdsKey: false)
-    }
-    /// `holdsKey`: the device is also a key of the library, and its key is removed with it.
-    public func removeDeviceConfirmation(_ name: String, holdsKey: Bool) -> (title: String, message: String) {
-        let key = holdsKey ? " It is also a key of your library: its key is removed too, so it can’t change your library’s keys." : ""
-        return ("Remove “\(name)”?",
+    /// Says what becomes of the device's key of the library too.
+    public func removeDeviceConfirmation(_ device: LibraryDevice) -> (title: String, message: String) {
+        let key = device.keyID != nil ? " It is also a key of your library: its key is removed too, so it can’t change your library’s keys."
+            : device.mayHoldKey ? " It may also hold the key named “\(device.name)” in Keys, which stays. If that key is this device’s, remove it there too, or the device can still change your library." : ""
+        return ("Remove “\(device.name)”?",
                 "Once removal syncs, it can’t receive updates or change your library.\(key) Files it already downloaded stay on it.")
     }
 
@@ -659,6 +664,17 @@ public struct LibraryFlowWords: Sendable, Equatable {
         /// A chat app that asked through a device or agent. Its name is only what it says.
         public static func chatApp(_ name: String, through suggester: String) -> String {
             "a chat app that calls itself “\(name)”, through \(suggester)"
+        }
+        /// An app the library doesn't have yet. Its name and publisher are only what it says.
+        public static func claimed(_ app: LibraryApp) -> String {
+            "an app that calls itself " + quoted(app)
+        }
+        static func quoted(_ app: LibraryApp) -> String {
+            "“\(accountShownName(name: app.name))”" + (app.publisher.isEmpty ? "" : " by “\(accountShownName(name: app.publisher))”")
+        }
+        /// An app the library has: "Reader by Example".
+        static func known(_ app: LibraryApp) -> String {
+            accountShownName(name: app.name) + (app.publisher.isEmpty ? "" : " by " + accountShownName(name: app.publisher))
         }
         /// A row that can't be accepted, with why.
         public static let cannotAccept = "You can decline this suggestion. It can’t be accepted here."
@@ -758,8 +774,23 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// Asked before a key on this device stops a change that is waiting to take effect.
     public enum StopChange {
         public static let title = "Stop this change?"
-        public static let message = "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."
+        /// `bringIn`: `LibraryFlow.stopsBringIn`, or `SessionNotices.stopsBringIn`.
+        public static func message(bringIn: Bool) -> String {
+            "It won’t take effect, and neither will any other change that is waiting. If you didn’t make it, check your keys and devices afterwards."
+                + (bringIn ? " " + stopsBringIn : "")
+        }
+        static let stopsBringIn = "It also stops the permission you asked for here to bring your items in: you would have to ask again."
         public static let button = "Stop This Change"
+    }
+    /// Offered once something else waited than the person read (`LibraryNotice.Kind.waitingChanged`), and asked before it.
+    public enum StopAllChanges {
+        public static let title = "Stop everything that is waiting?"
+        /// `bringIn`: as for `StopChange.message(bringIn:)`.
+        public static func message(bringIn: Bool) -> String {
+            "Nothing that is waiting will take effect, whether you read it or not. What you or your other devices are waiting for stops too, and has to be made again."
+                + (bringIn ? " " + StopChange.stopsBringIn : "")
+        }
+        public static let button = "Stop Everything Waiting"
     }
 
     /// Asked before a device that was removed starts a new, empty library.

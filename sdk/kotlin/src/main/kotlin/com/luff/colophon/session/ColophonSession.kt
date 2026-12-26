@@ -739,6 +739,35 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         try { val (made, snapshot) = worker.writeAgain(); apply(snapshot); if (made) requestSync() }
         catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
     }
+    /**
+     * What this app wrote before its library removed it, and that never got there, once it is let in again. It syncs
+     * first and needs every home's whole answer, because a change that only didn't arrive yet looks the same. Show the
+     * person each one, and what it would go over ([UnsentChange.newer]), before [writeUnsent].
+     */
+    suspend fun unsentChanges(): UnsentChanges {
+        wholeSync()
+        return facade { worker.unsentChanges() }
+    }
+    /**
+     * Writes the [picked] changes again as this app's own, in their old order and with today's date. Only when the person
+     * asks, with the changes as they were shown: one that would go over something newer than that is left. Returns what is
+     * left, with the reasons. When it was cut short, call it again: nothing is written twice.
+     */
+    suspend fun writeUnsent(picked: List<UnsentChange>): UnsentChanges {
+        wholeSync()
+        return facade {
+            try {
+                val wrote = worker.writeUnsent(picked)
+                apply(wrote.snapshot)
+                if (wrote.made) requestSync()
+                val left = worker.unsentChanges()
+                left.copy(changes = left.changes.map { it.copy(refusal = it.refusal ?: wrote.refused[it.id]) })
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { handleCommandError(e); throw e }
+        }
+    }
+    private suspend fun wholeSync() {
+        if (!syncNow() || homeFaults.isNotEmpty() || homeIssues.isNotEmpty()) throw SessionError.NotReady()
+    }
     /** How many homes hold a verified receipt for a transition, out of how many the account names. */
     suspend fun receipts(obj: String): Pair<Int, Int> = worker.receipts(obj).let { it.first to it.second }
 
@@ -795,7 +824,11 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     // Exchange with the homes
 
-    /** Runs one exchange with every home now and refreshes when something arrived. False when it failed. Passes never overlap. */
+    /**
+     * Runs one exchange with every home now and refreshes when something arrived. False when it failed. True also when a home
+     * did not take, or not yet, what this device sent (`homeFaults`, `homeIssues`): `lastSyncedMs` moves only when every home took
+     * it all. Passes never overlap.
+     */
     suspend fun syncNow(): Boolean {
         if (!homesConfigured) return false
         return syncMutex.withLock { facade {
@@ -839,10 +872,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
                 result.unauthorized -> HomeSyncState.Unauthorized
                 result.failed -> HomeSyncState.Error(
                     if (result.faults.any { it.cannotReadHistory }) HomeWords.CANNOT_READ else "A home exchange could not finish.")
-                result.unavailable -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
+                result.offline -> HomeSyncState.Offline(HomeWords.UNAVAILABLE)
                 else -> HomeSyncState.Idle
             }
-            val whole = settledWhole(status, result.issues.toList(), result.faults.toList())
+            val whole = !result.leftOpen && settledWhole(status, result.issues.toList(), result.faults.toList())
             set { copy(homeFaults = result.faults.toList(), homeIssues = result.issues.toList(), syncState = status,
                 // An exchange that left something undone at a home is no sync: the last one stays when it was.
                 lastSyncedMs = if (whole) worker.configuration.now() else lastSyncedMs,

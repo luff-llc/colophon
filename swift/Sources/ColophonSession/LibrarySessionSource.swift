@@ -20,8 +20,11 @@ import Foundation
     func retryHeldOff() async
     /// Writes again what was written here after a change that came second.
     func writeAgain() async throws
-    /// Calls off every waiting change of law.
-    func cancelChanges() async throws
+    /// Calls off every waiting change of law, when the person read each (`only`). Otherwise it throws
+    /// `SessionError.waitingChanged`. The result says whether the homes have the stop.
+    func cancelChanges(only: [String]) async throws -> StoppedChanges
+    /// Calls off every waiting change of law, read or not.
+    func cancelAllChanges() async throws -> StoppedChanges
     /// The removal follow-up's one action, and keeping what a removed key admitted (§17.5).
     func removeFollowUp(seq: UInt64) async throws
     func keepFollowUp(seq: UInt64) async throws

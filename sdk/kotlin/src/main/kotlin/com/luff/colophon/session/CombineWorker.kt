@@ -154,7 +154,7 @@ private suspend fun SessionWorker.heldManifest(namespace: String, digest: String
 @JvmSynthetic internal suspend fun SessionWorker.settledExchange() {
     repeat(HomeLimits.FINAL_PASSES) {
         val result = exchange() ?: throw SessionError.NotReady()
-        if (!result.failed && !result.unauthorized && !result.unavailable && !result.stopped && result.issues.isEmpty() && result.faults.isEmpty()) return
+        if (!result.failed && !result.unauthorized && !result.offline && !result.stopped && result.issues.isEmpty() && result.faults.isEmpty()) return
         val short = result.issues.all { it.problem is HomeProblem.TooManySteps } && result.faults.all { it.fault.kind == ExchangeFaultKind.MORE }
         if (result.unauthorized || result.stopped || !short) throw CombineFailure.HomeRequired()
     }

@@ -76,7 +76,7 @@ extension DeviceLibraryFlow {
         return members.map { member in
             var device = LibraryDevice(id: member.id, name: member.label, isThisDevice: member.id == session?.memberID,
                                        added: dates[member.since], lastSeen: nil)
-            device.keyID = deviceKey(of: member, among: deviceKeys, devices: members)
+            (device.keyID, device.mayHoldKey) = deviceKey(of: member, among: deviceKeys)
             device.reads = member.grant?.readable ?? []
             device.changes = member.grant?.writable ?? []
             device.suggests = member.grant?.proposalOnly ?? []
@@ -92,15 +92,19 @@ extension DeviceLibraryFlow {
     }
 
     /// The key of the library a device holds: the one that names it as its holder (`keyRequest` does), or, for a key
-    /// made before keys named their device, the one device key with its name while only one device has that name.
-    private func deviceKey(of member: AccountMember, among keys: [Controller], devices: [AccountMember]) -> String? {
+    /// made before keys named their device, the one with its name, added while the device was in, when nobody else who was
+    /// ever let in, device, app or agent, had a name that reads like it. Someone who only asks is no member, so
+    /// a request under that name changes nothing. Otherwise a key that reads like the device is only one it may hold.
+    private func deviceKey(of member: AccountMember, among keys: [Controller]) -> (id: String?, mayHold: Bool) {
         if member.id == session?.memberID {
-            return keys.first { $0.id == deviceOwnerID }?.id
+            return (keys.first { $0.id == deviceOwnerID }?.id, false)
         }
-        if let held = keys.first(where: { $0.holder == member.id }) { return held.id }
-        let named = keys.filter { $0.label == member.label && $0.holder == nil && $0.id != deviceOwnerID }
-        guard named.count == 1, devices.filter({ $0.label == member.label }).count == 1 else { return nil }
-        return named[0].id
+        if let held = keys.first(where: { $0.holder == member.id }) { return (held.id, false) }
+        let alike = keys.filter { $0.holder == nil && $0.id != deviceOwnerID && accountLabelsReadAlike(a: $0.label, b: member.label) }
+        guard let key = alike.first else { return (nil, false) }
+        let others = (session?.members ?? []).contains { !$0.provisional && $0.id != member.id && accountLabelsReadAlike(a: $0.label, b: member.label) }
+        let its = alike.count == 1 && key.label == member.label && key.addedSeq >= member.since && !others
+        return its ? (key.id, false) : (nil, true)
     }
 
     public var access: [LibraryAccess] {
@@ -336,7 +340,7 @@ extension DeviceLibraryFlow {
         if let replacing {
             try await finishReplacement(replacing, with: key, descriptor: descriptor, in: session, account: account)
         }
-        if !(await session.syncNow()) { notice = LibraryNotice(kind: .notSyncing) }
+        if await session.sync() != .synced { notice = LibraryNotice(kind: .notSyncing) }
         if let replacing, session.libraryKeys.contains(where: { $0.id == replacing }) {
             if notice == nil { notice = LibraryNotice(kind: .keyPending) }
         } else {
@@ -496,7 +500,7 @@ extension DeviceLibraryFlow {
             }
             do {
                 try await session.enactChange(shown.id, keeping: try retainedPasskeys(in: session, excluding: Set(removed)))
-                if session.hasConfiguredHomes, session.settledSyncState != .idle { notice = LibraryNotice(kind: .notSyncing) }
+                if !(await session.homesHaveAll()) { notice = LibraryNotice(kind: .notSyncing) }
             } catch let refused as SessionError where refused == .wouldTakeBack {
                 notice = LibraryNotice(kind: .changeStaysWaiting)
             } catch SessionError.invalidCommand {
@@ -509,32 +513,63 @@ extension DeviceLibraryFlow {
         }
     }
 
-    public func stopChanges() async {
+    public func stopChanges(_ shown: [LibraryWaitingChange]) async {
         await manage { session in
-            try await session.cancelChanges()
-            // A key this device was adding with one is not waiting any more.
-            if let held = pendingKeyHeld, let account = session.libraryID, !session.libraryKeys.contains(where: { $0.id == held.id }),
-               !session.notices.waiting.contains(where: { $0.addsKeys.contains { $0.id == held.id } }) {
-                try clearPendingKey(held.note, account: account)
+            // Read from what this device holds: a sync first could put one in force that is due.
+            let now = waitingChanges
+            guard !now.isEmpty else {
+                notice = noneWaits
+                return
             }
-            if session.hasConfiguredHomes, session.settledSyncState != .idle { notice = LibraryNotice(kind: .notSyncing) }
+            guard LibraryWaitingChange.same(shown, now) else {
+                notice = LibraryNotice(kind: .waitingChanged)
+                return
+            }
+            try await stop(in: session) { try await session.cancelChanges(only: shown.map(\.id)) }
         }
         reloadPendingKey()
     }
-
-    public func removeDevice(_ id: String) async {
+    public func stopAllChanges() async {
         await manage { session in
-            guard let device = devices.first(where: { $0.id == id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
+            try await stop(in: session) { try await session.cancelAllChanges() }
+        }
+        reloadPendingKey()
+    }
+    public var stopsBringIn: Bool { session?.notices.stopsBringIn ?? false }
+    private var noneWaits: LibraryNotice { LibraryNotice(kind: stopsBringIn ? .onlyBringInWaits : .changeNoLongerWaits) }
+    private func stop(in session: ColophonSession, _ cancel: @MainActor () async throws -> StoppedChanges) async throws {
+        do {
+            let stopped = try await cancel()
+            if !stopped.isPlain { notice = LibraryNotice(kind: .changesStopped(stopped)) }
+        } catch SessionError.waitingChanged {
+            // `waitingChanges` has what waits now, for the person to read and stop.
+            notice = waitingChanges.isEmpty ? noneWaits : LibraryNotice(kind: .waitingChanged)
+            return
+        }
+        // A key this device was adding with one is not waiting any more.
+        if let held = pendingKeyHeld, let account = session.libraryID, !session.libraryKeys.contains(where: { $0.id == held.id }),
+           !session.notices.waiting.contains(where: { $0.addsKeys.contains { $0.id == held.id } }) {
+            // The stop stands without this, and what was said of it stays: Keys shows the key as waiting until it is cleared.
+            do { try clearPendingKey(held.note, account: account) } catch { Self.trace(error) }
+        }
+    }
+
+    public func removeDevice(_ shown: LibraryDevice) async {
+        await manage { session in
+            guard let device = devices.first(where: { $0.id == shown.id && !$0.isThisDevice }) else { throw SessionError.invalidCommand }
+            // The person said yes to what becomes of its key too.
+            guard device.keyID == shown.keyID, device.mayHoldKey == shown.mayHoldKey else { throw SessionError.staleRevision }
             // Its key of the library goes with it, or a lost phone could still change the library's keys and homes.
             let key = device.keyID.flatMap { keyID in keys.first { $0.id == keyID && !$0.isLastOwner } }
             do {
-                try await session.revoke(memberID: id, publish: true)
+                try await session.revoke(memberID: device.id, publish: true)
             } catch let refused as SessionError where refused == .needsProposal {
                 let delay = await session.changeDelay()
                 notice = LibraryNotice(kind: .changeNeedsProposal(until: settings.now().addingTimeInterval(delay)))
                 return
             }
             if let key { try await removeLibraryKey(key, in: session) }
+            if device.mayHoldKey, notice == nil { notice = LibraryNotice(kind: .deviceMayHoldKey(name: device.name)) }
         }
     }
 
@@ -567,7 +602,7 @@ extension DeviceLibraryFlow {
                   checked == review, self.session === session else { throw SessionError.staleRevision }
             outcome = .unconfirmed
             try await session.renewAccess(memberID: review.member, until: newEnd, reviewed: review)
-            if session.hasConfiguredHomes, !(await session.syncNow()) {
+            if session.hasConfiguredHomes, await session.sync() != .synced {
                 notice = LibraryNotice(kind: .notSyncing)
                 return
             }

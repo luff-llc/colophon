@@ -787,6 +787,14 @@ pub fn account_shown_name(name: String) -> String {
     colophon_core::v05::names::shown_name(&name)
 }
 
+/// Whether a person would take two labels for the same one: they may differ in case, width, spaces and characters that
+/// don't show. For a rule that must hold when someone chose a label to look like another's.
+#[cfg_attr(feature = "native05", uniffi::export)]
+#[cfg_attr(feature = "web05", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn account_labels_read_alike(a: String, b: String) -> bool {
+    colophon_core::v05::names::read_alike(&a, &b)
+}
+
 /// What a joining device shows beside its own membership request, for the person to compare with
 /// what the approving device shows (`AccountPairing.relayed_request`): twelve characters in three
 /// groups, such as `K7QF 9M2T XC4D`. It opens the library only once they say the two are the same.

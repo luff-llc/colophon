@@ -199,7 +199,7 @@ import ColophonSavedKit
         let shown = try #require(second.session.notices.waiting.first)
         #expect(shown.addsKeys.map(\.label) == ["Tablet"])
         #expect(shown.dueMs > Int64(Date().timeIntervalSince1970 * 1000))
-        try await second.session.cancelChanges()
+        #expect(try await second.session.cancelChanges(only: [shown.id]).gone.isEmpty)
         #expect(second.session.notices.waiting.isEmpty, "nothing waits on the second device: \(describe(second))")
         #expect(await settle(second), "\(describe(second))")
         #expect(await settle(first), "\(describe(first))")

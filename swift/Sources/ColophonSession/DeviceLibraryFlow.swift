@@ -1727,7 +1727,7 @@ import os
             access: [.read], location: kept.records,
             privateContainer: kept.privateContainer.deletingLastPathComponent()
                 .appendingPathComponent(pair.kept + ".decisions", isDirectory: true),
-            keys: kept.keychain.keys, ownerController: NoOwnerHere(), homes: [], deviceSecrets: kept.keychain.secrets,
+            keys: (try? kept.keychain.keys(of: pair.kept)) ?? kept.keychain.keys, ownerController: NoOwnerHere(), homes: [], deviceSecrets: kept.keychain.secrets,
             now: settings.now)
         config.combineSourceOnly = true
         config.scheduler = kept.scheduler
@@ -2162,7 +2162,7 @@ import os
         forgetSynced()
         var recorded = false
         do {
-            if kept.homesConfigured, await !kept.syncNow() { throw SessionError.syncRequired }
+            if kept.homesConfigured, await kept.sync() != .synced { throw SessionError.syncRequired }
             try await checkAside(pair)
             // The kept record wins on reopen. If it still says "bringing", a
             // source-only save would look like a return the person never started.
@@ -2883,9 +2883,11 @@ import os
     /// What the device holds, for the machine: keychain and a file listing, no network and no engine.
     private func deviceFacts(_ records: LibraryRecords) async throws -> DeviceMachine.Facts {
         launchRecords = records
+        try await app.keychain.finishReplacingKey()
         let hasKey = try app.keychain.hasMemberKey()
         let note = try app.keychain.selected()
-        let memberID: String? = hasKey ? try await KeyCustody.keyID(of: app.keychain.keys) : nil
+        let keys = try note.map { try app.keychain.keys(for: $0) } ?? app.keychain.keys
+        let memberID: String? = hasKey ? try await KeyCustody.keyID(of: keys) : nil
         let hasOwner = try app.keychain.hasOwnerKey()
         deviceOwnerID = hasOwner ? try await KeyCustody.keyID(of: app.keychain.ownerKeys) : nil
         return DeviceMachine.Facts(
@@ -3011,7 +3013,8 @@ import os
                 return
             }
             let since = sinceMs.map(Self.date)
-            let removed = RemovedDevice(since: since, canStillRead: canStillRead, canUsePasskey: await libraryHasPasskey())
+            var removed = RemovedDevice(since: since, canStillRead: canStillRead, canUsePasskey: await libraryHasPasskey())
+            removed.canAskAgain = note.home != nil
             do { try showRemoval(removed, account: note.account, member: member) }
             catch { state = .cannotOpen(.other) }
         case .cannotOpen(let reason):
@@ -3219,7 +3222,7 @@ import os
         case .ownerKey: provider = app.keychain.ownerKeys
         case .none: provider = NoOwnerHere()
         }
-        launchMember = try await KeyCustody.keyID(of: app.keychain.keys)
+        launchMember = try await KeyCustody.keyID(of: app.keychain.keys(for: note))
         let opening: DeviceOpening
         do {
             opening = try await OpenTiming.measure("launch.deviceOpen") { try await ColophonDevice.open(app, owner: provider, listing: listing) }
@@ -3747,7 +3750,7 @@ import os
             Self.trace("appointed: \(outcome) phase \(session.phase) usable \(session.hasUsableContent) keys \(session.libraryKeys.count)")
             guard outcome == .done else { throw SessionError.notReady }
 
-            let synced = await session.syncNow()
+            let synced = await session.sync() == .synced
             Self.trace("synced \(synced): phase \(session.phase) usable \(session.hasUsableContent) keys \(session.libraryKeys.count) state \(session.settledSyncState)")
             try app.keychain.updateAccount(account) { note in
                 guard note.home == nil || note.home == address else { throw SessionError.destinationChanged }
@@ -3778,6 +3781,9 @@ import os
         format.dateFormat = "MMMM yyyy"
         return "LUFF library, made in \(settings.appName), " + format.string(from: settings.now())
     }
+
+    /// This device's key was let in to `library` before it left, and was removed there since.
+    private struct KeyRemoved: Error { let library: String, member: String }
 
     /// The passkey the person chose was not one that opens this library.
     private enum PasskeySignInRefusal: Error {
@@ -3837,7 +3843,9 @@ import os
         await signInWithPasskey(typedHome: text)
     }
 
-    private func signInWithPasskey(typedHome: String?) async {
+    /// `comingBackWith`: the passkeys of the library this device was removed from and now asks (`askToBeLetInAgain`): no
+    /// other passkey is taken. `renewed`: the device's key was replaced on the way, once.
+    private func signInWithPasskey(typedHome: String?, comingBackWith passkeys: [Data]? = nil, renewed: Bool = false) async {
         guard canSignInWithPasskey, !isWorking else { return }
         // From `.removed`: this device comes back with a fresh key, which the passkey lets in.
         var comingBack = false
@@ -3864,10 +3872,31 @@ import os
         defer { isWorking = false }
         passkeySetAside = nil
         do {
-            _ = try await openWithPasskey(immediatelyAvailable: false, replacing: replacing, typedHome: typedHome)
+            _ = try await openWithPasskey(immediatelyAvailable: false, replacing: replacing, typedHome: typedHome,
+                                          asking: waitingFor, passkeys: passkeys)
+        } catch let gone as KeyRemoved where !renewed {
+            // Nothing was let in or moved yet. The library open here stays this device's, with the key that opened it.
+            if let replacing {
+                await dropApproval(in: replacing)
+                await replacing.lock()
+                replacing.stopSync()
+                session = nil
+            }
+            do {
+                try app.keychain.oweNewKey(insteadOf: gone.member, in: gone.library)
+                try await app.keychain.finishReplacingKey()
+            } catch {
+                recordFailure(error)
+            }
+            if let waitingFor { try? app.keychain.setAccountForOpening(waitingFor) }
+            state = previous
+            if replacing != nil { await performLaunch(quietPasskey: false) }
+            isWorking = false
+            await signInWithPasskey(typedHome: typedHome, comingBackWith: passkeys, renewed: true)
         } catch {
             Self.trace(error)
             Self.log.notice("passkey sign-in failed: \(Self.kind(of: error), privacy: .public)")
+            recordFailure(error)
             let kind = Self.notice(for: error)
             if let waitingFor, (try? app.keychain.selected()) == nil {
                 try? app.keychain.setAccountForOpening(waitingFor)
@@ -3898,12 +3927,15 @@ import os
     @ObservationIgnored private var passkeySetAside: SetAsideRecords?
 
     @discardableResult
-    private func openWithPasskey(immediatelyAvailable: Bool, replacing: ColophonSession? = nil, typedHome: String? = nil) async throws -> Bool {
+    private func openWithPasskey(immediatelyAvailable: Bool, replacing: ColophonSession? = nil, typedHome: String? = nil,
+                                 asking: DeviceAccount? = nil, passkeys only: [Data]? = nil) async throws -> Bool {
         // A device that holds a library's records but not its keys knows which library it is and which passkeys open
         // it: offer only those, so another app's or another library's passkey is not offered at all.
         let found = replacing == nil ? try await LibraryRecords.inspect(app.records, now: settings.now()).account : nil
-        let allowed = found == nil ? []
-            : await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())
+        let comingBackTo = only == nil ? nil : asking?.account
+        let allowed: [Data] = if let only { only } else if found == nil { [] } else {
+            await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now())
+        }
         let passkeys = DiscoverablePasskeys(rp: settings.relyingParty, ceremonies: ceremonies,
                                            preferImmediatelyAvailableCredentials: immediatelyAvailable,
                                            allowedCredentials: allowed)
@@ -3932,12 +3964,12 @@ import os
                 throw PasskeySignInRefusal.notALibraryPasskey
             }
             account = named
-        } else if let found, pickedFromList {
-            account = found
+        } else if let known = found ?? comingBackTo, pickedFromList {
+            account = known
         } else {
             throw PasskeySignInRefusal.notALibraryPasskey
         }
-        if let found, found != account { throw PasskeySignInRefusal.anotherLibrary }
+        if let known = found ?? comingBackTo, known != account { throw PasskeySignInRefusal.anotherLibrary }
 
         if let replacing {
             guard let old = replacing.libraryID, old != account, try app.keychain.selected()?.account == old else {
@@ -3962,8 +3994,10 @@ import os
         } else {
             typed = nil
         }
-        let located: URL? = typed == nil ? await settings.locate?(account) : nil
-        let address = typed ?? located ?? defaultAddress
+        // The home this device already asks for the same library.
+        let asked = asking.flatMap { $0.account == account && $0.comparesCheck != true ? $0 : nil }
+        let located: URL? = typed == nil && asked?.home == nil ? await settings.locate?(account) : nil
+        let address = typed ?? asked?.home ?? located ?? defaultAddress
         let isDefaultHome = SessionWorker.base(address.absoluteString) == SessionWorker.base(defaultAddress.absoluteString)
         let homeLabel = isDefaultHome ? settings.defaultHomeLabel : (address.host() ?? settings.defaultHomeLabel)
         let configuration = HomeConfiguration(endpoint: address, label: homeLabel, transport: app.homeTransport)
@@ -3978,7 +4012,11 @@ import os
         var attempt = 0
         var admitted: (history: PasskeyHistory, descriptor: KeyDescriptor, owner: PasskeyProvider, member: String,
                        accepted: AdmittedHistory, deviceOwns: Bool)?
-        var anchor = (seq: UInt64(1), digest: account)
+        // How far the history went is known of the library, wherever the address came from.
+        let notes = [asking, try app.keychain.selected(), try app.keychain.savedLibrary(account)]
+        let known = notes.compactMap { $0 }.filter { $0.account == account }.map(\.knownHead)
+            .reduce(try app.keychain.historyMark(of: account), KnownHead.further)
+        var anchor = (seq: known?.seq ?? 1, digest: known?.digest ?? account)
         while admitted == nil {
             attempt += 1
             var staging = app
@@ -4004,6 +4042,9 @@ import os
             do {
                 switch try await join.fetchDeviceHistory() {
                 case .notAdmitted:
+                    if try app.keychain.savedLibrary(account)?.letInWith == member {
+                        throw KeyRemoved(library: account, member: member)
+                    }
                     accepted = try await join.approveOwnJoinWithPasskey(
                         history: history, retryWith: attempt < Self.passkeyAdmissionAttempts ? passkeys : nil
                     ) { _ in admissionSession }.history
@@ -4018,6 +4059,10 @@ import os
                     }
                     accepted = existing
                 }
+            } catch JoinError.rejected(code: "refused:revoked", detail: _)
+                where (try? app.keychain.savedLibrary(account))?.letInWith == member {
+                await admissionSession.lock()
+                throw KeyRemoved(library: account, member: member)
             } catch let fork as ColophonJoin.StagedGrantFork {
                 await admissionSession.lock()
                 anchor = fork.anchor
@@ -4065,6 +4110,7 @@ import os
         guard try app.keychain.selected() == nil, !latest.hasRecords || latest.account == account else {
             throw SessionError.destinationChanged
         }
+        try app.keychain.keepShownHistory(of: account, accepted.files)
         try await ColophonJoin.store(accepted.files, request: accepted.request, member: member, medium: app.records.resolve())
         var note = DeviceAccount(account: account, home: address, homeLabel: homeLabel)
         note.apps = [settings.appName]
@@ -4144,7 +4190,7 @@ import os
             // or a restart can now resume the ordinary join without moving the old records.
             var note = try app.keychain.savedLibrary(target.account) ??
                 DeviceAccount(account: target.account, home: target.home, homeLabel: target.home.host() ?? "Home")
-            note.memberID = try await KeyCustody.keyID(of: kept.keychain.keys)
+            note.memberID = try await KeyCustody.keyID(of: kept.keychain.keys(of: target.account))
             note.home = target.home
             note.joiningKeptLabel = successor.label
             note.joiningKeptFrom = from
@@ -4204,12 +4250,14 @@ import os
             guard try app.keychain.selectionRevision(for: removed.account, member: removed.member) == removed.revision else {
                 throw SessionError.destinationChanged
             }
-            try app.keychain.deselect(removed.account, revision: removed.revision)
-            try await app.keychain.replaceMemberKey(removed.member)
+            try app.keychain.deselect(removed.account, revision: removed.revision, removed: removed.member)
             removedSelection = nil
+            try await app.keychain.finishReplacingKey()
             return true
         } catch {
             Self.trace(error)
+            // The device has left already, and only its new key is missing: the launch makes it.
+            if removedSelection == nil { await performLaunch(quietPasskey: false) }
             notice = LibraryNotice(kind: .couldNotFinish)
             return false
         }
@@ -4240,10 +4288,14 @@ import os
             if let revision = try? self.app.keychain.selectionRevision(for: account, member: member) {
                 self.removedSelection = (account, member, revision)
             }
-            self.state = .removed(RemovedDevice(since: since, canStillRead: false, canUsePasskey: await self.libraryHasPasskey()))
+            var removed = RemovedDevice(since: since, canStillRead: false, canUsePasskey: await self.libraryHasPasskey())
+            removed.canAskAgain = (try? self.app.keychain.selected())?.home != nil
+            self.state = .removed(removed)
         }
         do {
-            try showRemoval(RemovedDevice(since: nil, canStillRead: false), account: account, member: member)
+            var removed = RemovedDevice(since: nil, canStillRead: false)
+            removed.canAskAgain = try app.keychain.selected()?.home != nil
+            try showRemoval(removed, account: account, member: member)
         } catch {
             removedSelection = nil
             state = .unreachable
@@ -4306,20 +4358,16 @@ import os
             }
             let removedRevision = removed?.revision
             do {
-                if nothingHere { try keychain.deselect(account) }
+                if nothingHere { try keychain.deselect(account, removed: removedMember) }
                 else {
                     try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
-                        try keychain.deselect(account, revision: removedRevision)
+                        try keychain.deselect(account, revision: removedRevision, removed: removedMember)
                     }
                 }
             } catch {
                 await leaving?.unlock()
                 if let leaving, let push { Task { _ = await leaving.setPush(push) } }
                 throw error
-            }
-            if let removedMember {
-                // The library is left either way.
-                do { try await keychain.replaceMemberKey(removedMember) } catch { recordFailure(error) }
             }
             session = nil
             removedSelection = nil
@@ -4329,6 +4377,117 @@ import os
             // Leaving opens a fresh local library without asking for a passkey.
             await performLaunch(quietPasskey: false)
         } catch { notice = failed(error) }
+    }
+
+    /// This device was removed from its library, and asks it for a new way in: from `.removed`, or from the open library
+    /// once its home says so (`ColophonSession.removedAtHome`). It goes on with a new key, because a library never lets a
+    /// removed key in again. Its records here are set aside, and this device waits, as any that asks. With the passkey
+    /// the person is then asked for it, and it lets this device in at once; closing the prompt leaves the device waiting.
+    public func askToBeLetInAgain(withPasskey: Bool) async {
+        guard allowsDeviceLibraryActions, !isWorking else { return }
+        notice = nil
+        let closed = await closeRemoved()
+        guard case .removed = state, let removed = removedSelection else {
+            if notice == nil { unavailableAction() }
+            return
+        }
+        guard let passkeys = await goOnAsking(removed, withPasskey: withPasskey, closed: closed) else { return }
+        // The records that name the library's passkeys are set aside now: they were read before.
+        if withPasskey, !passkeys.isEmpty, case .waiting = state { await signInWithPasskey(typedHome: nil, comingBackWith: passkeys) }
+    }
+
+    /// An open library that `closeRemoved` closed.
+    private struct ClosedLibrary { let push: PushRoute? }
+
+    /// Sets the records aside and notes, in the same step, that the device asks and owes itself a new key; the launch does
+    /// the rest, now or after the app was stopped. The library's passkeys; nil when nothing was done.
+    private func goOnAsking(_ shown: (account: String, member: String, revision: UUID), withPasskey: Bool,
+                            closed: ClosedLibrary?) async -> [Data]? {
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        await removalLock?.value
+        removalLock = nil
+        let removed = removedSelection ?? shown
+        do {
+            guard removed.account == shown.account, removed.member == shown.member,
+                  let note = try app.keychain.selected(), note.account == removed.account, note.home != nil else {
+                throw SessionError.destinationChanged
+            }
+            let records = try await LibraryRecords.inspect(app.records, now: settings.now())
+            guard records.account == removed.account,
+                  try app.keychain.selectionRevision(for: removed.account, member: removed.member) == removed.revision else {
+                throw SessionError.destinationChanged
+            }
+            let passkeys = withPasskey
+                ? await LibraryRecords.passkeyCredentials(app.records, rp: settings.relyingParty, now: settings.now()) : []
+            let keychain = app.keychain
+            let head = try await LibraryRecords.knownHead(app.records, account: removed.account, keychain: app.keychain,
+                                                          now: settings.now())
+            // Stopped between the move and the note, the device finds no records and asks: it must know its key is gone.
+            try keychain.updateAccount(removed.account) {
+                $0.leftWith = removed.member
+                $0.knownHead = KnownHead.further($0.knownHead, head)
+            }
+            let revision = try keychain.selectionRevision(for: removed.account, member: removed.member)
+            try await LibraryRecords.setAside(app.records, privateContainer: app.privateContainer, now: settings.now()) {
+                try keychain.goOnAsking(removed.account, removed: removed.member, revision: revision, knownHead: head)
+            }
+            removedSelection = nil
+            home = nil
+            state = .starting
+            await performLaunch(quietPasskey: false)
+            return passkeys
+        } catch {
+            if let closed {
+                // Only the home's word closed the library: it opens again, as it was.
+                removedSelection = nil
+                await performLaunch(quietPasskey: false)
+                if let push = closed.push, let session { Task { _ = await session.setPush(push) } }
+            }
+            notice = failed(error)
+            return nil
+        }
+    }
+
+    /// Closes the open library when its home, asked again now, still says that this device was removed, and shows that.
+    /// Nil when no library was closed. `.removed` needs no such question: this device shows it only for a removal it read
+    /// in the library's own signed history (`SessionPhase.denied`), or for what this just asked.
+    private func closeRemoved() async -> ClosedLibrary? {
+        guard case .open = state, let session, session.removedAtHome, let account = session.libraryID,
+              let member = session.memberID else { return nil }
+        isWorking = true
+        notice = nil
+        defer { isWorking = false }
+        _ = await session.syncNow()
+        guard session === self.session, case .open = state else { return nil }
+        // After an exchange that got no answer or broke off, the session still holds the refusal of the one before.
+        switch Self.syncStatus(of: session) {
+        case .removed where session.settledSyncState == .unauthorized: break
+        case .offline:
+            notice = LibraryNotice(kind: .couldNotFinish, cause: .homeUnreachable)
+            return nil
+        default:
+            notice = LibraryNotice(kind: .couldNotFinish)
+            return nil
+        }
+        await dropApproval(in: session)
+        let push = await session.forgetPush()
+        await session.lock()
+        do {
+            guard let note = try app.keychain.selected(), note.account == account else { throw SessionError.destinationChanged }
+            var removed = RemovedDevice(since: nil, canStillRead: true, canUsePasskey: await libraryHasPasskey())
+            removed.canAskAgain = note.home != nil
+            try showRemoval(removed, account: account, member: member)
+            pendingApproval = nil
+            self.session = nil
+            return ClosedLibrary(push: push)
+        } catch {
+            await session.unlock()
+            if let push { Task { _ = await session.setPush(push) } }
+            notice = failed(error)
+            return nil
+        }
     }
 
     /// The library this device selected but can't open, when the problem lets the person leave it.
@@ -4404,6 +4563,7 @@ import os
         case SessionError.destinationChanged, SessionError.staleRevision, SessionError.changeRefused: .changedMeanwhile
         case StorageError.downloading: .iCloudStopped
         case is EarlierHomeUnreachable: .earlierHomeUnreachable
+        case is HistoryUnclear: .historyUnclear
         case CombineFailure.homeRequired, is HomeTransportError, is JoinError: .homeUnreachable
         default: nil
         }
