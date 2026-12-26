@@ -4,6 +4,7 @@ import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountPairing
+import com.luff.colophon.Controller
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.HomeStatus
 import com.luff.colophon.PairingStage
@@ -1129,11 +1130,21 @@ class DeviceLibraryFlow(
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
             becomeKey = becomeKey(sessionState),
+            removedDeviceKeys = keys.filter { it.removedDevice != null },
         )
     }
 
     private fun keys(st: SessionState): List<LibraryKey> {
         val waitingChanges = st.notices.waiting
+        val removed = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt != null }
+        val here = st.members.filter { it.kind == AccountMemberKind.DEVICE && it.revokedAt == null }.map { it.label }.toSet()
+        /** The device that held key [c] and was removed, by the rule [devices] knows a device's key by. */
+        fun removedHolder(c: Controller): String? = when {
+            c.form == SignForm.WEBAUTHN || c.id == deviceOwnerId -> null
+            c.holder != null -> removed.lastOrNull { it.id == c.holder }?.label
+            c.label in here || st.libraryKeys.count { it.label == c.label && it.holder == null && it.form != SignForm.WEBAUTHN && !it.provisional } != 1 -> null
+            else -> removed.lastOrNull { it.label == c.label }?.label
+        }
         val askedRemovals = askedRemovals(st.libraryId)
         val dates = _entryDates.value
         val waiting = waitingKey()
@@ -1150,6 +1161,7 @@ class DeviceLibraryFlow(
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished, canFinish = unfinished,
                 isLastOwner = st.libraryOwnerSlots.none { c.id !in it },
                 isBeingRemoved = removal != null,
+                removedDevice = removedHolder(c),
                 removalEnded = removal == null && c.id in askedRemovals,
                 // Until a home recorded it, it can't be finished, whatever the clock says.
                 removingAtMs = removal?.takeIf { it.recorded || it.dueMs > settings.now() }?.dueMs,
@@ -1531,11 +1543,20 @@ class DeviceLibraryFlow(
         val facts = facts(session.state.value)
         val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
         val key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k && !it.isLastOwner } }
-        if (!revokeOrSayWhen(session, id)) return@act
-        if (key != null) try { removeKeyNow(session, key) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            // A closed prompt, say: the device is out, and what it holds may still open the library.
-            try { session.refresh() } catch (c: CancellationException) { throw c } catch (_: Exception) {}
-            if (session.libraryKeys.any { it.id == key.id }) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name) else throw e
+        val out = try { revokeOrSayWhen(session, id) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            readAgain(session)
+            if (session.state.value.members.none { it.id == id && it.revokedAt != null }) throw e
+            true
+        }
+        if (!out) return@act
+        // From here the device is out, whatever becomes of its key: what the library holds then says what the person hears.
+        if (key != null) {
+            try { removeKeyNow(session, key) } catch (e: CancellationException) { throw e } catch (_: Exception) { readAgain(session) }
+            if (session.libraryKeys.any { it.id == key.id } && notice.value !is LibraryFlowNotice.KeyRemovedWithMore) {
+                val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
+                _notice.value = if (removal == null) LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name)
+                    else LibraryFlowNotice.RemovedDeviceKeyWaits(device.name, removal.knownEnd(settings.now()))
+            }
         }
         refreshDates(session)
     }
@@ -1545,6 +1566,11 @@ class DeviceLibraryFlow(
         val session = openSession()
         if (access(session.state.value).none { it.id == id }) throw SessionError.InvalidCommand()
         revokeOrSayWhen(session, id)
+    }
+
+    /** After a step that threw: what the library holds now, not what the step said, tells how far it got. */
+    private suspend fun readAgain(session: ColophonSession) {
+        try { session.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }
 
     private suspend fun revokeOrSayWhen(session: ColophonSession, id: String): Boolean =
@@ -1695,12 +1721,20 @@ class DeviceLibraryFlow(
         // This app's own key can't sign its own removal: the passkey this app keeps does.
         val other = if (key.id == signingKeyId) owner().takeIf { KeyCustody.keyId(it) != key.id } else null
         other?.let { session.worker.useLibraryOwner(it) }
+        fun waits() = session.notices.waiting.any { key.id in it.dropsKeys }
+        val waited = waits()
         try {
-            if (!orProposed(session) { session.removeLibraryKey(key.id, ownerKeys(session, setOf(key.id))) }) return
-        } finally { if (other != null) chooseSigner(session) }
+            try {
+                if (!orProposed(session) { session.removeLibraryKey(key.id, ownerKeys(session, setOf(key.id))) }) return
+            } finally { if (other != null) chooseSigner(session) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            readAgain(session)
+            // Signed before it threw: the removal stands, and goes on as one.
+            if (session.libraryKeys.any { it.id == key.id } && (waited || !waits())) throw e
+        }
         // Noted before anything else can end it.
         session.libraryId?.let { library ->
-            if (session.notices.waiting.any { key.id in it.dropsKeys })
+            if (waits())
                 storeAskedRemovals(library, askedRemovals(library).filter { id -> session.libraryKeys.any { it.id == id } }.toSet() + key.id)
         }
         if (session.homes.isNotEmpty()) session.syncNow()

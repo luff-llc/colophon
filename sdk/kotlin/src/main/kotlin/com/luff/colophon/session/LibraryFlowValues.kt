@@ -38,6 +38,8 @@ sealed class LibraryFlowNotice {
     data class KeyRemovalWaiting(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Device [name] was removed, but its key [key] is still one of the library's: the person removes it in Keys. */
     data class RemovedDeviceKeyStays(val name: String, val key: String) : LibraryFlowNotice()
+    /** Device [name] was removed; its key goes too, but only once the library's delay is over: until [untilMs], when known. */
+    data class RemovedDeviceKeyWaits(val name: String, val untilMs: Long?) : LibraryFlowNotice()
     /** Key [name] stays: another change took effect before its removal, or someone stopped it ([LibraryKey.removalEnded]). */
     data class KeyRemovalEnded(val name: String) : LibraryFlowNotice()
     /** The library's own rules make this change wait: a computer with its key proposes it, for [untilMs]. */
@@ -123,6 +125,8 @@ data class LibraryKey(
     val removingAtMs: Long? = null,
     /** The change that removes it does more than that: it is finished from the list of waiting changes ([DeviceLibraryFlow.finishChange]), not by removing the key again. */
     val isRemovedWithMore: Boolean = false,
+    /** The device that held it, which was removed: whoever has that device can still use this key ([LibraryPageFacts.removedDeviceKeys]). */
+    val removedDevice: String? = null,
     /**
      * Its removal, asked for on this device, waits no more and it is still a key: another change took effect first, which
      * ends all that wait, or someone stopped it. Offer Remove Key again (unless [isLastOwner]) and Keep Key.
@@ -350,4 +354,6 @@ data class LibraryPageFacts(
     val accessParts: List<String>,
     /** How this app's own key can become a key of the library; null when it is one, or its change waits. */
     val becomeKey: BecomeKey? = null,
+    /** Those of [keys] whose device was removed and that are still keys, as the library says it: `words.removedDeviceKey` over the page, until they are gone. */
+    val removedDeviceKeys: List<LibraryKey> = listOf(),
 )
