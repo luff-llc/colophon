@@ -356,6 +356,33 @@ watch makes about a dozen signed calls an hour after its first few minutes; a me
 brings the wait back to 30 seconds. When the allowance is used up, it waits as long as
 the home asks, then goes on.
 
+`sync --watch` is for a program that has to act when something changes, such as a standing agent
+that works through this command. It follows the stream of each of the library's homes, makes an
+ordinary sync when one says that something changed, and prints one JSON line when parts of the
+library changed elsewhere:
+
+```
+{"at":"2026-12-26T08:00:00Z","changed":["garden"],"stream":true}
+```
+
+- `changed` names every part that changed since the line before, also when another command
+  fetched the change in between. What this member writes itself makes no line.
+- Read once when you start it. After that a line is the reason to read again.
+- `stream` is false when a home couldn't be followed. Then it asks every 30 seconds, or as often
+  as `--every` says (5 seconds or more), and longer apart while the home can't be reached. While
+  every home is followed it makes a sync of its own only every 5 minutes, about four signed calls.
+- It holds the member only for a sync, never while it waits. A command started during that sync
+  waits for it, up to 10 seconds, where it is refused beside any other command.
+- It goes on when the home or the network is away, and ends with exit 3 when the key's access
+  ends, once the library's home has said so: a member that is offline when its end passes may have
+  been given more time. It goes by this computer's clock, and it stays when an answer of the home
+  can't be read, also past the end. Its last line then says why (`"ok":false`). It also ends, with exit 2,
+  when the library needs a newer `colophon`. What it says to a person goes to standard error.
+- A signal ends it at once and leaves nothing behind: what a sync has fetched is kept, and the
+  system lets go of the member. It ends too when nobody reads its lines any more.
+- The stream goes straight to the home and not through a proxy from `HTTPS_PROXY`. Where only a
+  proxy gets out, it asks on the timer.
+
 ## Namespaces with your own record kinds
 
 An account can gain a namespace after it exists. Its record kinds are JSON documents, not
