@@ -72,6 +72,8 @@ public enum LibrarySyncStatus: Sendable, Equatable {
     case notAccepted(lastSynced: Date?)
     /// The library has a change this version of the app can't read. Changes stay on this device until the app is updated.
     case updateNeeded(lastSynced: Date?)
+    /// The home says this device was removed from the library. What it holds stays readable; nothing new comes or goes.
+    case removed(lastSynced: Date?)
 }
 
 /// Why a home refused this device's changes, as a person can act on it.
