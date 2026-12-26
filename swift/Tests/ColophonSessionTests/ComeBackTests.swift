@@ -75,7 +75,9 @@ import Testing
     /// The home says the device was removed, the person leaves, and the library lets the device in again.
     @Test func aDeviceRemovedElsewhereIsLetInAgain() async throws {
         let world = try await JoinCheckTests.World()
-        let app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        var app = world.fixture.app("Fresh", folder: true, items: MemoryKeychainItems(), transport: world.place)
+        let door = MembersOnly(world.place, keys: app.keychain.keys)
+        app.homeTransport = door
         let home = try #require(URL(string: world.home.base))
         guard case .waiting(let request) = try await ColophonDevice.join(app, account: world.library, home: home, homeLabel: "Home")
         else { Issue.record("expected to wait"); return }
@@ -92,6 +94,7 @@ import Testing
         let removed = try #require(session.memberID)
 
         try await owner.revoke(memberID: removed, publish: true)
+        door.remove(removed)
         _ = await session.syncNow()
         #expect(session.removedAtHome, "\(session.homeIssues) \(session.homeFaults)")
         #expect(session.hasUsableContent, "what is here stays readable")
@@ -114,5 +117,31 @@ import Testing
         #expect(owner.members.contains { $0.id == removed && $0.revokedAt != nil })
         await flow.session?.lock()
         await world.lock()
+    }
+}
+
+/// One device's way to a home that serves the history and the records to members only, as a real one does under
+/// `policy.history: members`: once `removed` names the device's key, that key hears `refused:revoked` and never sees why.
+final class MembersOnly: HomeTransport, @unchecked Sendable {
+    private let home: any HomeTransport
+    private let keys: any AsyncKeyProvider
+    private let lock = NSLock()
+    private var gone: Set<String> = []
+
+    init(_ home: any HomeTransport, keys: any AsyncKeyProvider) { self.home = home; self.keys = keys }
+
+    func remove(_ member: String) { lock.withLock { _ = gone.insert(member) } }
+
+    func send(_ request: HttpRequest) async throws -> HttpAnswer {
+        if ["/authority", "/records", "/changes"].contains(where: request.url.contains) {
+            let call = request.headers.first { $0.name.lowercased() == "authorization" }?.value
+            var caller = SimHome.caller(call).map { String($0.dropFirst("member:".count)) }
+            if caller == nil { caller = try await KeyCustody.keyID(of: keys) }
+            if let caller, lock.withLock({ gone.contains(caller) }) {
+                let body = try JSONSerialization.data(withJSONObject: ["result": "refused:revoked"])
+                return HttpAnswer(status: 403, headers: [], body: body)
+            }
+        }
+        return try await home.send(request)
     }
 }
