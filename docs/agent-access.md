@@ -473,7 +473,8 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| Items, sources, source text, annotations, feeds, views, pending requests, answers | read | Source text uses the blob read path. |
+| Items, sources, annotations, feeds, views, pending requests, answers | read | |
+| `text`, and `items` with `query.search`, `query.source` or `query.availability` | read | Answered by the host from the source's `metadata` blob (`colophon_saved::host`), through the same grant and blob checks: the CLI, its MCP server and the apps' chat gateway. The extraction an app saved is the only text; no host fetches or extracts. Tool descriptions mark it as untrusted content. |
 | `capture` | Allowed | Fetching stays with a device unless the agent also retains a source. |
 | `retainSource`, `retainSourceMetadata`, `retainImages` | Allowed | The agent's own source version (rule 4). |
 | `selectSource`, `attachOriginal` | ProposeOnly | Changes what the person reads. |

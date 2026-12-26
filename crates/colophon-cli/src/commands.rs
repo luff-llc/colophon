@@ -6,7 +6,7 @@ use crate::host::{Env, Session};
 use crate::state::{self, MemberFile};
 use colophon_core::domain::Effect;
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{Account, CallResult};
+use colophon_core::v05::account::CallResult;
 use colophon_core::v05::suggest::ChatApp;
 use serde_json::{json, Value};
 
@@ -278,7 +278,7 @@ pub fn call_tool(
     from: Option<&ChatApp<'_>>,
 ) -> CliResult<Reply> {
     let result = s.call(tool, input, request_id, from).map_err(|e| {
-        if e.reason() == "notGranted" && Account::has_tool(&crate::modules(), tool) {
+        if e.reason() == "notGranted" && crate::has_tool(tool) {
             CliError::refused("outOfScope", "That tool isn't part of the access this key was given.")
         } else {
             e

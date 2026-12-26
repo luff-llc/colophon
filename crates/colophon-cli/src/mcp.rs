@@ -44,7 +44,6 @@ use crate::host::{Env, Session};
 use colophon_core::domain::{Effect, Spec};
 use colophon_core::gateway::mcp::{list_tools, pairing_tools};
 use colophon_core::gateway::{GatewayCall, Paired};
-use colophon_core::v05::account::Account;
 use colophon_core::v05::suggest::ChatApp;
 use serde_json::Value;
 use std::io::{BufRead, Write};
@@ -264,7 +263,7 @@ impl MemberTools<'_> {
                 return refused();
             }
             // Unknown built-in grants still reach the member dispatcher.
-            if !Account::has_tool(&crate::modules(), tool) {
+            if !crate::has_tool(tool) {
                 return Called::Unknown;
             }
         }

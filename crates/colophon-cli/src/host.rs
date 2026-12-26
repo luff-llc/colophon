@@ -488,7 +488,7 @@ impl Session {
 
     /// The tools this member may call, with their effects.
     pub fn tools(&self) -> Vec<Spec> {
-        self.engine.account().tools()
+        colophon_saved::host::with_tools(self.engine.account().tools())
     }
 
     /// Call a tool: the dispatcher every surface uses (`call`, `query`, and later `mcp`). A
@@ -585,6 +585,15 @@ impl Session {
         from: Option<&ChatApp<'_>>,
         at: &mut dyn FnMut(CallStep) -> CliResult<()>,
     ) -> CliResult<CallResult> {
+        // Reads the fold can't answer alone: a saved article's text, and a search through it.
+        if let Some((ns, name)) = tool.split_once("__") {
+            if colophon_saved::host::answers(ns, name, &input) {
+                return match colophon_saved::host::answer(&self.engine, name, &input)? {
+                    Outcome::Success { value, .. } => Ok(CallResult::Read { value }),
+                    Outcome::Failure { reason, detail, .. } => Err(CliError::refused(&reason, &detail)),
+                };
+            }
+        }
         let seed = fresh()?;
         let call = match from {
             Some(from) => self.engine.begin_chat_proposal(tool, input, request_id, from, seed)?,
