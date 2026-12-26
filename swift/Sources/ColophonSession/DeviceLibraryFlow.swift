@@ -3570,6 +3570,7 @@ import os
         } catch {
             Self.trace(error)
             Self.log.notice("passkey sign-in failed: \(Self.kind(of: error), privacy: .public)")
+            recordFailure(error)
             let kind = Self.notice(for: error)
             if let waitingFor, (try? app.keychain.selected()) == nil {
                 try? app.keychain.setAccountForOpening(waitingFor)

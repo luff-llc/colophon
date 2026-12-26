@@ -548,17 +548,24 @@ import Testing
     @Test func aDeviceThatSignedItAllKnowsWhatItsHomeHad() async throws {
         let world = try await JoinCheckTests.World()
         let owner = try #require(world.owner.session)
-        // A home gives receipts for changes such as this one.
         try await owner.addController(SoftwareKeys(), label: "Laptop", roles: [.approve, .control])
         #expect(await owner.syncNow())
         let last = UInt64(world.home.entryCount)
         let head = try #require(try await known(world.library, by: world.ownerApp))
         #expect(head.seq == last && last > 1)
-        // With an early note, from the receipts its home gave.
+        // With an early note, from a receipt of its home. Homes give one only for a change that waits or an act, and none
+        // of those is here: this one has the shape of theirs.
         let early = world.fixture.app("Early", items: MemoryKeychainItems(), transport: world.place).keychain
         try early.raiseHistoryMark(of: world.library, to: KnownHead(seq: 1, digest: world.library))
-        let receipted = try #require(try await LibraryRecords.knownHead(world.ownerApp.records, account: world.library, keychain: early, now: Date()))
-        #expect(receipted.seq > 1 && receipted.seq <= last)
+        let medium = try world.ownerApp.records.resolve()
+        var files = Dictionary(uniqueKeysWithValues: try medium.listing().map { ($0.path, try medium.read($0.path)) })
+        let first = try await LibraryRecords.knownHead(.memory(MemoryMedium(files: files)), account: world.library, keychain: early, now: Date())
+        #expect(first?.seq == 1)
+        let receipt = try JSONSerialization.data(withJSONObject: ["object": head.digest])
+        files["receipts/\(head.digest)/\(world.home.id).receipt.json"] =
+            try JSONSerialization.data(withJSONObject: ["body": receipt.base64EncodedString()])
+        let receipted = try await LibraryRecords.knownHead(.memory(MemoryMedium(files: files)), account: world.library, keychain: early, now: Date())
+        #expect(receipted == head)
 
         world.place.offline = true
         try await owner.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
