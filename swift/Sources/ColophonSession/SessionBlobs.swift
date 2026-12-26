@@ -120,6 +120,7 @@ extension ColophonSession {
         } catch SessionError.staleRevision {
             // Refused before anything was signed: another app on the same folder wrote while the chunks were stored, maybe
             // this same file. The caller saw no revision to review, and this session has read the change now, so once more.
+            try Task.checkCancellation()
             guard lease == context else { throw SessionError.destinationChanged }
             return try await publishBlob(input, address: address, lease: lease, namespace: namespace, mediaType: mediaType, reference: reference,
                                          required: required, progress: progress)
