@@ -340,7 +340,7 @@ import ColophonHosts
         let fixture = try Fixture()
         var app = fixture.app("Widener")
         app.libraryNamespaces = ["reading.saved", "reading.books"]
-        let keys = app.keychain.ownerKeys
+        let keychain = app.keychain, keys = keychain.ownerKeys
         let flow = fixture.flow(app, named: "Reader")
         await flow.start()
         let session = try #require(flow.session)
@@ -362,13 +362,16 @@ import ColophonHosts
         try await session.ensureCatalog([CatalogNamespace(namespace: "reading.books", kindsJSON: "[]")])
         await session.worker.useLibraryOwner(NoOwnerHere())
         func grant() throws -> AccountGrant { try #require(session.members.first { $0.id == session.memberID }?.grant) }
-        #expect(try grant().namespaces.contains("reading.books") && !grant().writable.contains("reading.books"))
-        #expect(try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: app.keychain))
+        let half = try grant()
+        #expect(half.namespaces.contains("reading.books") && !half.writable.contains("reading.books"))
+        let more = try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: keychain)
+        #expect(more)
         try await DeviceLibraryFlow.widen(to: "reading.books", in: session, for: "Reader", with: keys)
         #expect(await session.worker.holdsLibraryOwner == false)
         #expect(try grant().writable.contains("reading.books"))
         // Nothing is left to give.
-        #expect(try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: app.keychain) == false)
+        let nothing = try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: keychain)
+        #expect(!nothing)
     }
 
     /// A bring-in doesn't wait for a question nobody answers: it goes away and nothing is added.
