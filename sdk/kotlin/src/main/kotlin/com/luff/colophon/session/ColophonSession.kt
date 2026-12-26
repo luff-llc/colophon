@@ -523,7 +523,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
 
     /** Leaves locally; does not revoke the member or delete the person's records. */
     suspend fun leave() = facade {
-        restore(); worker.leave(); stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }
+        restore()
+        val pushed = forgetPush()
+        try { worker.leave() } catch (e: Exception) { pushed?.let { scope.launch { push.set(it) } }; throw e }
+        stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }
     }
     /** A revoked identity needs fresh keys. */
     suspend fun rejoin(keys: AsyncKeyProvider) = facade {
@@ -793,6 +796,20 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         catch (e: CancellationException) { throw e } catch (e: Exception) { if (lease == context) fail(e) }
     }
 
+    // Push
+
+    private val push = PushRoutes.over(worker)
+    /** The app has an address for pushes of waiting changes, or turned them off ([Library.registerForPush], [Library.turnOffPush]). Whether every home did it. */
+    internal suspend fun setPush(asked: PushRequest): Boolean = facade { restore(); push.set(asked) }
+    /** The key an address for pushes is to be made with. */
+    internal suspend fun pushKey(): String? = facade { restore(); push.key() }
+    /** The person leaves this library: its homes delete the address. One that doesn't answer within 5 seconds keeps nobody in. Returns what was registered, for a leave that then fails. */
+    internal suspend fun forgetPush(): PushRequest? {
+        val registered = push.registered ?: return null
+        withTimeoutOrNull(5_000) { push.set(PushRequest(registered.reaches, null, null)) }
+        return registered
+    }
+
     // Exchange with the homes
 
     /** Runs one exchange with every home now and refreshes when something arrived. False when it failed. Passes never overlap. */
@@ -801,7 +818,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         return syncMutex.withLock { facade {
             worker.startsReadingHomes()
             runSync().also { tellWhatHomesShowed() }
-        } }
+        } }.also { scope.launch { try { push.round() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
     }
     /** Called after an exchange in which a home showed all its history, before the next one starts, with the notices it left. */
     internal var onNoticesSynced: (suspend (SessionNotices) -> Unit)? = null

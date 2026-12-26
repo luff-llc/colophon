@@ -272,9 +272,16 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#registerForPush",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#turnOffPush",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/PushRoutes.kt#PushRoutes"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#anAddressIsRegisteredReplacedAndDeleted",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingDeletesTheAddress"
+        ]
       },
       "js": {
         "status": "implemented",

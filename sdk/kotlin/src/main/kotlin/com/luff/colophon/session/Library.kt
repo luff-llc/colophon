@@ -80,6 +80,8 @@ class Library(
         WaitingChangesTeller(flow, WaitingChangesTold(File(app.privateDirectory, "waiting-changes-told.json"), { front }, LibraryFlowWords(app.appName, "")::moment, it))
     }
     @Volatile private var playing = false
+    /** What the app last asked of pushes in this process. */
+    @Volatile private var push: PushRequest? = null
 
     companion object {
         /** The process's library: the last one made. An entry point with no other way to reach it uses this. */
@@ -252,6 +254,40 @@ class Library(
         return finished || !session.homesConfigured
     }
 
+    // Push
+
+    /**
+     * The key to ask a push service for an address with ([registerForPush]): the public key of the library's home, an
+     * uncompressed P-256 point in unpadded base64url, as Web Push calls it (VAPID). Null when no home sends such pushes.
+     * Throws when a home couldn't be asked, or [LibraryUnavailable].
+     */
+    suspend fun pushKey(): String? = ready().pushKey()
+
+    /**
+     * Registers the address a push service gave this app for pushes of changes that wait to take effect ([endpoint], an
+     * `https` URL by the Web Push standard) at every home that pushes with [key], the one the address was made with.
+     * Call it at every start and whenever the service gives another address; the library keeps neither. It returns at once
+     * and works before the library is open. A home that is offline is asked again after the next sync.
+     *
+     * A push has no content: on one, sync ([backgroundRefresh]), which tells of what waits.
+     */
+    fun registerForPush(endpoint: String, key: String) {
+        val asked = PushRequest(app.appName, endpoint, key)
+        push = asked
+        scope.launch { tellPush(asked) }
+    }
+
+    /**
+     * The person turned these pushes off: every home deletes this app's address. Whether each home did. On false a home
+     * may still push: it is asked again after the next sync while the app runs. End the address at its push service too.
+     */
+    suspend fun turnOffPush(): Boolean = PushRequest(app.appName, null, null).let { push = it; tellPush(it) }
+
+    /** Without an open library, false: the next one to open is asked. */
+    private suspend fun tellPush(asked: PushRequest): Boolean = flow.session?.takeIf { it.hasUsableContent }?.let { session ->
+        try { session.setPush(asked) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    } ?: false
+
     // Following the open library
 
     private val outboxJob = JobId("outbox")
@@ -282,6 +318,7 @@ class Library(
             }.distinctUntilChanged().collectLatest { (session, _, _) ->
                 if (session == null) { outbox.waits(applying = closedReason(), sending = null); return@collectLatest }
                 teller?.let { launch { it.hear(session) } }
+                push?.let { launch { tellPush(it) } }
                 val live = socket?.let { SessionStreams(session, scope, it, clock) }
                 streams = live
                 try {

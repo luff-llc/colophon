@@ -401,6 +401,8 @@ hears of a change before it takes effect. Two apps on one device share nothing a
 
 ### Pushes of waiting changes
 
+This is the Apple side. For browsers see [js-session.md](js-session.md), for Android [android-device.md](android-device.md#pushes).
+
 A home with an Apple push key tells a device through Apple's push service that a change waits, also while the app isn't
 running ([colophon-0.6-stream.md §6](colophon-0.6-stream.md#6-notices-and-routes)). It is opt-in for an app:
 

@@ -165,9 +165,33 @@ removed again or kept with `keepKey(id)`.
 A change of keys, homes or access that waits is one the person should hear of on every phone. Give
 `AndroidLibrary.start(…, notices = WaitingChangeNotifications(context, icon))` and call `AndroidLibrary.refreshRegularly(context, hours)`:
 when a sync in the background finds such a change that this app didn't make, the person gets one notification, once per app.
-On screen show `facts(…).waitingChanges`; what still waits when the app leaves the screen is told then. There is no push: Android
-decides when the sync runs. The app declares and asks for `POST_NOTIFICATIONS`; without it nothing is shown, and it is told once
+On screen show `facts(…).waitingChanges`; what still waits when the app leaves the screen is told then. Android decides
+when the sync runs; a push makes it sooner (below). The app declares and asks for `POST_NOTIFICATIONS`; without it nothing is shown, and it is told once
 it may be. Any other way to show it is a `WaitingChangeNotices` of the app's own.
+
+### Pushes
+
+Android has no push of its own. An app that wants one brings a service that delivers it: UnifiedPush, for which the person
+installs a distributor app, or Google's, which needs Google Play services. The SDK holds neither. What it needs from the service is an address by the Web Push standard,
+an `https` URL made with the home's key:
+
+```kotlin
+val key = library.pushKey()                  // null: no home of this library sends such pushes, so offer nothing
+// Ask the service for an endpoint with this key (its "VAPID" or application server key), then:
+library.registerForPush(endpoint, key)       // at every start, and whenever the service gives another endpoint
+library.turnOffPush()                        // the person turned them off; end the endpoint at its service too
+```
+
+- `registerForPush` returns at once. An offline home is asked again after the next sync. An address works with one key only,
+  so a home that pushes with another key isn't told of it: compare `pushKey()` at each start with the key you used, and ask
+  for a new endpoint when it differs.
+- On a push, call `library.backgroundRefresh()`. The push has no content, may be late and may never come, so keep
+  `refreshRegularly` too.
+- `turnOffPush` returns false when a home couldn't be asked. It is asked again after the next sync while the app runs.
+  Leaving the library deletes the address as well, and waits at most 5 seconds for that.
+- The home needs `push.web` in its settings, and pushes only to the push services it knows: the browsers' own, Google's among
+  them. For another UnifiedPush server the operator adds its host to `push.web.services` (relay/README.md).
+- A `HomeTransport` of your own implements `delete(url, headers)` too, or the address stays at the home.
 
 ## Make This Device a Key
 

@@ -1128,6 +1128,7 @@ class DeviceLibraryFlow(
             journeys.choose(PairDecisions.Choice.SEPARATE, LibrarySide.KEPT)
             return
         }
+        session?.forgetPush()
         session?.shutdown()
         keyWatch?.cancel()
         waitingKeyFile.delete()

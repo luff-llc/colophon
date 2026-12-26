@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpRequest
 import java.io.File
@@ -60,7 +61,7 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null) {
         fun launch(): DeviceLibraryFlow {
             val home = relay.transport()
             val plain = HttpHomeTransport(allowingLoopbackHttp = true)
-            val transport = HomeTransport { r ->
+            val sending = HomeTransport { r ->
                 if (!online) throw HomeTransportException.Offline("offline")
                 sent.add("${r.method} ${r.url.removePrefix("https://phones.test")}")
                 before(r)
@@ -69,6 +70,13 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null) {
                 if (!r.url.startsWith("https://phones.test/v1/meetings/")) home.send(r) else {
                     relay.touch()
                     plain.send(HttpRequest(r.ticket, r.home, r.method, r.url.replace("https://phones.test", "http://127.0.0.1:${relay.port}"), r.headers, r.body))
+                }
+            }
+            val transport = object : HomeTransport by sending {
+                override suspend fun delete(url: String, headers: List<Header>): HttpAnswer {
+                    if (!online) throw HomeTransportException.Offline("offline")
+                    sent.add("DELETE ${url.removePrefix("https://phones.test")}")
+                    return home.delete(url, headers)
                 }
             }
             app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = namespaces, medium = medium(),

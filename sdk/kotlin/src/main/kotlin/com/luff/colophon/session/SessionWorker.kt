@@ -2334,6 +2334,31 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         (written.artifact ?: throw AccountException.Internal("internal", "a call returned no envelope")) to home.endpoint
     }
 
+    // Push (PushRoutes)
+
+    /** The homes that may hold this app's push address, the one that orders the library's changes first; null while the library isn't open. */
+    suspend fun pushHomes(): List<PushHome>? = gated {
+        val engine = engine
+        if (engine == null || locked || lastPhase != SessionPhase.Ready) return@gated null
+        engine.run { it.exchangeHomes() }.sortedByDescending { it.primary }.mapNotNull { home ->
+            transportFor(home)?.takeIf { it.isAllowed }?.let { PushHome(home.id, it, pending(home.id) != null) }
+        }
+    }
+    /** The home asked for time: neither a sync nor anything else contacts it before then. */
+    suspend fun pauseHome(home: String, seconds: Int) = gated {
+        retry[home] = Retry(nowMs + seconds * 1000L, HomeIssue(home, HomeProblem.HomeUnavailable(seconds)))
+    }
+    /** The call for a request this app makes itself, for exactly what is sent, by its member key and judged by the core with the home's own rule. */
+    suspend fun homeCall(home: HomeConfiguration, method: String, path: String, body: ByteArray): ByteArray = gated {
+        val engine = engine; val custody = memberCustody; val id = memberId
+        if (engine == null || locked || custody == null || id == null) throw SessionError.NotReady()
+        val signing = custody.provider(id).publicKeys().signing
+        val at = nowMs
+        engine.run { it.advance(at) }
+        val written = engine.execute(custody) { e -> withEntropy(32) { e.beginHomeCall(base(home.endpoint), method, path, body, signing, it) } }
+        written.artifact ?: throw AccountException.Internal("internal", "a call returned no envelope")
+    }
+
     /** The configured transport of the home `home` (matched by its endpoints), if any: where its ticket requests go. */
     suspend fun transportOf(home: String): HomeTransport? = onLane {
         val engine = engine ?: return@onLane null
