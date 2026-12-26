@@ -1701,6 +1701,22 @@ import ColophonHosts
         }
     }
 
+    /// The library that keeps another one's records is opened at the place its record names, letter for letter.
+    @Test func aRecordedPlaceIsUsedAsItIsRecorded() {
+        let account = String(repeating: "ab", count: 32)
+        for recorded in ["https://home.example/named/place/", "https://home.example/named/place", "https://10.1/libraries/kept/",
+                         "https://home.example/v1/libraries/\(account.uppercased())"] {
+            let place = DeviceLibraryFlow.recordedPlace(of: account, at: recorded)
+            #expect(place?.account == account && place?.home.absoluteString == recorded, "\(recorded)")
+        }
+        for origin in ["https://home.example:8443", "https://home.example:8443/"] {
+            #expect(DeviceLibraryFlow.recordedPlace(of: account, at: origin)?.home.absoluteString == "https://home.example:8443/v1/libraries/\(account)")
+        }
+        for none in ["http://home.example/x", "https://my_home.example/x", "https://home.example/a b"] {
+            #expect(DeviceLibraryFlow.recordedPlace(of: account, at: none) == nil, "\(none)")
+        }
+    }
+
     /// The text goes to the core as it was typed: `URL` would make the first two into names that pass.
     @Test func anAddressNoHomeCanHaveIsRefusedAsTyped() async throws {
         let fixture = try Fixture()
@@ -2308,6 +2324,8 @@ import ColophonHosts
         // Where a person types a home to sign in with a passkey, the text is read the same way.
         #expect(DeviceLibraryFlow.parseHome("https://h\u{f6}me.example", account: id) == nil)
         #expect(!DeviceLibraryFlow.isLibraryAddress("\(id) https://h\u{43e}me.example"))
+        // The library is there already, so its home may be at a number that no home could be added at.
+        #expect(DeviceLibraryFlow.parseHome("https://10.1", account: id)?.home.absoluteString == "https://10.1/v1/libraries/\(id)")
         // A home recorded in another spelling is still the same place.
         #expect(DeviceLibraryFlow.place("https://Home.Example:443/") == "https://home.example")
         // One that no call can name stays as it is, capital letters too.

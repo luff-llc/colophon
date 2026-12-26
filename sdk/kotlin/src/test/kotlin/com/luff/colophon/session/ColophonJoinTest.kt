@@ -100,6 +100,11 @@ class ColophonJoinTest {
             assertEquals(stored, ColophonJoin(joiner.configuration, "ab".repeat(32), stored, 1, "ab".repeat(32)).home)
             joiner.close()
         }
+        // Plain http is for this machine alone: never for the one an emulator reaches at this address.
+        for (loopback in listOf(false, true)) {
+            val home = HomeConfiguration("http://10.0.2.2:8787/v1/x", transport = { error("not asked") }, allowsLoopbackHttp = loopback)
+            assertEquals("http://10.0.2.2:8787/v1/x", home.endpoint); assertTrue(!home.isAllowed)
+        }
     }
 
     /** An accepted history and an owner passkey cannot be made outside the SDK, from Kotlin or Java. */

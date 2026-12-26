@@ -112,7 +112,7 @@ pub fn spelled_address(typed: &str, loopback_http: bool) -> Option<String> {
     // Read with its last slash: a second one before it makes no address.
     let address = match scheme.as_str() {
         "https" => {
-            let host = host.strip_suffix(":443").unwrap_or(&host);
+            let host = without_port(&host, ":443");
             let address = format!("https://{host}{path}");
             if !valid_address(&address) {
                 return None;
@@ -120,7 +120,7 @@ pub fn spelled_address(typed: &str, loopback_http: bool) -> Option<String> {
             address
         }
         "http" if loopback_http => {
-            let host = host.strip_suffix(":80").unwrap_or(&host);
+            let host = without_port(&host, ":80");
             let port = ["localhost", "[::1]"].into_iter().find_map(|name| host.strip_prefix(name));
             let port = match port {
                 Some(port) => port,
@@ -130,7 +130,7 @@ pub fn spelled_address(typed: &str, loopback_http: bool) -> Option<String> {
                     &host[name.len()..]
                 }
             };
-            if !port.is_empty() && !port.strip_prefix(':').is_some_and(|port| port == "443" || port != "80" && valid_port(port))
+            if !port.is_empty() && !port.strip_prefix(':').is_some_and(|port| port == "443" || valid_port(port))
                 || !valid_address(&format!("https://localhost{path}"))
             {
                 return None;
@@ -156,6 +156,12 @@ pub fn typed_library(typed: &str, loopback_http: bool) -> Option<(String, String
     let (_, rest) = home.split_once("://")?;
     let place = if rest.contains('/') { home } else { format!("{home}/v1/libraries/{id}") };
     Some((id, place))
+}
+
+/// The host without the port its scheme has anyway, where that is its one port.
+fn without_port<'a>(host: &'a str, usual: &str) -> &'a str {
+    let one = |name: &&str| !name.rsplit(']').next().unwrap_or(name).contains(':');
+    host.strip_suffix(usual).filter(one).unwrap_or(host)
 }
 
 fn is_library_id(s: &str) -> bool {
@@ -872,6 +878,17 @@ mod tests {
             }
         }
         assert_eq!((named, numbers), (10 * 5 * 5, 6 * 5 * 5));
+        // A history from before 1.0 may hold a home at one of these. A device is let in there only where a call can name it.
+        for recorded in ["https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", "https://h:0", "https://.h",
+            "https://h.", "https://-h-", "https://a..b", "https://127.1/../x", "https://a:1", "https://a:65535/b", "https://xn--a-0.example/B/~c_1.d-e/"] {
+            assert!(older_address(recorded), "{recorded}");
+            let taken = spelled_address(recorded, false);
+            if valid_address(recorded) {
+                assert_eq!(taken.as_deref(), Some(recorded.trim_end_matches('/')), "{recorded}");
+            } else {
+                assert!(taken.is_none_or(|taken| valid_address(&taken)), "{recorded}");
+            }
+        }
     }
 
     #[test]

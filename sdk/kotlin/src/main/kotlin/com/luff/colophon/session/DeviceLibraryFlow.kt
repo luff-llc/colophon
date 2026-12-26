@@ -2056,6 +2056,8 @@ class DeviceLibraryFlow(
             chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
             busy -> LibraryFlowNotice.HomeBusy
             chain.any { it is HomeTransportException } -> LibraryFlowNotice.HomeNotAnswering
+            // An address this phone has no way to: what the person can do is look at the address.
+            chain.any { it is SessionError.InsecureHome } -> LibraryFlowNotice.JoinFailed(JoinProblem.HOME_UNREACHABLE)
             else -> LibraryFlowNotice.CouldNotFinish
         }
     }

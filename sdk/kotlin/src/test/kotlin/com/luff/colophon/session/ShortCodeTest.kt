@@ -1,5 +1,7 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.HttpMethod
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
@@ -93,6 +95,34 @@ class ShortCodeTest {
             val again = old.launch()
             again.start()
             assertIs<LibraryFlowState.Open>(again.state.value, "${again.notice.value}")
+        } finally { phones.close() }
+    }
+
+    /**
+     * A library may be at a number that no home could be added at: the code stays good and the join is tried. Java reads
+     * no host in such an address, so the home isn't reached from here, and the person is told that.
+     */
+    @Test(timeout = 300_000) fun aLibraryAtANumberIsTriedAndItsHomeNotReached() = runBlocking<Unit> {
+        val phones = PhonesAtAHome("number")
+        try {
+            for ((home, notice) in listOf("https://10.1" to LibraryFlowNotice.JoinFailed(JoinProblem.HOME_UNREACHABLE), "https://my_home.example" to null)) {
+                val new = phones.Phone("New phone")
+                val opened = """"label":"New phone","endsMs":${phones.now.get() + 600_000}"""
+                val answer = """"answer":{"account":"${"ab".repeat(32)}","home":"$home","from":"Old phone"}"""
+                new.heard = {
+                    if ("/v1/meetings/" !in it.url) null
+                    else if (it.method == HttpMethod.PUT) HttpAnswer(201u, listOf(), "{$opened}".toByteArray())
+                    else HttpAnswer(200u, listOf(), "{$opened,$answer}".toByteArray())
+                }
+                new.flow.start()
+                new.flow.askAnotherDevice()
+                assertNotNull(new.flow.anotherDevice.value, "${new.flow.notice.value}")
+                new.flow.watchAnotherDevice(1_000)
+                // Only an answer that no home can have ends the code.
+                assertEquals(notice == null, new.flow.anotherDevice.value?.hasEnded == true, home)
+                assertEquals<Any?>(notice, new.flow.notice.value, home)
+                assertIs<LibraryFlowState.FirstOpen>(new.flow.state.value)
+            }
         } finally { phones.close() }
     }
 

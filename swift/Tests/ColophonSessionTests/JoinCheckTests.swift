@@ -23,6 +23,11 @@ import Testing
         var openMeetings: Int { lock.withLock { meetings.count } }
         init(_ homes: SimHome...) { self.homes = homes }
 
+        /// Every open meeting is answered with this library, as a device or a home that is wrong about its place would.
+        func answerAll(account: String, home: String) {
+            lock.withLock { for id in Array(meetings.keys) { meetings[id]?["answer"] = ["account": account, "home": home, "from": "iPad"] } }
+        }
+
         private func answer(_ status: UInt32, _ value: Any) -> HttpAnswer {
             HttpAnswer(status: status, headers: [], body: (try? JSONSerialization.data(withJSONObject: value)) ?? Data())
         }
@@ -85,6 +90,17 @@ import Testing
         #expect(world.owner.session?.libraryID == world.library)
         let (asking, waiting) = try await world.meet()
         #expect(asking.check == waiting.check)
+    }
+
+    /// The answer to a code names a place where no home can be, or one on this machine, which this app doesn't take.
+    @Test(arguments: ["https://h\u{f6}me.example", "http://127.0.0.1:9999"]) func anAnswerWithNoPlaceToJoinEndsTheCode(home: String) async throws {
+        let world = try await World()
+        await world.joiner.askAnotherDevice()
+        try #require(world.joiner.anotherDevice != nil)
+        world.place.answerAll(account: world.library, home: home)
+        await world.joiner.watchAnotherDevice(every: .milliseconds(20))
+        #expect(world.joiner.anotherDevice?.hasEnded == true && world.joiner.session?.libraryID == world.own, "\(world.joiner.state)")
+        await world.lock()
     }
 
     /// A library with a home on one device, and another device with a library and an item of its own.
