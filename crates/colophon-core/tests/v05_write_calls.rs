@@ -575,6 +575,11 @@ fn a_link_chain_of_four_verifies_and_a_fifth_is_refused() {
         ..spec.clone()
     };
     assert!(prepare_call(&too_many).is_err());
+    // An address no reader takes is refused before the key signs. One on a port is an address.
+    for (audience, good) in [("https://home.example:8443/x", true), ("https://home.example:443/x", false),
+        ("https://HOME.example/x", false), ("https://home.example:/x", false), ("http://home.example/x", false)] {
+        assert_eq!(prepare_call(&CallSpec { audience, ..spec.clone() }).is_ok(), good, "{audience}");
+    }
     // Links out of order break the `session`-on-the-first-link rule at parse.
     let reversed: Vec<Vec<u8>> = links.iter().rev().cloned().collect();
     let swapped = CallSpec {

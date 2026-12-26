@@ -2566,7 +2566,7 @@ pub(super) fn apply_delta(s: &State, t: &TCheck, act_seq: u64) -> Result<State> 
     overrides.insert("slots".into(), Value::Array(slots));
     let raw_keyring = k.rebuild(&raw, &overrides);
     // Homes.
-    let (new_members, mut unknown) = transition_members(s, &t.change, act_seq, t.issued_ms)?;
+    let (new_members, mut unknown) = transition_members(s, &t.change, act_seq, t.issued_ms, true)?;
     if !new_members.is_empty() {
         changed = true;
     }
@@ -2812,12 +2812,14 @@ fn record_points(n: &mut State) {
 /// ([`crate::v05::members::parse_transition_grant`]) against every point and key ID any
 /// principal has used, including the members added before it by the same change. Returns them
 /// with their unknown content (§2.3), which the caller reports after its own checks. The write
-/// side runs the same function before it asks anyone to sign.
+/// side runs the same function before it asks anyone to sign, and a home before it takes one: only
+/// what a history has `recorded` is read by the rule for older addresses.
 pub(crate) fn transition_members(
     s: &State,
     change: &Map<String, Value>,
     act_seq: u64,
     issued_ms: i64,
+    recorded: bool,
 ) -> Result<(Vec<MemberRecord>, crate::v05::Unknown)> {
     let mut known = s.points.clone();
     let mut members = Vec::new();
@@ -2838,6 +2840,7 @@ pub(crate) fn transition_members(
             &known,
             issued_ms,
             home,
+            s.is_v1() || !recorded,
         )?;
         unknown.0.extend(u.0);
         for p in [&request.signing, &request.agreement] {
@@ -4339,7 +4342,7 @@ fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
                 epochs: Some(&s.epochs),
                 complete: true,
             };
-            let g = Grant::parse(fields, ctx)?;
+            let g = Grant::parse_recorded(fields, ctx, s.is_v1())?;
             unknown.0.extend(g.unknown.0.iter().cloned());
             unknown.check()?;
             if g.terms.serves_home() || g.terms.import() {
@@ -5342,6 +5345,7 @@ pub(super) fn admission_transition(s: &State, bytes: &[u8]) -> Result<TCheck> {
     if s.recorded.contains(&t.digest) {
         return Err(malformed("transition is already recorded"));
     }
+    transition_members(s, &t.change, s.seq() + 1, t.issued_ms, false)?;
     apply_delta(s, &t, s.seq() + 1)?;
     Ok(t)
 }

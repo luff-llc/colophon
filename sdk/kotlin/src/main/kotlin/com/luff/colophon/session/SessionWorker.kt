@@ -35,6 +35,7 @@ import com.luff.colophon.HttpMethod
 import com.luff.colophon.ListedPath
 import com.luff.colophon.Notices
 import com.luff.colophon.PairingTransferKey
+import com.luff.colophon.Pending
 import com.luff.colophon.PairingFailureLimiter
 import com.luff.colophon.PairingStage
 import com.luff.colophon.Report
@@ -1416,6 +1417,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     internal enum class AppointStep { SIGNED, SLOTTED }
     /** Tests only: [appointHomes] throws right after this step, as if the process died there. */
     @Volatile internal var appointStopForTests: AppointStep? = null
+    /** Tests only: changes signed before libraries had a law, beside the library's own. No version writes one any more. */
+    @Volatile internal var earlierChangesForTests: List<Pending> = listOf()
     internal class AppointStopped : Exception("stopped for a test")
     private fun reached(step: AppointStep) { if (appointStopForTests == step) throw AppointStopped() }
 
@@ -1501,7 +1504,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 when {
                     held != null -> {}
                     waiting != null -> inFlight.add(waiting.id)
-                    else -> add = adding.first
+                    // An earlier version signed it: it takes effect by itself, and isn't signed twice.
+                    else -> (owner.run { it.pending() } + earlierChangesForTests).firstOrNull { addedId in it.adds && it.stillWaits(nowMs) }
+                        ?.let { inFlight.add(it.digest) } ?: run { add = adding.first }
                 }
             }
             val possessionPrf = if (add != null && addedId != null && adding != null &&
