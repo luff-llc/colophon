@@ -48,12 +48,20 @@ pub fn valid_audience(s: &str) -> bool {
     s.strip_prefix("urn:").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b == b':' || unreserved(b)))
 }
 
-/// An address of a home in a history from before 1.0: visible ASCII with a host, and nothing that hides which.
-/// It may name what [`valid_address`] refuses, such as a host in capitals or port 443, and then no call goes to it.
+/// An address of a home in a history from before 1.0. Its host is letters, digits, `.` and `-`, so the
+/// text says which one it is; it may still be one [`valid_address`] refuses, such as a host in capitals,
+/// port 443 or a path that isn't plain, and then no call goes to it.
 pub(crate) fn older_address(s: &str) -> bool {
-    byte_len_in(s, 1, 512)
-        && s.bytes().all(|b| b.is_ascii_graphic() && !b"@\\?#".contains(&b))
-        && s.strip_prefix("https://").is_some_and(|rest| !matches!(rest.as_bytes().first(), None | Some(b'/' | b':')))
+    let Some(rest) = s.strip_prefix("https://").filter(|_| s.len() <= 512) else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (name, port) = host.split_once(':').unwrap_or((host, "0"));
+    name.bytes().any(|b| b.is_ascii_alphanumeric())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        && (1..=5).contains(&port.len())
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && path.bytes().all(|b| unreserved(b) || b"/%".contains(&b))
 }
 
 /// A port as an address names it: 1 to 65535 with no leading zero, and never 443.
@@ -731,7 +739,9 @@ mod tests {
         }
         for bad in ["", "https://", "https:///x", "https://:443", "http://home.example", "https://good.example@evil.example/",
             "https://h\\x", "https://h?x", "https://h#x", "https://h /x", "https://h\t", "https://h\r\n", "https://h\0", "https://h\u{202e}",
-            "https://h\u{ff0e}example", &long(513)] {
+            "https://h\u{ff0e}example", &long(513), "https://good.example%2eevil.example/", "https://%65vil.example", "https://a%40b/",
+            "https://.", "https://...", "https://-", "https://%", "https://h:", "https://h:x", "https://h:99999999", "https://h:1:2",
+            "https://[::1]/", "https://]", "https://h/<img/src=x/onerror=alert(1)>", "https://h/;x", "https://h/\"", "https://h/$(x)"] {
             assert!(!older_address(bad), "{bad:?}");
         }
     }

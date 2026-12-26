@@ -9786,6 +9786,75 @@ fn an_older_library_opens_with_a_home_at_an_address_nobody_may_name_now() {
     }
 }
 
+/// A change that waits brings a home in at such an address. A member is given more meanwhile, the change takes
+/// effect, and the library opens.
+#[test]
+fn an_older_library_opens_with_a_waiting_home_at_an_address_nobody_may_name_now() {
+    for address in NOT_NOW {
+        before_v1();
+        let (mut f, home, approver) = with_approver();
+        since_v1();
+        let agent = f.host.identity(55);
+        approver_adds(&mut f, &approver, &agent, "read");
+        delay_changes(&mut f, 3_600);
+        let next = f.host.identity(71);
+        let good = next_home_asks(&f, &f.account, &next);
+        let (acts, admissions) = home_acts(&f.account, &[("https://next.example", &good)]);
+        let evidence = f.account.begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some([9; 32])).unwrap();
+        sign_law(&mut f, evidence);
+        assert_eq!(f.account.law_waiting().len(), 1, "it waits");
+        f.account = with_home_once_at(&f, &next, address).unwrap();
+        unlock_controller(&f.host, &mut f.account, &f.d);
+        let proposal = record_head(&mut f, &home);
+
+        let args = json!({"member": agent, "records": [{"namespace": "notes", "access": "write"}]});
+        approver_gives(&mut f, &approver, "member.access", args);
+        member_writes(&mut f, &agent, "b1", "Plans");
+        assert!(notebooks(&f).contains("Plans"), "{address}");
+        f.account.advance(f.account.now_ms() + 2 * HOUR).unwrap();
+        let enact = f.account.begin_law_enact(&proposal).unwrap();
+        run(&mut f.account, &f.host, enact);
+        let again = reopened(&f, f.account.objects().clone()).unwrap();
+        assert!(again.homes().iter().any(|h| h.id == next && h.endpoints == [address]), "{address}");
+    }
+}
+
+/// A transition that no history holds yet is read by today's rule, before anyone signs it and where a home takes it in.
+#[test]
+fn no_new_transition_names_a_home_nobody_may_name_now() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    since_v1();
+    let next = f.host.identity(71);
+    let good = next_home_asks(&f, &f.account, &next);
+    let appoints = |request: &[u8]| Change::homes(json!({"appoint": [{"request": b64(request), "terms": {"serves": ["home"]}}]}));
+    let signers = [f.d.clone(), f.k.clone()];
+    let action = f.account.begin_transition(&appoints(&good), &signers, TransitionRule::Control).unwrap();
+    let signed = run(&mut f.account, &f.host, action).pending[0].clone();
+    let state = RecordAuthority::from_objects(f.account.objects(), f.account.now_ms()).unwrap();
+    let taken = |bytes: &[u8]| colophon_core::v05::history::check_admissible_transition(state.state(), bytes);
+    assert!(taken(&signed).is_ok());
+    for address in NOT_NOW {
+        let odd = asking_from(&f.host, &next, &good, address);
+        let refused = f.account.begin_transition(&appoints(&odd), &signers, TransitionRule::Control);
+        assert_eq!(refused.err().map(|e| e.code()).as_deref(), Some("malformed"), "{address}");
+        // The same transition signed by an app that still wrote such an address.
+        let mut envelope: Value = serde_json::from_slice(&signed).unwrap();
+        let mut body: Value = serde_json::from_slice(&STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap()).unwrap();
+        body["change"]["homes"]["appoint"][0]["request"] = json!(b64(&odd));
+        let by = body["by"].as_str().unwrap().to_owned();
+        let body = canonical(&body).unwrap();
+        let signs = |id: &str| json!(b64(&f.host.ids[id].sign(&body)));
+        envelope["body"] = json!(b64(&body));
+        envelope["signature"] = signs(&by);
+        for co in envelope["cosignatures"].as_array_mut().unwrap() {
+            co["signature"] = signs(co["signer"].as_str().unwrap());
+        }
+        let refused = taken(&canonical(&envelope).unwrap()).unwrap_err();
+        assert!(refused.detail().contains("endpoint"), "{address}: {}", refused.detail());
+    }
+}
+
 /// The move to 1.0 brings the records and no home, so it goes through with that home still there and after it is gone.
 #[test]
 fn an_older_library_whose_home_nobody_may_name_now_moves_to_1_0() {
@@ -9800,6 +9869,10 @@ fn an_older_library_whose_home_nobody_may_name_now_moves_to_1_0() {
             moves_house(&mut k.f, &mut account, &home);
         }
         k.f.account = account;
+        if !gone {
+            // Its changes wait for that home, which nobody calls any more. The move doesn't.
+            delay_changes(&mut k.f, 3_600);
+        }
         k.phone = member_session(&k.f, k.phone.identity().id());
         Kitchen::tell(&mut k.phone, &k.records);
         assert_eq!(k.values("card"), [json!({"title": "One"})]);

@@ -397,8 +397,6 @@ pub(crate) fn parse_epochs(
 pub struct GrantContext<'a> {
     /// This account.
     pub account: &'a AccountId,
-    /// Whether the entry is of a 1.0 library.
-    pub v1: bool,
     /// The entry's `issued`, ms.
     pub issued_ms: i64,
     /// Declared namespaces.
@@ -560,8 +558,13 @@ impl Grant {
         self.request.member_id()
     }
     /// Validate the fields of a `grant` entry (`request`, `terms`, `shares`) under §9.2–§9.3.
-    pub fn parse(mut fields: Obj, ctx: GrantContext<'_>) -> Result<Self> {
-        let (request, terms, mut sink) = read_granted(&mut fields, ctx.account, ctx.v1)?;
+    pub fn parse(fields: Obj, ctx: GrantContext<'_>) -> Result<Self> {
+        Self::parse_recorded(fields, ctx, true)
+    }
+    /// The same of a member a change of law lets in, in a history that is of a 1.0 library or not
+    /// ([`Request::parse_recorded`]).
+    pub(crate) fn parse_recorded(mut fields: Obj, ctx: GrantContext<'_>, v1: bool) -> Result<Self> {
+        let (request, terms, mut sink) = read_granted(&mut fields, ctx.account, v1)?;
         let unknown = &mut sink;
         let shares = parse_epochs(fields.array("shares")?, "shares", unknown)?;
         fields.finish(unknown);
