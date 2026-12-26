@@ -92,7 +92,31 @@ data class ObservedRevision(val context: String, val revision: Long)
 
 /** A record someone suggested ([ColophonSession.propose]), which waits until a person who may write there decides (spec §11.6).
  * What it holds is the proposer's own words: show any name in it as someone else's, not as the library's. */
-data class Suggestion(val id: String, val namespace: String, val kind: String, val proposer: String, val payloadJson: String)
+data class Suggestion(val id: String, val namespace: String, val kind: String, val proposer: String, val payloadJson: String,
+                      /** The chat app that asked the suggester for it. */
+                      val chatApp: ChatApp? = null) {
+    /** A chat app as one plain line of text may name it. [callsItself] is its own claim, so say it as one. */
+    data class ChatApp(val id: String, val callsItself: String)
+
+    /**
+     * The change itself where this is a `colophon.suggest` of just one; otherwise the suggestion as it is. It keeps the ID,
+     * and only that is needed to answer it. One that is left out where its record is there already (`ifThere`) stays as it is.
+     */
+    val alone: Suggestion get() {
+        val only = if (kind == "colophon.suggest") (Json.obj(payloadJson)?.get("children") as? List<*>)?.singleOrNull() as? Map<*, *> else null
+        val change = only?.get("kind") as? String ?: return this
+        if (only["ifThere"] != null || "payload" !in only) return this
+        return copy(kind = change, payloadJson = Json.write(only["payload"]))
+    }
+}
+
+/** What the library holds for an answered suggestion. One row can cover two suggestions, each with its own winning decision. */
+internal sealed class SuggestionOutcome {
+    data object Matches : SuggestionOutcome()
+    data object Differs : SuggestionOutcome()
+    data class Split(val detailsAccepted: Boolean) : SuggestionOutcome()
+    data object Unknown : SuggestionOutcome()
+}
 
 /** One write: the namespace, the record kind and the JSON object payload, passed to the engine as written. */
 class DomainCommand(val namespace: String, val kind: String, val payloadJson: String) {
@@ -181,7 +205,9 @@ sealed class HomesAppointment {
     data class Pending(val changes: List<String>) : HomesAppointment()
 }
 
-class AdditionalController(val provider: AsyncKeyProvider, val label: String, val roles: List<ControllerRole> = listOf(ControllerRole.APPROVE, ControllerRole.CONTROL))
+/** A key to add to the library. [holder]: the member that holds it (a device's own key), so removing that device removes its key too. */
+class AdditionalController(val provider: AsyncKeyProvider, val label: String,
+                           val roles: List<ControllerRole> = listOf(ControllerRole.APPROVE, ControllerRole.CONTROL), val holder: String? = null)
 
 /** The session's configuration: one per process and account. */
 class SessionConfiguration(
@@ -332,7 +358,9 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
                           /** Changes the homes refused ([SessionError.ChangeRefused]) that were made after all. Nobody should make them again. Answered as [cameSecond] is. */
                           val madeAfterAll: List<LostChange> = listOf(),
                           /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, when the library changes, or with `retryHeldOff`. */
-                          val heldOff: String? = null) {
+                          val heldOff: String? = null,
+                          /** Those of [waiting] that this app's own session signed. One signed elsewhere with a key this device also holds is not among them. */
+                          internal val madeHere: Set<String> = setOf()) {
     /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
     val pending: List<Pending> get() = notices.pending
     /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
@@ -404,8 +432,12 @@ data class SessionState(
     val homeFaults: List<HomeFault> = listOf(),
     val homeIssues: List<HomeIssue> = listOf(),
     val combinedInto: LibrarySuccessor? = null,
+    /** What each device, app and agent may sign for, by member; one that isn't there can't be listed. */
+    val memberServices: Map<String, List<ServiceTerms>> = mapOf(),
     /** The library's keys, as its verified history names them (passkeys, security keys, device keys). */
     val libraryKeys: List<Controller> = listOf(),
     /** The slots that open the library and hold a key that changes keys, each as its keys' IDs. */
     val libraryOwnerSlots: List<Set<String>> = listOf(),
+    /** [syncState] as the last exchange left it: never [HomeSyncState.Syncing]. */
+    val settledSyncState: HomeSyncState = syncState,
 )

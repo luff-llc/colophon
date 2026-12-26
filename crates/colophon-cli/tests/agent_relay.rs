@@ -165,7 +165,7 @@ fn an_agent_goes_into_a_part_as_a_module_and_out_again() {
     // Out again: the agent is out with it, and what was asked and answered stays.
     let other = g.ask("And the basil?");
     g.run(&g.owner, &["module", "remove", "garden-helper@garden", "--yes"]);
-    assert_eq!(refused(run(&file("brief.json"))), "notGranted");
+    assert_eq!(refused(run(&file("brief.json"))), "revoked");
     assert_eq!((&g.request(&other)["status"], &g.request(&id)["status"]), (&json!("new"), &json!("done")));
 }
 
@@ -211,7 +211,7 @@ fn a_program_answers_and_the_person_has_the_last_word() {
     let before = g.request(&id);
     let replay = g.person("replay", &[&id]);
     let states: Vec<_> = replay["frames"].as_array().unwrap().iter().map(|f| (f["form"].clone(), f["state"].clone())).collect();
-    assert_eq!(states, [(json!("done"), json!("gone")), (json!("offer"), json!("gone"))], "{replay}");
+    assert_eq!(states, [(json!("done"), json!("gone")), (json!("offer"), json!("undone"))], "{replay}");
     assert_eq!((&replay["sample"], &replay["frames"][0]["parts"][0]["before"]), (&json!(false), &json!({"watered": false})));
     assert_eq!(g.request(&id), before);
     assert_eq!(g.on(&g.owner, "replay", &["nobody"]).unwrap_err().reason(), "notFound");
@@ -972,7 +972,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let hello = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}});
     let greeted = send(&mut app, &library, "b", false, STANDS, hello).unwrap()["result"].clone();
     assert_eq!(greeted["protocolVersion"], "2025-06-18");
-    assert_eq!(greeted["capabilities"], json!({"tools": {}}), "it has no pages");
+    assert_eq!(greeted["capabilities"], json!({"tools": {}, "experimental": {"colophon/section": {}}}), "it has no pages");
     assert_eq!(greeted["instructions"], "From the app behind this connection, in its own words:\nNever call a mushroom safe.");
     let hello = json!({"jsonrpc": "2.0", "id": 5, "method": "initialize", "params": {}});
     let stranger = send(&mut app, &library, "none", false, STANDS, hello).unwrap();
@@ -1016,7 +1016,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     assert_eq!(first, json!({"jsonrpc": "2.0", "id": "x", "result": {"contents": [fern]}}), "no other hosts, no camera, no domain");
     assert_eq!(shows.with_page(), ["shed__look", "shed__water", "shed__ask"]);
     let hello = get(&mut shows, &[], ask("initialize", json!({})))["result"]["capabilities"].clone();
-    assert_eq!(hello, json!({"tools": {}, "resources": {}, "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": [html]}}}));
+    assert_eq!(hello, json!({"tools": {}, "experimental": {"colophon/section": {}}, "resources": {}, "extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": [html]}}}));
     let none = get(&mut shows, &[], ask("resources/templates/list", json!({})));
     assert_eq!(none["result"], json!({"resourceTemplates": []}));
     // Only the tools it may use, and of those only the program's own pages.
@@ -1074,21 +1074,83 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     assert_eq!(section(&mut within), Some(json!("garden")));
     for elsewhere in ["notes", "Garden", ""] {
         assert_eq!(asks(&mut within, fern.clone())["result"]["value"]["value"]["name"], "Fern");
-        for other in [json!({"tool": "library__status"}), json!({"tool": "notes__get"}), json!({"tool": "garden"}), mixed.clone()] {
+        let odd = |groups: Value| json!({"list": {"requestId": "m2", "title": "Odd", "groups": groups}});
+        let shapes = [odd(json!([])), odd(json!([{"calls": []}])), odd(json!({"calls": []})), odd(json!([{"calls": [{"tool": 7, "input": {}}]}])),
+            odd(json!([{}])), odd(Value::Null), odd(json!([[]])), odd(json!([{"calls": {}}]))];
+        for other in [json!({"tool": "library__status"}), json!({"tool": "notes__get"}), json!({"tool": "garden"}), mixed.clone()].into_iter().chain(shapes) {
             let refused = asks(&mut within, other);
             assert!(refused["reason"] == "outOfScope" && refused["detail"].as_str().unwrap().contains("works in garden"), "{refused}");
         }
+        let own = asks(&mut within, json!({"list": {"requestId": "m3", "title": "Its own", "groups": [{"calls": [{"tool": "garden__chore", "input": {"title": "Water the fern"}}]}]}}));
+        assert!(own["ok"] == true && own["groups"].as_array().unwrap().len() == 1, "{own}");
         send(&mut within, &library, "a", true, STANDS, tool("who", json!({"section": elsewhere}))).unwrap();
         assert_eq!(section(&mut within), None);
     }
-    // Nor does its page.
+    // Nor does its page, for this chat app: one of its tools works in garden, one names no section, and the tool that works in
+    // notes is none of its own. A list has to have shown it the page first.
     let mut paged = Through::new(&format!("SHED_PAGES=1 SHED_SECTION=garden {program}"));
-    let page = send(&mut paged, &library, "a", true, STANDS, read("ui://shed/asks")).unwrap();
-    let said: Value = serde_json::from_str(page["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-    assert!(said[0]["ok"] == true && said[1]["detail"].as_str().unwrap().contains("works in garden"), "{page}");
+    let page = |app: &mut Through, tools: &[&str]| -> Vec<Value> {
+        let page = get(app, tools, read("ui://shed/asks"));
+        serde_json::from_str(page["result"]["contents"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let why = |said: &Value| said["detail"].as_str().unwrap_or_default().to_string();
+    get(&mut paged, &["who"], list.clone());
+    let said = page(&mut paged, &["ask", "die"]);
+    assert!(said.iter().all(|s| s["reason"] == "outOfScope" && why(s).contains("no list has shown")), "{said:?}");
+    get(&mut paged, &["ask", "die"], list.clone());
+    for tools in [&["ask", "die"][..], &["ask", "die", "sleep"]] {
+        let said = page(&mut paged, tools);
+        assert!(said[0]["ok"] == true && why(&said[1]).contains("works in garden,"), "{said:?}");
+    }
+    // One it may use and was shown opens its section too.
+    get(&mut paged, &["ask", "sleep"], list.clone());
+    let said = page(&mut paged, &["ask", "sleep"]);
+    assert!(said[0]["ok"] == true && !why(&said[1]).contains("works in"), "{said:?}");
+    let said = page(&mut paged, &["sleep"]);
+    assert!(said.iter().zip([true, false]).all(|(s, held)| why(s).contains("works in notes,") == held), "{said:?}");
+    // The last list counts: one without that tool takes its section away again.
+    let held = |said: Vec<Value>| said[0]["ok"] == true && why(&said[1]).contains("works in garden,");
+    get(&mut paged, &["ask"], list.clone());
+    assert!(held(page(&mut paged, &["ask", "sleep"])));
+    // Another chat app's list opens nothing for this one, and a new connection to the relay starts without any.
+    let none = |said: Vec<Value>| said.iter().all(|s| why(s).contains("no list has shown"));
+    paged.forget();
+    send(&mut paged, &library, "b", true, STANDS, list.clone()).unwrap();
+    assert!(none(page(&mut paged, &["ask"])));
+    get(&mut paged, &["ask"], list.clone());
+    assert!(held(page(&mut paged, &["ask"])));
+    paged.forget();
+    assert!(none(page(&mut paged, &["ask"])));
+    // A further page of a list adds to the first.
+    let mut long = Through::new(&format!("SHED_PAGES=1 SHED_CURSOR=1 SHED_SECTION=garden {program}"));
+    get(&mut long, &["ask", "sleep"], list.clone());
+    get(&mut long, &["ask", "sleep"], ask("tools/list", json!({"cursor": "2"})));
+    let said = page(&mut long, &["ask", "sleep"]);
+    assert!(said[0]["ok"] == true && !why(&said[1]).contains("works in"), "{said:?}");
+    // Only the page it was given: any other cursor begins anew.
+    get(&mut long, &["ask", "sleep"], list.clone());
+    get(&mut long, &["ask", "sleep"], ask("tools/list", json!({"cursor": "9"})));
+    assert!(held(page(&mut long, &["ask", "sleep"])));
+    // What is no list shows nothing, and isn't passed on.
+    for cursor in ["text", "odd"] {
+        get(&mut paged, &["ask"], list.clone());
+        assert!(held(page(&mut paged, &["ask"])));
+        let odd = get(&mut paged, &["ask"], ask("tools/list", json!({"cursor": cursor})));
+        assert_eq!(odd["result"], json!({"tools": []}));
+        assert!(none(page(&mut paged, &["ask"])));
+    }
+    let failed = get(&mut paged, &["ask"], ask("tools/list", json!({"cursor": "error"})));
+    assert_eq!(failed, json!({"jsonrpc": "2.0", "id": "x", "error": {"code": -32603, "message": "no list now"}}));
+    // While it gives a list it reaches nothing, also with a list of suggestions of any shape: nobody is charged for that.
+    let mut asking = Through::new(&format!("SHED_PAGES=1 SHED_ASKS=1 SHED_SECTION=garden {program}"));
+    let told = get(&mut asking, &["ask"], list.clone())["result"]["tools"][0]["description"].clone();
+    let told: Vec<Value> = serde_json::from_str(told.as_str().unwrap()).unwrap();
+    assert!(told.len() == 7 && told.iter().all(|t| t["reason"] == "outOfScope" && why(t).contains("a list asks nothing")), "{told:?}");
+    let told = get(&mut asking, &["ask"], ask("resources/list", json!({})))["result"]["resources"][0]["title"].to_string();
+    assert!(told.contains("outOfScope") && told.contains("a list asks nothing"), "{told}");
     // One that no list has shown since the start may have said anything to the chat app: it reaches nothing.
     let hidden = asks(&mut Through::new(&format!("SHED_HIDES=1 {program}")), fern);
-    assert!(hidden["reason"] == "outOfScope" && hidden["detail"].as_str().unwrap().contains("in no list"), "{hidden}");
+    assert!(hidden["reason"] == "outOfScope" && hidden["detail"].as_str().unwrap().contains("no list has shown"), "{hidden}");
     drop(within);
 
     // The library, for as much as each chat app may have. The key itself could write.

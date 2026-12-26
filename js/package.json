@@ -36,6 +36,7 @@
   "scripts": {
     "build": "bash scripts/build.sh",
     "prepack": "bash scripts/build.sh",
+    "check:size": "node scripts/check-size.mjs",
     "test:session": "bash ../scripts/test-js.sh",
     "test:hosts": "bash scripts/test-hosts.sh"
   },

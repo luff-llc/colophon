@@ -151,6 +151,9 @@ export class SavedStateCache {
       const bytes = await this.store.read(`${stem}.bin`);
       let header: SavedHeader | undefined;
       try { header = bytes && decodeSavedHeader(bytes); } catch { /* not a header: removed below */ }
+      // The header itself is not sealed. One that names any file but this account's parts is damaged: reading what it
+      // names, and removing it at the next save, would reach another file of the store.
+      if (header?.parts.some(p => !p.file.startsWith(`${stem}-`) || !p.file.endsWith('.part'))) header = undefined;
       // What no header names is left from a save that did not finish, or from another layout.
       const named = new Set(header ? [`${stem}.bin`, ...header.parts.map(p => p.file)] : []);
       for (const name of await this.store.list(stem)) if (!named.has(name)) await this.store.remove(name);

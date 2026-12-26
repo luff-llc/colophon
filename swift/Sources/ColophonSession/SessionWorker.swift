@@ -4330,10 +4330,7 @@ actor SessionWorker {
         guard let engine = owner?.engine ?? engine else { throw SessionError.notReady }
         let homes = try await engine.run { try $0.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
-        let me = try? await engine.run { try $0.me() }
-        let awaitingApproval = me?.kind == .unknown
-        // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
-        let ranOut = me?.member.map { $0.revokedAt == nil && ($0.lastMs.map { nowMs > $0 } ?? false) } ?? false
+        let awaitingApproval = (try? await engine.run { try $0.me() }.kind) == .unknown
         for home in homes {
             guard let configured = transport(for: home) else { continue }
             // The home asked for time (`Retry-After`): it is not contacted again before then.
@@ -4491,8 +4488,7 @@ actor SessionWorker {
                             $0.name.lowercased() == "authorization" && $0.value.hasPrefix("Colophon ")
                         }
                         let problem: HomeProblem?
-                        if let said = refusal.code, said.hasPrefix("refused:") {
-                            let code = said == "refused:revoked" && ranOut ? "refused:expired" : said
+                        if let code = refusal.code, code.hasPrefix("refused:") {
                             problem = awaitingApproval && code == "refused:revoked"
                                 ? .waitingForApproval : .remoteCallRefused(code: code, retryAfterSeconds: wait)
                         } else {

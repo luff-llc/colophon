@@ -21,11 +21,12 @@
 )]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine as _};
 use colophon_core::v05::account::{CreateProgress, HomeCall, Identity, RevokeKeep};
 use colophon_core::v05::calls::{
     home_record_writes, verify_home_request, AccountView, CallConfig, HomeRequest,
 };
+use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::history::{verify_history, Objects, Persisted};
@@ -1137,7 +1138,9 @@ fn a_member_past_its_end_learns_of_its_renewal_through_the_home() {
             }
             assert!(matches!(p.faults[..], [Fault::Unauthorized { .. }]), "{case}: {p:?}");
             assert_eq!(home_w.refused.len(), 1, "{case}: {:?}", home_w.refused);
-            assert_eq!(home_w.refused[0].0, "GET /authority", "{case}");
+            // The member can't fetch what the home judged by, so the home's word tells an end from a removal.
+            let word = if given == Given::Removed { "refused:revoked" } else { "refused:expired" };
+            assert_eq!(home_w.refused[0], ("GET /authority".into(), word.into()), "{case}");
             assert_eq!(e.account().head().0, before, "{case}");
             // The history is all it may ask for.
             for (method, path) in [("GET", "/changes?limit=500"), ("GET", "/pending"), ("POST", "/routes")] {
@@ -1148,6 +1151,79 @@ fn a_member_past_its_end_learns_of_its_renewal_through_the_home() {
                 assert_eq!(refused.as_deref(), Some("refused:expired"), "{case}: {method} {path}");
             }
         }
+    }
+}
+
+/// Whether time alone keeps `id` out at `at`, by the history the library holds.
+fn ran_out(f: &Fixture, id: &str, at: i64) -> bool {
+    colophon_core::v05::records::RecordAuthority::from_objects(f.account.objects(), at).unwrap().state().member_ran_out(id, at)
+}
+
+/// The law ends a member with its own grant or with the one it came in through, whichever runs out first. A home says
+/// `expired` of each, and `revoked` once the grant it came through is gone: to the member and to what verifies its call.
+#[test]
+fn a_member_whose_approver_ran_out_has_ended_and_one_whose_approver_is_gone_is_removed() {
+    use colophon_core::v05::write::format_date;
+    const END: i64 = NOW + HOUR;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum First {
+        Approver,
+        OwnLimit,
+        ApproverRemoved,
+    }
+    for first in [First::Approver, First::OwnLimit, First::ApproverRemoved] {
+        let mut f = fixture("members");
+        let home = appoint_home(&mut f);
+        f.account.advance(NOW).unwrap();
+        let approver = f.host.identity(54);
+        let library = f.account.id().as_str().to_owned();
+        let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+        let statement = colophon_core::v05::account::new_key_statement(&library, &key).unwrap();
+        let held = SignatureResult { signature: f.host.ids[&approver].sign(&statement).to_vec(), assertion: None };
+        let key = colophon_core::v05::account::proven_key(&library, &key, &held).unwrap();
+        let ends = if first == First::Approver { END } else { END + HOUR };
+        act(&mut f, "approver.add", json!({"key": key, "scope": {NS: "write"}, "expires": ends / 1000}));
+        let a = f.host.identity(30);
+        let mut terms = terms_for(&[(NS, "write")]);
+        terms["expires"] = json!(format_date(ends));
+        let request = request_for(&f, &f.host, &a, "Agent", "agent", terms.clone(), NOW);
+        let permit = colophon_core::v05::pairing::FailureLimiter::new().permit(NOW).unwrap();
+        let paired = colophon_core::v05::pairing::scanned_request(f.account.id(), &request.raw, permit).unwrap();
+        let seed = f.host.fresh();
+        let evidence = f.account.begin_approve(&request.raw, terms, std::slice::from_ref(&approver), seed, paired).unwrap();
+        // An approver's change counts once the home has recorded it.
+        let entry = run(&mut f.account, &f.host, evidence).entries.remove(0).1;
+        let entry_body = STANDARD.decode(serde_json::from_slice::<Value>(&entry).unwrap()["body"].as_str().unwrap()).unwrap();
+        let body = canonical(&json!({
+            "protocol": "colophon/receipt/5", "account": library, "object": digest(&entry_body),
+            "received": format_date(NOW), "by": home,
+        }))
+        .unwrap();
+        let receipt = canonical(&json!({"body": b64(&body), "signature": b64(&f.host.ids[&home].sign(&body))})).unwrap();
+        let objects = Objects { entries: vec![entry], pending: vec![receipt], ..Default::default() };
+        f.account.merge(colophon_core::v05::account::Incoming { objects, records: vec![] }, NOW).unwrap();
+        // Its terms can't outlast its approver, so without a sooner end the two run out together.
+        if first == First::OwnLimit {
+            act(&mut f, "member.limit", json!({"member": a, "scope": {NS: "write"}, "expires": END / 1000}));
+        }
+        let ran_out = |f: &Fixture, at: i64| ran_out(f, &a, at);
+        assert_eq!((ran_out(&f, END), ran_out(&f, END + 1_000)), (false, first != First::ApproverRemoved), "{first:?}");
+        let src = MemSource::new();
+        src.store_account(&f.account);
+        let mut e = member_engine(&f, &f.host, &src, &a, NOW);
+        // What the member doesn't hold: the approver is taken out, or the library just goes on.
+        if first == First::ApproverRemoved {
+            act(&mut f, "approver.remove", json!({"key": approver}));
+            assert!(!ran_out(&f, ends + 1_000), "{first:?}");
+        }
+        let other = f.host.identity(34);
+        admit(&mut f, &other, "Tablet", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+        let at = if first == First::ApproverRemoved { ends } else { END } + 1_000;
+        let mut home_w = CallingHome::new(SimHome::new(&f, &home, BASE, at), false);
+        let mut host = std::mem::replace(&mut f.host, Host::new());
+        pass(&mut e, &src, &home, &mut home_w, &mut host, &a, at);
+        let word = if first == First::ApproverRemoved { "refused:revoked" } else { "refused:expired" };
+        assert_eq!(home_w.refused.first(), Some(&("GET /authority".into(), word.into())), "{first:?}");
     }
 }
 
@@ -1267,6 +1343,9 @@ fn a_member_past_its_end_asks_for_the_history_and_nothing_else() {
                                    ("PUT", &op), ("POST", "/records/batch"), ("POST", "/stream/ticket"), ("GET", "")] {
                 assert_eq!(check(&ahead, method, path, false).as_deref(), Some(refused), "{case}: {method} {path}");
             }
+            let ran_out = |at: i64| ran_out(&f, &a, at);
+            let last = if by_law { END + 999 } else { END };
+            assert_eq!((ran_out(last), ran_out(last + 1)), (false, holds == Holds::Nothing), "{case}");
         }
     }
 }

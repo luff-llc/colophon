@@ -66,7 +66,7 @@ class DeviceAppsTest {
         if (step.effects.any { it is DeviceMachine.Effect.OpenLibrary }) {
             return when (val opening = ColophonDevice.openOwn(app, owner)) {
                 is OwnOpening.Opened -> Launch.Opened(opening.session)
-                OwnOpening.NotLetIn -> Launch.NotLetIn
+                is OwnOpening.NotLetIn -> Launch.NotLetIn
             }
         }
         return when (val state = step.state) {
@@ -307,6 +307,9 @@ class DeviceAppsTest {
             second.letIn()
             val joined = assertIs<LibraryFlowState.Open>(second.state.value, "${second.notice.value}")
             assertEquals(opened.session.libraryId, joined.session.libraryId)
+            // It signs with the passkey it came in with; the app that made the library with its own key. That is each app's own.
+            assertEquals(false to true, taupe.notes.read()!!.signsWithPasskey to tawny.notes.read()!!.signsWithPasskey)
+            assertFalse(DeviceSiblingAnswers(tawny.notes, tawny.medium).note()!!.signsWithPasskey)
             write(joined.session, "notes", "b")
             // Changing access only gives more: an end before the one it has is refused, not passed over.
             opened.session.syncNow()
@@ -608,8 +611,10 @@ class DeviceAppsTest {
             assertFalse(scanned.comparesCheck)
             assertEquals(third.check, scanned.check)
             owner.refuse(scanned)
-            repeat(4) { assertNotNull(owner.read(third.code, RequestSource.RELAYED)) }
-            assertEquals(null, owner.read(third.code, RequestSource.RELAYED))
+            // The one turned down is asked anew: its device shows another.
+            val (_, fourth) = ask("Fern")
+            repeat(4) { assertNotNull(owner.read(fourth.code, RequestSource.RELAYED)) }
+            assertEquals(null, owner.read(fourth.code, RequestSource.RELAYED))
             assertEquals(LetInProblem.TooManyRequests, owner.letInProblem.value)
         } finally {
             flows.forEach { it.session?.shutdown() }

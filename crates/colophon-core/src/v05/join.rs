@@ -247,7 +247,7 @@ pub fn verify_at_head(
     if state.combined_frozen() {
         let reader = state
             .combined_history_reader(&id, now_ms)
-            .ok_or(Failure::Refused(Reason::Revoked))?;
+            .map_err(|n| Failure::Refused(if n == NotCurrent::Expired { Reason::Expired } else { Reason::Revoked }))?;
         if reader.request.body != request.body {
             return Err(Failure::Refused(Reason::Conflict));
         }
@@ -357,7 +357,7 @@ pub(crate) fn accept_at_head(
                 m.home != crate::v05::history::HomeStatus::NotHome
                     && state
                         .combined_history_reader(&m.request.member_id(), now_ms)
-                        .is_some()
+                        .is_ok()
                     && m.request
                         .endpoints
                         .as_ref()

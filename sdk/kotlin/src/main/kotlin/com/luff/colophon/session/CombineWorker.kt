@@ -196,13 +196,13 @@ private fun checkImportRequest(raw: ByteArray, account: String, id: String, spac
 
 /** A key of this library that this device holds and that opens it alone: it can give the permission itself. */
 private suspend fun SessionWorker.canGivePermission(engine: ColophonEngine): Boolean {
-    val id = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { return false }
+    val id = try { KeyCustody.keyId(ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { return false }
     return engine.run { it.controllers() }.any { it.id == id && !it.suspended && !it.provisional && it.hasSlot && ControllerRole.CONTROL in it.roles }
 }
 
 /** Adds the shared collections this library lacks with its key on this device. False when a key elsewhere has to. */
 @JvmSynthetic internal suspend fun SessionWorker.addCatalog(): Boolean {
-    if (configuration.ownerController.form != SignForm.RAW) return false
+    if (ownerController.form != SignForm.RAW) return false
     ensureCatalog(LibraryCatalog.defaultNamespaces)
     return onLane { canGivePermission(requireEngine()) }
 }
