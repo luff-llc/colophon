@@ -5,7 +5,7 @@
 use crate::area::Area;
 use crate::card::{check_change, items, left_out, Said, Seen};
 use crate::text::{closed, size, tame, within, words};
-use crate::{apply, put_back, stands, take};
+use crate::{apply, put_back, stands_in, take};
 use serde_json::{json, Map, Value};
 
 /// The format of a showcase.
@@ -176,9 +176,10 @@ pub fn replay(
             },
         };
         let shown = || item["parts"].as_array().into_iter().flatten().filter(|c| c["quiet"] != true);
+        let whole = crate::item(changes, &place);
         let held = shown().all(|c| {
             let now = record(c["kind"].as_str().unwrap_or_default(), c["id"].as_str().unwrap_or_default());
-            stands(c, now.as_ref(), remove)
+            stands_in(&whole, c, now.as_ref(), remove)
         });
         let state = match (item["form"].as_str(), answer) {
             (Some("refused"), _) => "refused",

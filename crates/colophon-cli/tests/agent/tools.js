@@ -47,6 +47,8 @@ async function answer({ id, method, params }) {
     if (process.env.SHED_HIDES) return { tools: rest.slice(2) };
     rest[0]._meta = page("ui://garden/look.html");
     rest[1]._meta = { ...page(process.env.SHED_SECTION ? "ui://shed/asks" : "ui://shed/big"), ...(section && { "colophon/section": section }) };
+    // Another tool names the same page and no section.
+    if (process.env.SHED_SECTION) rest[2]._meta = page("ui://shed/asks");
     return { tools: [tool("shed__look", page(look)), ...(caller.allowed.propose ? [tool("shed__water", page("ui://shed/water", "ui://garden/water")), tool("add_to_list", {}), tool("notes__add", {})] : []), ...rest, ...(process.env.SHED_MORE ? [tool("shed__more", {})] : [])] };
   }
   const { name, arguments: a = {} } = params;

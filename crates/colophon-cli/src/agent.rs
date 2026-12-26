@@ -617,8 +617,10 @@ fn finish(s: &mut Session, brief: &Brief, r: &Value) -> CliResult<Value> {
     let heads: Vec<String> = changes.as_object().into_iter().flatten().filter(|(_, c)| c["form"] == "done").map(|(n, _)| n.clone()).collect();
     let mut left = r["left"].as_i64().unwrap_or(0);
     for head in heads {
-        let parts: Vec<(String, Value)> =
+        let mut parts: Vec<(String, Value)> =
             colophon_agent::item(&r["changes"], &head).into_iter().map(|(n, c)| (n.to_string(), c.clone())).collect();
+        // A record is put away after all else that is written into it.
+        parts.sort_by_key(|(_, c)| c["set"][brief.put_away()] == true);
         let mut made: Vec<(Value, &Value)> = Vec::new();
         for (n, c) in &parts {
             // Made before this run stopped: this answer's own, and taken back with the rest.
@@ -1378,7 +1380,7 @@ fn say(env: &mut Env, s: &mut Session, brief: &Brief, verb: &str, id: &str, hear
         ("decline", _, _) if !standing => (Vec::new(), "declined"),
         ("undo", _, Some(writes)) => (writes, "undone"),
         ("undo", _, None) if parts.iter().any(|(_, c)| {
-            lasts(c) && c["quiet"] != true && colophon_agent::stands(c, record(&text(c, "kind"), &text(c, "id")).as_ref(), brief.put_away())
+            lasts(c) && c["quiet"] != true && colophon_agent::stands_in(&parts, c, record(&text(c, "kind"), &text(c, "id")).as_ref(), brief.put_away())
         }) =>
         {
             return Err(CliError::refused("lasting", "the app's own rules know no way back from that change; it was said when it was offered"));

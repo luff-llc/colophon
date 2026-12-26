@@ -6,7 +6,7 @@
 
 use crate::area::{names_section, Area};
 use crate::text::{cards, id, limit, looks, size, tame, unknown, within, words};
-use crate::{condition_of, item, lasts, stands, take, Touch};
+use crate::{condition_of, item, lasts, stands_in, take, Touch};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -349,6 +349,7 @@ pub fn changes_card(card_id: &Value, changes: &Value, kinds: &[Value], touch: Op
         match item {
             Ok(item) if item["form"] == "offer" && !said.waits(&place) => {}
             Ok(item) if item["form"] != "offer" && said.to(&place).is_some() => {}
+            Err(_) if changes[&place]["form"] == "refused" => {}
             Err(_) if said.to(&place).is_some() && !(changes[&place]["form"] == "offer" && said.waits(&place)) => {}
             Ok(item) if item["form"] == "refused" => {}
             Ok(item) if !brings(&item, kinds, touch) => left.push(left_out(&place, ("notCovered", String::new()))),
@@ -395,7 +396,7 @@ fn at_odds(a: &Value, b: &Value, remove: &str) -> bool {
     contradict(a, b) || same_record(a, b) && (away(a) || away(b)) && a["set"] != b["set"]
 }
 
-fn same_record(a: &Value, b: &Value) -> bool {
+pub(crate) fn same_record(a: &Value, b: &Value) -> bool {
     a["kind"] == b["kind"] && a["id"] == b["id"]
 }
 
@@ -470,8 +471,7 @@ pub fn accept(
     }
     // In the order of the card, each on what those before it leave.
     let mut left: BTreeMap<(String, String), Value> = BTreeMap::new();
-    // Each change with whether its own item puts the record away.
-    let mut made: Vec<(&Value, bool)> = vec![];
+    let mut made = vec![];
     for place in on_card.iter().filter_map(|i| i["place"].as_str()).filter(|p| places.contains(p)) {
         let then = |kind: &str, id: &str| left.get(&(kind.to_string(), id.to_string())).cloned().or_else(|| record(kind, id));
         let Some(writes) = take(changes, place, &then, kinds, remove) else {
@@ -490,17 +490,8 @@ pub fn accept(
             let (kind, id) = (c["kind"].as_str().unwrap_or_default(), c["id"].as_str().unwrap_or_default());
             left.get(&(kind.to_string(), id.to_string())).cloned().or_else(|| record(kind, id))
         };
-        let parts = item(changes, place);
-        let away = |c: &Value| parts.iter().any(|(_, p)| same_record(p, c) && p["set"][remove] == true);
-        made.extend(parts.iter().map(|(_, c)| (*c, away(c))));
-        let holds = |c: &Value, away: bool| {
-            let mut now = there(c);
-            if let Some(now) = now.as_mut().and_then(Value::as_object_mut).filter(|_| away && c["set"][remove] != true) {
-                now.remove(remove);
-            }
-            stands(c, now.as_ref(), remove)
-        };
-        if !made.iter().all(|(c, away)| holds(c, *away)) {
+        made.push(item(changes, place));
+        if !made.iter().all(|parts| parts.iter().all(|(_, c)| stands_in(parts, c, there(c).as_ref(), remove))) {
             return Ok(json!({"ok": false, "why": "clash", "place": place}));
         }
     }

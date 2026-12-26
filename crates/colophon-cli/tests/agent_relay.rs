@@ -1033,7 +1033,7 @@ fn an_app_brings_its_own_tools_and_colophon_keeps_the_library() {
     let mut paged = Through::new(&format!("SHED_PAGES=1 SHED_SECTION=garden {program}"));
     let page = send(&mut paged, &library, "a", true, STANDS, read("ui://shed/asks")).unwrap();
     let said: Value = serde_json::from_str(page["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!((&said[0]["ok"], &said[1]["reason"]), (&json!(true), &json!("outOfScope")), "{page}");
+    assert!(said[0]["ok"] == true && said[1]["detail"].as_str().unwrap().contains("works in garden"), "{page}");
     // One that no list has shown since the start may have said anything to the chat app: it reaches nothing.
     let hidden = asks(&mut Through::new(&format!("SHED_HIDES=1 {program}")), fern);
     assert!(hidden["reason"] == "outOfScope" && hidden["detail"].as_str().unwrap().contains("in no list"), "{hidden}");

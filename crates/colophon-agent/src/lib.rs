@@ -873,21 +873,24 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
         return None;
     }
     let mut out = Vec::new();
-    for (_, c) in parts {
+    for (_, c) in &parts {
         let (kind, id) = (c["kind"].as_str()?, c["id"].as_str()?);
         let now = record(kind, id);
-        if !stands(c, now.as_ref(), remove) {
+        if !stands_in(&parts, c, now.as_ref(), remove) {
             // A record that was made and undone is brought back when the person says yes after all.
             let back = || {
                 let mut now = now.clone().filter(|now| c.get("was").is_none() && now[remove] == true)?;
                 now[remove] = json!(false);
                 stands(c, Some(&now), remove).then(|| named(c, Map::from_iter([(remove.to_string(), json!(false))])))?
             };
-            out.push((lasts(c, kinds, remove), (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));
+            // A record is put away after all else the item writes into it: nothing more could be written there.
+            let away = c["set"][remove] == true;
+            let last = lasts(c, kinds, remove) || away && parts.iter().any(|(_, p)| card::same_record(p, c) && lasts(p, kinds, remove));
+            out.push(((last, away), (kind.to_string(), apply(c, now.as_ref(), remove).or_else(back)?)));
         }
     }
     // What can't be undone comes last, read from the kinds whoever wrote the offer: when a library refuses a write before it, the others are taken back.
-    out.sort_by_key(|(lasting, _)| *lasting);
+    out.sort_by_key(|(order, _)| *order);
     Some(out.into_iter().map(|(_, write)| write).collect())
 }
 
@@ -896,14 +899,14 @@ pub fn take(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<
 /// `quiet` part stays. None too while a part that is `lasting` stands: the library would refuse it, and the rest would be
 /// taken back alone.
 pub fn put_back(changes: &Value, place: &str, record: &dyn Fn(&str, &str) -> Option<Value>, kinds: &[Value], remove: &str) -> Option<Vec<(String, Value)>> {
-    let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands(c, Some(now), remove));
     let parts = item(changes, place);
+    let standing = |c: &Value| record(c["kind"].as_str()?, c["id"].as_str()?).filter(|now| stands_in(&parts, c, Some(now), remove));
     if parts.iter().any(|(_, c)| c["quiet"] != true && lasts(c, kinds, remove) && standing(c).is_some()) {
         return None;
     }
     standing(parts.first()?.1)?;
     let mut out = Vec::new();
-    for (_, c) in parts.into_iter().rev().filter(|(_, c)| c["quiet"] != true) {
+    for (_, c) in parts.iter().rev().filter(|(_, c)| c["quiet"] != true) {
         if let Some(fields) = standing(c).and_then(|now| undo(c, &now, kinds, remove)) {
             out.push((c["kind"].as_str()?.to_string(), fields));
         }
@@ -941,6 +944,19 @@ pub fn apply(change: &Value, now: Option<&Value>, remove: &str) -> Option<Value>
 pub fn stands(change: &Value, now: Option<&Value>, remove: &str) -> bool {
     let (Some(now), Some(set)) = (now, change["set"].as_object()) else { return false };
     (now[remove] != true || set.get(remove) == Some(&json!(true))) && set.iter().all(|(f, v)| now.get(f) == Some(v))
+}
+
+/// Whether a part of an [`item`] [stands](stands): one that the item itself puts away beside it still does.
+pub fn stands_in(parts: &[(&str, &Value)], change: &Value, now: Option<&Value>, remove: &str) -> bool {
+    let away = parts.iter().any(|(_, p)| card::same_record(p, change) && p["set"][remove] == true);
+    if !away || change["set"][remove] == true {
+        return stands(change, now, remove);
+    }
+    let mut now = now.cloned();
+    if let Some(now) = now.as_mut().and_then(Value::as_object_mut) {
+        now.remove(remove);
+    }
+    stands(change, now.as_ref(), remove)
 }
 
 /// The fields to write to undo a change: none when there is nothing to undo, or when it [lasts](lasts). A field someone changed
