@@ -2526,12 +2526,18 @@ actor SessionWorker {
         }
     }
     /// Stops `action` before anything is signed when a home can't read it, which nobody's word changes, or when devices
-    /// can't that the person didn't agree to leave.
+    /// can't that the person didn't agree to leave. A change that only takes access away is stopped by a home alone, until
+    /// the person agrees to go ahead without it.
     private func checkReaders(of action: AccountAction, on target: ColophonEngine) async throws {
         if let home = try await homeBehind(action, on: target) { throw SessionError.homeNeedsUpdate(home) }
         // The engine asks for nobody's word on almost every change.
-        guard try await !Self.leftBehind(by: action, judge: target).isEmpty else { return }
-        let who = try await leftBehind(by: action, on: target)
+        var who = try await leftBehind(by: action, on: target)
+        if try await Self.leftBehind(by: action, judge: target).isEmpty {
+            // Except for a home it hasn't asked, which a change that only takes access away names here.
+            let homes = Set(try await target.run { try $0.homes() }.filter { $0.status == .home }.map(\.id))
+            who = who.filter { $0.isHome && homes.contains($0.id) }
+            guard !who.isEmpty else { return }
+        }
         guard Set(who.map(\.id)).isSubset(of: LeavingBehindWord.agreed) else { throw SessionError.leavesBehind(who) }
         // Either the person agreed, or `target` counted only this app's own keys and those it had no word about.
         try action.leaveBehind()
@@ -2708,13 +2714,13 @@ actor SessionWorker {
         }
     }
     /// This key's own entry for one app (the account `app.add` founds with `nonce`) and its scope by namespace, or nil
-    /// while the law has none.
-    func lawApp(nonce: String) async throws -> (account: String, scope: [String: String])? {
+    /// while the law has none. `widen` is the scope it should hold from now on, when the key was given more since.
+    func lawApp(nonce: String) async throws -> (account: String, scope: [String: String], widen: [String: String]?)? {
         guard let engine else { throw SessionError.notReady }
-        struct Entry: Decodable { let account: String; let scope: [String: String] }
+        struct Entry: Decodable { let account: String; let scope: [String: String]; let widen: [String: String]? }
         guard let json = try await engine.run({ try $0.lawAppJson(nonce: nonce) }) else { return nil }
         let entry = try JSONDecoder().decode(Entry.self, from: Data(json.utf8))
-        return (entry.account, entry.scope)
+        return (entry.account, entry.scope, entry.widen)
     }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
     /// the core gives. `endsWriting` lists each affected member, namespace and level.

@@ -30,7 +30,8 @@ keeping a library (in its own --dir):
                       another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
                       `requests` shows for a device waiting at the library's home:
                       compare its check with the one the device shows, or pass that
-                      one with --check (with --yes it is needed)
+                      one with --check (with --yes it is needed). A dry run of an ID asks the
+                      home for that request with one signed read, and signs nothing else
   requests            the devices waiting at the library's home to be let in, with what each
                       asks for, when it asked and when its request ends
   requests decline <id>
@@ -498,6 +499,27 @@ pub enum Command {
     Version,
 }
 
+impl Command {
+    /// Whether the command was given `--dry-run`. Every command that takes the flag reads it from its
+    /// own options; one of the others that starts to take it says so here, which the compiler asks for.
+    pub fn is_dry_run(&self) -> bool {
+        match self {
+            Command::Ext { rest, .. } => rest.iter().any(|a| a == "--dry-run"),
+            Command::Join { .. }
+            | Command::Status
+            | Command::Tools
+            | Command::Call { .. }
+            | Command::Sync
+            | Command::Log { .. }
+            | Command::Migrate { .. }
+            | Command::Leave { .. }
+            | Command::Mcp
+            | Command::Help
+            | Command::Version => false,
+        }
+    }
+}
+
 /// The parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
@@ -846,6 +868,25 @@ pub fn read_limited(r: impl std::io::Read, limit: u64) -> CliResult<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Every command that names `--dry-run` in the help runs as a preview, whatever else it is given.
+    #[test]
+    fn a_dry_run_is_seen_in_every_command_that_takes_it() {
+        let mut commands = 0;
+        let mut name = "";
+        for line in USAGE.lines() {
+            let word = line.trim_start().split(' ').next().unwrap_or_default();
+            if line.len() - line.trim_start().len() == 2 {
+                name = word;
+            }
+            if line.contains("[--dry-run]") || line.contains("| --dry-run") {
+                assert!(p(&[name, "x", "--dry-run"]).unwrap().command.is_dry_run(), "{name}");
+                assert!(!p(&[name, "x"]).unwrap().command.is_dry_run(), "{name}");
+                commands += 1;
+            }
+        }
+        assert!(commands >= 12, "{commands} commands take it");
+    }
 
     fn p(s: &[&str]) -> CliResult<Args> {
         parse(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())

@@ -96,23 +96,25 @@ sealed class SessionError(message: String, cause: Throwable? = null) : Exception
     class LeavesBehind(val who: List<LibraryLeftBehind>) : SessionError("This change would leave behind: ${who.joinToString { it.name }}.")
     /**
      * The home named [home] can't read what this would write there, so nothing was signed or changed. It has to be updated
-     * first: no choice of a person's passes this.
+     * first: no choice of a person's passes this. A change that only takes access away names it in [LeavesBehind] instead.
      */
     class HomeNeedsUpdate(val home: String) : SessionError("This home needs an update first: $home.")
 }
 
 /**
  * Who a change would leave behind: a device, app, agent or key whose version couldn't follow the library after it.
- * One that [stillFollows] gets everything else, and only won't show what this change writes.
+ * One that [stillFollows] gets everything else, and only won't show what this change writes. One that [isHome] is a home of
+ * the library that can't read a change which only takes access away: it takes neither that change nor a later one until it is
+ * updated, and the person may go ahead without it.
  */
 data class LibraryLeftBehind(val id: String, val name: String, val app: String? = null, val version: String? = null, val lastSeenMs: Long? = null,
-                             val stillFollows: Boolean = false) {
+                             val stillFollows: Boolean = false, val isHome: Boolean = false) {
     internal companion object {
         /** `leftBehindJson`'s rows. */
         @Suppress("UNCHECKED_CAST")
         fun list(json: String): List<LibraryLeftBehind> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
             LibraryLeftBehind(m["id"] as String, m["label"] as String, m.string("app")?.ifEmpty { null }, m.string("version")?.ifEmpty { null },
-                (m["lastMs"] as? Number)?.toLong(), m["follows"] == true)
+                (m["lastMs"] as? Number)?.toLong(), m["follows"] == true, m["home"] == true)
         }
     }
 }
@@ -489,6 +491,6 @@ data class SessionState(
     val libraryOwnerSlots: List<Set<String>> = listOf(),
     /** Who follows the library and how far, as its homes last heard, newest call first. Empty until a home has said. */
     val readers: List<LibraryReader> = listOf(),
-    /** Since when this app has got no further though a home has more. It may pass by itself: say so only after an hour. */
+    /** Since when this app is too old for the newest changes a home has, by what the home handed over or lists. Say so only after an hour. */
     val cannotFollowSinceMs: Long? = null,
 )

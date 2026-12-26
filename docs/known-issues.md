@@ -66,8 +66,10 @@ A change that some devices couldn't read now waits for a person ([session.md](se
 - **For a week after an app is updated** its earlier version, which gave no name, still shows beside it: apps on a device
   can share one key, so the two can't be told apart sooner.
 - **Packing waits 30 days** after a home starts to keep readers, and for every device that called in the last 30 days.
-- **A device silent for 30 days** holds up neither packing nor what an app writes by itself. It may have to be updated when
-  it returns.
+- **Packing waits for every member too.** A device or agent that is still in the library but on no home's list keeps the
+  packed format off until it calls or is removed, and so does a list older than 24 hours.
+- **A listed device silent for 30 days** holds up neither packing nor what an app writes by itself. It may have to be updated
+  when it returns.
 - **Stuck is seen only from signed calls.** An older build that stops before it signs one shows as away, or as needing an
   update when the change it stopped at asks for one.
 

@@ -1,7 +1,7 @@
 //! A command that only reads leaves the library as it is (issue 212): it catches up, and never
 //! renews a key, takes up a key that was let in or signs anything into the library, even when
 //! that is due (here: a member whose access has ended still holds a books key). `sync` does
-//! those and says what it did.
+//! those and says what it did. So does a server, which stays open.
 //!
 //! It needs `bun` and the home module's wasm build, so it runs only when asked:
 //!
@@ -283,4 +283,32 @@ fn a_command_that_reads_leaves_the_library_as_it_is() {
         .collect();
     let fine = |s: &Value| s["follows"] == "current" || s["follows"] == "away";
     assert!(seen.iter().any(|s| s["app"] == "colophon CLI") && seen.iter().all(fine), "{members}");
+
+    // A server isn't a command that reads and is gone: open with the library's key, it renews the
+    // key after a member's access ended, though all it is ever asked for is a read.
+    let asked = ask(&tmp.join("helper"), "Helper", "agent", "--read");
+    let line = asked["request"].as_str().unwrap();
+    run(&owner, p, &["approve", line, "--read", "reading.books", "--expires", "1m", "--yes"]).unwrap();
+    run(&owner, p, &["sync"]).unwrap();
+    set_clock(NOW.get() + 65_000);
+    let at = head(&mut here);
+    let asks = [
+        serde_json::json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}}}),
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "reading.books__books", "arguments": {}}}),
+    ];
+    let asks = asks.map(|m| format!("{m}\n")).concat();
+    for _ in 0..40 {
+        let mut answers = Vec::new();
+        colophon_cli::mcp::serve(&mut here, Some(&as_owner), asks.as_bytes(), &mut answers).unwrap();
+        let answers = String::from_utf8(answers).unwrap();
+        assert!(answers.lines().last().unwrap().contains("\"isError\":false"), "{answers}");
+        if head(&mut here) != at {
+            break;
+        }
+        set_clock((NOW.get() / UPKEEP_TURN_MS + 1) * UPKEEP_TURN_MS);
+    }
+    assert_ne!(head(&mut here), at, "the server never renewed the key");
+    assert_eq!(run_in(&mut here, &["--as", &as_owner, "sync"]).unwrap()["upkeep"], serde_json::json!([]));
 }

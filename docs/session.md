@@ -407,17 +407,25 @@ JavaScript with underscores (`left_behind_json`), on `AccountEngine` and its act
   writes: say that, and never that it stops. When the person goes ahead, call the action's `leaveBehind()` and finish. Without it the engine refuses with
   `unavailable` and `leavesBehind: …` for whoever was here in the last 30 days. Someone silent for longer is in the list but
   doesn't cause the refusal, so the refusal is no substitute for asking.
-* What an app writes by itself is left out when somebody would be left behind, and so is a waiting change that came due: it stays
+* A change that only takes access away (someone's or something's access ends or gets less, a key goes, new keys after that) is
+  held up by no device or app. Its list names only homes that can't read it (`home` is true, `isHome` in Swift and Kotlin):
+  such a home takes neither this change nor a later one until it is updated, and may still answer whoever lost access. Say that,
+  and let the person go ahead as above. New keys the engine makes by itself (`beginUpkeep`) name nobody.
+* Anything else an app writes by itself is left out when somebody would be left behind, and so is a waiting change that came due: it stays
   in `notices.waiting` for `enactChange`, and the next sync looks again. Never call `leaveBehind()` for it.
 * `homeBehind(action)`: the name of a home that can't read what an action writes. Finishing is refused with `unavailable` and
-  `homeNeedsUpdate: …`, and nobody's choice passes that. Say that this home needs an update first, name it, and write nothing.
+  `homeNeedsUpdate: …`, and nobody's choice passes that. It never names one for a change that only takes access away. Say that this home needs an update first, name it, and write nothing.
 * `libraryNeeds()`: the number a home about to hold the library, or a device about to be let in, has to read.
 * `readersJson()`: each device, key and app a home has noted, with its version, its last call and how it stands. `current` has read
-  everything. `away` has not been here since the last change, which is no problem: say when it was last seen and don't warn.
+  everything. These rows are what each app said of itself, unsigned, as its home passes them on: good for asking a person, never
+  proof of what an app reads and never a reason to give or take access. A time ahead of this device's clock counts as not known. `away` has not been here since the last change, which is no problem: say when it was last seen and don't warn.
   `stuck` keeps calling and gets no further, and `needsUpdate` met a change its version can't read.
-* `cannotFollowSince()`: since when this app itself gets no further. Say so after an hour (the reason `cannotFollow`): everything
-  on the device still works, and a newer version usually helps. A home that can't be reached never sets it.
-* `mayPack()`: whether every device in use reads the packed storage format. Write that format only when it is true. Packs
+* `cannotFollowSince()`: since when this app itself is too old for the library's newest changes: its home hands over an entry
+  that keys of the library signed and this version can't read, or lists an app that reads more and got further. Say so after an
+  hour (the reason `cannotFollow`): everything on the device still works, and a newer version helps. A home that can't be
+  reached, or that hands over nothing or something broken, never sets it, however long that lasts.
+* `mayPack()`: whether every member, device or agent, reads the packed storage format by lists its homes gave in the last 24
+  hours. False while a current member is on no list. Write that format only when it is true. Packs
   a folder already holds may be merged either way.
 
 The reason `appAccessEnded` is for an app that may no longer use its own part of a library that is still open on the device:

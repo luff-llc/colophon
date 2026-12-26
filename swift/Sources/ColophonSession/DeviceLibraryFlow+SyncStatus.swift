@@ -27,7 +27,7 @@ extension DeviceLibraryFlow {
         if isOffline(session) { return .offline(lastSynced: last) }
         if let refusal = refusal(in: session) { return .refused(refusal, lastSynced: last) }
         // Known at once where the home serves a change signed by the library's own keys that this version refuses;
-        // otherwise once this app has got no further for an hour.
+        // otherwise once the home's list has said for an hour that a newer version got further.
         if session.homeFaults.contains(where: \.cannotReadHistory) || cannotFollowSince(session, now: now) != nil {
             return .updateNeeded(lastSynced: last)
         }
@@ -37,8 +37,8 @@ extension DeviceLibraryFlow {
         }
     }
 
-    /// Since when the library has had changes this version of the app can't read. A home between two steps looks the same
-    /// for a moment, so nothing is said for an hour (the core's `STUCK_MS`).
+    /// Since when the library has had changes this version of the app can't read, by what the home hands over or lists. A home between
+    /// two steps can look the same for a moment, so nothing is said for an hour (the core's `STUCK_MS`).
     public var cannotFollowSince: Date? {
         session.flatMap { Self.cannotFollowSince($0, now: settings.now()) }
     }

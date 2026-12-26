@@ -32,7 +32,7 @@ use crate::v05::account::{Changes, HeldRecords, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Principal};
-use crate::v05::readers::{self, Listed};
+use crate::v05::readers::{self, Asks, Listed};
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
@@ -389,6 +389,8 @@ enum Phase {
 
 /// How often a home is asked who follows the library.
 const READERS_EVERY_MS: i64 = 600_000;
+/// How soon it is asked again while its list lacks a member let in lately. Each time doubles it.
+const READERS_AGAIN_MS: i64 = 60_000;
 
 type Queued = (Tag, Method, String, Vec<u8>, Vec<(String, String)>);
 
@@ -485,6 +487,10 @@ struct Home {
     /// Its list, and when it was last asked for.
     readers: Option<Listed>,
     readers_asked_ms: Option<i64>,
+    /// How often it was asked again since for a member its list lacks.
+    readers_again: u32,
+    /// When it gave that list, by this engine's clock.
+    readers_at_ms: Option<i64>,
     /// Where this engine got no further though the home has more.
     cannot_follow: Option<Stopped>,
 }
@@ -541,6 +547,8 @@ impl Default for Home {
             reads: None,
             readers: None,
             readers_asked_ms: None,
+            readers_again: 0,
+            readers_at_ms: None,
             cannot_follow: None,
         }
     }
@@ -602,6 +610,8 @@ pub struct SavedHome {
     /// Kept so that an app opened without its home still knows whom a change would leave behind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     readers: Option<Listed>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    readers_at_ms: Option<i64>,
     /// What the home said it reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reads: Option<u32>,
@@ -636,6 +646,7 @@ impl State {
                         deferred_authority: h.deferred_authority.clone(),
                         cannot_follow: h.cannot_follow,
                         readers: h.readers.clone(),
+                        readers_at_ms: h.readers_at_ms,
                         reads: h.reads,
                     },
                 )
@@ -668,6 +679,7 @@ impl State {
             e.deferred_authority = h.deferred_authority;
             e.cannot_follow = h.cannot_follow;
             e.readers = h.readers;
+            e.readers_at_ms = h.readers_at_ms;
             e.reads = h.reads;
         }
     }
@@ -704,12 +716,26 @@ struct Stopped {
     held: u64,
     since_ms: i64,
     last_ms: i64,
+    /// The home served an entry there that this version can't read, signed by the library's keys.
+    #[serde(default)]
+    unreadable: bool,
     /// A pass of this engine ended there, rather than one of the engine that saved this.
     #[serde(skip)]
     seen: bool,
 }
 
-/// This engine got no further than the entry it holds, though a home has more it says is ours.
+/// How a pull of a home's history ended.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pull {
+    /// With all the home has.
+    Reached,
+    /// Short of that, for a reason that says nothing about this version.
+    Stalled,
+    /// At an entry this version can't read, which keys of the library signed.
+    Unreadable,
+}
+
+/// This engine got no further than the entry it holds: a home has more, and this version is too old for it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CannotFollow {
     /// The home.
@@ -1179,7 +1205,7 @@ impl<S: RecordSource> Engine<S> {
                     .as_ref()
                     .is_some_and(|(seq, _)| *seq <= after)
                 {
-                    self.note_following(home, false);
+                    self.note_following(home, Pull::Reached);
                     return Ok(());
                 }
                 self.enqueue(
@@ -1250,23 +1276,26 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Ask the home who follows the library, and only as one of the library's keys or devices: once
-    /// in [`READERS_EVERY_MS`], and at every pass while its list lacks a member let in that lately,
-    /// who would otherwise be named as left behind after it was here.
+    /// in [`READERS_EVERY_MS`], and sooner while its list lacks a member let in that lately, who
+    /// would otherwise be named as left behind after it was here. That member may never call, so
+    /// each time the wait doubles from [`READERS_AGAIN_MS`].
     fn plan_readers(&mut self, home: &str) {
         let now = self.account.now_ms();
+        if !self.home_mut(home).keeps_readers || !readers::may_list(&self.account) {
+            return;
+        }
+        let lacks = self.lacks_a_newcomer(home, now - READERS_EVERY_MS);
         let h = self.home_mut(home);
-        let fresh = h
-            .readers_asked_ms
-            .is_some_and(|at| now >= at && now - at < READERS_EVERY_MS);
-        if !h.keeps_readers || !readers::may_list(&self.account) {
+        if !lacks {
+            h.readers_again = 0;
+        }
+        let sooner = READERS_AGAIN_MS.saturating_mul(1 << h.readers_again.min(8));
+        let wait = if lacks { sooner.min(READERS_EVERY_MS) } else { READERS_EVERY_MS };
+        if h.readers_asked_ms.is_some_and(|at| now >= at && now - at < wait) {
             return;
         }
-        if !fresh {
-            let h = self.home_mut(home);
-            h.readers_asked_ms = Some(now);
-        } else if !self.lacks_a_newcomer(home, now - READERS_EVERY_MS) {
-            return;
-        }
+        h.readers_again += u32::from(lacks && h.readers_asked_ms.is_some());
+        h.readers_asked_ms = Some(now);
         self.enqueue(
             home,
             Tag::Readers,
@@ -1293,7 +1322,9 @@ impl<S: RecordSource> Engine<S> {
         }
         if let Ok(mut listed) = serde_json::from_slice::<Listed>(&r.body) {
             listed.readers.truncate(readers::MAX_READERS);
-            self.home_mut(home).readers = Some(listed);
+            let now = self.account.now_ms();
+            let h = self.home_mut(home);
+            (h.readers, h.readers_at_ms) = (Some(listed), Some(now));
         }
     }
 
@@ -1306,6 +1337,7 @@ impl<S: RecordSource> Engine<S> {
     /// What the homes noted of who follows the library, one row per key and app (its newest), and
     /// since when the home that began last has kept them. None when no home has said.
     pub fn listed_readers(&self) -> Option<Listed> {
+        let now = self.account.now_ms();
         let mut out: Option<Listed> = None;
         for listed in self.account.homes().iter().filter_map(|h| self.list_of(&h.id)) {
             let all = out.get_or_insert_with(|| Listed {
@@ -1319,7 +1351,8 @@ impl<S: RecordSource> Engine<S> {
                     .iter_mut()
                     .find(|r| r.signer == row.signer && r.app == row.app)
                 {
-                    Some(r) if r.at >= row.at => {}
+                    // One dated ahead of this device's clock never hides one that isn't.
+                    Some(r) if (readers::noted_at(r, now).is_some(), r.at) >= (readers::noted_at(row, now).is_some(), row.at) => {}
                     Some(r) => *r = row.clone(),
                     None => all.readers.push(row.clone()),
                 }
@@ -1344,23 +1377,39 @@ impl<S: RecordSource> Engine<S> {
     /// person goes ahead. Without that [`Engine::finish_write`] refuses for whoever was here lately
     /// ([`readers::any_in_use`]), so it is no substitute for asking. What a host writes by itself,
     /// it leaves out instead.
+    ///
+    /// A change that only takes (someone's access or a key ends, new keys after that) is held up by
+    /// no member: this names only the homes that say they can't read it, so that a person may go
+    /// ahead without them, and nobody at all where the engine makes the change unasked.
     pub fn left_behind(
         &self,
         action: &crate::v05::account::PendingAction,
     ) -> Vec<readers::LeftBehind> {
-        let need = action.needs();
-        let section = action.first_group_in.as_deref();
         // Once a library names the one it went into, all that is left to write is its close.
-        if need == 0 && section.is_none() || self.account.combined_into().is_some() {
+        if self.account.combined_into().is_some() {
             return Vec::new();
         }
-        let listed = self.listed_readers().unwrap_or_default();
-        let who = |need| readers::left_behind(&self.account, &listed.readers, &self.exchange.app.0, need);
-        let Some(section) = section else { return who(need) };
+        let Some(section) = action.first_group_in.as_deref() else {
+            return self.left_by(&action.asks());
+        };
         // An answer to suggestions is a record and never an entry of the history too.
-        let mut left = who(readers::GROUPS);
+        let mut left = self.left_by(&Asks { need: readers::GROUPS, ..Asks::default() });
         left.retain(|l| self.account.may_miss_groups(section, &l.id, l.last_ms.is_some()));
         left.iter_mut().for_each(|l| l.follows = true);
+        left
+    }
+
+    fn left_by(&self, asks: &Asks) -> Vec<readers::LeftBehind> {
+        if asks.need == 0 || self.account.combined_into().is_some() || (asks.takes && asks.unasked) {
+            return Vec::new();
+        }
+        if asks.takes {
+            let homes = self.homes_behind(asks);
+            return homes.map(|h| readers::LeftBehind::home(h.id, h.label)).collect();
+        }
+        let listed = self.listed_readers().unwrap_or_default();
+        let mut left = readers::left_behind(&self.account, &listed.readers, &self.exchange.app.0, asks.need);
+        left.retain(|l| !asks.ends.contains(&l.id));
         left
     }
 
@@ -1368,20 +1417,41 @@ impl<S: RecordSource> Engine<S> {
     /// updated first. [`Engine::finish_write`] refuses the action until then, and no choice of a
     /// person's passes that, since a home that refuses one entry takes nothing that comes after
     /// it. A home that never answered isn't named, nor is one the action removes.
+    ///
+    /// A home only says so itself, so it can't keep anyone in: for a change that only takes this
+    /// is none, and [`Engine::left_behind`] names the home instead.
     pub fn home_behind(
         &self,
         action: &crate::v05::account::PendingAction,
     ) -> Option<crate::v05::account::HomeInfo> {
-        let need = action.needs();
-        if need == 0 || self.account.combined_into().is_some() {
+        self.home_by(&action.asks())
+    }
+
+    fn home_by(&self, asks: &Asks) -> Option<crate::v05::account::HomeInfo> {
+        if asks.takes {
             return None;
         }
-        self.account.homes().into_iter().filter(|home| !action.removes(&home.id)).find(|home| {
+        self.homes_behind(asks).next()
+    }
+
+    fn homes_behind<'a>(&'a self, asks: &'a Asks) -> impl Iterator<Item = crate::v05::account::HomeInfo> + 'a {
+        let asked = asks.need > 0 && self.account.combined_into().is_none();
+        let homes = asked.then(|| self.account.homes()).into_iter().flatten();
+        homes.filter(|home| !asks.ends.contains(&home.id)).filter(|home| {
             self.exchange.homes.get(&home.id).is_some_and(|h| {
                 h.reads
-                    .is_some_and(|says| !readers::home_reads(&self.account, says, h.acked, need))
+                    .is_some_and(|says| !readers::home_reads(&self.account, says, h.acked, asks.need))
             })
         })
+    }
+
+    /// [`Engine::home_behind`] and [`Engine::left_behind`] of a change of law before anyone signs it.
+    pub fn law_leaves_behind(
+        &self,
+        evidence: &crate::v05::account::LawEvidence,
+    ) -> Result<(Option<crate::v05::account::HomeInfo>, Vec<readers::LeftBehind>)> {
+        let asks = self.account.law_change_asks(evidence)?;
+        Ok((self.home_by(&asks), self.left_by(&asks)))
     }
 
     /// What a home or a device that meets this library now has to read ([`readers::library_needs`]).
@@ -1389,18 +1459,28 @@ impl<S: RecordSource> Engine<S> {
         readers::library_needs(&self.account)
     }
 
-    /// Whether every version in use on the library's devices reads the packed storage format, so a
-    /// host may write it ([`readers::devices_read`]). False without a home, and until each has said.
+    /// Whether every version in use by the library's members reads the packed storage format, so a
+    /// host may write it ([`readers::devices_read`]). False without a home, until each home has
+    /// said, while one said it longer than [`readers::LIST_FRESH_MS`] ago, and while a current
+    /// member is on no list.
     pub fn may_pack(&self) -> bool {
-        self.account.homes().iter().all(|h| self.list_of(&h.id).is_some())
+        let now = self.account.now_ms();
+        let fresh = |home: &str| {
+            let at = self.exchange.homes.get(home).filter(|h| h.readers.is_some()).and_then(|h| h.readers_at_ms);
+            at.is_some_and(|at| (0..readers::LIST_FRESH_MS).contains(&now.saturating_sub(at)))
+        };
+        self.account.homes().iter().all(|h| fresh(&h.id))
             && self
                 .listed_readers()
                 .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
     }
 
-    /// Whether, and since when, this engine has got no further than what it holds though a home
-    /// has more of the library's history. It may pass by itself (a home between two steps); after
-    /// [`readers::STUCK_MS`] a host says so, and that a newer version of the app usually helps.
+    /// Whether, and since when, this version is too old for what a home has of the library's
+    /// history. Only what shows that counts: the home serves, as the next entry, one that keys of
+    /// this library signed and this version can't read, or its list has an app that reads more and
+    /// got past the place this one stands at. A home that serves nothing, or something broken, for
+    /// however long, is a home with a fault. After [`readers::STUCK_MS`] a host says so, and that
+    /// a newer version of the app helps.
     pub fn cannot_follow(&self) -> Option<CannotFollow> {
         let held = self.account.head().0;
         let stopped = self.account.stop_seq().is_some();
@@ -1410,9 +1490,10 @@ impl<S: RecordSource> Engine<S> {
             .filter_map(|(home, h)| h.cannot_follow.map(|s| (home, s)))
             // One pass that ended early before the app was closed says nothing days later: it
             // counts again once a pass ends there again (a stopped account runs no more passes).
-            .filter(|(_, s)| {
+            .filter(|(home, s)| {
                 let known = s.last_ms.saturating_sub(s.since_ms) >= readers::STUCK_MS;
-                s.held == held && (s.seen || stopped || known)
+                let too_old = s.unreadable || stopped || self.newer_reader_past(home, held);
+                too_old && s.held == held && (s.seen || stopped || known)
             })
             .map(|(home, s)| CannotFollow {
                 home: home.clone(),
@@ -1422,15 +1503,23 @@ impl<S: RecordSource> Engine<S> {
             .min_by_key(|c| c.since_ms)
     }
 
-    /// The authority pull with `home` ended without reaching what it has (`true`), or reached it.
-    fn note_following(&mut self, home: &str, stopped: bool) {
+    /// Whether `home` lists an app that reads more than this version and has read past entry `held`.
+    fn newer_reader_past(&self, home: &str, held: u64) -> bool {
+        let rows = self.list_of(home).map(|l| &l.readers[..]).unwrap_or_default();
+        rows.iter().any(|r| r.reads > readers::READS && r.seq > held)
+    }
+
+    /// The authority pull with `home` ended without reaching what it has, or reached it.
+    fn note_following(&mut self, home: &str, pull: Pull) {
         let (held, now) = (self.account.head().0, self.account.now_ms());
         let h = self.home_mut(home);
+        let unreadable = pull == Pull::Unreadable;
         h.cannot_follow = match h.cannot_follow {
-            _ if !stopped => None,
+            _ if pull == Pull::Reached => None,
             Some(s) if s.held == held && s.since_ms <= now => Some(Stopped {
                 last_ms: now,
                 seen: true,
+                unreadable: unreadable || s.unreadable,
                 ..s
             }),
             _ => Some(Stopped {
@@ -1438,6 +1527,7 @@ impl<S: RecordSource> Engine<S> {
                 since_ms: now,
                 last_ms: now,
                 seen: true,
+                unreadable,
             }),
         };
     }
@@ -3235,17 +3325,18 @@ impl<S: RecordSource> Engine<S> {
         if let Some(fault) = missing {
             // End this pass before writes or another page. Other homes can
             // still supply the missing proof at the same verified cursor.
-            self.note_following(home, true);
+            self.note_following(home, Pull::Stalled);
             bad(self, report, fault);
             return Ok(());
         }
         let moved = after.0 > before.0;
         let more = v["more"].as_bool().unwrap_or(false);
-        let unreadable = !moved && self.account.serves_unreadable(&entries);
+        let served_unreadable = self.account.serves_unreadable(&entries);
+        let unreadable = !moved && served_unreadable;
         if unreadable
             || (!none_new || more) && !moved && self.account.objects().entries.len() == held_before
         {
-            self.note_following(home, true);
+            self.note_following(home, if unreadable { Pull::Unreadable } else { Pull::Stalled });
             bad(
                 self,
                 report,
@@ -3266,7 +3357,11 @@ impl<S: RecordSource> Engine<S> {
                     .iter()
                     .any(|f| matches!(f, Fault::HeadAhead { .. }));
             }
-            self.note_following(home, stopped);
+            self.note_following(home, match stopped {
+                true if served_unreadable => Pull::Unreadable,
+                true => Pull::Stalled,
+                false => Pull::Reached,
+            });
         }
         if more {
             if moved {
@@ -3280,7 +3375,7 @@ impl<S: RecordSource> Engine<S> {
                     vec![],
                 );
             } else {
-                self.note_following(home, true);
+                self.note_following(home, Pull::Stalled);
                 bad(
                     self,
                     report,

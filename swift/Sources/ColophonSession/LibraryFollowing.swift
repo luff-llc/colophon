@@ -35,8 +35,13 @@ public struct LibraryLeftBehind: Sendable, Equatable, Identifiable {
     public var lastSeen: Date?
     /// It goes on following the library, and only won't show what this change writes.
     public var stillFollows: Bool
-    public init(id: String, name: String, app: String? = nil, version: String? = nil, lastSeen: Date? = nil, stillFollows: Bool = false) {
-        self.id = id; self.name = name; self.app = app; self.version = version; self.lastSeen = lastSeen; self.stillFollows = stillFollows
+    /// It is a home of the library that can't read a change which only takes access away: the person may go ahead without it.
+    /// It takes neither that change nor a later one until it is updated.
+    public var isHome: Bool
+    public init(id: String, name: String, app: String? = nil, version: String? = nil, lastSeen: Date? = nil, stillFollows: Bool = false,
+                isHome: Bool = false) {
+        self.id = id; self.name = name; self.app = app; self.version = version; self.lastSeen = lastSeen
+        self.stillFollows = stillFollows; self.isHome = isHome
     }
 }
 
@@ -115,11 +120,14 @@ struct LeftBehindRow: Decodable, Equatable, Sendable {
     let lastMs: Int64?
     /// It only wouldn't show what the change writes.
     let follows: Bool?
+    /// It is a home, not a device.
+    let home: Bool?
 
     var shown: LibraryLeftBehind {
         // Several apps can stand under one ID.
         LibraryLeftBehind(id: app.isEmpty ? id : "\(id)/\(app)", name: label, app: app.isEmpty ? nil : app,
-                          version: version.isEmpty ? nil : version, lastSeen: lastMs.map(DeviceLibraryFlow.date), stillFollows: follows ?? false)
+                          version: version.isEmpty ? nil : version, lastSeen: lastMs.map(DeviceLibraryFlow.date), stillFollows: follows ?? false,
+                          isHome: home ?? false)
     }
     static func list(_ json: String) throws -> [Self] { try JSONDecoder().decode([Self].self, from: Data(json.utf8)) }
 }

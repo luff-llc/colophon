@@ -113,8 +113,10 @@ say what its app reads, so `approve` and `keys add` remind you to update the app
 
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
-prints the preview and stops: it shows this computer's copy as of its last sync, and syncs,
-signs and sends nothing. For `keys add`, the preview checks the device’s proof against the
+prints the preview and stops: it shows this computer's copy as of its last sync, and stores,
+signs and sends nothing, with one exception: `approve <id> --dry-run` reads the requests waiting
+at the library's home, and a signed call is how the home knows who asks. That read changes nothing
+there or here. For `keys add`, the preview checks the device’s proof against the
 request and reads the local snapshot. Confirmation syncs the library before applying any change.
 
 An owner command that changes the library (`approve`, `revoke`, `access`, `keys add`, `namespace
@@ -1184,7 +1186,8 @@ A library's own key also has work of its own: when someone's access ended, the p
 need a new key, and a member may lack a key it should have. `sync` and the commands that change
 the library do that, and say what they did ("Renewed the books key: 1 member whose access ended no
 longer reads new books."; `upkeep` in the JSON of `sync`). A command that only reads says that it
-is due and leaves it.
+is due and leaves it. An MCP server that runs with a key of the library does it too, each time it
+catches up, also when all it is asked for is reads: it may be all that runs with that key.
 
 ### Changes that leave someone behind
 
@@ -1198,17 +1201,25 @@ say yes. Without a terminal the change is refused (exit 2, reason `leavesBehind`
 the same list. What `sync` does by itself is left out instead, and an MCP server never goes ahead.
 
 A home that can't read a change has to be updated first (exit 2, reason `homeNeedsUpdate`), and
-`--leave-behind` doesn't pass that: the home would take nothing that comes after it. `create` and
+`--leave-behind` doesn't pass that: the home would take nothing that comes after it. The exception
+is a change that only takes access away (`revoke`, `keys remove`, `homes remove`, an earlier end or
+less access, new keys after that): no device or app holds it up, and a home that can't read it is
+listed under `leavesBehind` with `home` true. `--leave-behind` goes ahead, and until that home is
+updated it takes neither this change nor a later one, and may still answer whoever lost access. New
+keys that `sync` makes after a removal wait for nobody. `create` and
 `home add` ask the home before anything is made there, and stop with the same words.
 
 ### When this computer can't follow
 
-When a newer version wrote something this one can't read, `sync` fails (exit 2, reason
+When a newer version wrote something this one can't read (the home hands over an entry that the
+library's keys signed and this version doesn't know, or lists a newer version that read further),
+`sync` fails (exit 2, reason
 `cannotFollow` or `newerFormat`) and says since when, how old this computer's copy is, and to
 install the newest colophon; `since` and `asOf` are in the JSON, and `status` says it too. The MCP
 server keeps answering reads from the copy it has, with `notFollowing` in each answer, refuses
 writes with the same words, and says it on standard error once and then every hour while it lasts.
-A home that couldn't be reached is exit 4, never this.
+A home that couldn't be reached is exit 4, never this, and one that hands over nothing, or something
+broken, for however long, is `unavailable`: a newer version wouldn't help.
 
 ### Changes that wait
 

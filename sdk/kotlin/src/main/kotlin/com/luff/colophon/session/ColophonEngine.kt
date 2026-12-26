@@ -167,7 +167,11 @@ class ColophonEngine private constructor(val account: String, val identity: Acco
             if (judge === this || run { e -> e.homes().any { it.status == HomeStatus.HOME && it.label == home } }) throw SessionError.HomeNeedsUpdate(home)
         }
         if (judge !== this) run { it.homeBehind(action) }?.let { throw SessionError.HomeNeedsUpdate(it) }
-        val left = LibraryLeftBehind.list(judge.run { it.leftBehindJson(action) })
+        val left = LibraryLeftBehind.list(judge.run { it.leftBehindJson(action) }).let { all ->
+            if (judge === this || all.none { it.isHome }) return@let all
+            val homes = run { e -> e.homes().filter { it.status == HomeStatus.HOME }.map { it.id } }
+            all.filter { !it.isHome || it.id in homes }
+        }
         val chosen = currentCoroutineContext()[LeavingBehindChosen]?.ids.orEmpty()
         if (left.any { it.id !in chosen }) throw SessionError.LeavesBehind(left)
         // With nobody left behind, this only answers for an owner engine, which has no home's word and would refuse.

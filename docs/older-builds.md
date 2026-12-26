@@ -21,13 +21,17 @@ has nobody to ask. Only those who can open that section are named. A home reads 
 format is frozen, `library_needs` asks newcomers for the newest level anyway; after that it must also ask for this one in a library
 that holds an accepted suggestion.
 
-For a new storage format, give it a number as `PACKS` has, and write it only when `devices_read` answers true for that number.
+For a new storage format, give it a number as `PACKS` has, and write it only when `devices_read` answers true for that number:
+every current member, device or agent, is listed with it, on lists no older than `LIST_FRESH_MS` (24 hours).
+
+An entry that only takes access away must never wait for a reader: if a new one does, add its kind to `PendingAction::asks`.
 
 What follows by itself:
 
-- An app sends its `READS` with each request, and its home keeps the last word of each key and app.
+- An app sends its `READS` with each request, and its home keeps the last word of each key and app. Nothing signs that word.
 - A change some current reader can't read is refused until a person was shown who that is and went ahead
-  (`left_behind`, `leave_behind`, [session.md](session.md#devices-that-cant-follow)).
+  (`left_behind`, `leave_behind`, [session.md](session.md#devices-that-cant-follow)). One that only takes access away names
+  no reader, and a home only for a person to go ahead without.
 - A device that is left behind shows as needing an update to the library's other devices, and says so itself.
 
 What doesn't: builds that say nothing count as 0, which stands for 0.7.0. Development builds after it say nothing either;

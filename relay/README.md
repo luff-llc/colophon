@@ -77,6 +77,13 @@ Before a library is made at a home, or a home is added to one, an app reads the 
 answer under `/v1/libraries/` (a 404 carries it too) and makes nothing at a home that reads less
 than the library asks.
 
+Each row is what an app said of itself in a header that no signature covers (only the call is signed),
+and the home passes it on: an app can say it reads more or less than it does, and a home can leave a
+row out or change it. So a row never proves anything, no change that takes access away waits for one,
+and a time ahead of the reader's own clock counts as not known. A change that is refused until this
+home is updated is refused on the same kind of word, which is why a person can still take access away
+without it.
+
 It is this home's word only: shown to the library's own keys and devices and used to ask a person,
 never to decide who has access. It holds app names and versions, so treat `readers.json` as private.
 New rows and changed places are written at once, the time of the last call at most every five

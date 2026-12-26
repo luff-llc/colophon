@@ -480,12 +480,13 @@ extension DeviceLibraryFlow {
     }
 
     /// A new pairing for the bytes this flow kept, in the way they came: read by the camera, or with the check the person
-    /// said both devices show.
+    /// said both devices show. That word counts for exactly those bytes, which the check is made of: were anything else
+    /// paired, the person would be asked again.
     private func pairAgain(_ approval: (asking: DeviceAsking, request: AccessRequest, pairing: AccountPairing, context: UUID),
                            in session: ColophonSession) async throws -> AccountPairing {
         guard let check = approval.asking.check else { return try await session.scanRequest(approval.request.record).pairing }
         let again = try await session.relayedRequest(approval.request.record)
-        guard again.check == check, !approval.asking.comparesCheck else {
+        guard again.request.record == approval.request.record, again.check == check, !approval.asking.comparesCheck else {
             try? await session.abandonApproval(again.pairing)
             throw SessionError.destinationChanged
         }

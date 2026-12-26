@@ -15,6 +15,7 @@ use colophon_cli::mcp::{MemberTools, Server};
 use colophon_cli::state::{KeyFile, MemberFile};
 use colophon_cli::transport::{HttpRequest, Transport};
 use colophon_core::v05::account::request_info;
+use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::engine::exchange::{Method, Request, Response};
 use colophon_core::v05::readers::READS;
 use colophon_core::v05::write::format_date;
@@ -32,8 +33,7 @@ struct World {
     sim: SimHome,
     /// The rows of a home that keeps readers.
     readers: Option<Vec<Value>>,
-    /// The home names its newest entry and never hands it over: what a version that can't read
-    /// it sees.
+    /// The home names its newest entry and never hands it over.
     withholds: bool,
     down: bool,
     /// What the home says it reads, in every answer; none for a home from before it said so.
@@ -368,6 +368,31 @@ fn a_computer_that_cannot_follow_says_so_and_still_reads_its_copy() {
     let owner = MemberDir::new(&rig.root, &account, "owner").unwrap().path;
     std::fs::remove_dir_all(owner).unwrap();
     rig.world.borrow_mut().withholds = true;
+    // A home that only keeps it back is a home at fault, however long: nothing says this app is old.
+    for _ in 0..3 {
+        let e = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
+        assert_eq!(e.reason(), "unavailable", "{e}");
+        assert!(rig.ok(&["status"]).value["members"].to_string().contains("\"notFollowingSinceMs\":null"));
+        rig.clock.set(rig.clock.get() + HOUR);
+    }
+    rig.world.borrow_mut().withholds = false;
+    rig.ok(&["--as", "helper", "sync"]);
+
+    // The library's key signs one that this version can't read, and the home hands it over.
+    {
+        let w = &mut *rig.world.borrow_mut();
+        let seq = w.sim.head_seq();
+        let newest: Value = serde_json::from_slice(&w.sim.entries[&seq]).unwrap();
+        let previous = STANDARD.decode(newest["body"].as_str().unwrap()).unwrap();
+        let marker = serde_json::from_slice::<Value>(&previous).unwrap()["protocol"].clone();
+        let previous = digest(&previous);
+        let body = json!({"protocol": marker, "kind": "rekey", "later": true, "seq": seq + 1,
+                          "previous": previous, "issued": format_date(rig.clock.get()), "by": w.f.d});
+        let body = canonical(&body).unwrap();
+        let signature = STANDARD.encode(w.f.host.ids[&w.f.d].sign(&body));
+        let entry = canonical(&json!({"body": STANDARD.encode(&body), "signature": signature})).unwrap();
+        w.sim.entries.insert(seq + 1, entry);
+    }
     let since = rig.clock.get();
     let e = rig.cli(&["--as", "helper", "sync"]).unwrap_err();
     assert_eq!((e.reason(), e.exit_code()), ("cannotFollow", EXIT_REFUSED), "{e}");
@@ -407,9 +432,4 @@ fn a_computer_that_cannot_follow_says_so_and_still_reads_its_copy() {
     assert_eq!(write["structuredContent"]["reason"], "cannotFollow", "{write}");
     let said = rig.diag.borrow().iter().filter(|l| l.starts_with("colophon mcp: Since ")).count();
     assert_eq!(said, 1, "said once, not on every call: {:?}", rig.diag.borrow());
-
-    // It passes once the rest is readable.
-    rig.world.borrow_mut().withholds = false;
-    let read = call("reading.books__books", json!({}));
-    assert!(read["structuredContent"]["notFollowing"].is_null(), "{read}");
 }

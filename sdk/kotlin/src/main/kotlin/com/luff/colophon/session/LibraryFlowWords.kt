@@ -350,6 +350,14 @@ class LibraryFlowWords(
 
     /** Asked before a change that some devices couldn't follow the library after, or wouldn't show. */
     fun leavingBehind(change: LibraryLeavingBehind, nowMs: Long = System.currentTimeMillis()): Screen {
+        // Homes are named alone, for a change that only takes access away: no device holds such a change up.
+        val homes = change.who.filter { it.isHome }.map { "“${it.name}”" }
+        if (homes.isNotEmpty()) {
+            val one = homes.size == 1
+            return Screen("Go ahead without ${homes.joinToString(" and ")}?", listOf(
+                "${homes.joinToString(" and ")} ${if (one) "has" else "have"} an older version and won’t take this change, or any change after it, until ${if (one) "it is" else "they are"} updated.",
+                "Until then ${if (one) "it" else "they"} may still answer whoever this takes access from. You can also update the home first, then try again."))
+        }
         val (miss, stop) = change.who.partition { it.stillFollows }
         fun lines(first: String, who: List<LibraryLeftBehind>) = if (who.isEmpty()) listOf() else listOf(first) + who.map { w ->
             "“${w.name}”" + (w.app?.let { ", $it${w.version?.let { v -> " $v" } ?: ""}" } ?: "") + (w.lastSeenMs?.let { ", last seen ${day(it, nowMs)}" } ?: "")
@@ -377,7 +385,7 @@ class LibraryFlowWords(
             if (ended.canGiveBack) "Give Access Back" else null)
     }
 
-    /** This app has read nothing new for an hour though its home has more ([LibraryPageFacts.cannotFollowSinceMs]). */
+    /** This app has been too old for its home's newest changes for an hour ([LibraryPageFacts.cannotFollowSinceMs]). */
     fun cannotFollow(sinceMs: Long, nowMs: Long = System.currentTimeMillis()): LibraryReasonWords = LibraryReasonWords(
         "$appName can’t read the newest changes to your library",
         "Changes made on your other devices haven’t arrived here since ${day(sinceMs, nowMs)}. Everything on $thisDevice still works. Update $appName from the Play Store.",

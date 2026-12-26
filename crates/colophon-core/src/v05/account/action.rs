@@ -32,6 +32,7 @@ use colophon_law::rules::Answer;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
+use crate::v05::readers::Asks;
 use crate::v05::records::{EpochKeys, HeldRecord, Level};
 use crate::v05::slots::{PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
@@ -139,6 +140,12 @@ pub struct PendingAction {
     info: ActionInfo,
     /// A person chose to leave behind whoever can't read this change (`super::super::readers`).
     pub(crate) leaves_behind: bool,
+    /// The members and homes this ends, and whether a change of law is one that only takes
+    /// ([`State::only_takes`](crate::v05::history::State)).
+    pub(crate) ends: BTreeSet<String>,
+    pub(crate) takes: bool,
+    /// Nobody asked for this just now: what is due after someone's access ended ([`Account::begin_upkeep`]).
+    pub(crate) unasked: bool,
     /// The section in which this accepts the first suggestion of several records.
     pub(crate) first_group_in: Option<String>,
     stage: Stage,
@@ -339,13 +346,17 @@ impl PendingAction {
         let asked = self.entries_to_sign().map(|b| crate::v05::readers::needs(&b));
         asked.max().unwrap_or(0)
     }
-    /// Whether an entry this action writes removes `member`.
-    pub(crate) fn removes(&self, member: &str) -> bool {
-        self.entries_to_sign().any(|b| {
-            let mut removed = b["removed"].as_array().into_iter().flatten();
-            removed.any(|r| r == member || r["member"] == member)
-                || (b["kind"] == "revoke" && b["member"] == member)
-        })
+    /// What this action asks of whoever reads the library, for [`readers`](crate::v05::readers).
+    pub(crate) fn asks(&self) -> Asks {
+        let mut asks = Asks { need: self.needs(), ends: self.ends.clone(), unasked: self.unasked, ..Asks::default() };
+        asks.takes = asks.need > 0
+            && self.entries_to_sign().all(|b| match b["kind"].as_str().unwrap_or_default() {
+                "revoke" | "endSessions" | "rekey" | "suspend" => true,
+                "law" => self.takes || b["operation"] == "end" || b["operation"] == "leave",
+                _ => false,
+            });
+        asks.ends.extend(self.entries_to_sign().filter(|b| b["kind"] == "revoke").filter_map(|b| b["member"].as_str().map(str::to_owned)));
+        asks
     }
     fn entries_to_sign(&self) -> impl Iterator<Item = Value> + '_ {
         self.steps()
@@ -356,8 +367,8 @@ impl PendingAction {
                     || b["protocol"] == crate::v05::history::BEFORE_V1
             })
     }
-    /// Finish this action even though some members can't read what it writes. Only for a person
-    /// who was shown them (`Engine::left_behind`).
+    /// Finish this action even though some members can't read what it writes, or, where it only
+    /// takes access away, a home can't. Only for a person who was shown them (`Engine::left_behind`).
     pub fn leave_behind(&mut self) {
         self.leaves_behind = true;
     }
@@ -453,6 +464,9 @@ impl Account {
         PendingAction {
             retained: Vec::new(),
             leaves_behind: false,
+            ends: BTreeSet::new(),
+            takes: false,
+            unasked: false,
             first_group_in: None,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
@@ -785,6 +799,15 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<Option<PendingAction>> {
+        let mut due = self.due(signers, seed)?;
+        // New keys after a removal wait for nobody's say, and for no home's.
+        if let Some(action) = &mut due {
+            action.unasked = true;
+        }
+        Ok(due)
+    }
+
+    fn due(&self, signers: &[String], seed: [u8; 32]) -> Result<Option<PendingAction>> {
         let st = self.d.auth.state();
         if self.require_writable().is_err() || self.d.auth.vault_retiring() {
             return Ok(None);
@@ -1155,6 +1178,9 @@ impl Account {
         let action = PendingAction {
             retained: Vec::new(),
             leaves_behind: false,
+            ends: BTreeSet::new(),
+            takes: false,
+            unasked: false,
             first_group_in: None,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
@@ -2119,7 +2145,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, leaves_behind, first_group_in, stage, on } = action;
+        let PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -2129,7 +2155,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, leaves_behind, first_group_in, stage: Stage::Sign(stage), on })
+        Ok(PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,

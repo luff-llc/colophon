@@ -179,8 +179,9 @@ thread_local! {
 }
 
 /// While it lives, this thread runs a preview (`--dry-run`): a sync reads nothing from a home
-/// and publishes nothing, and nothing that changes the library is signed or stored. A preview
-/// shows this computer's copy of the library.
+/// and publishes nothing, and nothing is stored. The one thing signed is a call that reads this
+/// member's home (`GET`: the requests waiting there), which leaves nothing behind on either side.
+/// A preview shows this computer's copy of the library.
 pub struct Preview(bool);
 
 impl Preview {
@@ -224,6 +225,13 @@ impl Drop for Reading {
     fn drop(&mut self) {
         READING.with(|r| r.set(self.0));
     }
+}
+
+fn preview_refused() -> CliError {
+    CliError::refused(
+        "preview",
+        "a dry run changes nothing: run it again without --dry-run to make the change",
+    )
 }
 
 /// Sign steps that the member key must sign, raw. A step for any other signer, or one that
@@ -530,20 +538,12 @@ impl Session {
     /// access or upkeep. A [`Self::trial`] in a dry run keeps and sends nothing in any case.
     fn refuse_unless_writing(&self) -> CliResult<()> {
         if Preview::active() && self.lock.is_some() {
-            return Err(CliError::refused(
-                "preview",
-                "a dry run changes nothing: run it again without --dry-run to make the change",
-            ));
+            return Err(preview_refused());
         }
         if Reading::active() {
             return Err(CliError::local("this command only reads the library"));
         }
         Ok(())
-    }
-
-    /// What this program calls itself to homes that keep readers.
-    pub(crate) fn app(&self) -> &'static str {
-        self.app
     }
 
     /// Call this program `app` to homes that keep readers.
@@ -1003,13 +1003,24 @@ impl Session {
     }
 
     /// This device key's raw signature (`r ‖ s`) over exact bytes: a law statement's evidence.
-    pub fn sign_raw(&self, bytes: &[u8]) -> Vec<u8> {
-        self.identity.sign(bytes).to_vec()
+    /// A dry run signs none.
+    pub fn sign_raw(&self, bytes: &[u8]) -> CliResult<Vec<u8>> {
+        if Preview::active() && self.lock.is_some() {
+            return Err(preview_refused());
+        }
+        Ok(self.identity.sign(bytes).to_vec())
     }
 
-    /// Sign and persist an action that returns an envelope, such as a proof or service call. A dry run and a
-    /// command that only reads may still sign a call that reads (the requests waiting at a home), but keep nothing.
+    /// Sign and persist an action that returns an envelope, such as a proof or service call. A
+    /// command that only reads may still sign a call that reads, and keeps nothing of it. A dry run signs none.
     pub fn sign_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
+        if Preview::active() {
+            return Err(preview_refused());
+        }
+        self.signed_artifact(action)
+    }
+
+    fn signed_artifact(&mut self, action: PendingAction) -> CliResult<Vec<u8>> {
         let signatures = sign_steps(&self.identity, action.steps())?;
         let written = self.engine.finish_write(action, signatures)?;
         if !Preview::active() && !Reading::active() {
@@ -1044,10 +1055,14 @@ impl Session {
     }
 
     /// A call for `method path` at this member's home with exactly `body`, signed by this
-    /// member's key and judged by the home's own rule before it is sent (§14).
+    /// member's key and judged by the home's own rule before it is sent (§14). In a dry run only
+    /// a call that reads is signed, and nothing of it is kept.
     pub fn sign_home_call(&mut self, method: &str, path: &str, body: &[u8], now: i64) -> CliResult<Vec<u8>> {
         use colophon_core::v05::account::HomeCall;
         use colophon_core::v05::encoding::digest;
+        if Preview::active() && method != "GET" {
+            return Err(preview_refused());
+        }
         self.engine.advance(now)?;
         let call = HomeCall {
             audience: self.member.home.trim_end_matches('/').to_owned(),
@@ -1059,7 +1074,7 @@ impl Session {
         let action = self.engine.account().begin_home_call(
             &self.identity.public().signing, &call, fresh()?,
         )?;
-        self.sign_artifact(action)
+        self.signed_artifact(action)
     }
 
     /// A call this member signs for a service (§12.3): the envelope's bytes, for the service to
@@ -1282,7 +1297,12 @@ impl Session {
     }
 
     /// Do what is due and publish it, or in a command that only reads say once that it is due.
+    /// A server ([`MCP_APP`]) is no such command: it stays open for weeks, perhaps as the only
+    /// thing that runs with this key, so each catch-up of its own does what is due, also while it
+    /// answers a read. Whoever asked for that read signs nothing: their call still only reads.
     fn keep_up(&mut self, env: &mut Env, out: &mut Synced) -> CliResult<()> {
+        let serves = self.app == MCP_APP;
+        let _due = serves.then(|| Reading::begin(false));
         if Reading::active() {
             let me = [self.id().to_owned()];
             if !self.said_upkeep && matches!(self.engine.account().begin_upkeep(&me, fresh()?), Ok(Some(_))) {
@@ -1315,7 +1335,7 @@ impl Session {
     /// what the home has. Any other failure, a home that wasn't reached above all, stays as it is.
     pub(crate) fn why_behind(&self, e: CliError) -> CliError {
         match e {
-            CliError::HeadAhead => self.not_following().unwrap_or(e),
+            e if matches!(e, CliError::HeadAhead) || e.reason() == "newerFormat" => self.not_following().unwrap_or(e),
             e => e,
         }
     }

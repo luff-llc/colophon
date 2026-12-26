@@ -798,7 +798,8 @@ public enum SuggestionAnswer: Sendable, Equatable {
     var ownAccessEnded: LibraryOwnAccessEnded? { get }
     /// Gives this app its access back. Only when `ownAccessEnded` says it can.
     func giveOwnAccessBack() async
-    /// Since when the library has had changes this version of the app can't read. Set only after an hour of it.
+    /// Since when the library has had changes this version of the app can't read. Set only after an hour of it, and
+    /// only on evidence that this version is too old: a home that hands over nothing, or something broken, never sets it.
     var cannotFollowSince: Date? { get }
     /// The one-key nudge is due (enough items or days, not asked too often).
     var passkeyNudgeDue: Bool { get }

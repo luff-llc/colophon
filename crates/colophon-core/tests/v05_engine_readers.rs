@@ -8,7 +8,7 @@ use colophon_core::v05::account::{Admission, HomeRequestFetched, Identity};
 use colophon_core::v05::encoding::decode_base64;
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response};
 use colophon_core::v05::engine::{Engine, EngineOptions, Saved};
-use colophon_core::v05::readers::{Follows, HEADER, IN_USE_MS, READS, STUCK_MS};
+use colophon_core::v05::readers::{Follows, HEADER, IN_USE_MS, LIST_FRESH_MS, READS, STUCK_MS};
 use colophon_core::v05::Failure;
 use serde_json::{json, Value};
 use support::*;
@@ -225,11 +225,154 @@ fn the_packed_format_waits_for_every_device_in_use() {
     assert!(!may(&mut w, IN_USE_MS - HOUR, READS), "a home that has kept readers for less");
     assert!(!may(&mut w, 2 * IN_USE_MS, 0), "a device that doesn't say");
     assert!(may(&mut w, 2 * IN_USE_MS, READS));
+    // A list says how things stood when the home gave it: a day later it no longer counts, nor one
+    // from a clock that has gone back since. What this device saved keeps its age.
+    let saved = w.owner.save([7; 32]).unwrap();
+    let at = w.owner.account().now_ms();
+    for (later, still) in [(LIST_FRESH_MS - 1, true), (LIST_FRESH_MS, false)] {
+        let mut e = controller_engine_from(&w, Some(&saved), at);
+        e.advance(at + later).unwrap();
+        assert_eq!(e.may_pack(), still, "{later}");
+    }
+    assert!(!controller_engine_from(&w, Some(&saved), at - HOUR).may_pack());
     // This device was away for months, or its clock is ahead: its old list proves no more than
     // it did, and doesn't make the older device silent.
     assert!(!may(&mut w, 2 * IN_USE_MS, 0));
     w.owner.advance(now + 3 * IN_USE_MS).unwrap();
     assert!(!w.owner.may_pack());
+}
+
+/// The owner's engine opened again from what it saved.
+fn controller_engine_from(w: &World, saved: Option<&Saved>, now: i64) -> Engine<MemSource> {
+    let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY)
+        .with_modules(data_modules::registry());
+    let me = Identity::Controller(w.s.f.d.clone());
+    Engine::open(w.src.clone(), w.src.listing(), me, options, saved, now).unwrap()
+}
+
+/// Whoever is in the library may open the folder a host packs, whatever kind it is: an agent
+/// counts as a device does, and one the home hasn't met holds packing back.
+#[test]
+fn a_member_no_home_has_met_keeps_the_folder_unpacked() {
+    for kind in ["device", "agent"] {
+        let mut w = world();
+        w.s.f.account.advance(NOW).unwrap();
+        let who = w.s.f.host.identity(33);
+        let terms = || terms_for(&[(NOTES, "write")]);
+        admit(&mut w.s.f, &who, "Newcomer", kind, terms(), terms());
+        w.src.store_account(&w.s.f.account);
+        let since = NOW - 2 * IN_USE_MS;
+        let mut may = |rows: &[(u32, i64)], now: i64| {
+            let mut listed = w.list(since, READS, now);
+            let head = w.owner.account().head().0;
+            let called = rows.iter().map(|(reads, at)| row(&format!("member:{who}"), *reads, head, now + at));
+            listed["readers"].as_array_mut().unwrap().extend(called);
+            w.pass(Some(listed), now);
+            w.owner.may_pack()
+        };
+        assert!(!may(&[], NOW), "{kind}: unlisted");
+        assert!(!may(&[(1, -MINUTE)], NOW + 11 * MINUTE), "{kind}: too old");
+        assert!(may(&[(READS, -MINUTE)], NOW + 22 * MINUTE), "{kind}");
+        // A call dated ahead of this device's clock says nothing: the member is as good as unlisted,
+        // and doesn't make the others look silent.
+        assert!(!may(&[(READS, 24 * HOUR)], NOW + 33 * MINUTE), "{kind}: from the future");
+    }
+}
+
+/// A removal waits for nobody who can't read it, and a person may go ahead without a home that says
+/// it can't: a home says so only itself. Any other change waits for both.
+#[test]
+fn a_removal_is_held_up_by_no_member_and_a_home_only_until_a_person_says_so() {
+    let mut w = world();
+    let remove = |w: &mut World, act: &str, args: Value| {
+        let d = w.s.f.d.clone();
+        let seed = w.s.f.host.fresh();
+        let owner = w.owner.account();
+        let evidence = owner.begin_act(act, &args, vec![], std::slice::from_ref(&d), Some(seed)).unwrap();
+        let before = w.owner.law_leaves_behind(&evidence).unwrap();
+        let votes = w.s.f.host.vote(&evidence);
+        let action = w.owner.account().begin_law(evidence, votes).unwrap();
+        assert_eq!(action.needs(), 1, "{act}");
+        assert_eq!(before, (w.owner.home_behind(&action), w.owner.left_behind(&action)), "{act}");
+        action
+    };
+    let finish = |w: &mut World, action| {
+        let action: colophon_core::v05::account::PendingAction = action;
+        let signatures = w.s.f.host.sign(action.steps());
+        w.owner.finish_write(action, signatures)
+    };
+    // The laptop is old too, and in use: nobody is named, and nothing waits.
+    let old = |w: &World, now| {
+        let mut listed = w.list(0, 0, now);
+        listed["readers"][1]["reads"] = json!(0);
+        listed
+    };
+    let listed = old(&w, NOW);
+    w.pass(Some(listed), NOW);
+    let phone = w.phone.clone();
+    let action = remove(&mut w, "device.remove", json!({"key": phone}));
+    assert_eq!((w.owner.home_behind(&action), w.owner.left_behind(&action)), (None, vec![]));
+    // The same devices are named for a change that gives.
+    let given = w.new_home();
+    assert_eq!(w.owner.left_behind(&given).len(), 2);
+
+    // The home now says it reads nothing of the kind. Nobody is let in, but the phone is put out
+    // once a person was shown the home and went ahead.
+    w.pass(None, NOW + SEC);
+    let given = w.new_home();
+    assert!(w.owner.home_behind(&given).is_some());
+    assert!(w.finish(true).is_err(), "no choice passes that for another change");
+    let left = w.owner.left_behind(&action);
+    assert_eq!((w.owner.home_behind(&action), left.len()), (None, 1));
+    assert!(left[0].home && left[0].id == w.s.home);
+    let refused = finish(&mut w, action).unwrap_err();
+    assert!(matches!(&refused, Failure::Unavailable(m) if m.starts_with("leavesBehind: 1 ")));
+    let mut action = remove(&mut w, "device.remove", json!({"key": phone}));
+    action.leave_behind();
+    let stored = finish(&mut w, action).unwrap();
+    w.src.publish_stores(&stored.stores);
+    assert!(w.owner.account().members().iter().all(|m| m.member.id != phone || m.member.revoked_at.is_some()));
+
+    // Upkeep makes the new key nobody asked for just now, whatever the home says.
+    assert_eq!(w.owner.account().namespaces_to_rekey(), [NOTES]);
+    let d = w.s.f.d.clone();
+    let seed = w.s.f.host.fresh();
+    let rekey = w.owner.account().begin_upkeep(&[d], seed).unwrap().unwrap();
+    assert_eq!((w.owner.home_behind(&rekey), w.owner.left_behind(&rekey)), (None, vec![]));
+    finish(&mut w, rekey).unwrap();
+}
+
+/// A change that also gives something isn't a removal, but whom it puts out isn't left behind by it.
+#[test]
+fn whom_a_change_ends_is_not_left_behind_by_it() {
+    let mut w = world();
+    let mut listed = w.list(0, 0, NOW);
+    listed["readers"][1]["reads"] = json!(0);
+    w.pass(Some(listed), NOW);
+    let (phone, laptop, d) = (w.phone.clone(), w.laptop.clone(), w.s.f.d.clone());
+    let seed = w.s.f.host.fresh();
+    let app = json!({"keys": [laptop], "nonce": "notes", "scope": {(NOTES): "write"}});
+    let acts = [("device.remove".to_owned(), json!({"key": phone})), ("app.add".to_owned(), app)];
+    let evidence = w.owner.account().begin_acts(&acts, vec![], &[d], Some(seed)).unwrap();
+    let (home, left) = w.owner.law_leaves_behind(&evidence).unwrap();
+    assert!(home.is_none());
+    assert_eq!(left.iter().map(|l| &l.id).collect::<Vec<_>>(), [&laptop]);
+}
+
+/// A list that dates a call after this device's clock says nothing of when it was: it doesn't
+/// make a device in use of one that isn't, nor silence the others.
+#[test]
+fn a_call_from_the_future_neither_holds_up_nor_lets_through() {
+    let mut w = world();
+    let mut listed = w.list(0, 0, NOW);
+    listed["readers"][0]["at"] = json!(NOW + 40 * 24 * HOUR);
+    w.pass(Some(listed.clone()), NOW);
+    let action = w.new_home();
+    assert_eq!(w.owner.left_behind(&action)[0].last_ms, None);
+    // The laptop, which really was here a minute ago, still counts beside such a row.
+    listed["readers"][1]["reads"] = json!(0);
+    w.pass(Some(listed), NOW + 11 * MINUTE);
+    assert!(w.finish(false).is_err());
 }
 
 #[test]
@@ -270,15 +413,19 @@ fn a_device_let_in_since_the_list_is_asked_for_until_it_is_on_it() {
         let action = w.new_home();
         w.owner.left_behind(&action).into_iter().map(|l| l.label).collect()
     };
-    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + 3 * SEC)), 1);
+    // Asked again after a minute, then after two, and so on: it may never call.
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + 3 * SEC)), 0);
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + MINUTE)), 1);
     assert_eq!(named(&mut w), ["Tablet"], "it hasn't called yet");
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + 3 * MINUTE - 1)), 0);
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + 3 * MINUTE)), 1);
     let mut listed = w.list(0, READS, NOW);
     let head = w.owner.account().head().0;
     let called = row(&format!("member:{tablet}"), READS, head, NOW);
     listed["readers"].as_array_mut().unwrap().push(called);
-    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + 4 * SEC)), 1);
+    assert_eq!(readers_asked(&w.pass(Some(listed.clone()), NOW + SEC + 7 * MINUTE)), 1);
     assert!(named(&mut w).is_empty());
-    assert_eq!(readers_asked(&w.pass(Some(listed), NOW + 5 * SEC)), 0, "it is on the list");
+    assert_eq!(readers_asked(&w.pass(Some(listed), NOW + SEC + 9 * MINUTE)), 0, "it is on the list");
 }
 
 /// Nobody stops following a library at an accepted suggestion of several records, but an older version shows nothing of
@@ -349,10 +496,20 @@ fn laptop_pass(
     (withhold, down): (bool, bool),
     now: i64,
 ) -> Vec<Fault> {
+    laptop_pass_listed(w, e, src, (withhold, down), None, now)
+}
+fn laptop_pass_listed(
+    w: &mut World,
+    e: &mut Engine<MemSource>,
+    src: &MemSource,
+    (withhold, down): (bool, bool),
+    listed: Option<Value>,
+    now: i64,
+) -> Vec<Fault> {
     let home = w.s.home.clone();
     let mut wire = Keeping {
         inner: &mut w.s.sim,
-        listed: None,
+        listed,
         withhold,
         down,
         seen: vec![],
@@ -377,7 +534,18 @@ fn an_engine_that_gets_no_further_says_since_when_until_it_does() {
     assert!(!laptop_pass(&mut w, &mut e, &src, (false, true), NOW + 2 * SEC).is_empty());
     assert_eq!(e.cannot_follow(), None);
 
+    // Nor does one that serves nothing of what it says it has, for however long: it has a fault.
+    let mut faulty = laptop(&w, &src, None, NOW);
+    for hours in 0..4 {
+        let held = w.list(0, READS, NOW + hours * HOUR);
+        assert!(!laptop_pass_listed(&mut w, &mut faulty, &src, (true, false), Some(held), NOW + MINUTE + hours * HOUR).is_empty());
+        assert_eq!(faulty.cannot_follow(), None);
+    }
+
+    // Unless its list has an app that reads more, and has read past this one's place.
     let first = NOW + MINUTE;
+    let newer = w.list(0, READS + 1, NOW);
+    laptop_pass_listed(&mut w, &mut e, &src, (true, false), Some(newer), first);
     laptop_pass(&mut w, &mut e, &src, (true, false), first);
     assert_eq!(e.cannot_follow().map(|c| c.since_ms), Some(first));
     // One such pass before the app was closed says nothing the next day, until a pass ends so again.

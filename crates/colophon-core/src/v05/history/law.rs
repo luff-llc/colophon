@@ -1163,6 +1163,94 @@ impl State {
         })
     }
 
+    /// The members and homes whose grant `law` no longer carries.
+    pub(crate) fn grants_dropped(&self, law: &Law) -> BTreeSet<String> {
+        let kept: BTreeSet<&str> = law.grants.iter().map(|g| g.id.as_str()).collect();
+        let had = self.law_in_force().grants.iter().map(|g| g.id.as_str());
+        had.filter(|id| !kept.contains(id)).map(|id| id.strip_prefix("home:").unwrap_or(id).to_owned()).collect()
+    }
+
+    /// Whether a change of law takes access or a key away and gives nobody anything: no one is
+    /// let in or given more, every grant and account is as it was or says less, and no key is new.
+    /// Such a change is never put off for the sake of who can't read it.
+    pub(crate) fn only_takes(&self, law: &Law, carried: &Carried) -> bool {
+        let Carried { accounts, founded, members, access, links, rules, .. } = carried;
+        if !(founded.is_empty() && members.is_empty() && access.is_empty() && links.is_empty() && rules.is_empty()) {
+            return false;
+        }
+        let keys = |law: &Law| -> BTreeSet<String> { colophon_law::law_keys(law).into_iter().collect() };
+        // Whether `new` says no more than `old`, and whether it says less.
+        let compare = |old: &Law, new: &Law| -> Option<bool> {
+            let (had, has) = (keys(old), keys(new));
+            let mut less = !has.is_superset(&had);
+            let who = |l: &Law| [&l.use_, &l.sensitive, &l.amend, &l.veto, &l.recovery].map(Clone::clone);
+            // Fewer votes from the same keys isn't an ending.
+            if !has.is_subset(&had) || (!less && who(old) != who(new)) {
+                return None;
+            }
+            let rest = |l: &Law| (l.default_level, l.levels.clone(), l.amend_delay, l.recovery_delay, l.prove_new_keys);
+            if rest(old) != rest(new) {
+                return None;
+            }
+            for g in &new.grants {
+                let was = old.grants.iter().find(|o| o.id == g.id)?;
+                let same = Grant { acts: was.acts.clone(), expires: was.expires, holder: was.holder.clone(), since: was.since, ..g.clone() };
+                let ends_later = match (was.expires, g.expires) {
+                    (Some(was), Some(is)) => is > was,
+                    (Some(_), None) => true,
+                    (None, _) => false,
+                };
+                let holds: BTreeSet<String> = g.holder.keys().into_iter().collect();
+                let held: BTreeSet<String> = was.holder.keys().into_iter().collect();
+                let same_holder = g.holder == was.holder || (holds.is_subset(&held) && holds != held);
+                if same != *was || ends_later || !same_holder || g.acts.iter().any(|a| !was.acts.contains(a)) {
+                    return None;
+                }
+                less |= g.acts.len() < was.acts.len() || g.expires != was.expires || g.holder != was.holder;
+            }
+            Some(less || new.grants.len() < old.grants.len())
+        };
+        let mut less = match compare(self.law_in_force(), law) {
+            Some(less) => less,
+            None => return false,
+        };
+        for (id, law) in accounts {
+            match self.constitution.owned.get(id).and_then(|old| compare(&old.0, law)) {
+                Some(l) => less |= l,
+                None => return false,
+            }
+        }
+        less
+    }
+
+    /// What key `id` was given of each part once entry `seq` was in, `law` being the law then in
+    /// force: its terms, held to its own grant where that says less. What the apps it runs may do
+    /// is not asked.
+    pub(crate) fn key_scope_at(&self, id: &str, law: &Law, seq: u64) -> colophon_law::modules::grants::Scope {
+        use colophon_law::modules::grants::{limited, member_grant, scope_of, Access as Level};
+        // The record it had then: a key let in again has a later one.
+        let then = self.members.iter().rev().find(|m| m.request.member_id() == id && m.granted_seq <= seq);
+        let Some(m) = then else { return Default::default() };
+        let most = member_grant(law, id).filter(|g| limited(g)).map(scope_of);
+        m.terms
+            .records()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| {
+                let level = match m.record_entry_at(&e.namespace, seq)?.access {
+                    Access::Read => Level::Read,
+                    Access::Propose => Level::Propose,
+                    Access::Write => Level::Write,
+                };
+                let level = match &most {
+                    Some(most) => level.min(*most.get(&e.namespace)?),
+                    None => level,
+                };
+                Some((e.namespace.clone(), level))
+            })
+            .collect()
+    }
+
     /// Whether member `id` may write there at `at_ms`: it is in, and the law lets it.
     pub(crate) fn member_answers_records_at(
         &self,

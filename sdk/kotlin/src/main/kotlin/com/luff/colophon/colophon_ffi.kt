@@ -5730,7 +5730,9 @@ public interface AccountEngineInterface {
     
     /**
      * Since when this engine has got no further though a home has more of the history
-     * (milliseconds), or none. Say so after an hour: a newer version of the app usually helps.
+     * (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+     * keys signed that it can't read, or a home's list with an app that reads more and got further.
+     * Say so after an hour: a newer version of the app helps.
      */
     fun `cannotFollowSince`(): kotlin.Long?
     
@@ -5866,7 +5868,8 @@ public interface AccountEngineInterface {
     
     /**
      * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it.
+     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
+     * an action that only takes access away: `left_behind_json` names the home for that.
      */
     fun `homeBehind`(`action`: AccountAction): kotlin.String?
     
@@ -5902,8 +5905,8 @@ public interface AccountEngineInterface {
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
     fun `lawAppJson`(`nonce`: kotlin.String): kotlin.String?
     
@@ -5958,7 +5961,9 @@ public interface AccountEngineInterface {
      * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
      * "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
      * action's `leave_behind` when they go ahead; finishing is refused otherwise
-     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+     * that only takes access away these are the homes that can't read it (`"home": true`) and no one
+     * else, and what `begin_upkeep` starts names nobody.
      */
     fun `leftBehindJson`(`action`: AccountAction): kotlin.String
     
@@ -5986,7 +5991,8 @@ public interface AccountEngineInterface {
     fun `load`(): Changes
     
     /**
-     * Whether every version in use on the library's devices reads the packed storage format.
+     * Whether every member of the library, device or agent, reads the packed storage format, by
+     * lists its homes gave in the last 24 hours. False while one is on no list.
      */
     fun `mayPack`(): kotlin.Boolean
     
@@ -7460,7 +7466,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * Since when this engine has got no further though a home has more of the history
-     * (milliseconds), or none. Say so after an hour: a newer version of the app usually helps.
+     * (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+     * keys signed that it can't read, or a home's list with an app that reads more and got further.
+     * Say so after an hour: a newer version of the app helps.
      */
     @Throws(AccountException::class)override fun `cannotFollowSince`(): kotlin.Long? {
             return FfiConverterOptionalLong.lift(
@@ -7926,7 +7934,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it.
+     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
+     * an action that only takes access away: `left_behind_json` names the home for that.
      */
     @Throws(AccountException::class)override fun `homeBehind`(`action`: AccountAction): kotlin.String? {
             return FfiConverterOptionalString.lift(
@@ -8048,8 +8057,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
     @Throws(AccountException::class)override fun `lawAppJson`(`nonce`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
@@ -8220,7 +8229,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
      * "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
      * action's `leave_behind` when they go ahead; finishing is refused otherwise
-     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+     * that only takes access away these are the homes that can't read it (`"home": true`) and no one
+     * else, and what `begin_upkeep` starts names nobody.
      */
     @Throws(AccountException::class)override fun `leftBehindJson`(`action`: AccountAction): kotlin.String {
             return FfiConverterString.lift(
@@ -8309,7 +8320,8 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
-     * Whether every version in use on the library's devices reads the packed storage format.
+     * Whether every member of the library, device or agent, reads the packed storage format, by
+     * lists its homes gave in the last 24 hours. False while one is on no list.
      */
     @Throws(AccountException::class)override fun `mayPack`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(

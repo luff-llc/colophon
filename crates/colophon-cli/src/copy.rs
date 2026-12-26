@@ -108,6 +108,8 @@ fn copy_text(v: &Value) -> Option<String> {
 }
 
 pub(crate) fn run(env: &mut Env, serving: Option<&mut Session>, opts: Options) -> CliResult<Reply> {
+    // The MCP server's `copy` tool comes here without a command line of its own.
+    let _preview = crate::host::Preview::begin(opts.dry_run || crate::host::Preview::active());
     if opts.gc || opts.delete.is_some() {
         if opts.from.is_some()
             || opts.expires.is_some()

@@ -365,7 +365,7 @@ export interface SessionState {
    * absent for a lasting library. From the history this device verified, never from a home's word.
    */
   testLibraryEndsMs?: number;
-  /** Since when this app has got no further though a home has more. It may pass by itself: say so only after `CANNOT_FOLLOW_MS`. */
+  /** Since when this app is too old for the newest changes a home has, by what the home handed over or lists. Say so only after `CANNOT_FOLLOW_MS`. */
   cannotFollowSinceMs?: number;
 }
 
@@ -374,7 +374,7 @@ export interface SessionSnapshot {
   phase: SessionPhase; revision: number; namespaceRevisions: Record<string, bigint>; libraryId?: string; memberId?: string;
   members: AccountMember[]; requests: AccessRequest[]; notices: SessionNotices; homes: Home[]; duties: HostDuties; setupPending: boolean;
   testLibraryEndsMs?: number;
-  /** Since when this app has got no further though a home has more. It may pass by itself: say so only after `CANNOT_FOLLOW_MS`. */
+  /** Since when this app is too old for the newest changes a home has, by what the home handed over or lists. Say so only after `CANNOT_FOLLOW_MS`. */
   cannotFollowSinceMs?: number;
 }
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */

@@ -56,7 +56,7 @@ export class BatchInterruption extends Error {
 }
 
 /** Who a change would leave behind: a device, app, agent or key whose version couldn't read the library after it. */
-export interface LeftBehind { id: string; label: string; /** Empty when it did not say. */ app: string; version: string; lastMs: number | null; /** It goes on following the library, and only doesn’t show what this change writes. */ follows?: boolean }
+export interface LeftBehind { id: string; label: string; /** Empty when it did not say. */ app: string; version: string; lastMs: number | null; /** It goes on following the library, and only doesn’t show what this change writes. */ follows?: boolean; /** It is a home of the library that can’t read a change which only takes access away: it takes neither that change nor a later one until it is updated, and the person may go ahead without it. */ home?: boolean }
 /**
  * `who` reads the library now and couldn't read it after this change. Nothing was signed or changed. Show them to the
  * person, and make the same call again with `{ leaveBehind: error.who }` when they go ahead
@@ -68,7 +68,8 @@ export class LeavesBehindError extends SessionError {
 
 /**
  * `home` (its name) can't read this change, or the library it was about to hold. Nothing was signed or changed, and no
- * choice passes this: whoever runs that home updates it first. Everything on this device goes on working.
+ * choice passes this: whoever runs that home updates it first. Everything on this device goes on working. A change that
+ * only takes access away names the home in `LeavesBehindError` instead.
  */
 export class HomeNeedsUpdateError extends SessionError {
   constructor(readonly home: string, options?: ErrorOptions) {

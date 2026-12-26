@@ -778,7 +778,7 @@ impl Actor {
     /// `Session::act` without saving its state each time, which the next sync does.
     fn sign(&mut self, action: colophon_core::v05::account::PendingAction) {
         let signatures = action.steps().iter()
-            .map(|step| SignatureResult { signature: self.s.sign_raw(step.body()), assertion: None }).collect();
+            .map(|step| SignatureResult { signature: self.s.sign_raw(step.body()).unwrap(), assertion: None }).collect();
         let written = self.s.engine.finish_write(action, signatures).unwrap();
         self.s.store_chunks(&written.stores).unwrap();
     }
@@ -787,7 +787,7 @@ impl Actor {
     fn live(&mut self, rig: &Rig, payload: Value) {
         self.now(rig);
         let pending = self.s.engine.begin_live_write(PODCASTS, "position", payload, colophon_cli::host::fresh().unwrap()).unwrap().unwrap();
-        let signature = SignatureResult { signature: self.s.sign_raw(pending.step().body()), assertion: None };
+        let signature = SignatureResult { signature: self.s.sign_raw(pending.step().body()).unwrap(), assertion: None };
         let written = self.s.engine.finish_live_write(pending, signature).unwrap();
         self.s.store_chunks(&written.stores).unwrap();
     }

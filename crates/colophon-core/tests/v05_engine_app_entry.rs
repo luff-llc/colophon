@@ -115,3 +115,51 @@ fn an_app_finds_its_own_entry_and_only_its_own() {
     // The owner's own key runs no app.
     assert!(entry(&ctl, "sepia").is_none());
 }
+
+/// What the key was given after its app's entry was written is what the entry is widened by. What an
+/// owner left out of the entry, or took out of it, stays out at every open.
+#[test]
+fn an_entry_is_widened_by_what_the_key_was_given_since_and_by_nothing_else() {
+    const NOTES: &str = "notes";
+    const FILMS: &str = "films";
+    let mut f = create(&[FILMS, KITCHEN, NOTES, BOOKS]);
+    let id = f.host.identity(31);
+    let first = [(BOOKS, "write"), (NOTES, "write"), (FILMS, "read")];
+    admit(&mut f, &id, "Phone", "device", terms_for(&first), terms_for(&first));
+    let host = std::mem::replace(&mut f.host, Host::new());
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    let own = |src: &MemSource| entry(&member_engine(&f, &host, src, &id, NOW), "sepia").unwrap();
+    let give = |src: &MemSource, given: &[(&str, &str)]| {
+        act(&f, &host, src, "member.access", json!({"member": id, "records": terms_for(given)["records"]}));
+    };
+
+    // In step: the entry was written with all the key has, and nothing was given since.
+    let all = json!({(BOOKS): "write", (NOTES): "write", (FILMS): "read"});
+    act(&f, &host, &src, "app.add", json!({"keys": [id], "nonce": "sepia", "scope": all}));
+    let sepia = own(&src);
+    let account = sepia["account"].as_str().unwrap().to_owned();
+    assert_eq!(sepia, json!({"account": account, "scope": all}));
+
+    // An owner narrows the app on purpose: one part taken out, one held to reading.
+    let narrow = json!({(BOOKS): "read", (FILMS): "read"});
+    act(&f, &host, &src, "app.access", json!({"account": account, "scope": narrow}));
+    assert_eq!(own(&src), json!({"account": account, "scope": narrow}), "narrowed on purpose stays narrowed");
+
+    // The key is then given a new part, and more of one it had: both, and only those, are added.
+    give(&src, &[(FILMS, "propose"), (KITCHEN, "write")]);
+    let wider = json!({(BOOKS): "read", (FILMS): "propose", (KITCHEN): "write"});
+    assert_eq!(own(&src), json!({"account": account, "scope": narrow, "widen": wider}));
+
+    // Once the entry holds it, it is in step again.
+    act(&f, &host, &src, "app.access", json!({"account": account, "scope": wider}));
+    assert_eq!(own(&src), json!({"account": account, "scope": wider}));
+
+    // A change of the law that leaves the entry as it is doesn't count as writing it.
+    act(&f, &host, &src, "app.add", json!({"keys": [id], "nonce": "stockpea", "scope": {(BOOKS): "write"}}));
+    assert_eq!(own(&src), json!({"account": account, "scope": wider}));
+
+    // An owner takes the new part out of the entry again: it isn't put back.
+    act(&f, &host, &src, "app.access", json!({"account": account, "scope": {(BOOKS): "read"}}));
+    assert_eq!(own(&src), json!({"account": account, "scope": {(BOOKS): "read"}}));
+}

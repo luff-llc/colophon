@@ -108,6 +108,15 @@ pub(crate) fn shown() -> Vec<LeftBehind> {
 
 /// The list as a person reads it.
 pub(crate) fn text(left: &[LeftBehind]) -> String {
+    // Named alone, for a change that only takes access away: no member holds such a change up.
+    let homes: Vec<_> = left.iter().filter(|l| l.home).map(|l| format!("\n  \"{}\"", l.label)).collect();
+    if !homes.is_empty() {
+        return format!(
+            "This only takes access away, so it needn't wait for a home. These homes have a version that takes neither \
+             this change nor any after it, and may still answer whoever loses access, until they are updated:{}",
+            homes.concat()
+        );
+    }
     let list = |follows: bool, words: &str| {
         let mut out = String::new();
         for l in left.iter().filter(|l| l.follows == follows) {
@@ -141,14 +150,19 @@ pub(crate) fn app_words(app: &str, version: &str) -> Option<String> {
 pub(crate) fn rows(left: &[LeftBehind]) -> Value {
     left.iter()
         .map(|l| {
-            json!({"id": l.id, "label": l.label, "app": l.app, "version": l.version, "follows": l.follows,
-                   "lastSeenAt": l.last_ms.map(colophon_core::v05::write::format_date)})
+            let mut row = json!({"id": l.id, "label": l.label, "app": l.app, "version": l.version, "follows": l.follows,
+                                 "lastSeenAt": l.last_ms.map(colophon_core::v05::write::format_date)});
+            if l.home {
+                row["home"] = json!(true);
+            }
+            row
         })
         .collect()
 }
 
 /// A home, named by its address, that can't read what a change or a whole library asks of it. No
-/// choice passes this: it would take nothing that comes after.
+/// choice passes this: it would take nothing that comes after. A change that only takes access away
+/// names the home in the list instead, and a person may go ahead.
 pub(crate) fn home_needs_update(home: &str) -> CliError {
     CliError::refused(
         "homeNeedsUpdate",

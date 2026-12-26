@@ -8,13 +8,14 @@
 //! - **Who follows.** A signed call already names how far its signer has read (`asOf`). A home
 //!   that keeps readers notes that place per key and app, with what the app says of itself in the
 //!   [`HEADER`] of its requests, and lists it to the library's keys and devices (`GET /readers`).
-//!   It is a home's word: shown to people and used to ask them, never to decide who has access.
+//!   It is a home's word about what an app said of itself in a header nobody signed. Either may
+//!   be wrong or lie, so it is shown to people and used to ask them, and never decides who has
+//!   access: a change that only takes access away is not held up by it.
 //! - **Who a change would leave behind.** [`left_behind`] names every current member that could
 //!   read the library until now and couldn't read this entry. The engine refuses to finish such
 //!   an action until the host says a person chose it (`PendingAction::leave_behind`).
 use super::account::{Account, Identity, MemberInfo};
 use super::history::{law, parse_entry, CombinedLibrary};
-use crate::model::MemberKind;
 use crate::v05::encoding::decode_base64;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,9 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 /// say nothing either but show by the entries they followed that they read the fields law entries
 /// gained since. 2 reads the 1.0 marker, and 3 its endings and its changes several accounts make. 4 reads kinds
 /// with the rules `basis`, `basisFree`, `once` and `maker` or in a later language, laws that ask a
-/// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]) and reads the
-/// settlement of a fork.
-pub const READS: u32 = 5;
+/// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]). 6 reads the
+/// settlement of a fork: test builds that said 5 were made before that operation.
+pub const READS: u32 = 6;
 /// What a reader has to say to show what an accepted suggestion of several records
 /// (`colophon.suggest`) wrote. An earlier build follows the library past it and shows its records
 /// as if nobody had accepted anything, so no entry asks for this: the answer that accepts the
@@ -49,6 +50,11 @@ pub const STUCK_MS: i64 = 3_600_000;
 const REPLACED_MS: i64 = 7 * 86_400_000;
 /// How long a version counts as in use after its last call.
 pub const IN_USE_MS: i64 = 30 * 86_400_000;
+/// How old a home's list may be for a host to write a storage format by it ([`devices_read`]).
+pub const LIST_FRESH_MS: i64 = 86_400_000;
+/// How far ahead of this device's clock a call may be dated and still count: clocks differ a little.
+/// What a list dates later than this says nothing of when: it neither holds up nor lets through.
+const AHEAD_MS: i64 = 300_000;
 
 /// What an entry of the history asks of its reader: the least [`READS`] that follows it.
 /// `body` is the entry's body. What this build doesn't know itself asks for more than it reads;
@@ -76,7 +82,7 @@ pub fn needs(body: &Value) -> u32 {
             // Several accounts together, or an ending no change of law made.
             "end" | "leave" => 3,
             "act" if body["statement"].get("parts").is_some() => 3,
-            "settle" => 5,
+            "settle" => 6,
             "amend" | "propose" | "proposeRecovery" | "cancel" | "act" | "enact" => {
                 // A passkey's or security key's vote; 0.7.0 reads only a raw key's.
                 let passkey_vote = || {
@@ -263,6 +269,20 @@ pub fn note(rows: &mut Vec<Row>, mut row: Row, head: u64) {
     drop_oldest(MAX_READERS, &|_| true);
 }
 
+/// What a change asks of whoever reads the library, and what kind of change it is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Asks {
+    /// The least [`READS`] that follows it ([`needs`]).
+    pub need: u32,
+    /// It only takes: someone's access or a key ends, or new keys are made after that, and nobody
+    /// is given anything. Whoever can't read it doesn't hold it up.
+    pub takes: bool,
+    /// The members and homes it ends: they are not left behind, they are put out.
+    pub ends: BTreeSet<String>,
+    /// Nobody asked for it just now ([`Account::begin_upkeep`]).
+    pub unasked: bool,
+}
+
 /// How a reader stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -318,9 +338,29 @@ pub struct LeftBehind {
     pub last_ms: Option<i64>,
     /// It goes on following the library, and only doesn't show what the change wrote ([`GROUPS`]).
     pub follows: bool,
+    /// It is a home of the library, not a member. Named only for a change that only takes: any
+    /// other is refused until the home is updated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub home: bool,
     /// When it was let in, for one no home has noted.
     #[serde(skip)]
     joined_ms: Option<i64>,
+}
+
+impl LeftBehind {
+    /// A home that can't read a change that only takes.
+    pub(crate) fn home(id: String, label: String) -> Self {
+        Self {
+            id,
+            label,
+            app: String::new(),
+            version: String::new(),
+            last_ms: None,
+            follows: false,
+            home: true,
+            joined_ms: None,
+        }
+    }
 }
 
 /// What each entry of the verified history asks, and when it was issued, in order.
@@ -365,14 +405,19 @@ impl Asked {
     }
 }
 
+/// When a row's last call was, as far as this device can tell: none for one dated ahead of its clock.
+pub(crate) fn noted_at(r: &Row, now: i64) -> Option<i64> {
+    (r.at <= now.saturating_add(AHEAD_MS)).then_some(r.at.min(now))
+}
+
 /// The rows of one signer that still stand for something in use: a row that never named itself is
 /// dropped once a named one with the same key called well after it.
-fn standing<'a>(rows: &'a [Row], signer: &str) -> Vec<&'a Row> {
+fn standing<'a>(rows: &'a [Row], signer: &str, now: i64) -> Vec<&'a Row> {
     let mine: Vec<&Row> = rows.iter().filter(|r| r.signer == signer).collect();
     let named = mine
         .iter()
         .filter(|r| !r.app.is_empty())
-        .map(|r| r.at)
+        .filter_map(|r| noted_at(r, now))
         .max();
     mine.into_iter()
         .filter(|r| {
@@ -435,7 +480,7 @@ pub fn readers(account: &Account, rows: &[Row]) -> Vec<Reader> {
         .map(|(id, label)| (format!("controller:{id}"), id, label, true));
     let mut out = Vec::new();
     for (signer, id, label, key) in members.chain(keys) {
-        for r in standing(rows, &signer) {
+        for r in standing(rows, &signer, account.now_ms()) {
             let seq = r.seq.min(head);
             let follows = if seq == head {
                 Follows::Current
@@ -480,9 +525,10 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
         return Vec::new();
     }
     let own = account.identity().id().to_owned();
+    let now = account.now_ms();
     let mut out = Vec::new();
     let mut judge = |signer: String, id: String, label: String, joined: Option<u64>| {
-        let rows = standing(rows, &signer);
+        let rows = standing(rows, &signer, now);
         if rows.is_empty() {
             // Never noted: it read the library as it was when it was let in, and no more is known.
             if let Some(joined) = joined.filter(|_| id != own) {
@@ -494,6 +540,7 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
                         version: String::new(),
                         last_ms: None,
                         follows: false,
+                        home: false,
                         joined_ms: asked.issued(joined),
                     });
                 }
@@ -501,6 +548,7 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
             return;
         }
         for r in rows {
+            let at = noted_at(r, now);
             let reads = r.reads.max(asked.through(r.seq.min(head)));
             if (id == own && r.app == me) || reads >= need || reads < whole {
                 continue;
@@ -510,9 +558,11 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
                 label: label.clone(),
                 app: r.app.clone(),
                 version: r.version.clone(),
-                last_ms: Some(r.at),
+                last_ms: at,
                 follows: false,
-                joined_ms: None,
+                home: false,
+                // A key has no such time: long ago.
+                joined_ms: at.is_none().then(|| joined.and_then(|seq| asked.issued(seq)).unwrap_or(0)),
             });
         }
     };
@@ -535,8 +585,7 @@ pub fn left_behind(account: &Account, rows: &[Row], me: &str, need: u32) -> Vec<
 /// device whose clock is ahead, or that was away itself and still has an old list, would
 /// otherwise take everybody for silent.
 fn noted_until(listed: &Listed, now: i64) -> i64 {
-    let newest = listed.readers.iter().map(|r| r.at).max();
-    newest.map_or(now, |at| at.min(now))
+    listed.readers.iter().filter_map(|r| noted_at(r, now)).max().unwrap_or(now)
 }
 
 /// Whether somebody `left` names was here within [`IN_USE_MS`], or may have been: what no person
@@ -554,26 +603,26 @@ pub fn any_in_use(left: &[LeftBehind], listed: Option<&Listed>, now: i64) -> boo
     })
 }
 
-/// Whether every version in use on the library's devices and keys says it reads at least `level`:
+/// Whether every version in use by the library's members and keys says it reads at least `level`:
 /// false while a home has kept readers for less than [`IN_USE_MS`], since one it hasn't met may be
-/// there.
+/// there, and while a current member, device or agent, isn't on the list at all. `listed` is a list
+/// no older than [`LIST_FRESH_MS`]: a member let in since may be missing here too.
 pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
-    let until = noted_until(listed, account.now_ms());
-    if until.saturating_sub(listed.since) < IN_USE_MS || listed.readers.is_empty() {
+    let now = account.now_ms();
+    let until = noted_until(listed, now);
+    if until.saturating_sub(listed.since) < IN_USE_MS {
         return false;
     }
-    let devices: BTreeSet<String> = current(account)
-        .into_iter()
-        .filter(|m| m.member.kind == MemberKind::Device)
-        .map(|m| format!("member:{}", m.member.id))
-        // A device that founded a library may call with its key.
-        .chain(keys(account).into_iter().map(|(id, _)| format!("controller:{id}")))
-        .collect();
-    listed
-        .readers
-        .iter()
-        .filter(|r| devices.contains(&r.signer) && until.saturating_sub(r.at) < IN_USE_MS)
-        .all(|r| r.reads >= level)
+    let calls: Vec<(&Row, i64)> =
+        listed.readers.iter().filter_map(|r| Some((r, noted_at(r, now)?))).collect();
+    let members = current(account).into_iter().map(|m| (format!("member:{}", m.member.id), true));
+    // A device that founded a library may call with its key, and no key has to.
+    let keys = keys(account).into_iter().map(|(id, _)| (format!("controller:{id}"), false));
+    members.chain(keys).all(|(signer, listed)| {
+        let mut mine = calls.iter().filter(|(r, _)| r.signer == signer).peekable();
+        (mine.peek().is_some() || !listed)
+            && mine.all(|(r, at)| until.saturating_sub(*at) >= IN_USE_MS || r.reads >= level)
+    })
 }
 
 /// Whether `me` may read a home's list ([`super::inbox::may_answer_requests`]: the library's keys
@@ -642,8 +691,8 @@ mod tests {
         let old = row("", 1, 0);
         let near = [old.clone(), row("Taupe", 1, REPLACED_MS - 1)];
         let far = [old, row("Taupe", 1, REPLACED_MS)];
-        assert_eq!(standing(&near, "member:a").len(), 2);
-        assert_eq!(standing(&far, "member:a").len(), 1);
+        assert_eq!(standing(&near, "member:a", REPLACED_MS).len(), 2);
+        assert_eq!(standing(&far, "member:a", REPLACED_MS).len(), 1);
     }
 
     #[test]
@@ -678,7 +727,7 @@ mod tests {
             (body["protocol"], body["kind"]) = (json!(law::PROTOCOL), json!("law"));
             assert_eq!(needs(&body), 3, "{since}");
         }
-        assert_eq!(needs(&json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "settle"})), 5);
+        assert_eq!(needs(&json!({"protocol": law::PROTOCOL, "kind": "law", "operation": "settle"})), 6);
         // The receipts every entry of a 1.0 library may carry ask for nothing of their own.
         for carried in [
             json!({"kind": "law", "operation": "enact", "receipt": ""}),
@@ -796,6 +845,7 @@ mod tests {
                 version: String::new(),
                 last_ms,
                 follows: false,
+                home: false,
                 joined_ms,
             }]
         };

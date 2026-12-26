@@ -554,6 +554,15 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// Asked before a change some devices couldn't follow the library after, or wouldn't show.
     public func leavingBehind(_ change: LibraryLeavingBehind) -> (title: String, message: String) { leavingBehind(change, now: Date()) }
     func leavingBehind(_ change: LibraryLeavingBehind, now: Date) -> (title: String, message: String) {
+        // Homes are named alone, for a change that only takes access away: no device holds such a change up.
+        let homes = change.who.filter(\.isHome).map { "“\($0.name)”" }
+        if !homes.isEmpty {
+            let (it, takes, isUpdated) = homes.count == 1 ? ("it", "has an older version and won’t take", "it is")
+                : ("they", "have an older version and won’t take", "they are")
+            return ("Go ahead without \(Self.andList(homes))?",
+                    "\(Self.andList(homes)) \(takes) this change, or any change after it, until \(isUpdated) updated. "
+                        + "Until then \(it) may still answer whoever this takes access from. To wait, cancel and update the home first.")
+        }
         // A device that really stops is what the question is about; one that only misses these changes comes after it.
         let stop = change.who.filter { !$0.stillFollows }, miss = change.who.filter(\.stillFollows)
         func title(_ who: [LibraryLeftBehind], _ what: String) -> String {

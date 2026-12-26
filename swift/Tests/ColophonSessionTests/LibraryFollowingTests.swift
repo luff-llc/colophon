@@ -41,11 +41,13 @@ struct LibraryFollowingTests {
         let shown = try LeftBehindRow.list("""
         [{"id":"m1","label":"iPad","app":"Tawny","version":"1.2 (3)","lastMs":1000},
          {"id":"m1","label":"iPad","app":"Fawn","version":"","lastMs":2000,"follows":true},
-         {"id":"m2","label":"Mac","app":"","version":"","lastMs":null}]
+         {"id":"m2","label":"Mac","app":"","version":"","lastMs":null},
+         {"id":"h1","label":"Attic","app":"","version":"","lastMs":null,"follows":false,"home":true}]
         """).map(\.shown)
-        #expect(Set(shown.map(\.id)).count == 3)
+        #expect(Set(shown.map(\.id)).count == 4)
+        #expect(shown.map(\.isHome) == [false, false, false, true])
         #expect(shown[0].version == "1.2 (3)")
-        #expect(shown.map(\.stillFollows) == [false, true, false])
+        #expect(shown.map(\.stillFollows) == [false, true, false, false])
         #expect(shown[2] == LibraryLeftBehind(id: "m2", name: "Mac"))
     }
 
@@ -170,6 +172,15 @@ struct LibraryFollowingTests {
         #expect(both.message.contains("Tawny on “iPad” won’t show these changes"))
         #expect(LibraryActionModel.words(for: SessionError.leavesBehind([iPad])) == NoticeWords.wontShow)
         #expect(LibraryActionModel.words(for: SessionError.leavesBehind([iPad, mac])) == NoticeWords.leavesBehind)
+    }
+
+    /// A home that can't take a removal is no device that stops: the person hears what going ahead means.
+    @Test @MainActor func aHomeThatCannotTakeARemovalIsNamedAsAHome() {
+        let attic = LibraryLeftBehind(id: "h", name: "Attic", isHome: true)
+        let asked = words.leavingBehind(LibraryLeavingBehind(who: [attic]), now: now)
+        #expect(asked.title == "Go ahead without “Attic”?")
+        #expect(asked.message.contains("won’t take this change") && asked.message.contains("may still answer"))
+        #expect(LibraryActionModel.words(for: SessionError.leavesBehind([attic])) == NoticeWords.homeNeedsUpdate("Attic"))
     }
 
     @Test func onlyAppsThatStoppedGetALine() {

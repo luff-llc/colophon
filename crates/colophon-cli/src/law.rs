@@ -12,7 +12,6 @@ use colophon_core::v05::account::{
     admitted_request, Account, Admission, HomeRequestFetched, LawChange, LawEvidence, LawView, PendingAction,
 };
 use colophon_core::v05::encoding::encode_base64;
-use colophon_core::v05::readers::{self, LeftBehind};
 use colophon_core::v05::write::SignatureResult;
 use colophon_law::file::{parse_json, parse_law};
 use colophon_law::Law;
@@ -94,14 +93,14 @@ impl Session {
             );
         }
         let signature = SignatureResult {
-            signature: self.sign_raw(&evidence.statement_bytes()),
+            signature: self.sign_raw(&evidence.statement_bytes())?,
             assertion: None,
         };
         // Where owners decide together, this key's signature starts the change and another
         // owner's completes it: nothing is stored in the library until then.
         let account = self.engine.account();
         if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
-            crate::behind::settle(&self.evidence_leaves(&evidence))?;
+            crate::behind::settle(&self.engine.law_leaves_behind(&evidence)?.1)?;
             return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
         }
         let action = account.begin_law(evidence, vec![signature])?;
@@ -128,39 +127,11 @@ impl Session {
         Ok(waits.then(|| self.latest_change()))
     }
 
-    /// Whom a change of law would leave behind, before anyone signs it. What it asks of its
-    /// readers is read off the change as the entry will carry it.
-    fn evidence_leaves(&self, evidence: &LawEvidence) -> Vec<LeftBehind> {
-        let account = self.engine.account();
-        let operation = match evidence.change() {
-            LawChange::Admit(_) => "admit",
-            LawChange::End => "end",
-            LawChange::Leave { .. } => "leave",
-            LawChange::Settle { .. } => "settle",
-            _ => "amend",
-        };
-        let mut body = json!({"kind": "law", "operation": operation});
-        let carried = account.law_change_json(evidence).unwrap_or_default();
-        for field in ["law", "accounts", "members", "access", "removed", "retained", "founded", "links", "proofs", "rules"] {
-            let empty = match &carried[field] {
-                Value::Null => true,
-                Value::Array(a) => a.is_empty(),
-                Value::Object(o) => o.is_empty(),
-                _ => false,
-            };
-            if !empty {
-                body[field] = carried[field].clone();
-            }
-        }
-        let rows = self.engine.listed_readers().unwrap_or_default().readers;
-        readers::left_behind(account, &rows, self.app(), readers::needs(&body))
-    }
-
     /// Show a dry run whom the named act would leave behind.
     pub(crate) fn foresee(&self, act: &str, args: &Value) {
         // What stops the act itself is said when it is made.
-        if let Ok(evidence) = self.act_evidence(act, args) {
-            crate::behind::show(&self.evidence_leaves(&evidence));
+        if let Ok((_, left)) = self.act_evidence(act, args).and_then(|e| Ok(self.engine.law_leaves_behind(&e)?)) {
+            crate::behind::show(&left);
         }
     }
 

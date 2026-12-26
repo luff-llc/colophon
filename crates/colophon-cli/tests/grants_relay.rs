@@ -18,6 +18,8 @@
 mod relay_support;
 use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
 use colophon_cli::transport::{HttpRequest, Transport};
@@ -396,6 +398,12 @@ fn two_owners_decide_together() {
     assert!(refused(&two, p, &look).contains("colophon sync"));
     run(&two, p, &["sync"]);
     let shown = run(&two, p, &look)["shows"]["rules"].to_string();
+    // Its preview checks the other owner's signature without signing: one that isn't theirs is refused.
+    let decode = |l: &str| -> Value { serde_json::from_slice(&URL_SAFE_NO_PAD.decode(l).unwrap()).unwrap() };
+    let mut forged = decode(&line(&half, "cosign"));
+    forged["signature"] = serde_json::json!(STANDARD.encode([7u8; 64]));
+    let forged = URL_SAFE_NO_PAD.encode(forged.to_string());
+    assert!(refused(&two, p, &["cosign", &forged, "--dry-run"]).contains("signature"));
     for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
         assert!(shown.contains(rule), "{shown}");
     }

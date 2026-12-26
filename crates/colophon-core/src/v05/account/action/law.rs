@@ -10,6 +10,7 @@ use super::{Account, Keeps, PendingAction};
 use crate::v05::descriptor::{Controller, Role};
 use crate::v05::history::law::{self as authority, Writing};
 use crate::v05::live::LiveHead;
+use crate::v05::readers::Asks;
 use crate::v05::records::{operation_path, HeldRecord, Judged, Level, OperationHeader, Outcome};
 use crate::v05::history::{Objects, State};
 use crate::v05::write::authority::{kept_side, prepare_law, PendingBatch};
@@ -1220,6 +1221,64 @@ impl Account {
             .collect()
     }
 
+    /// What the entry that would carry this change asks of whoever reads the library, before
+    /// anyone signed it.
+    pub(crate) fn law_change_asks(&self, evidence_for: &LawEvidence) -> Result<Asks> {
+        let ground = self.ground(&evidence_for.change)?;
+        let st = ground.state();
+        let body = self.law_change_body(st, evidence_for, &BTreeMap::new())?;
+        let body = serde_json::from_slice(&body).map_err(|_| malformed("unreadable change"))?;
+        Ok(law_asks(st, evidence_for, crate::v05::readers::needs(&body)))
+    }
+
+    fn law_change_body(
+        &self,
+        st: &State,
+        evidence_for: &LawEvidence,
+        proofs: &BTreeMap<String, Value>,
+    ) -> Result<Vec<u8>> {
+        let change = match &evidence_for.change {
+            LawChange::Amend(law) => authority::Change::Amend(law),
+            LawChange::Propose(law) => authority::Change::Propose(law),
+            LawChange::ProposeRecovery(law) => authority::Change::ProposeRecovery(law),
+            LawChange::Cancel => authority::Change::Cancel,
+            LawChange::Admit(_) => authority::Change::Admit,
+            LawChange::End => authority::Change::End,
+            LawChange::Act(_) | LawChange::Together(_) => authority::Change::Act,
+            LawChange::Leave { .. } => authority::Change::Leave,
+            LawChange::Settle { seq, digest } => authority::Change::Settle(*seq, digest),
+        };
+        authority::signed_body_with(
+            st,
+            change,
+            &evidence_for.carried,
+            &evidence_for.statement,
+            &evidence_for.keys,
+            proofs,
+            &evidence_for.signers[0],
+            evidence_for.issued_ms,
+        )
+    }
+
+    /// Whether `signer`, one of the evidence's signers whose key the library names, signed its
+    /// statement: another owner's signature is checked before the change is shown as theirs, and
+    /// before anyone here signs.
+    pub fn check_law_signature(
+        &self,
+        evidence_for: &LawEvidence,
+        signer: &str,
+        signature: &SignatureResult,
+    ) -> Result<()> {
+        let ground = self.ground(&evidence_for.change)?;
+        require(evidence_for.signers.iter().any(|s| s == signer), "that key does not sign this change")?;
+        let c = ground
+            .state()
+            .signer_directory()
+            .get(signer)
+            .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
+        check_statement(c, &evidence_for.statement_bytes(), signature)
+    }
+
     /// Build the law entry from the evidence signatures (one per signer, in order)
     /// and return the action whose steps sign the body. Each evidence signature is checked
     /// against its signer's key before anything is built.
@@ -1265,46 +1324,10 @@ impl Account {
                 .get(id)
                 .or_else(|| added.get(id))
                 .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
-            let assertion =
-                sig.assertion
-                    .as_ref()
-                    .map(|(a, c)| crate::v05::signature::AssertionBytes {
-                        authenticator_data: a,
-                        client_data: c,
-                    });
-            let checked = crate::v05::signature::verify_authority_signature(
-                c,
-                &statement_bytes,
-                &sig.signature,
-                assertion,
-                crate::v05::signature::AuthorityRule::Control,
-            );
-            if !matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
-                return Err(crate::v05::bad_signature("invalid law statement signature"));
-            }
+            check_statement(c, &statement_bytes, &sig)?;
             proofs.insert(id.clone(), signature_proof(&sig));
         }
-        let change = match &evidence_for.change {
-            LawChange::Amend(law) => authority::Change::Amend(law),
-            LawChange::Propose(law) => authority::Change::Propose(law),
-            LawChange::ProposeRecovery(law) => authority::Change::ProposeRecovery(law),
-            LawChange::Cancel => authority::Change::Cancel,
-            LawChange::Admit(_) => authority::Change::Admit,
-            LawChange::End => authority::Change::End,
-            LawChange::Act(_) | LawChange::Together(_) => authority::Change::Act,
-            LawChange::Leave { .. } => authority::Change::Leave,
-            LawChange::Settle { seq, digest } => authority::Change::Settle(*seq, digest),
-        };
-        let body = authority::signed_body_with(
-            st,
-            change,
-            &evidence_for.carried,
-            &evidence_for.statement,
-            &evidence_for.keys,
-            &proofs,
-            &evidence_for.signers[0],
-            evidence_for.issued_ms,
-        )?;
+        let body = self.law_change_body(st, &evidence_for, &proofs)?;
         let objects = match &ground {
             Ground::Head(_) => self.writable_objects(),
             Ground::Side(side) => std::borrow::Cow::Borrowed(&side.0),
@@ -1312,7 +1335,9 @@ impl Account {
         let batch = prepare_law(&objects, self.now_ms, body, &evidence_for.signers)?;
         let name = evidence_for.change.name();
         let laws = evidence_for.law_bytes();
+        let Asks { ends, takes, .. } = law_asks(st, &evidence_for, 0);
         let mut action = self.batch_with_records(name, batch, evidence_for.copies);
+        (action.ends, action.takes) = (ends, takes);
         if !evidence_for.as_made {
             let authority::Carried { removed, retained, .. } = evidence_for.carried;
             action.only_if(Keeps::Listed { removed, retained, laws });
@@ -1523,4 +1548,40 @@ fn name_chains<'a>(
         approved.remove(digest);
     }
     heads
+}
+
+/// Whom a change of law ends, and whether it only takes: [`readers`](crate::v05::readers) asks
+/// `need` of whoever reads it.
+fn law_asks(st: &State, evidence_for: &LawEvidence, need: u32) -> Asks {
+    let carried = &evidence_for.carried;
+    let mut asks = Asks { need, ..Asks::default() };
+    asks.ends.extend(carried.removed.iter().filter_map(|row| row["member"].as_str().map(str::to_owned)));
+    match &evidence_for.change {
+        LawChange::End | LawChange::Leave { .. } => asks.takes = true,
+        LawChange::Amend(law) | LawChange::Propose(law) => {
+            asks.ends.extend(st.grants_dropped(law));
+            asks.takes = evidence_for.keys.is_empty() && st.only_takes(law, carried);
+        }
+        _ => {}
+    }
+    asks
+}
+
+/// One signer's signature over a law statement.
+fn check_statement(c: &Controller, statement: &[u8], sig: &SignatureResult) -> Result<()> {
+    let assertion = sig.assertion.as_ref().map(|(a, c)| crate::v05::signature::AssertionBytes {
+        authenticator_data: a,
+        client_data: c,
+    });
+    let checked = crate::v05::signature::verify_authority_signature(
+        c,
+        statement,
+        &sig.signature,
+        assertion,
+        crate::v05::signature::AuthorityRule::Control,
+    );
+    if !matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
+        return Err(crate::v05::bad_signature("invalid law statement signature"));
+    }
+    Ok(())
 }

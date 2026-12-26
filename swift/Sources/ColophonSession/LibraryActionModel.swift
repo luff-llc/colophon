@@ -23,6 +23,8 @@ import Observation
         case SessionError.staleRevision, SessionError.destinationChanged, SessionError.changeRefused: NoticeWords.changed
         // These cards have no way to ask, so the change stays undone.
         case SessionError.leavesBehind(let who) where !who.isEmpty && who.allSatisfy(\.stillFollows): NoticeWords.wontShow
+        case SessionError.leavesBehind(let who) where who.contains(where: \.isHome):
+            NoticeWords.homeNeedsUpdate(who.filter(\.isHome).map(\.name).joined(separator: ", "))
         case SessionError.leavesBehind: NoticeWords.leavesBehind
         case SessionError.homeNeedsUpdate(let home): NoticeWords.homeNeedsUpdate(home)
         default: NoticeWords.didNotFinish

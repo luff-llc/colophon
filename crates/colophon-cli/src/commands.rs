@@ -82,11 +82,6 @@ fn only_reads(command: &Command) -> bool {
     }
 }
 
-/// Whether a command only shows what a change would do.
-fn is_dry_run(command: &Command) -> bool {
-    matches!(command, Command::Ext { rest, .. } if rest.iter().any(|a| a == "--dry-run"))
-}
-
 /// Whether a person asks for a change with this command, so they may also choose to leave
 /// someone behind. What `sync` or a standing agent does by itself and what an MCP client asks never may.
 pub(crate) fn a_person_changes(command: &Command) -> bool {
@@ -99,7 +94,7 @@ pub(crate) fn a_person_changes(command: &Command) -> bool {
 /// Run a parsed command line.
 pub fn run(env: &mut Env, args: &Args) -> CliResult<Reply> {
     // A `--dry-run` previews: for as long as the command runs, nothing syncs, signs or is sent.
-    let dry = is_dry_run(&args.command);
+    let dry = args.command.is_dry_run();
     let _preview = crate::host::Preview::begin(dry);
     let _reading = Reading::begin(only_reads(&args.command));
     let _consent = if a_person_changes(&args.command) {

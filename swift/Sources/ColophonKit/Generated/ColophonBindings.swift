@@ -1510,7 +1510,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * Since when this engine has got no further though a home has more of the history
-     * (milliseconds), or none. Say so after an hour: a newer version of the app usually helps.
+     * (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+     * keys signed that it can't read, or a home's list with an app that reads more and got further.
+     * Say so after an hour: a newer version of the app helps.
      */
     func cannotFollowSince() throws  -> Int64?
     
@@ -1646,7 +1648,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it.
+     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
+     * an action that only takes access away: `left_behind_json` names the home for that.
      */
     func homeBehind(action: AccountAction) throws  -> String?
     
@@ -1682,8 +1685,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
     func lawAppJson(nonce: String) throws  -> String?
     
@@ -1738,7 +1741,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
      * "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
      * action's `leave_behind` when they go ahead; finishing is refused otherwise
-     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+     * that only takes access away these are the homes that can't read it (`"home": true`) and no one
+     * else, and what `begin_upkeep` starts names nobody.
      */
     func leftBehindJson(action: AccountAction) throws  -> String
     
@@ -1766,7 +1771,8 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func load() throws  -> Changes
     
     /**
-     * Whether every version in use on the library's devices reads the packed storage format.
+     * Whether every member of the library, device or agent, reads the packed storage format, by
+     * lists its homes gave in the last 24 hours. False while one is on no list.
      */
     func mayPack() throws  -> Bool
     
@@ -3004,7 +3010,9 @@ open func budgetScopeUnavailable()throws  -> [String]  {
     
     /**
      * Since when this engine has got no further though a home has more of the history
-     * (milliseconds), or none. Say so after an hour: a newer version of the app usually helps.
+     * (milliseconds), or none. Only on evidence that this version is too old: an entry the library's
+     * keys signed that it can't read, or a home's list with an app that reads more and got further.
+     * Say so after an hour: a newer version of the app helps.
      */
 open func cannotFollowSince()throws  -> Int64?  {
     return try  FfiConverterOptionInt64.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -3345,7 +3353,8 @@ open func historyJson(namespace: String, offset: UInt64, limit: UInt64)throws  -
     
     /**
      * The name of the home that can't read what `action` writes, or none. Finishing is refused
-     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it.
+     * (`unavailable`, `homeNeedsUpdate: …`) until that home is updated, whoever chose it. None for
+     * an action that only takes access away: `left_behind_json` names the home for that.
      */
 open func homeBehind(action: AccountAction)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -3432,8 +3441,8 @@ open func latestEpoch(namespace: String)throws  -> UInt64  {
     
     /**
      * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
-     * or `None` while the law has none. The app keeps it in step with the key's access by
-     * `app.access`.
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
      */
 open func lawAppJson(nonce: String)throws  -> String?  {
     return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -3559,7 +3568,9 @@ open func ledgerJson()throws  -> String  {
      * Whom finishing `action` would leave behind, an array of `{"id", "label", "app",
      * "version", "lastMs", "follows"}`, empty for almost every action. Show them to a person and call the
      * action's `leave_behind` when they go ahead; finishing is refused otherwise
-     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead.
+     * (`unavailable`, `leavesBehind: …`). An app's own writes are left out instead. For an action
+     * that only takes access away these are the homes that can't read it (`"home": true`) and no one
+     * else, and what `begin_upkeep` starts names nobody.
      */
 open func leftBehindJson(action: AccountAction)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -3623,7 +3634,8 @@ open func load()throws  -> Changes  {
 }
     
     /**
-     * Whether every version in use on the library's devices reads the packed storage format.
+     * Whether every member of the library, device or agent, reads the packed storage format, by
+     * lists its homes gave in the last 24 hours. False while one is on no list.
      */
 open func mayPack()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {

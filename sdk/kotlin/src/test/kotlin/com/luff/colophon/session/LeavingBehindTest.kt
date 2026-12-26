@@ -192,6 +192,11 @@ class LeavingBehindTest {
         val both = words.leavingBehind(LibraryLeavingBehind(misses + LibraryLeftBehind("a", "Old tablet")))
         assertEquals("Leave “Old tablet” behind?", both.title)
         assertTrue(both.lines.indexOf("“Old tablet”") < both.lines.indexOf("“Laptop”, Tawny"))
+        // A home that can't take a removal is no device that stops: the person hears what going ahead means.
+        val home = LibraryLeftBehind.list("""[{"id":"h","label":"Attic","app":"","version":"","lastMs":null,"follows":false,"home":true}]""")
+        val without = words.leavingBehind(LibraryLeavingBehind(home))
+        assertEquals("Go ahead without “Attic”?", without.title)
+        assertTrue(without.lines.any { "won’t take this change" in it } && without.lines.any { "may still answer" in it })
         val ended = listOf(true, false).flatMap { r -> listOf(true, false).map { words.ownAccessEnded(LibraryOwnAccessEnded(r, 5, it)) } }
         assertEquals(listOf(true, false, true, false), ended.map { it.action != null })
         val behind = words.cannotFollow(5)

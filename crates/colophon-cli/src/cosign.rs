@@ -121,7 +121,7 @@ pub fn ask_kinds(s: &Session, act: &str, args: &Value) -> CliResult<CliError> {
     let action = account.begin_module_kinds(args, &[me, other.clone()], fresh()?)?;
     let action = action.ok_or_else(|| CliError::local("the module's kinds are in place already"))?;
     let step = action.steps().first().ok_or_else(|| CliError::local("the change asks this key for no signature"))?;
-    let (body, signature) = (STANDARD.encode(step.body()), STANDARD.encode(s.sign_raw(step.body())));
+    let (body, signature) = (STANDARD.encode(step.body()), STANDARD.encode(s.sign_raw(step.body())?));
     let mut change = kinds_change(step.body())?;
     change["head"] = json!(account.head().1);
     let ask = line(&json!({"cosign": 1, "kinds": body, "signature": signature}));
@@ -189,7 +189,7 @@ fn answer_kinds(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool)
     }
     in_time(env, &kinds_change(&body)?)?;
     crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
-    let reply = line(&json!({"cosigned": 1, "id": digest(&v["kinds"]), "signer": me, "body": STANDARD.encode(s.sign_raw(&body))}));
+    let reply = line(&json!({"cosigned": 1, "id": digest(&v["kinds"]), "signer": me, "body": STANDARD.encode(s.sign_raw(&body)?)}));
     let text = format!("Signed. Give this answer to \"{by}\", who completes it:\n\n  colophon cosign {reply}");
     Ok(ok(json!({"ok": true, "answer": reply, "by": by, "shows": shows}), text))
 }
@@ -458,16 +458,20 @@ fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> Cl
         in_time(env, &v["change"])?;
     }
     // The first signature is checked before the change is shown as theirs.
-    let mine = s.sign_raw(&evidence.statement_bytes());
-    let action = account.begin_law(evidence, vec![raw(&signature(&v["signature"])?), raw(&mine)])?;
+    let first = raw(&signature(&v["signature"])?);
+    account.check_law_signature(&evidence, &evidence.signers()[0], &first)?;
     env.say(&format!("\"{by}\" asks you to sign this change:\n{text}"));
-    s.homes_read(&action)?;
-    let left = s.engine.left_behind(&action);
+    let (behind, left) = s.engine.law_leaves_behind(&evidence)?;
+    if let Some(home) = behind {
+        return Err(crate::behind::home_needs_update(home.endpoints.first().unwrap_or(&home.label)));
+    }
     if dry {
         crate::behind::show(&left);
         return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
     }
     crate::behind::settle(&left)?;
+    let mine = s.sign_raw(&evidence.statement_bytes())?;
+    let action = account.begin_law(evidence, vec![first, raw(&mine)])?;
     crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;
     in_time(env, &v["change"])?;
     let body = action
@@ -475,6 +479,7 @@ fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> Cl
         .iter()
         .find(|step| step.signer() == s.id())
         .map(|step| s.sign_raw(step.body()))
+        .transpose()?
         .ok_or_else(|| CliError::local("the change asks this key for no signature"))?;
     let reply = line(&json!({
         "cosigned": 1, "id": digest(&v["change"]), "signer": s.id(),
