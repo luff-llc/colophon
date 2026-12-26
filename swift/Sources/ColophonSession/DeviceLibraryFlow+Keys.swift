@@ -73,7 +73,7 @@ extension DeviceLibraryFlow {
         return members.map { member in
             var device = LibraryDevice(id: member.id, name: member.label, isThisDevice: member.id == session?.memberID,
                                        added: dates[member.since], lastSeen: nil)
-            device.keyID = deviceKey(of: member, among: deviceKeys, devices: members)
+            device.keyID = deviceKey(of: member, among: deviceKeys)
             device.reads = member.grant?.readable ?? []
             device.changes = member.grant?.writable ?? []
             device.suggests = member.grant?.proposalOnly ?? []
@@ -89,14 +89,15 @@ extension DeviceLibraryFlow {
     }
 
     /// The key of the library a device holds: the one that names it as its holder (`keyRequest` does), or, for a key
-    /// made before keys named their device, the one device key with its name while only one device has that name.
-    private func deviceKey(of member: AccountMember, among keys: [Controller], devices: [AccountMember]) -> String? {
+    /// made before keys named their device, the one device key with its name, when no other device, app or agent ever had
+    /// that name: a key of one that was removed would otherwise go with the next one of the same name.
+    private func deviceKey(of member: AccountMember, among keys: [Controller]) -> String? {
         if member.id == session?.memberID {
             return keys.first { $0.id == deviceOwnerID }?.id
         }
         if let held = keys.first(where: { $0.holder == member.id }) { return held.id }
         let named = keys.filter { $0.label == member.label && $0.holder == nil && $0.id != deviceOwnerID }
-        guard named.count == 1, devices.filter({ $0.label == member.label }).count == 1 else { return nil }
+        guard named.count == 1, (session?.members ?? []).filter({ $0.label == member.label }).count == 1 else { return nil }
         return named[0].id
     }
 

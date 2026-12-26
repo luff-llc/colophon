@@ -1948,6 +1948,34 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// A key made before keys named their device goes with the device of its name, unless another one ever had that name.
+    @Test func anOlderKeyIsNotTakenForTheNextDeviceOfItsName() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Owner")
+        let flow = fixture.flow(app, named: "Owner")
+        await flow.start()
+        let session = try #require(flow.session), account = try #require(session.libraryID)
+        try await session.addController(SoftwareKeys(), label: "Sam’s iPhone", roles: [.approve, .control])
+        let key = try #require(session.libraryKeys.first { $0.label == "Sam’s iPhone" })
+        try #require(key.holder == nil)
+        func letIn() async throws -> LibraryDevice {
+            let line = try await requestLine(fixture, account: account, label: "Sam’s iPhone", kind: .device,
+                                             terms: ["records": [["namespace": "reading.saved", "access": "write"]]])
+            let asking = try #require(await flow.read(code: line, from: .camera))
+            await flow.allow(asking)
+            return try #require(flow.devices.first { $0.id == asking.id }, "\(String(describing: flow.notice))")
+        }
+        let first = try await letIn()
+        #expect(first.keyID == key.id)
+        try await session.revoke(memberID: first.id, publish: true)
+        let second = try await letIn()
+        #expect(second.keyID == nil)
+        await flow.removeDevice(second.id)
+        #expect(!flow.devices.contains { $0.id == second.id })
+        #expect(session.libraryKeys.contains { $0.id == key.id }, "the key stays")
+        await session.lock()
+    }
+
     /// Step 2 of the full-system path: the phone lets an agent in from the line the `colophon` CLI prints (base64url of the
     /// signed request), with an end it chooses, and the agent then shows under Access with that end.
     /// A request signed by a new key, asking for `terms`, as the line `read(code:from:)` takes.
