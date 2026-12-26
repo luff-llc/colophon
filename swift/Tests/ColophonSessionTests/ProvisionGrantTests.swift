@@ -240,4 +240,57 @@ final class CountingKeys: AsyncKeyProvider, @unchecked Sendable {
         clock.set(expires + 10_000)
         #expect(await refused("refused:expired") { _ = try await rig.session.signCall(audience: Self.audience, purpose: Self.purpose, argsJSON: args) })
     }
+
+    /// Access given a later end comes back to a member that is past the end it knows of (spec §12.3 "The signer's own
+    /// check"): renewed after its end, and renewed in time while its app was closed.
+    @Test(arguments: [true, false]) func aMemberRenewedAfterItsEndOrWhileAwayWorksAgainAfterASync(late: Bool) async throws {
+        let clock = TestClock(Self.t0)
+        let relay = RelayHome(base: "https://home.test/v1/accounts/renewed-swift-\(late)", clock: { clock.now })
+        defer { relay.stop() }
+        let home = HomeConfiguration(endpoint: URL(string: relay.base + "/")!, request: { account in
+            try relay.start(account: account)
+            return try relay.memberRequest(account: account)
+        }, transport: relay.transport())
+        let owner = Device(homes: [home], createWithoutHome: false, clock: { clock.date })
+        await owner.session.create()
+        owner.session.stopSync()
+        try await settle(owner, relay, clock)
+        let app = Device(medium: authorityOnly(owner.medium), homes: [HomeConfiguration(endpoint: URL(string: relay.base + "/")!, transport: relay.transport())],
+                         createWithoutHome: false, clock: { clock.date })
+        await app.session.restore()
+        app.session.stopSync()
+        let end = Self.t0 + 600_000
+        let scanned = try await owner.session.scanRequest(try await app.session.exportRequest())
+        try await owner.session.approve(scanned.request, pairing: scanned.pairing,
+                                        grant: RecordGrantOptions(namespaces: nil, access: nil, expires: Self.date(end), writeBudget: nil))
+        try await settle(owner, relay, clock)
+        #expect(try await untilApproved(app, relay, clock), "\(describe(app))")
+
+        let member = try #require(app.session.memberID)
+        let later = try JSONEncoder().encode(["member": member, "expires": Self.date(Self.t0 + 90 * 86_400_000)])
+        if !late {
+            try await owner.session.performAct("member.access", arguments: later)
+            try await settle(owner, relay, clock)
+        }
+        clock.set(end + 10_000)
+        if late {
+            _ = await app.session.syncNow()
+            #expect(app.session.phase == .denied, "\(describe(app))")
+            // Its home knows more than it does, but nothing of a later end: its access ended, and nobody removed it.
+            let limit = #""member":"\#(member)","scope":{"reading.saved":"write"}"#
+            try await owner.session.performAct("member.limit", arguments: Data("{\(limit),\"expires\":\(end / 1000)}".utf8)) { _ in true }
+            try await settle(owner, relay, clock)
+            _ = await app.session.syncNow()
+            #expect(app.session.homeIssues.map(\.problem) == [.remoteCallRefused(code: "refused:expired", retryAfterSeconds: nil)], "\(describe(app))")
+            #expect(!app.session.removedAtHome, "\(describe(app))")
+            try await owner.session.performAct("member.limit", arguments: Data("{\(limit)}".utf8)) { _ in true }
+            try await owner.session.performAct("member.access", arguments: later)
+            try await settle(owner, relay, clock)
+        }
+        #expect(try await untilApproved(app, relay, clock), "\(describe(app))")
+        try await app.session.perform(try .saveLink(id: "back", url: URL(string: "https://example.org/back")!, title: "Back"), observed: app.session.observedRevision)
+        try await settle(app, relay, clock)
+        try await settle(owner, relay, clock)
+        #expect(try await SavedStore(session: owner.session).load(ItemsQuery(limit: 50)).get().total == 1, "what it writes from then on arrives")
+    }
 }

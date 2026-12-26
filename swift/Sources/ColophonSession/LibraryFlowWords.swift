@@ -521,6 +521,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .refused(.homeFull, _): return "Home full"
         case .refused(.accessEnded, _): return "Read-only at your home"
         case .updateNeeded: return updateToSync
+        case .removed: return "Removed"
         case .refused, .notAccepted: return Self.notSyncing
         case .deviceOnly, .synced: break
         }
@@ -546,6 +547,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return since(last) + "Your home stopped accepting changes from \(thisDevice). They stay here. Open Settings > Library to check your keys and homes."
         case .updateNeeded(let last):
             return since(last) + updateLine
+        case .removed(let last):
+            return since(last) + "Your home says \(thisDevice) was removed from your library. What’s here can still be read, but new changes stay on \(thisDevice)."
         }
     }
 
@@ -631,10 +634,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
     }
     func ownAccessEnded(_ ended: LibraryOwnAccessEnded, now: Date) -> (title: String, message: String, action: String?) {
         let when = ended.since.map { " \(Self.onDay($0, now: now))" } ?? ""
-        let title = "\(appName)’s access \(ended.removed ? "was removed" : "ended")\(when)"
+        let title = "\(appName)’s access \(ended.removed ? "was removed" : "ended or was removed")\(when)"
         let kept = "\(appName) can’t use its part of your library now. What is already on \(thisDevice) stays here. "
         if ended.canGiveBack { return (title, kept + "You can give the access back from \(thisDevice).", "Give Access Back") }
-        return (title, kept + "To give the access back, open Library on a device that holds a key to your library.", nil)
+        // A device that was removed can't learn that it was, so nothing here promises that giving it back works.
+        return (title, kept + "On a device that holds a key to your library, open Library to see whether \(appName) can have access again.", nil)
     }
 
     public func pageLine(protection: LibraryProtection) -> String {

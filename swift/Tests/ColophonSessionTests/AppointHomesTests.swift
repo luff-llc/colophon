@@ -322,6 +322,24 @@ import ColophonSavedKit
         try await settle(first, relay, clock)
     }
 
+    /// A key an earlier version signed for is not signed a second time while that change may still take effect, vetoed or not.
+    @Test(arguments: [[], ["veto"]]) func aKeyAnEarlierVersionSignedForIsNotSignedTwice(vetoes: [String]) async throws {
+        let clock = TestClock(Self.t0)
+        let first = Device(createWithoutHome: true, clock: { clock.date })
+        await first.session.create()
+        try #require(first.session.phase == .ready, "\(describe(first))")
+        let key = SoftwareKeys()
+        let id = try await KeyCustody.keyID(of: key)
+        await first.session.worker.setEarlierChangesForTests([Pending(digest: "ab", by: "1", signers: [], issuedMs: Self.t0, anchorSeq: 1, firstSeenSeq: 1,
+            dueMs: Self.t0 + 10_000, vetoDeadlineMs: nil, fullSet: false, components: ["keyring"], removes: [], adds: [id], vetoes: vetoes, vetoable: false)])
+        #expect(try await first.session.appointHomes([], adding: (key: key, label: "New key", roles: [.approve, .control])) == .pending(changes: ["ab"]))
+        #expect(first.session.notices.waiting.isEmpty && !first.session.libraryKeys.contains { $0.id == id })
+        clock.advance(10_000)
+        #expect(try await first.session.appointHomes([], adding: (key: key, label: "New key", roles: [.approve, .control])) == .done)
+        #expect(first.session.libraryKeys.contains { $0.id == id })
+        await first.session.lock()
+    }
+
     /// (5b) The same where changes wait: while it waits the session builds no slot and asks neither key for anything more.
     /// Once it is due this session puts it in force. A device key has its slot with that, a passkey on the next call.
     @Test(arguments: [false, true]) func aKeyThatWaitedOpensTheLibraryOnceItIsIn(isPasskey: Bool) async throws {

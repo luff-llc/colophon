@@ -378,10 +378,11 @@ class LibraryFlowWords(
     fun ownAccessEnded(ended: LibraryOwnAccessEnded, nowMs: Long = System.currentTimeMillis()): LibraryReasonWords {
         val on = ended.sinceMs?.let { " ${onDay(it, nowMs)}" } ?: ""
         return LibraryReasonWords(
-            if (ended.removed) "$appName’s access to your library was removed$on" else "$appName’s access to your library ended$on",
+            if (ended.removed) "$appName’s access to your library was removed$on" else "$appName’s access to your library ended or was removed$on",
             "What is already here stays on $thisDevice, but $appName can’t save or get $items. " +
                 if (ended.canGiveBack) "$capitalThisDevice has a key to your library, so you can give it back here."
-                else "On a device with a key to your library, open Library and give $appName access again.",
+                // A device that was removed can't learn that it was, so nothing here promises that giving it back works.
+                else "On a device with a key to your library, open Library to see whether $appName can have access again.",
             if (ended.canGiveBack) "Give Access Back" else null)
     }
 

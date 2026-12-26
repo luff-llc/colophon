@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.deviceHomeRefusal
 import com.luff.colophon.deviceReasonInfo
 import com.luff.colophon.deviceReasonWords
@@ -33,11 +34,25 @@ class LibraryReason(val fields: Map<String, Any?>) {
 }
 
 /**
+ * Whether the library's home answered, in the last exchange, that this device was removed: it refused the device's own
+ * call, although the history here still lets it in. A removed device can't fetch the entry that removed it, so this is the
+ * home's word, not proof: what is here stays readable, and nothing may be deleted because of it. The device comes back
+ * only when it is let in again with a new key. ([SessionPhase.Denied] is a removal this device verified itself.)
+ */
+val SessionState.removedAtHome: Boolean
+    get() {
+        val main = (homes.firstOrNull { it.primary } ?: homes.firstOrNull())?.id ?: return false
+        return homeIssues.any { it.home == main && (it.problem as? HomeProblem.RemoteCallRefused)?.code == "refused:revoked" } &&
+            homeFaults.any { it.home == main && it.fault.kind == ExchangeFaultKind.UNAUTHORIZED }
+    }
+
+/**
  * Why this library's changes aren't reaching its homes, from what the last exchange met; null while nothing is in the
  * way (or it has no home). A home's refusal is named by the core's table, whichever way the home gave it.
  */
 internal fun SessionState.sendingReason(nowMs: Long): LibraryReason? {
     if (syncState == HomeSyncState.Disabled) return null
+    if (removedAtHome) return LibraryReason(mapOf("code" to "removed", "sinceMs" to null, "canStillRead" to true))
     homeRefusalCode()?.let { return LibraryReason(mapOf("code" to "homeRefusedChanges", "refusal" to it)) }
     for (issue in homeIssues) when (val problem = issue.problem) {
         is HomeProblem.HomeUnavailable -> return LibraryReason(mapOf("code" to "homeBusy",

@@ -580,6 +580,22 @@ pub(super) struct Constitution {
     rules: Rules,
 }
 
+/// What stood before an entry that keeps only what the law then allowed.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(super) struct Before {
+    /// The laws, where they might refuse something.
+    laws: Option<LawsBefore>,
+    /// Whether the entry is no change of law, so they are asked about the members it ends too.
+    of_ended: bool,
+}
+/// The laws in force, with the grants that had ended.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct LawsBefore {
+    law: LawFile,
+    owned: BTreeMap<String, LawFile>,
+    left: Vec<EndedGrant>,
+}
+
 /// Whether an act is one an `act` entry may take: the others have an operation of their own.
 fn ordinary(act: &str) -> bool {
     act != "cancel" && act != LAW_SETTLE
@@ -1084,6 +1100,26 @@ impl State {
             .find(|m| m.request.member_id() == id)
             .is_some_and(|m| m.revoked_seq.is_none())
             && self.member_has_law_grant_at(id, delegate, at_ms)
+    }
+
+    /// When the law ends a member's membership (`member.limit` with an end), ms; none when
+    /// only its terms end it.
+    pub fn member_law_end_ms(&self, id: &str) -> Option<i64> {
+        colophon_law::modules::grants::member_grant(&self.standing_law(), id)
+            .and_then(|g| g.expires)
+            .and_then(|s| i64::try_from(s.saturating_mul(1000)).ok())
+    }
+
+    /// Whether time alone keeps a member from being current at `at_ms`: its terms' end or the law's passed, and
+    /// nobody removed it.
+    pub fn member_ran_out(&self, id: &str, at_ms: i64) -> bool {
+        let record = self.members.iter().rev().find(|m| m.request.member_id() == id);
+        let Some(m) = record.filter(|m| m.revoked_seq.is_none() && m.provisional.is_none()) else {
+            return false;
+        };
+        let law_end = self.member_law_end_ms(id).filter(|end| *end < at_ms);
+        (law_end.is_some() || m.expires_ms.is_some_and(|end| at_ms > end))
+            && self.member_granted_at(id, false, law_end.unwrap_or(at_ms))
     }
 
     /// The namespaces key `id` writes as an everyday act of an app or machine the library
@@ -2569,6 +2605,7 @@ impl State {
         for (index, change) in
             self.check_writing(&next, given, proposal.issued, entry.seq, proposal.seq, retained)?
         {
+            next.note_what_stood(self, index, &change);
             next.members[index].writing.push(change);
         }
         // A key the change admits is a member from here on: the law's grant says it belongs,
@@ -3007,12 +3044,12 @@ impl State {
             if self.is_v1() {
                 g.request.check_names()?;
             }
+            const BY_A_CHANGE: &str = "a home or an importer is admitted by a change of law";
+            // What is wrong whatever a later version adds is said first.
+            require(changes_law || !g.terms.import(), BY_A_CHANGE)?;
             g.unknown.check()?;
             let home = g.terms.serves_home();
-            require(
-                changes_law || !(home || g.terms.import()),
-                "a home or an importer is admitted by a change of law",
-            )?;
+            require(changes_law || !home, BY_A_CHANGE)?;
             if home {
                 crate::v05::members::check_home_terms(&g.terms)?;
             }

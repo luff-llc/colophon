@@ -197,9 +197,9 @@ struct LibraryFollowingTests {
         #expect(here.title == "Tawny’s access was removed")
         #expect(here.action == "Give Access Back")
         let elsewhere = words.ownAccessEnded(LibraryOwnAccessEnded(removed: false, canGiveBack: false))
-        #expect(elsewhere.title == "Tawny’s access ended")
+        #expect(elsewhere.title == "Tawny’s access ended or was removed")
         #expect(elsewhere.action == nil)
-        #expect(elsewhere.message.contains("open Library on a device that holds a key"))
+        #expect(elsewhere.message.contains("On a device that holds a key") && !elsewhere.message.contains("give the access back"))
     }
 
     @Test func anAppThatCannotFollowSaysUpdateInsteadOfNotSyncing() {

@@ -495,7 +495,8 @@ fn standing_words(m: &MemberFile, st: &state::StateFile, now: i64) -> (&'static 
             "expired",
             format!(
                 "Access for \"{}\" ended {}. Ask the person who keeps the library to give it a \
-                 later end: `colophon access {} --expires 30d` on their computer.",
+                 later end (`colophon access {} --until 30d` on their computer), then run `colophon sync` \
+                 here. It needs no new request.",
                 m.label,
                 when(end),
                 &m.member[..m.member.len().min(16)]

@@ -271,10 +271,10 @@ An app can bring its own tools to that endpoint: `colophon mcp --relay <origin> 
 command is an MCP server on standard input and output (one JSON-RPC message a line) that holds no key.
 
 - Colophon keeps it running, and sends one `initialize`, `notifications/initialized` and one `tools/list` of its
-  own at each start. After that it passes on `tools/list` and `tools/call` only, one at a time, under message IDs
+  own at each start. After that it passes on `tools/list` and `tools/call` only (and what is about pages, below), one at a time, under message IDs
   of its own. It answers each chat app's `initialize` and `ping` itself, and gives the program's `instructions`
   (the first 8,000 characters) as the app's own words, to those that may use one of its tools. Answers pass unchanged, `_meta` included, except for the
-  tools left out below.
+  tools left out below and for pages.
 - Put what a chat app has to know in the descriptions of the tools: those always pass. The relay may put its own
   `instructions` in place of the program's. Ligature does so at `/mcp` and at an app's own address, and passes them on
   only at a library's own address (`/t/<library>/mcp`).
@@ -292,6 +292,18 @@ command is an MCP server on standard input and output (one JSON-RPC message a li
   later, or a pairing approved before the server ran with `--through`, waits for
   `mcp-approve --tools <a,b> <pairing id>`; `mcp-pairings` lists what waits. What a known tool does can change
   without another yes.
+- A tool can bring a page that the chat app shows (MCP Apps). The program says `"resources": {}` in the capabilities of its `initialize`
+  answer, names the page in the tool's `_meta.ui.resourceUri` and answers `resources/read`. The address is `ui://<section>/<name>`: the
+  section of that tool, the name in letters, digits, `.`, `_` and `-`, with `/` between parts, 200 characters in all. Any
+  other address is taken out of the tool, and the tool stays. Name the same page to every caller: the last list decides. A chat app
+  can read a page only while it may use a tool that names it, and `resources/list` shows it no others. `mcp-approve` says which tools bring a
+  page. A tool that has a yes can bring another page later without a new one. A chat app that connects before the program
+  has started isn't told of pages until it connects again.
+- The answer has one entry in `contents`: the address asked for, the `mimeType` `text/html;profile=mcp-app` and the page as `text`, never `blob`,
+  at most 1 MiB. Of its `_meta` only `ui.prefersBorder` passes. `csp`, `permissions` and `domain` don't, so the chat app's default holds,
+  which gives the page no network: put everything into the page. What is left out is said in the terminal. The default is the chat app's to
+  keep. The relay has to pass `resources/list` and `resources/read` on, and take messages of the page's size: sealed, about two and a half
+  times the page, at most just under 16 MiB. A program that doesn't say `resources` is served as before, and what its tools name is left as it is.
 - For the library, the program asks back on the same pipe while it answers, naming the message by the `id` it got:
   `{"jsonrpc": "2.0", "id": "a", "method": "colophon/call", "params": {"message": 7, "tool": "notes__get", "input": {}, "requestId": "…"}}`
   (`input` and `requestId` may be left out). `tool` is the CLI's name, dots included. Chat apps get only the program's
@@ -366,7 +378,48 @@ There `ColophonSession.suggestions` gives the name and the title fit to be shown
 change has the kind `colophon.suggest` too, with one child: an app that reads suggestions by their kind looks inside (`Suggestion.alone`). A list is answered once it is
 stored on that device, with no `published`: it goes to the homes with the next sync.
 
-### 5.2 Through a five-verb door
+### 5.2 The agent area, cards and showcases
+
+An app can say which of its controls an agent may use. That is its **agent area**: a document with named actions, each
+with the control the app lights up. The agent calls an action by name and never clicks. What saves, sends, approves, pays,
+shares or removes is the person's to press. What an agent shows is a **card**, as data: the app draws it.
+
+The rules, the limits and the refusals are in the crate `colophon-agent`, and `conformance/area.json` there holds them as cases, with
+two areas and two showcases beside it. `cards.json` is the table of cards. Colophon owns all of these. An app brings its area and its showcase, and calls
+the rules through `agentRule` (Swift, Kotlin, JavaScript); it keeps no second copy. `colophon agent area`, `play` and `replay` check and
+show the documents, and `examples/agent-area` is a small app that uses them. This section says only what no check can.
+
+- **Wire every control through `press`**, the agent's calls and the person's own presses alike. On `ok` do what the control does, with
+  the `input` of the answer. Do nothing on any other answer. `by` is `person` only for a press the app itself saw on its own screen.
+- **A card in a chat app has no control that is only the person's.** A chat app can't show who pressed: a call from a card there and one
+  of its model look the same. So an area gives tools only for what an agent may do, and what a card there sends is a
+  suggestion (`does: suggest`), under the pairing's permission. For a program behind `--through`, `colophon agent rule` takes every press as the agent's, whatever `by` says, answers
+  no `accept`, and never replays an answer as the person's. That helps an honest program and stops no other: one that clears `COLOPHON_THROUGH`, or uses an SDK, says `agent` itself, and
+  nothing here can check it. What holds whatever a program says is the library's side: through a chat app it can only suggest. The person answers it in the app. A chat app that may save (`mcp-approve --save`) can
+  report a yes to one change (§5.1), but never to one that can't be undone. That answer names the chat app (`heard`, from the pairing), and a replay says `reported` and
+  `by: agent`, never that the person took it. Show it so: "Chat says you said yes". `replay` says `person` only of an answer that a member who is no agent wrote: pass the `answer`
+  records with their `author` (`updated.author`), and `agents`, the IDs of all `agent` records and the request's `by`. Without these every yes is `reported`. An agent and
+  a person who share one key look the same, so give the agent its own.
+- **The page of an area** goes only to the actions that look, since a chat app may open a page anew at each call of a tool that names one. An app
+  whose own tool opens the card with a whole list names the page there, and asks for the area's tools without it. The open card
+  calls a look action itself to see what the agent changed.
+- **Light up the control** whose identifier is `control` while the action runs, and say in words that the agent did it. The identifier is
+  the one the app gives its accessibility tools. Use it for that control only, and keep it when the label changes.
+- **`does` is the app's word.** Colophon checks that an agent gets no action that says `save`. It can't check that a `draft` saves nothing.
+- **A player shows "Sample"** all the time a showcase is on the screen (`sample` is true), and never beside real records without it. A showcase
+  is played from its frames: the app calls no control of its own for it, and writes nothing.
+- **Showing a replay**: `state` says what became of a change now, and `there` that it holds though nobody said yes. `control` is where the app shows
+  such a change, not something the agent pressed. With `from: session` the frames are the app's own notes, which no record confirms: say so.
+- **A card of changes** shows every field that every part writes, with what was there before. The label is the agent's words and may say something else, so it never stands
+  alone. A `condition` stands apart from the quote. A part marked `quiet` may be one line such as "and a note", which names its kind. Only the app's own program sets `quiet`,
+  never a model. An item has one at most, and it only makes a new record. When `leftOut` isn't empty, the card says that there is more.
+- **What can't be undone** (`lasting`, of an item and of each part) is read from the app's kinds, not from what a change says of itself, so pass all of `kinds`, to `take`, `putBack` and `undo` too. An item best holds one
+  such change: if the library refuses a second, the first stays. The card says
+  "can't be undone" at the item before the yes, and no Undo is shown after it: show Undo only where `replay` says `undo`.
+- **After `accept`** nothing is written yet. For each place ask `covers` for every part, then `take`, and write an `answer`. The same yes
+  again finds nothing left to write. What wasn't ticked waits: it isn't declined.
+
+### 5.3 Through a five-verb door
 
 Some agent connections offer a small fixed set of verbs for every source (`sources`, `find`,
 `read`, `add`, `ask`), where a source contributes nouns and never new verbs. A Colophon account

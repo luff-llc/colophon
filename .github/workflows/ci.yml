@@ -162,6 +162,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
+      # No test can press a finger: this checks that the helper builds and that a request it can't read fails.
+      - name: Touch ID helper
+        run: |
+          scripts/build-touch-id.sh "$RUNNER_TEMP/touch-id"
+          [ "$(echo '{"credentials":["bm90IGEga2V5"]}' | "$RUNNER_TEMP/touch-id/colophon-touch-id" find)" = '{"found":null}' ]
+          ! echo '{"credential":"bm90IGEga2V5","message":"bQ==","reason":"test"}' | "$RUNNER_TEMP/touch-id/colophon-touch-id" sign
       # scripts/apple-provenance.sh hashes sources with ripgrep, which the hosted image lacks.
       - name: Install ripgrep
         run: brew install ripgrep
