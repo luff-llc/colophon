@@ -401,7 +401,7 @@
   {
     "id": "books.suggested",
     "title": "A book suggested by an episode or a saved article",
-    "summary": "An agent or app adds a book to reading.books as a candidate with `suggestedBy` {ref {namespace, kind, id}, label, url?}: the episode in listening.podcasts or the item in reading.saved that mentioned it, a short label (show and episode title, or article title) and its address. The book's plan stays unplanned until the person keeps it (setPlan wantToRead, `suggestedBy` stays as where it came from) or dismisses it (deleteBook). A field on the book rather than a new plan status, so readings, conflicts and apps at older pins are unchanged.",
+    "summary": "An agent or app adds a book to reading.books as a candidate with `suggestedBy` {ref {namespace, kind, id}, label, url?}: the episode in listening.podcasts or the item in reading.saved that mentioned it, a short label (show and episode title, or article title) and its address. The book's plan stays unplanned until the person keeps it (setPlan wantToRead, `suggestedBy` stays as where it came from) or dismisses it (deleteBook). Beside it `suggestion` {author, authorLabel, origin, candidate} says whose word it is; a source named later by someone else makes no candidate of a book the person has. A field on the book rather than a new plan status, so readings, conflicts and apps at older pins are unchanged.",
     "surfaces": [
       "books"
     ],
@@ -420,14 +420,14 @@
       }
     ],
     "states": [
-      "candidate (unplanned with suggestedBy)",
+      "candidate (unplanned, suggestedBy from whoever added it)",
       "kept",
       "dismissed"
     ],
     "settings": [],
     "data": {
       "reads": [
-        "reading.books books (rows carry suggestedBy)",
+        "reading.books books (rows carry suggestedBy and suggestion)",
         "reading.books book"
       ],
       "writes": [
@@ -457,7 +457,9 @@
           "crates/colophon-books/src/query.rs"
         ],
         "tests": [
-          "crates/colophon-books/tests/domain_books.rs#a_suggested_book_carries_its_source_until_kept_or_dismissed"
+          "crates/colophon-books/tests/domain_books.rs#a_suggested_book_carries_its_source_until_kept_or_dismissed",
+          "crates/colophon-books/tests/domain_books.rs#an_older_build_and_this_one_have_the_same_heads",
+          "crates/colophon-books/tests/domain_books.rs#a_source_someone_else_adds_makes_no_candidate"
         ]
       },
       "swift": {

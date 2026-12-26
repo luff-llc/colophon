@@ -187,7 +187,7 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
         // Component heads, so a sync can tell which books changed from one paged query.
         row["heads"] = json!(b.heads);
         row["finishedYear"] = json!(year(b.current()));
-        patch(&mut row, &b.value, &["suggestedBy"]);
+        b.show_suggestion(&mut row);
         return row;
     }
     row["fraction"] = b.value.get("fraction").cloned().unwrap_or(json!(0));
@@ -200,8 +200,9 @@ fn book_row(state: &BooksState, b: &Book, compact: bool) -> Value {
     patch(
         &mut row,
         &b.value,
-        &["isbn", "coverID", "cover", "suggestedBy", "page", "pages"],
+        &["isbn", "coverID", "cover", "page", "pages"],
     );
+    b.show_suggestion(&mut row);
     patch(&mut row, b.current(), &["started"]);
     if let Some(holding) = &b.holding {
         row["holding"] = holding.clone();
@@ -325,7 +326,12 @@ pub(super) fn query(state: &BooksState, name: &str, args: &Value) -> colophon_co
             if let Some(o) = book.as_object_mut() {
                 o.remove("extensions");
             }
-            let mut detail = json!({"book":book,"heads":b.heads,"currentReading":b.current(),"loan":b.loan,"extensions":b.value["extensions"]});
+            b.show_suggestion(&mut book);
+            let mut extensions = b.value["extensions"].clone();
+            if let Some(extensions) = extensions.as_object_mut().filter(|_| b.suggested_by().is_some()) {
+                extensions.remove("suggestedBy");
+            }
+            let mut detail = json!({"book":book,"heads":b.heads,"currentReading":b.current(),"loan":b.loan,"extensions":extensions});
             if let Some(holding) = &b.holding {
                 detail["holding"] = holding.clone();
             }

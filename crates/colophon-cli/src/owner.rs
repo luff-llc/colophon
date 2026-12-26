@@ -2925,8 +2925,8 @@ fn suggest_book(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if let Some(isbn) = o.get("--isbn") {
         payload["isbn"] = json!(isbn);
     }
-    if !colophon_books::validate("addBook", &payload) {
-        return Err(usage("that suggestion is not a valid book: check the label (at most 1024 bytes) and the url (http or https)"));
+    if !colophon_books::validate_new("addBook", &payload) {
+        return Err(usage("that suggestion is not a valid book: check the label (at most 1024 characters) and the url (http or https)"));
     }
     if o.has("--dry-run") {
         let text = format!("Would suggest \"{title}\" ({id}), suggested by {label}. Nothing was written.");

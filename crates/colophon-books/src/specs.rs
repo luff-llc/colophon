@@ -25,7 +25,6 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
                 "cover",
                 "publicationYear",
                 "catalogKey",
-                "suggestedBy",
             ],
         ),
         "editBook" => (
@@ -40,7 +39,6 @@ pub(super) fn fields(kind: &str) -> Option<(&'static [&'static str], &'static [&
                 "cover",
                 "publicationYear",
                 "catalogKey",
-                "suggestedBy",
                 "expect",
             ],
         ),
@@ -169,7 +167,7 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
         if v.is_null() {
             return match k.as_str() {
                 "expect" => !matches!(kind, "resolveNote" | "resolvePlan"),
-                "isbn" | "pages" | "coverID" | "cover" | "suggestedBy" | "publicationYear" | "catalogKey" | "started"
+                "isbn" | "pages" | "coverID" | "cover" | "publicationYear" | "catalogKey" | "started"
                 | "finished" | "page" | "quote" | "location" | "reflection" | "proposal"
                 | "format" | "via" | "place" => true,
                 _ => false,
@@ -193,7 +191,6 @@ pub(crate) fn validate_with_optional_id(kind: &str, payload: &Value, optional_id
             "page" => integer(v) && v.as_i64().is_some_and(|n| n >= 0),
             "coverID" | "publicationYear" => integer(v),
             "cover" => cover(v),
-            "suggestedBy" => suggested_by(v),
             "fraction" => v
                 .as_f64()
                 .is_some_and(|n| n.is_finite() && (0.0..=1.0).contains(&n)),
@@ -225,24 +222,44 @@ fn cover(v: &Value) -> bool {
         && o.get("id").is_none_or(|id| id.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 1024))
 }
 
-/// Where a suggested book came from: a `ref` to the record that suggested it (an episode in
-/// `listening.podcasts`, an item in `reading.saved`, ...), a short label a person can read (the
-/// show and episode title, or the article title) and, when there is one, its http(s) address.
-/// A book that carries it while its plan is still `unplanned` is a candidate: the person has not
-/// yet kept it (`setPlan` `wantToRead`) or dismissed it (`deleteBook`).
-fn suggested_by(v: &Value) -> bool {
-    let Some(o) = v.as_object() else { return false };
-    let label = o.get("label").and_then(Value::as_str);
-    o.keys().all(|k| matches!(k.as_str(), "ref" | "label" | "url"))
-        && o.get("ref").is_some_and(colophon_core::v05::kinds::valid_ref)
-        && label.is_some_and(|l| !l.trim().is_empty() && l.len() <= 1024)
-        && o.get("url").is_none_or(|u| {
-            u.as_str().is_some_and(|u| {
-                (u.starts_with("https://") || u.starts_with("http://"))
-                    && u.len() <= 2048
-                    && !u.chars().any(char::is_whitespace)
-            })
+/// Whether a new write is one this version makes: [`validate`], and a `suggestedBy` it can show. A record from the
+/// library is judged by [`validate`] alone, as every build judges it: to refuse a malformed `suggestedBy` there would
+/// leave this build with other heads than one that doesn't know the field.
+pub fn validate_new(kind: &str, payload: &Value) -> bool {
+    validate_input(kind, payload, false)
+}
+pub(crate) fn validate_input(kind: &str, payload: &Value, optional_id: bool) -> bool {
+    validate_with_optional_id(kind, payload, optional_id)
+        && payload.get("suggestedBy").is_none_or(|v| match kind {
+            "addBook" => suggested_by(v),
+            // Null takes it away.
+            "editBook" => v.is_null() || suggested_by(v),
+            _ => false,
         })
+}
+
+/// What suggested a book, as its author says: a `ref` to the record (an episode in `listening.podcasts`, an item in
+/// `reading.saved`, ...), a short label a person can read (the show and episode title, or the article title) and, when
+/// there is one, its http(s) address. Lengths are in characters, as the schema counts them.
+pub(super) fn suggested_by(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    let text = |k: &str, most: usize| o.get(k).and_then(Value::as_str).filter(|t| t.chars().count() <= most);
+    o.keys().all(|k| matches!(k.as_str(), "ref" | "label" | "url"))
+        && o.get("ref").is_some_and(|r| colophon_core::v05::kinds::valid_ref(r) && r.get("anchor").is_none())
+        && text("label", 1024).is_some_and(|l| !l.trim().is_empty())
+        && (!o.contains_key("url")
+            || text("url", 2048).is_some_and(|u| {
+                let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
+                rest.is_some_and(|rest| !rest.is_empty() && !rest.chars().any(char::is_whitespace))
+            }))
+}
+fn suggested_by_schema() -> Value {
+    json!({"type":"object","required":["ref","label"],"additionalProperties":false,"properties":{
+        "ref":{"type":"object","required":["namespace","kind","id"],"additionalProperties":false,"properties":{
+            "namespace":{"type":"string","minLength":1},"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":1024}}},
+        "label":{"type":"string","minLength":1,"maxLength":1024,"pattern":"\\S"},
+        "url":{"type":"string","maxLength":2048,"pattern":"^https?://\\S+$"}},
+        "description":"The record that suggested this book: ref {namespace, kind, id} (an episode in listening.podcasts, an item in reading.saved), a short label (show and episode title, or article title) and its address. It is shown as the word of whoever writes it. An unplanned book added with it is a candidate: keep it with setPlan wantToRead or dismiss it with deleteBook. editBook on a book someone else added makes no candidate of it; null takes it away there"})
 }
 
 pub(super) fn operations() -> Vec<Spec> {
@@ -257,12 +274,6 @@ pub(super) fn operations() -> Vec<Spec> {
                     "source":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[a-z0-9.-]+$"},
                     "id":{"type":"string","minLength":1,"maxLength":1024}},
                     "description":"A catalogue cover image by address: url (https), source (openlibrary, weread, google, page, ...), the source's book id"}),
-                "suggestedBy"=>json!({"type":"object","required":["ref","label"],"additionalProperties":false,"properties":{
-                    "ref":{"type":"object","required":["namespace","kind","id"],"additionalProperties":false,"properties":{
-                        "namespace":{"type":"string","minLength":1},"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":1024},"anchor":{"type":"object"}}},
-                    "label":{"type":"string","minLength":1,"maxLength":1024,"pattern":"\\S"},
-                    "url":{"type":"string","maxLength":2048,"pattern":"^https?://"}},
-                    "description":"The record that suggested this book: ref {namespace, kind, id} (an episode in listening.podcasts, an item in reading.saved), a short label (show and episode title, or article title) and its address. An unplanned book with it is a candidate: keep it with setPlan wantToRead or dismiss it with deleteBook"}),
                 "pages"|"page"|"coverID"|"publicationYear"=>json!({"type":"integer","minimum":-9007199254740991i64,"maximum":9007199254740991i64}),
                 "fraction"=>json!({"type":"number","minimum":0,"maximum":1}),
                 "status"=>if kind=="setCopyLoan" {json!({"type":"string","enum":["needsReturn","returned"]})} else {json!({"type":"string","enum":STATUSES})},
@@ -277,8 +288,14 @@ pub(super) fn operations() -> Vec<Spec> {
             if *k=="pages" {schema["minimum"]=json!(1);}
             if *k=="page" {schema["minimum"]=json!(0);}
             if *k=="title" || *k=="place" {schema["minLength"]=json!(1);schema["pattern"]=json!("\\S");}
-            if ["expect","isbn","pages","coverID","cover","suggestedBy","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && (kind=="resolveNote" || kind=="resolvePlan")) {schema=json!({"anyOf":[schema,{"type":"null"}]});}
+            if ["expect","isbn","pages","coverID","cover","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && (kind=="resolveNote" || kind=="resolvePlan")) {schema=json!({"anyOf":[schema,{"type":"null"}]});}
             properties.insert((*k).into(),schema);
+        }
+        // Not among `fields`: the fold gives it no meaning of its own.
+        match kind {
+            "addBook"=>{properties.insert("suggestedBy".into(),suggested_by_schema());}
+            "editBook"=>{properties.insert("suggestedBy".into(),json!({"anyOf":[suggested_by_schema(),{"type":"null"}]}));}
+            _=>{}
         }
         Spec{name:kind.into(),description:match kind {
             "addBook"=>"Add a book once with an unplanned reading",

@@ -2,8 +2,11 @@ import Foundation
 
 /// The record that suggested a book: an episode in `listening.podcasts`, an item in
 /// `reading.saved`, or any other record a `ref` can name. `reading.books` keeps it on the book
-/// as `suggestedBy` {ref {namespace, kind, id}, label, url?}. An `unplanned` book that carries it
-/// is a candidate: the person keeps it (`SetPlan` `wantToRead`) or dismisses it (`DeleteBook`).
+/// as `suggestedBy` {ref {namespace, kind, id}, label, url?}. An `unplanned` book added with it
+/// is a candidate (`isSuggestion`): the person keeps it (`SetPlan` `wantToRead`) or dismisses it (`DeleteBook`).
+///
+/// It is the word of whoever wrote it, an agent included, and nothing checks that the record says any such thing: show
+/// it with its author (`suggestedByAuthor`).
 ///
 /// Written by hand next to the generated files: the field travels in `additionalFields` of
 /// `AddBook`, `EditBook`, `BookRow` and `BookValue`, as `cover` does.
@@ -63,16 +66,31 @@ public struct BookSuggestedBy: Equatable, Hashable, Sendable {
     }
 }
 
+/// Who said what suggested a book, as the row and the book say it beside `suggestedBy`.
+private struct SuggestionNote {
+    var author: String?
+    var candidate = false
+    init(_ value: DomainJSON?) {
+        guard case .object(let fields)? = value else { return }
+        if case .string(let label)? = fields["authorLabel"] { author = label }
+        if case .bool(let undecided)? = fields["candidate"] { candidate = undecided }
+    }
+}
+
 extension BookRow {
-    /// The record that suggested this book, if any.
+    /// The record that suggested this book, if any, as `suggestedByAuthor` says.
     public var suggestedBy: BookSuggestedBy? { BookSuggestedBy(additionalFields["suggestedBy"]) }
-    /// Suggested and not yet kept or dismissed.
-    public var isSuggestion: Bool { status == "unplanned" && suggestedBy != nil }
+    /// The device, app or agent that said so, by the name it goes by in the library.
+    public var suggestedByAuthor: String? { SuggestionNote(additionalFields["suggestion"]).author }
+    /// Suggested and not yet kept or dismissed. Never a book the person added, whoever names a source for it later.
+    public var isSuggestion: Bool { suggestedBy != nil && SuggestionNote(additionalFields["suggestion"]).candidate }
 }
 
 extension BookValue {
-    /// The record that suggested this book, if any.
+    /// The record that suggested this book, if any, as `suggestedByAuthor` says.
     public var suggestedBy: BookSuggestedBy? { BookSuggestedBy(additionalFields["suggestedBy"]) }
+    /// The device, app or agent that said so, by the name it goes by in the library.
+    public var suggestedByAuthor: String? { SuggestionNote(additionalFields["suggestion"]).author }
 }
 
 extension AddBook {

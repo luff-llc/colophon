@@ -18,8 +18,7 @@ use colophon_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-pub use specs::validate;
-use specs::validate_with_optional_id;
+pub use specs::{validate, validate_new};
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
@@ -99,8 +98,47 @@ struct Book {
     added: Order,
     creation: Value,
     note_count: usize,
+    /// Who said what suggested the book, by the last write that carried `suggestedBy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggested: Option<Suggested>,
+}
+/// The author of a book's `suggestedBy`.
+#[derive(Clone, Serialize, Deserialize)]
+struct Suggested {
+    author: String,
+    #[serde(rename = "authorLabel")]
+    author_label: String,
+    origin: String,
+    /// The book came with it, or whoever added the book said it.
+    #[serde(rename = "byAdder")]
+    by_adder: bool,
+}
+impl Suggested {
+    fn of(op: &AdmittedOperation, adder: &str) -> Self {
+        Self {
+            author: op.author.clone(),
+            author_label: op.author_label.clone(),
+            origin: op.origin.clone(),
+            by_adder: op.author == adder,
+        }
+    }
 }
 impl Book {
+    /// What suggested the book, when it is one this version can show. The fold keeps the field as it came, under
+    /// `extensions` like any field it gives no meaning to, so builds that don't know it accept and refuse the same
+    /// writes and keep the same heads.
+    fn suggested_by(&self) -> Option<&Value> {
+        self.value["extensions"].get("suggestedBy").filter(|v| specs::suggested_by(v))
+    }
+    /// What suggested the book and who said so, for a row or the book itself. It is that author's word. The book is a
+    /// candidate only while it is unplanned and the one who added it said so: said by someone else later, it is about
+    /// a book the person has.
+    fn show_suggestion(&self, shown: &mut Value) {
+        let (Some(from), Some(by)) = (self.suggested_by(), &self.suggested) else { return };
+        shown["suggestedBy"] = from.clone();
+        shown["suggestion"] = json!({"author":by.author,"authorLabel":by.author_label,"origin":by.origin,
+            "candidate":by.by_adder && self.current()["status"] == "unplanned"});
+    }
     fn current(&self) -> &Value {
         self.readings.last().unwrap_or(&Value::Null)
     }
@@ -162,10 +200,9 @@ impl DomainModule for ReadingBooks {
 
     fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
         let state = serde_json::from_str::<BooksState>(checkpoint)?;
-        // A build that did not know what suggests a book folded this without it: fold the records again.
-        if state.books.values().any(|b| {
-            b.creation.get("suggestedBy").is_some() && b.value.get("suggestedBy").is_none()
-        }) {
+        // Every build keeps `suggestedBy` with the book, but one from before it did not keep who said it: fold the
+        // records again. That fold names someone for each, so this happens once.
+        if state.books.values().any(|b| b.suggested_by().is_some() && b.suggested.is_none()) {
             return Err(colophon_core::Error("checkpointPredatesField".into()));
         }
         Ok(Box::new(state))
@@ -187,12 +224,16 @@ impl DomainModule for ReadingBooks {
         self.generates_id(kind)
     }
 
+    fn record_references(&self) -> &'static [&'static str] {
+        &["suggestedBy.ref"]
+    }
+
     fn validate_input(&self, schema: &Value, input: &Value) -> bool {
         if let Some(kind) = schema["x-colophon-books-kind"].as_str() {
             let optional_id = schema["required"]
                 .as_array()
                 .is_some_and(|required| required.iter().all(|field| field != "id"));
-            return validate_with_optional_id(kind, input, optional_id);
+            return specs::validate_input(kind, input, optional_id);
         }
         colophon_core::domain::validate_input(schema, input)
     }
@@ -495,12 +536,11 @@ impl ReadingBooks {
                     "cover",
                     "publicationYear",
                     "catalogKey",
-                    "suggestedBy",
                 ],
             );
             extensions(&mut value, op);
             stamp(&mut value, op);
-            state.books.insert(id.into(),Book{value,heads:json!({"metadata":op.id,"plan":op.id,"progress":null,"loan":null,"activity":op.id}),readings:vec![json!({"id":op.id,"status":"unplanned","started":null,"finished":null,"revision":op.id,"extensions":{}})],loan:None,holding:None,deleted:false,added:order(op,id),creation:op.payload.clone(),note_count:0});
+            state.books.insert(id.into(),Book{value,heads:json!({"metadata":op.id,"plan":op.id,"progress":null,"loan":null,"activity":op.id}),readings:vec![json!({"id":op.id,"status":"unplanned","started":null,"finished":null,"revision":op.id,"extensions":{}})],loan:None,holding:None,deleted:false,added:order(op,id),creation:op.payload.clone(),note_count:0,suggested:op.payload.get("suggestedBy").map(|_| Suggested::of(op, &op.author))});
             state.index(id, true);
             return;
         }
@@ -553,7 +593,6 @@ impl ReadingBooks {
                         "cover",
                         "publicationYear",
                         "catalogKey",
-                        "suggestedBy",
                     ],
                 ),
                 "deleteBook" => book.deleted = true,
@@ -601,6 +640,10 @@ impl ReadingBooks {
                 _ => {}
             }
             extensions(&mut book.value, op);
+            if op.payload.get("suggestedBy").is_some() {
+                let Reverse(adder) = &book.added.1;
+                book.suggested = Some(Suggested::of(op, adder));
+            }
             book.heads[component] = json!(op.id);
         }
         if op.kind == "resolvePlan" {

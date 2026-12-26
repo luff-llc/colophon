@@ -1968,6 +1968,48 @@ fn a_write_that_names_its_basis_moves() {
     assert!(!state.to_string().contains(&taken), "it names the write that is here: {state:#}");
 }
 
+/// A book names what suggested it. An item without an ID of its own is named by the operation that made it, which
+/// has another ID once it has moved; an episode's or an article's ID stays.
+#[test]
+fn what_suggested_a_book_is_still_named_after_a_move() {
+    let rig = Rig::new();
+    let kinds = rig.owner_root.with_extension("talks.json");
+    std::fs::write(&kinds, json!([
+        {"name": "talk", "version": 1, "merge": "append", "maxBytes": 400, "required": ["text"], "fields": {"text": {"type": "string"}}},
+    ]).to_string()).unwrap();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "reading.books,reading.saved"]);
+    let old = made["account"].as_str().unwrap();
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    std::fs::remove_file(&kinds).unwrap();
+    let write = |ns: &str, kind: &str, payload: Value| {
+        let wrote = rig.owner_ok(&["--as", &format!("{old}/device"), "write", ns, kind, &payload.to_string()]);
+        wrote["operation"].as_str().unwrap_or_else(|| panic!("{wrote:#}")).to_owned()
+    };
+    let talk = write("work", "talk", json!({"text": "A talk about books"}));
+    let article = write("reading.saved", "capture", json!({"id": "a", "url": "https://example.org/a", "title": "Article"}));
+    let book = |id: &str, namespace: &str, kind: &str, record: &str| write("reading.books", "addBook", json!({"id": id, "title": id,
+        "creator": "Someone", "suggestedBy": {"ref": {"namespace": namespace, "kind": kind, "id": record}, "label": "Heard here"}}));
+    book("heard", "work", "talk", &talk);
+    book("read", "reading.saved", "item", "a");
+    // Another kind's record that has the ID of an operation is not that operation.
+    book("other", "reading.saved", "item", &article);
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let moved = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
+    let new = moved["into"].as_str().unwrap();
+    let read = |ns: &str, rest: &[&str]| rig.owner_ok(&[&["--as", &format!("{new}/device"), "read", ns], rest].concat())["value"].clone();
+    let named = |id: &str| {
+        let detail = read("reading.books", &["book", &json!({"id": id}).to_string()]);
+        let book = &detail["value"]["book"];
+        assert_eq!(book["suggestion"]["candidate"], true, "{detail:#}");
+        book["suggestedBy"]["ref"]["id"].as_str().unwrap_or_else(|| panic!("{detail:#}")).to_owned()
+    };
+    let talks = read("work", &[])["state"].to_string();
+    let heard = named("heard");
+    assert_ne!(heard, talk);
+    assert!(talks.contains(&heard) && !talks.contains(&talk), "{heard}: {talks}");
+    assert_eq!((named("read"), named("other")), ("a".to_owned(), article));
+}
+
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
 /// of it goes on with that library, and does not make another.
 #[test]

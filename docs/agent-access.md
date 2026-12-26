@@ -431,7 +431,7 @@ vocabulary. Each tool spec carries the door verb it answers to:
 | `sources` | The namespaces the caller's terms cover, with access level and expiry. |
 | `find` | Paged queries (`books`, `items`, …). |
 | `read` | Single-object queries (`book`, `note`, …) and blob reads. |
-| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, `recommend`, …). |
+| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, …). |
 | `ask` | Request kinds (§3.3 rule 3), where the caller is entitled to ask. |
 
 Kinds that change existing state (`setPlan`, `setState`, `editBook`) have no verb among the five.
@@ -516,8 +516,6 @@ Gaps a book tracker needs before it can replace an existing agent-driven one, to
 domain document, not here:
 
 - **Shelving.** Tags and a personal priority.
-- **Recommendations.** An agent's suggested books, as their own records that never become a
-  reading plan unless the person takes one up (rule 1 in §3.3).
 
 ### 8.2 `reading.saved`
 

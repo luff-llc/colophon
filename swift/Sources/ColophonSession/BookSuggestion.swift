@@ -162,7 +162,7 @@ extension LibrarySuggestion {
                 }
                 review.append(said)
                 shown.insert("suggestedBy")
-            case .null?:
+            case .null? where kind == "editBook":
                 review.append("Suggested by — Remove")
                 shown.insert("suggestedBy")
             default: break

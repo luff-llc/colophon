@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use colophon_books::{
     import::{transform, ImportState, SourceOperation},
-    validate, BooksState, ReadingBooks,
+    validate, validate_new, BooksState, ReadingBooks,
 };
 use colophon_core::{
     domain::{DomainModule, Reducer},
@@ -1228,37 +1228,64 @@ fn a_cover_by_address_is_kept_shown_and_cleared() {
     assert!(rows["value"]["rows"][0]["cover"].is_null());
 }
 /// A book suggested by an episode or a saved article: `suggestedBy` names the record (a `ref`), a
-/// label and an optional address. It shows in rows and the book; the unplanned book is a
+/// label and an optional address. It shows in rows and the book with who said it; the unplanned book is a
 /// candidate until it is kept (`setPlan` wantToRead) or dismissed (`deleteBook`).
 #[test]
 fn a_suggested_book_carries_its_source_until_kept_or_dismissed() {
     let from = json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"ep1"},
         "label":"The Show: Episode 12","url":"https://pod.example/12"});
     let add = json!({"id":"s","title":"Dune","creator":"Frank Herbert","suggestedBy":from});
-    assert!(validate("addBook", &add));
-    assert!(validate("editBook", &json!({"id":"s","suggestedBy":null})));
+    let spec = |kind: &str| ReadingBooks.operations().into_iter().find(|s| s.name == kind).unwrap().input_schema;
+    let new = |kind: &str, p: &Value| {
+        let ours = validate_new(kind, p);
+        assert_eq!(ReadingBooks.validate_input(&spec(kind), p), ours, "{p}");
+        ours
+    };
+    assert!(new("addBook", &add));
+    assert!(new("editBook", &json!({"id":"s","suggestedBy":from})));
+    assert!(new("editBook", &json!({"id":"s","suggestedBy":null})));
     let saved = json!({"ref":{"namespace":"reading.saved","kind":"item","id":"reader:9"},"label":"An article"});
-    assert!(validate("addBook", &json!({"id":"t","title":"T","creator":"C","suggestedBy":saved})));
+    assert!(new("addBook", &json!({"id":"t","title":"T","creator":"C","suggestedBy":saved})));
+    // Lengths are characters, as the schema counts them.
+    let mut long = saved.clone();
+    long["label"] = json!("猫".repeat(1024));
+    assert!(new("addBook", &json!({"id":"t","title":"T","creator":"C","suggestedBy":long})));
+    long["label"] = json!("猫".repeat(1025));
+    let episode = json!({"namespace":"listening.podcasts","kind":"episode","id":"e"});
     let bad = [
+        json!(null),
         json!({"label":"No ref"}),
-        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"}}),
-        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"  "}),
-        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"L","url":"ftp://x"}),
-        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e"},"label":"L","extra":1}),
+        json!({"ref":episode}),
+        json!({"ref":episode,"label":"  "}),
+        json!({"ref":episode,"label":"L","url":"ftp://x"}),
+        json!({"ref":episode,"label":"L","url":"https://"}),
+        json!({"ref":episode,"label":"L","url":"https://x.example/a b"}),
+        json!({"ref":episode,"label":"L","url":null}),
+        json!({"ref":episode,"label":"L","extra":1}),
         json!({"ref":{"namespace":"listening.podcasts","id":"e"},"label":"L"}),
+        json!({"ref":{"namespace":"listening.podcasts","kind":"episode","id":"e","anchor":{"ms":1}},"label":"L"}),
         json!("listening.podcasts:e"),
+        long,
     ];
-    for b in bad {
-        let ok = validate("addBook", &json!({"id":"s","title":"T","creator":"C","suggestedBy":b}));
-        assert!(!ok, "{b}");
+    let mut s = BooksState::default();
+    for (n, b) in bad.iter().enumerate() {
+        let p = json!({"id":format!("b{n}"),"title":"T","creator":"C","suggestedBy":b});
+        assert!(!new("addBook", &p), "{b}");
+        // One already in the library is a book all the same, as an older build has it, without a source to show.
+        apply(&mut s, n as u64 + 1, "addBook", p);
+        assert!(q(&s, "book", json!({"id":format!("b{n}")}))["value"]["book"].get("suggestedBy").is_none(), "{b}");
     }
+    assert_eq!(q(&s, "bookCounts", json!({}))["value"]["total"], bad.len());
+
     let mut s = BooksState::default();
     apply(&mut s, 1, "addBook", add.clone());
     let rows = q(&s, "books", json!({}));
     assert_eq!(rows["value"]["rows"][0]["suggestedBy"], from);
+    assert_eq!(rows["value"]["rows"][0]["suggestion"]["candidate"], true);
     assert_eq!(rows["value"]["rows"][0]["status"], "unplanned");
     let book = q(&s, "book", json!({"id":"s"}));
     assert_eq!(book["value"]["book"]["suggestedBy"], from);
+    assert!(book["value"]["extensions"].get("suggestedBy").is_none());
     // The same suggestion again changes nothing.
     apply(&mut s, 2, "addBook", add);
     assert_eq!(q(&s, "openConflicts", json!({}))["value"]["rows"], json!([]));
@@ -1267,14 +1294,77 @@ fn a_suggested_book_carries_its_source_until_kept_or_dismissed() {
     let rows = q(&s, "books", json!({}));
     assert_eq!(rows["value"]["rows"][0]["status"], "wantToRead");
     assert_eq!(rows["value"]["rows"][0]["suggestedBy"], from);
+    assert_eq!(rows["value"]["rows"][0]["suggestion"]["candidate"], false);
+}
+/// A build from before `suggestedBy` keeps any field it doesn't know under `extensions`, takes the write and moves the
+/// head, whatever the value is. This one does the same with every value, so both always have the same heads.
+#[test]
+fn an_older_build_and_this_one_have_the_same_heads() {
+    let good = json!({"ref":{"namespace":"reading.saved","kind":"item","id":"a"},"label":"An article"});
+    for value in [good, json!(null), json!("text"), json!({"label":"No ref"}), json!(7)] {
+        let run = |field: &str| {
+            let mut s = BooksState::default();
+            let mut add = json!({"id":"b","title":"T","creator":"C"});
+            add[field] = value.clone();
+            apply(&mut s, 1, "addBook", add);
+            let mut edit = json!({"id":"b","expect":"op-00001"});
+            edit[field] = value.clone();
+            apply(&mut s, 2, "editBook", edit);
+            apply(&mut s, 3, "editBook", json!({"id":"b","title":"New","expect":"op-00002"}));
+            assert_eq!(q(&s, "invalid", json!({}))["value"]["total"], 0);
+            assert_eq!(q(&s, "openConflicts", json!({}))["value"]["rows"], json!([]));
+            let mut all = q(&s, "read", json!({}));
+            let kept = all["books"]["b"]["book"]["extensions"].as_object_mut().unwrap().remove(field);
+            assert_eq!(kept.as_ref(), Some(&value));
+            all
+        };
+        // `anUnknownField` is to this build what `suggestedBy` is to an older one.
+        assert_eq!(run("suggestedBy"), run("anUnknownField"), "{value}");
+    }
+}
+/// The field is its author's word. Someone else's on a book the person added makes no candidate of it, so no screen
+/// offers to dismiss the person's own book.
+#[test]
+fn a_source_someone_else_adds_makes_no_candidate() {
+    let from = json!({"ref":{"namespace":"reading.saved","kind":"item","id":"a"},"label":"An article"});
+    let by = |n: u64, author: &str, kind: &str, p: Value| {
+        let mut o = op(n, kind, p);
+        o.author = author.into();
+        o.author_label = format!("{author}'s name");
+        o.origin = if author == "agent" { "ai" } else { "human" }.into();
+        o
+    };
+    let mut s = BooksState::default();
+    for o in [
+        by(1, "person", "addBook", json!({"id":"own","title":"T","creator":"C"})),
+        by(2, "agent", "editBook", json!({"id":"own","suggestedBy":from})),
+        by(3, "agent", "addBook", json!({"id":"new","title":"T","creator":"C"})),
+        by(4, "agent", "editBook", json!({"id":"new","suggestedBy":from})),
+        by(5, "person", "editBook", json!({"id":"new","title":"Title"})),
+    ] {
+        ReadingBooks.apply_with_member_kind(&mut s, &o, None);
+    }
+    let shown = |s: &BooksState, id: &str| q(s, "book", json!({"id":id}))["value"]["book"].clone();
+    let own = shown(&s, "own");
+    assert_eq!(own["suggestedBy"], from);
+    assert_eq!(own["suggestion"], json!({"author":"agent","authorLabel":"agent's name","origin":"ai","candidate":false}));
+    // The later edit is the person's; the source is still the agent's word.
+    assert_eq!(shown(&s, "new")["suggestion"], json!({"author":"agent","authorLabel":"agent's name","origin":"ai","candidate":true}));
 
-    // A projection an older build stored has the field aside, so the records are folded again.
-    let mut stored: Value = serde_json::to_value(&s).unwrap();
+    // A projection an older build stored has the field, but not who said it: the records are folded again, once.
+    let stored: Value = serde_json::to_value(&s).unwrap();
     assert!(ReadingBooks.restore_state(&stored.to_string()).is_ok());
-    let book = stored["books"]["s"]["value"].as_object_mut().unwrap();
-    let known = book.remove("suggestedBy").unwrap();
-    book["extensions"]["suggestedBy"] = known;
-    assert!(ReadingBooks.restore_state(&stored.to_string()).is_err());
+    let mut older = stored.clone();
+    for id in ["own", "new"] {
+        older["books"][id].as_object_mut().unwrap().remove("suggested").unwrap();
+    }
+    assert!(ReadingBooks.restore_state(&older.to_string()).is_err());
+    // Taken away: nothing to show, and nothing to fold again for.
+    ReadingBooks.apply_with_member_kind(&mut s, &by(6, "person", "editBook", json!({"id":"own","suggestedBy":null})), None);
+    assert!(shown(&s, "own").get("suggestedBy").is_none() && shown(&s, "own").get("suggestion").is_none());
+    let mut older: Value = serde_json::to_value(&s).unwrap();
+    older["books"]["own"].as_object_mut().unwrap().remove("suggested").unwrap();
+    assert!(ReadingBooks.restore_state(&older.to_string()).is_ok());
 }
 /// A plan changed on two devices: the stale change is kept as an alternative, and "Keep this
 /// plan" (`resolvePlan`) settles it only when it names the plan head shown and exactly the
