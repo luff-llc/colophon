@@ -1205,6 +1205,34 @@ impl State {
         })
     }
 
+    /// What key `id` was given of each part once entry `seq` was in, `law` being the law then in
+    /// force: its terms, held to its own grant where that says less. What the apps it runs may do
+    /// is not asked.
+    pub(crate) fn key_scope_at(&self, id: &str, law: &Law, seq: u64) -> colophon_law::modules::grants::Scope {
+        use colophon_law::modules::grants::{limited, member_grant, scope_of, Access as Level};
+        // The record it had then: a key let in again has a later one.
+        let then = self.members.iter().rev().find(|m| m.request.member_id() == id && m.granted_seq <= seq);
+        let Some(m) = then else { return Default::default() };
+        let most = member_grant(law, id).filter(|g| limited(g)).map(scope_of);
+        m.terms
+            .records()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|e| {
+                let level = match m.record_entry_at(&e.namespace, seq)?.access {
+                    Access::Read => Level::Read,
+                    Access::Propose => Level::Propose,
+                    Access::Write => Level::Write,
+                };
+                let level = match &most {
+                    Some(most) => level.min(*most.get(&e.namespace)?),
+                    None => level,
+                };
+                Some((e.namespace.clone(), level))
+            })
+            .collect()
+    }
+
     /// Whether member `id` may write there at `at_ms`: it is in, and the law lets it.
     pub(crate) fn member_answers_records_at(
         &self,

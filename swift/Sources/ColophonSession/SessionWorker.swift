@@ -2697,6 +2697,15 @@ actor SessionWorker {
             if held { throw SessionError.needsProposal }
         }
     }
+    /// This key's own entry for one app (the account `app.add` founds with `nonce`) and its scope by namespace, or nil
+    /// while the law has none. `widen` is the scope it should hold from now on, when the key was given more since.
+    func lawApp(nonce: String) async throws -> (account: String, scope: [String: String], widen: [String: String]?)? {
+        guard let engine else { throw SessionError.notReady }
+        struct Entry: Decodable { let account: String; let scope: [String: String]; let widen: [String: String]? }
+        guard let json = try await engine.run({ try $0.lawAppJson(nonce: nonce) }) else { return nil }
+        let entry = try JSONDecoder().decode(Entry.self, from: Data(json.utf8))
+        return (entry.account, entry.scope, entry.widen)
+    }
     /// What a named act would newly allow and refuse for every key, what doing it needs, and its warnings, in the words
     /// the core gives. `endsWriting` lists each affected member, namespace and level.
     func previewAct(_ act: String, arguments: Data) async throws -> Data {

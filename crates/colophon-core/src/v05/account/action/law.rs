@@ -1290,6 +1290,25 @@ impl Account {
             .collect()
     }
 
+    /// Whether `signer`, one of the evidence's signers whose key the library names, signed its
+    /// statement: another owner's signature is checked before the change is shown as theirs, and
+    /// before anyone here signs.
+    pub fn check_law_signature(
+        &self,
+        evidence_for: &LawEvidence,
+        signer: &str,
+        signature: &SignatureResult,
+    ) -> Result<()> {
+        let ground = self.ground(&evidence_for.change)?;
+        require(evidence_for.signers.iter().any(|s| s == signer), "that key does not sign this change")?;
+        let c = ground
+            .state()
+            .signer_directory()
+            .get(signer)
+            .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
+        check_statement(c, &evidence_for.statement_bytes(), signature)
+    }
+
     /// Build the law entry from the evidence signatures (one per signer, in order)
     /// and return the action whose steps sign the body. Each evidence signature is checked
     /// against its signer's key before anything is built.
@@ -1335,23 +1354,7 @@ impl Account {
                 .get(id)
                 .or_else(|| added.get(id))
                 .ok_or_else(|| malformed("a law signer is not in the law's directory"))?;
-            let assertion =
-                sig.assertion
-                    .as_ref()
-                    .map(|(a, c)| crate::v05::signature::AssertionBytes {
-                        authenticator_data: a,
-                        client_data: c,
-                    });
-            let checked = crate::v05::signature::verify_authority_signature(
-                c,
-                &statement_bytes,
-                &sig.signature,
-                assertion,
-                crate::v05::signature::AuthorityRule::Control,
-            );
-            if !matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
-                return Err(crate::v05::bad_signature("invalid law statement signature"));
-            }
+            check_statement(c, &statement_bytes, &sig)?;
             proofs.insert(id.clone(), signature_proof(&sig));
         }
         let change = match &evidence_for.change {
@@ -1658,6 +1661,25 @@ fn name_chains<'a>(
         approved.remove(digest);
     }
     heads
+}
+
+/// One signer's signature over a law statement.
+fn check_statement(c: &Controller, statement: &[u8], sig: &SignatureResult) -> Result<()> {
+    let assertion = sig.assertion.as_ref().map(|(a, c)| crate::v05::signature::AssertionBytes {
+        authenticator_data: a,
+        client_data: c,
+    });
+    let checked = crate::v05::signature::verify_authority_signature(
+        c,
+        statement,
+        &sig.signature,
+        assertion,
+        crate::v05::signature::AuthorityRule::Control,
+    );
+    if !matches!(checked, Ok(crate::v05::signature::Checked::Verified)) {
+        return Err(crate::v05::bad_signature("invalid law statement signature"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

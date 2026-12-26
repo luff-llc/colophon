@@ -111,7 +111,10 @@ somewhere it does not trust passes `--check` with the check the device shows.
 
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
-prints the preview and stops. For `keys add`, the preview checks the device’s proof against the
+prints the preview and stops: it shows this computer's copy as of its last sync, and stores,
+signs and sends nothing, with one exception: `approve <id> --dry-run` reads the requests waiting
+at the library's home, and a signed call is how the home knows who asks. That read changes nothing
+there or here. For `keys add`, the preview checks the device’s proof against the
 request and reads the local snapshot. Confirmation syncs the library before applying any change.
 
 An owner command that changes the library (`approve`, `revoke`, `access`, `keys add`, `namespace
