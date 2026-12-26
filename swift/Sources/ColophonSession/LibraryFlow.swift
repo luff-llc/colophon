@@ -46,6 +46,9 @@ public enum LibraryProblem: Sendable, Equatable {
     case homeGone
     /// A test library whose end date has passed (nil: the date isn't known). It no longer syncs.
     case testLibraryEnded(Date?)
+    /// What the person decided about this device's two libraries is in a library that can't be read here. Nothing is
+    /// decided for them: they can try again, or open the other library as it is.
+    case choiceUnread(UnreadChoice)
     /// Anything else. Nothing on the device was changed.
     case other
 
@@ -53,9 +56,23 @@ public enum LibraryProblem: Sendable, Equatable {
     public var canLeave: Bool {
         switch self {
         case .homeGone, .testLibraryEnded, .other: true
-        case .updateRequired, .keysUnavailable, .deviceFull: false
+        // Leaving would set aside one library's records and forget the other.
+        case .updateRequired, .keysUnavailable, .deviceFull, .choiceUnread: false
         }
     }
+}
+
+/// The library whose copy on this device couldn't be read when a launch looked for the person's decision, and the one
+/// that can be opened without it.
+public struct UnreadChoice: Sendable, Equatable {
+    public var pair: LibraryPair
+    public var unread: LibrarySide
+    public var unreadName: String
+    public var otherName: String
+    /// The copy was written by a newer version: updating the app reads it.
+    public var needsUpdate: Bool
+    /// The decision was read, and it names the library that can't be opened. False: the decision itself is what's missing.
+    public var choiceKnown: Bool
 }
 
 /// How the open library's sync stands, for the Library row, the page header and the status line over the content.
@@ -323,6 +340,8 @@ public struct RemovedDevice: Sendable, Equatable {
     /// The library has a passkey this device could use to come back in (`signInWithPasskey()` from `.removed`): a fresh
     /// key for this device, let in by the passkey.
     public var canUsePasskey = false
+    /// The library has a home, so this device can ask to be let in again (`askToBeLetInAgain(withPasskey:)`).
+    public var canAskAgain = false
     public init(since: Date?, canStillRead: Bool) { self.since = since; self.canStillRead = canStillRead }
     public init(since: Date?, canStillRead: Bool, canUsePasskey: Bool) {
         self.init(since: since, canStillRead: canStillRead)
@@ -393,6 +412,8 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         /// It asks only for services, and none was allowed (`DeviceAsking.allowedServices`): it was not let in, and the
         /// request can still be answered.
         case noServiceAllowed(name: String)
+        /// Opened as it is, without the other library on this device, whose copy couldn't be read (`openWithoutUnread`).
+        case openedWithout(name: String)
         /// Find My Library found no library, or could not look: why (`HomeProvisioning.find(setupCode:)`).
         case hostedLookup(HomeLookupFailure)
         /// Only a device that can change the library's keys, or its passkey, lets another device in.
@@ -440,7 +461,7 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case changeNotFinishedHere
     }
     /// Why it didn't finish, when the flow knows: shown under the notice in plain words.
-    public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable, earlierHomeUnreachable, iCloudStopped }
+    public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable, earlierHomeUnreachable, iCloudStopped, historyUnclear }
     public var id: UUID
     public var kind: Kind
     public var cause: Cause?
@@ -1033,6 +1054,12 @@ public enum SuggestionAnswer: Sendable, Equatable {
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
+    /// This device was removed, and asks the same library to let it in again, with a new key: from `.removed`, or from the
+    /// open library once its home says so (`ColophonSession.removedAtHome`). It ends in `.waiting`, or with the library
+    /// open when `withPasskey` and the person's passkey lets it in at once. Nothing written here is deleted.
+    func askToBeLetInAgain(withPasskey: Bool) async
+    /// From `cannotOpen(.choiceUnread)`: opens the library that can be read and records nothing.
+    func openWithoutUnread() async
     /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
@@ -1075,6 +1102,7 @@ public extension LibraryFlow {
     var keySetup: LibraryKeySetup? { nil }
     var keyApproval: LibraryKeyApproval? { nil }
     func makeThisDeviceAKey() async {}
+    func openWithoutUnread() async {}
     func checkKeys() async {}
     func retireComputerKeys() async {}
     func bringInTerms(for plan: CombinePlan) -> LibraryApproval? { nil }

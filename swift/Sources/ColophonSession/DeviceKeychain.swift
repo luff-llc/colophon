@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 
@@ -25,9 +26,53 @@ public struct DeviceAccount: Codable, Sendable, Equatable {
     var comparesCheck: Bool?
     /// The person compared the check of this join: a new request, with a new check, is compared again.
     var comparedCheck: Bool?
+    /// The device key this library let in: it opened here with that key.
+    var letInWith: String?
+    /// While this device asks to join a library it had left: the key that library had let in, which is still this device's.
+    /// When the home answers that it doesn't know the key, the library removed it meanwhile.
+    var leftWith: String?
+    /// While this device asks to be let in again: how far the library's history went at its home. A home that serves less,
+    /// or another history, isn't believed.
+    var knownHead: KnownHead?
 
     public init(account: String, home: URL?, homeLabel: String) {
         self.account = account; self.home = home; self.homeLabel = homeLabel
+    }
+}
+
+/// An entry of a library's history that its home served: its number and its digest.
+struct KnownHead: Codable, Sendable, Equatable {
+    var seq: UInt64
+    var digest: String
+
+    static func further(_ one: Self?, _ other: Self?) -> Self? {
+        guard let one, let other else { return one ?? other }
+        return other.seq > one.seq ? other : one
+    }
+}
+
+extension KnownHead {
+    /// Where the history goes with `entry`, as its file or a home's answer holds it.
+    init?(entry: Data) {
+        guard let fields = try? JSONSerialization.jsonObject(with: entry) as? [String: Any] else { return nil }
+        self.init(fields: fields)
+    }
+    private init?(fields: [String: Any]) {
+        guard let text = fields["body"] as? String, let body = Data(base64Encoded: text),
+              let seq = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["seq"] as? NSNumber else { return nil }
+        self.init(seq: seq.uint64Value, digest: SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined())
+    }
+    /// The last entry of what was sent to a home's `/authority`.
+    init?(sent body: Data) {
+        guard let entries = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["entries"] as? [[String: Any]] else { return nil }
+        let heads = entries.compactMap(Self.init(fields:))
+        guard let last = heads.max(by: { $0.seq < $1.seq }) else { return nil }
+        self = last
+    }
+    /// The end of a verified history, by its files.
+    init?(verified files: [String: Data]) {
+        guard let last = files.keys.filter({ DeviceAuthorityCopy.entrySeq($0) != nil }).max(), let entry = files[last] else { return nil }
+        self.init(entry: entry)
     }
 }
 
@@ -73,6 +118,11 @@ public struct DeviceKeychain: Sendable {
         try items.read(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup)) != nil
     }
 
+    /// A bring-in permission that ended stays ended for its key. The next request needs a new key, made on first use.
+    func replaceCombineKey(for scope: String) throws {
+        try items.remove(KeychainItem(service: Self.service + ".combine", account: scope, accessGroup: accessGroup))
+    }
+
     private var note: KeychainItem { KeychainItem(service: Self.service, account: "account", accessGroup: accessGroup) }
 
     func hasMemberKey() throws -> Bool {
@@ -80,34 +130,92 @@ public struct DeviceKeychain: Sendable {
     }
 
     private static let earlierKeys = service + ".earlier"
+    /// The key that takes the place of each earlier one, by that one's ID. It stays, so that two apps that make the change
+    /// at the same time, however slow one is, both put the same key there.
+    private static let laterKeys = service + ".later"
 
     /// The device key that opens the records of library `id` kept on this device: the one it was let in with, also when
-    /// the device has a new one since (`replaceMemberKey`).
-    func keys(of id: String) throws -> KeychainKeys {
-        guard let member = try savedLibrary(id)?.memberID,
-              try items.read(KeychainItem(service: Self.earlierKeys, account: member, accessGroup: accessGroup)) != nil else { return keys }
+    /// the device has a new one since (`finishReplacingKey`).
+    func keys(of id: String) throws -> KeychainKeys { try savedLibrary(id).map(keys(for:)) ?? keys }
+
+    /// The device key that opens the library of `note` here.
+    func keys(for note: DeviceAccount) throws -> KeychainKeys {
+        guard let member = note.memberID, try items.read(earlierKey(member)) != nil else { return keys }
         return KeychainKeys(service: Self.earlierKeys, account: member, accessGroup: accessGroup, backend: backend, items: items)
     }
 
-    /// A device that was removed from its library comes back with a new key: the removed one, `member`, stays removed
-    /// there. The next use makes the new key; every app on this device then uses it. The earlier one is kept, because what
-    /// this device holds of its earlier libraries opens with nothing else. Does nothing when an app here did it already.
-    func replaceMemberKey(_ member: String) async throws {
-        let current = KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)
-        guard let held = try items.read(current), try await KeyCustody.keyID(of: keys) == member else { return }
-        let kept = items.add(KeychainItem(service: Self.earlierKeys, account: member, accessGroup: accessGroup), secret: held, tag: nil)
-        guard kept == errSecSuccess || kept == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(kept)") }
-        // A saved library that doesn't say which key let this device in was opened with this one.
-        if try readNote() != nil {
-            try changeNote { note in
-                // Another app here is in a library already, with the key it found.
-                guard note.selected == nil else { throw SessionError.destinationChanged }
-                for index in note.accounts.indices where note.accounts[index].memberID == nil {
-                    note.accounts[index].memberID = member
-                }
+    private func earlierKey(_ member: String) -> KeychainItem {
+        KeychainItem(service: Self.earlierKeys, account: member, accessGroup: accessGroup)
+    }
+
+    /// The keys this device had before the one it has now.
+    func earlierMembers() throws -> [String] { try readNote()?.earlierMembers ?? [] }
+
+    /// This device goes on asking library `id`, which removed its key `member`. The note says in one change that the
+    /// library is asked and that a new key is owed: whatever stops the app next, `finishReplacingKey` makes the key
+    /// before anything uses the removed one. `revision`: the selection that showed the removal. `knownHead`: the
+    /// history the library's home is known to have.
+    func goOnAsking(_ id: String, removed member: String, revision: UUID? = nil, knownHead: KnownHead?) throws {
+        try changeNote { note in
+            guard var asking = note.selected, asking.account == id, revision == nil || note.revision == revision else {
+                throw SessionError.destinationChanged
             }
+            note.owe(member)
+            asking.memberID = nil
+            asking.joiningRequest = nil
+            asking.history = nil
+            asking.ownerPasskey = nil
+            asking.pendingLibraryKey = nil
+            asking.apps = []
+            // A library it was open instead of, long ago, is no place to go back to when the asking stops.
+            if revision != nil { asking.joiningInsteadOf = nil }
+            asking.letInWith = nil
+            asking.leftWith = nil
+            asking.knownHead = KnownHead.further(asking.knownHead, knownHead)
+            if note.current == id { note.select(asking) } else { note.asked = asking }
+            if let index = note.accounts.firstIndex(where: { $0.account == id }) { note.accounts[index].letInWith = nil }
         }
-        try items.remove(current)
+    }
+
+    /// Library `id` removed `member`, this device's key, and this device asks it anew while another library is selected or
+    /// none is.
+    func oweNewKey(insteadOf member: String, in id: String) throws {
+        try changeNote { note in
+            note.owe(member)
+            if let index = note.accounts.firstIndex(where: { $0.account == id }) { note.accounts[index].letInWith = nil }
+        }
+    }
+
+    /// Makes the new key this device owes itself, if it does. A library never lets a removed key in again, so every app
+    /// here goes on with the new one. The earlier one is kept, because what this device holds of its earlier libraries
+    /// opens with nothing else. Every launch and every way to a library does this first; stopped at any point, the next
+    /// one finishes it.
+    func finishReplacingKey() async throws {
+        guard let member = try readNote()?.removedKey else { return }
+        let current = KeychainItem(service: Self.service, account: "member", accessGroup: accessGroup)
+        let later = KeychainItem(service: Self.laterKeys, account: member, accessGroup: accessGroup)
+        if let held = try items.read(current), try await KeyCustody.keyID(of: keys) == member {
+            let kept = items.add(earlierKey(member), secret: held, tag: nil)
+            guard kept == errSecSuccess || kept == errSecDuplicateItem else { throw StorageError.unavailable("Keychain: \(kept)") }
+            // Made here unless another app did.
+            _ = try await KeychainKeys(service: Self.laterKeys, account: member, accessGroup: accessGroup, backend: backend,
+                                       items: items).publicKeys()
+            guard let next = try items.read(later) else { throw SessionError.staleRevision }
+            // Another app that is as far writes the same key, and the item is never missing meanwhile. One that finished
+            // and was removed again since has a third key there, which stays.
+            if try await KeyCustody.keyID(of: keys) == member { try items.replace(current, with: next) }
+        }
+        // Only a key this device had: another was never here to be swapped.
+        let had = try items.read(earlierKey(member)) != nil
+        let new = try await KeyCustody.keyID(of: keys)
+        guard new != member else { throw SessionError.staleRevision }
+        try changeNote { note in
+            guard note.removedKey == member else { return }
+            note.removedKey = nil
+            if had { note.earlierMembers = (note.earlierMembers ?? []).filter { $0 != member } + [member] }
+            for index in note.accounts.indices where note.accounts[index].memberID == nil { note.accounts[index].memberID = new }
+            if note.asked != nil, note.asked?.memberID == nil { note.asked?.memberID = new }
+        }
     }
 
     func hasOwnerKey() throws -> Bool {
@@ -133,6 +241,10 @@ public struct DeviceKeychain: Sendable {
         /// `current`: an app with an earlier version, which knows nothing of the question, then finds no library to open,
         /// and one that writes the note without this only ends the join.
         var asked: DeviceAccount?
+        /// The device key a library removed, while this device still owes itself a new one.
+        var removedKey: String?
+        /// The keys this device had before, oldest first: what they wrote is this device's own.
+        var earlierMembers: [String]?
         var tag: Data { Data(revision.uuidString.utf8) }
         var currentIndex: Int? { accounts.firstIndex { $0.account == current } }
         var currentAccount: DeviceAccount? { currentIndex.map { accounts[$0] } }
@@ -141,6 +253,21 @@ public struct DeviceKeychain: Sendable {
             guard var asked else { return nil }
             asked.comparesCheck = true
             return asked
+        }
+
+        mutating func owe(_ member: String) {
+            removedKey = member
+            // A saved library that doesn't say which key let this device in was opened with this one.
+            for index in accounts.indices where accounts[index].memberID == nil { accounts[index].memberID = member }
+        }
+
+        /// The join of `id` is given up. What this device knew of that library before it asked stays.
+        mutating func drop(_ id: String) {
+            guard let index = accounts.firstIndex(where: { $0.account == id }) else { return }
+            guard accounts[index].letInWith != nil else { accounts.remove(at: index); return }
+            accounts[index].joiningInsteadOf = nil
+            accounts[index].joiningRequest = nil
+            accounts[index].leftWith = nil
         }
 
         mutating func select(_ account: DeviceAccount) {
@@ -215,7 +342,8 @@ public struct DeviceKeychain: Sendable {
             guard let old = try readNote() else { throw SessionError.destinationChanged }
             var new = old
             try change(&new)
-            guard new.accounts != old.accounts || new.current != old.current || new.asked != old.asked else { return }
+            guard new.accounts != old.accounts || new.current != old.current || new.asked != old.asked
+                    || new.removedKey != old.removedKey else { return }
             do { try writeNote(new, replacing: old); return }
             catch SessionError.staleRevision { continue }
         }
@@ -246,10 +374,13 @@ public struct DeviceKeychain: Sendable {
             }
             let back = asked.joiningInsteadOf.flatMap { earlier in note.accounts.contains { $0.account == earlier } ? earlier : nil }
             if note.current == id {
-                note.accounts.removeAll { $0.account == id }
-                if back == nil {
+                if back != nil {
+                    note.drop(id)
+                } else {
+                    note.accounts.removeAll { $0.account == id }
                     asked.joiningInsteadOf = nil
                     asked.joiningRequest = nil
+                    asked.leftWith = nil
                     note.accounts.append(asked)
                 }
             }
@@ -323,14 +454,19 @@ public struct DeviceKeychain: Sendable {
         return note.revision
     }
 
-    /// Clears this library’s selection while keeping its note and keys for records saved aside.
-    func deselect(_ account: String, revision: UUID? = nil) throws {
+    /// Clears this library’s selection while keeping its note and keys for records saved aside. `removed`: the key the
+    /// library removed, when it did; the same change notes that a new one is owed (`finishReplacingKey`).
+    func deselect(_ account: String, revision: UUID? = nil, removed member: String? = nil) throws {
         guard let old = try readNote(), old.selected?.account == account, revision == nil || old.revision == revision else {
             throw SessionError.destinationChanged
         }
         var new = old
         new.asked = nil
         new.current = nil
+        if let member {
+            new.owe(member)
+            if let index = new.accounts.firstIndex(where: { $0.account == account }) { new.accounts[index].letInWith = nil }
+        }
         try writeNote(new, replacing: old)
     }
 
@@ -342,7 +478,7 @@ public struct DeviceKeychain: Sendable {
         var new = old
         new.asked = nil
         // What was kept of the target before this device asked for it stays: only a join of its own is dropped.
-        if let target, target != id, old.current == target { new.accounts.removeAll { $0.account == target } }
+        if let target, target != id, old.current == target { new.drop(target) }
         new.current = id
         try writeNote(new, replacing: old)
     }
@@ -353,6 +489,8 @@ public struct DeviceKeychain: Sendable {
         try items.remove(KeychainItem(service: Self.service, account: KeychainKeys.publicAccount("owner"), accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.service + ".combine", account: nil, accessGroup: accessGroup))
         try items.remove(KeychainItem(service: Self.earlierKeys, account: nil, accessGroup: accessGroup))
+        try items.remove(KeychainItem(service: Self.laterKeys, account: nil, accessGroup: accessGroup))
+        try items.remove(KeychainItem(service: Self.historyMarks, account: nil, accessGroup: accessGroup))
         try secrets.removeAll()
         try clearAccount()
         try items.remove(KeychainItem(service: Self.service + ".authority", account: nil, accessGroup: accessGroup))
@@ -375,6 +513,47 @@ extension DeviceKeychain {
         let status = items.add(historyItem(digest, index), secret: SecretBytes(copying: bytes), tag: nil)
         if status == errSecDuplicateItem, try readHistoryChunk(digest, index) == bytes { return }
         guard status == errSecSuccess else { throw StorageError.unavailable("Shared authority write failed") }
+    }
+}
+
+// How far the history of each library went at its homes, as they told the apps of this device: one item for each library in
+// the device's shared group, as the apps share the records. It only ever goes on, and stays when the library is left or its
+// records are set aside, so a home that later serves less is found out by whichever app asks it. Only `forget()`, which
+// erases all this device keeps, removes it: after that the device knows nothing of what a home had. That is also the one way
+// on from an item that can't be read, as the device asks no library again without knowing.
+extension DeviceKeychain {
+    private static let historyMarks = service + ".history"
+    private func historyMarkItem(_ library: String) -> KeychainItem {
+        KeychainItem(service: Self.historyMarks, account: library, accessGroup: accessGroup)
+    }
+    private static func tag(_ head: KnownHead) -> Data { Data("\(head.seq) \(head.digest)".utf8) }
+
+    func historyMark(of library: String) throws -> KnownHead? {
+        try items.read(historyMarkItem(library)).map { try JSONDecoder().decode(KnownHead.self, from: $0.withUnsafeBytes { Data($0) }) }
+    }
+
+    /// Notes a history that its home signed and served, as it was verified here.
+    func keepShownHistory(of library: String, _ files: [String: Data]) throws {
+        if let head = KnownHead(verified: files) { try raiseHistoryMark(of: library, to: head) }
+    }
+
+    func raiseHistoryMark(of library: String, to head: KnownHead) throws {
+        for _ in 0..<8 {
+            let old = try historyMark(of: library)
+            guard KnownHead.further(old, head) != old else { return }
+            let bytes = try JSONEncoder().encode(head)
+            let status = if let old {
+                items.update(historyMarkItem(library), data: bytes, matchingTag: Self.tag(old), newTag: Self.tag(head))
+            } else {
+                items.add(historyMarkItem(library), secret: SecretBytes(copying: bytes), tag: Self.tag(head))
+            }
+            if status == errSecSuccess { return }
+            // Another app was here first: what it noted is read again.
+            guard status == errSecItemNotFound || status == errSecDuplicateItem else {
+                throw StorageError.unavailable("Keychain history mark write failed")
+            }
+        }
+        throw SessionError.staleRevision
     }
 }
 

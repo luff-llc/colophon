@@ -77,7 +77,7 @@ impl Default for CheckpointPolicy {
 pub(crate) struct Snapshot {
     pub position: usize,
     pub digest: [u8; 32],
-    /// The state at `position` as its compact checkpoint JSON: a tree of values in memory costs several times the
+    /// The state at `position` as its compact checkpoint text: a tree of values in memory costs several times the
     /// bytes, and a snapshot is read only when a late record takes the fold back to it.
     pub state: std::sync::Arc<[u8]>,
 }
@@ -89,8 +89,7 @@ impl Snapshot {
         kinds: Option<&Arc<crate::v05::kinds::Kinds>>,
         modules: &crate::domain::ModuleRegistry,
     ) -> Option<State> {
-        let value = serde_json::from_slice(&self.state).ok()?;
-        State::restore(ns, kinds, modules, value).ok()
+        State::restore(ns, kinds, modules, std::str::from_utf8(&self.state).ok()?).ok()
     }
 }
 #[derive(Clone)]
@@ -147,7 +146,7 @@ impl Namespace {
         Some(Snapshot {
             position: self.order.len(),
             digest: self.hashes.last().copied().unwrap_or([0; 32]),
-            state: raw.get().as_bytes().into(),
+            state: raw.as_bytes().into(),
         })
     }
     pub fn query(&self, name: &str, args: &serde_json::Value) -> Result<serde_json::Value> {

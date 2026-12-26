@@ -1422,6 +1422,14 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func beginUnlockSlot(index: UInt64) throws  -> [UnlockInput]
     
     /**
+     * Write again, as this key's own and with today's date, the oldest of `picked` that is left in `unsent_json` and
+     * fits, or none. Only when the person asks. Note `info().again` before storing the write, copy the chunks of a picked
+     * file from the other folder first, and call it again until there is none: `unsent_refused_json`
+     * then says why the rest was left. 32 bytes of entropy.
+     */
+    func beginUnsent(of: Unsent, picked: [UnsentPick], entropy: Data) throws  -> AccountAction?
+    
+    /**
      * Replace one kind with an additive higher version. Requires control. No entropy.
      */
     func beginUpdateKind(namespace: String, documentJson: String, signers: [String], entropy: Data) throws  -> AccountAction
@@ -1971,6 +1979,23 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
      */
     func unlockEpochsBeforeLoad(answers: [EpochAnswer]) throws  -> Changes
+    
+    /**
+     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
+     * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
+     * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
+     * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
+     * only didn't arrive yet looks the same.
+     */
+    func unsentJson(of: Unsent) throws  -> String
+    
+    /**
+     * Which of `picked` `begin_unsent` passed over, and why (JSON: by ID, `code` and `detail`, as `refused` in
+     * `unsent_json`, and `newer` where something newer was written than the person was shown). Ask once it has no next.
+     */
+    func unsentRefusedJson(of: Unsent, picked: [UnsentPick]) throws  -> String
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
@@ -2746,6 +2771,24 @@ open func beginUnlockSlot(index: UInt64)throws  -> [UnlockInput]  {
     uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_slot(
             self.uniffiCloneHandle(),
         FfiConverterUInt64.lower(index),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Write again, as this key's own and with today's date, the oldest of `picked` that is left in `unsent_json` and
+     * fits, or none. Only when the person asks. Note `info().again` before storing the write, copy the chunks of a picked
+     * file from the other folder first, and call it again until there is none: `unsent_refused_json`
+     * then says why the rest was left. 32 bytes of entropy.
+     */
+open func beginUnsent(of: Unsent, picked: [UnsentPick], entropy: Data)throws  -> AccountAction?  {
+    return try  FfiConverterOptionTypeAccountAction.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_begin_unsent(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeUnsent_lower(of),
+        FfiConverterSequenceTypeUnsentPick.lower(picked),
+        FfiConverterData.lower(entropy),uniffiCallStatus
     )
 })
 }
@@ -4105,6 +4148,40 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
     uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(
             self.uniffiCloneHandle(),
         FfiConverterSequenceTypeEpochAnswer.lower(answers),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
+     * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
+     * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
+     * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
+     * only didn't arrive yet looks the same.
+     */
+open func unsentJson(of: Unsent)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_unsent_json(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeUnsent_lower(of),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Which of `picked` `begin_unsent` passed over, and why (JSON: by ID, `code` and `detail`, as `refused` in
+     * `unsent_json`, and `newer` where something newer was written than the person was shown). Ask once it has no next.
+     */
+open func unsentRefusedJson(of: Unsent, picked: [UnsentPick])throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_unsent_refused_json(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeUnsent_lower(of),
+        FfiConverterSequenceTypeUnsentPick.lower(picked),uniffiCallStatus
     )
 })
 }
@@ -9647,16 +9724,24 @@ public struct ActionInfo: Equatable, Hashable {
     public let walkIncomplete: Bool
     public let kept: [String]
     public let heads: [HeadRef]
+    /**
+     * Of a change written again (`begin_unsent`): its old ID and the new one. Note both before storing the write.
+     */
+    public let again: WrittenAgain?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(name: String, rekeyOwed: Bool, owedNamespaces: [String], walkIncomplete: Bool, kept: [String], heads: [HeadRef]) {
+    public init(name: String, rekeyOwed: Bool, owedNamespaces: [String], walkIncomplete: Bool, kept: [String], heads: [HeadRef], 
+        /**
+         * Of a change written again (`begin_unsent`): its old ID and the new one. Note both before storing the write.
+         */again: WrittenAgain?) {
         self.name = name
         self.rekeyOwed = rekeyOwed
         self.owedNamespaces = owedNamespaces
         self.walkIncomplete = walkIncomplete
         self.kept = kept
         self.heads = heads
+        self.again = again
     }
 
     
@@ -9680,7 +9765,8 @@ public struct FfiConverterTypeActionInfo: FfiConverterRustBuffer {
                 owedNamespaces: FfiConverterSequenceString.read(from: &buf), 
                 walkIncomplete: FfiConverterBool.read(from: &buf), 
                 kept: FfiConverterSequenceString.read(from: &buf), 
-                heads: FfiConverterSequenceTypeHeadRef.read(from: &buf)
+                heads: FfiConverterSequenceTypeHeadRef.read(from: &buf), 
+                again: FfiConverterOptionTypeWrittenAgain.read(from: &buf)
         )
     }
 
@@ -9691,6 +9777,7 @@ public struct FfiConverterTypeActionInfo: FfiConverterRustBuffer {
         FfiConverterBool.write(value.walkIncomplete, into: &buf)
         FfiConverterSequenceString.write(value.kept, into: &buf)
         FfiConverterSequenceTypeHeadRef.write(value.heads, into: &buf)
+        FfiConverterOptionTypeWrittenAgain.write(value.again, into: &buf)
     }
 }
 
@@ -16724,6 +16811,130 @@ public func FfiConverterTypeUnlockSecret_lower(_ value: UnlockSecret) -> RustBuf
 
 
 /**
+ * What the host knows of its earlier keys. `earlier`: their IDs, from this device's own store, never from names or
+ * the library's history. `apart` and `apart_files`: records these keys wrote that are kept in another folder, and
+ * the paths of the file chunks there. `again`: what was written again so far.
+ */
+public struct Unsent: Equatable, Hashable {
+    public let earlier: [String]
+    public let apart: [Store]
+    public let apartFiles: [String]
+    public let again: [WrittenAgain]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(earlier: [String], apart: [Store], apartFiles: [String], again: [WrittenAgain]) {
+        self.earlier = earlier
+        self.apart = apart
+        self.apartFiles = apartFiles
+        self.again = again
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension Unsent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUnsent: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Unsent {
+        return
+            try Unsent(
+                earlier: FfiConverterSequenceString.read(from: &buf), 
+                apart: FfiConverterSequenceTypeStore.read(from: &buf), 
+                apartFiles: FfiConverterSequenceString.read(from: &buf), 
+                again: FfiConverterSequenceTypeWrittenAgain.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: Unsent, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.earlier, into: &buf)
+        FfiConverterSequenceTypeStore.write(value.apart, into: &buf)
+        FfiConverterSequenceString.write(value.apartFiles, into: &buf)
+        FfiConverterSequenceTypeWrittenAgain.write(value.again, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUnsent_lift(_ buf: RustBuffer) throws -> Unsent {
+    return try FfiConverterTypeUnsent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUnsent_lower(_ value: Unsent) -> RustBuffer {
+    return FfiConverterTypeUnsent.lower(value)
+}
+
+
+/**
+ * A change to write again, with the mark of what the person was shown it goes over (`newer.mark`), if there was any.
+ */
+public struct UnsentPick: Equatable, Hashable {
+    public let id: String
+    public let over: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, over: String?) {
+        self.id = id
+        self.over = over
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension UnsentPick: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeUnsentPick: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UnsentPick {
+        return
+            try UnsentPick(
+                id: FfiConverterString.read(from: &buf), 
+                over: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: UnsentPick, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterOptionString.write(value.over, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUnsentPick_lift(_ buf: RustBuffer) throws -> UnsentPick {
+    return try FfiConverterTypeUnsentPick.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeUnsentPick_lower(_ value: UnsentPick) -> RustBuffer {
+    return FfiConverterTypeUnsentPick.lower(value)
+}
+
+
+/**
  * Progress of the integrity audit.
  */
 public struct VerifyProgress: Equatable, Hashable {
@@ -17211,6 +17422,64 @@ public func FfiConverterTypeWritten_lift(_ buf: RustBuffer) throws -> Written {
 #endif
 public func FfiConverterTypeWritten_lower(_ value: Written) -> RustBuffer {
     return FfiConverterTypeWritten.lower(value)
+}
+
+
+/**
+ * A change an earlier key of this device made and the library never took, by its ID, and the ID it was written
+ * again under.
+ */
+public struct WrittenAgain: Equatable, Hashable {
+    public let old: String
+    public let new: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(old: String, new: String) {
+        self.old = old
+        self.new = new
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WrittenAgain: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWrittenAgain: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WrittenAgain {
+        return
+            try WrittenAgain(
+                old: FfiConverterString.read(from: &buf), 
+                new: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WrittenAgain, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.old, into: &buf)
+        FfiConverterString.write(value.new, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWrittenAgain_lift(_ buf: RustBuffer) throws -> WrittenAgain {
+    return try FfiConverterTypeWrittenAgain.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWrittenAgain_lower(_ value: WrittenAgain) -> RustBuffer {
+    return FfiConverterTypeWrittenAgain.lower(value)
 }
 
 
@@ -22535,6 +22804,30 @@ fileprivate struct FfiConverterOptionTypeStatus: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWrittenAgain: FfiConverterRustBuffer {
+    typealias SwiftType = WrittenAgain?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWrittenAgain.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWrittenAgain.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeGatewayAccessState: FfiConverterRustBuffer {
     typealias SwiftType = GatewayAccessState?
 
@@ -23957,6 +24250,31 @@ fileprivate struct FfiConverterSequenceTypeUnlockSecret: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeUnsentPick: FfiConverterRustBuffer {
+    typealias SwiftType = [UnsentPick]
+
+    public static func write(_ value: [UnsentPick], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeUnsentPick.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UnsentPick] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UnsentPick]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeUnsentPick.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeWebSocketEffect: FfiConverterRustBuffer {
     typealias SwiftType = [WebSocketEffect]
 
@@ -23999,6 +24317,31 @@ fileprivate struct FfiConverterSequenceTypeWritten: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeWritten.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWrittenAgain: FfiConverterRustBuffer {
+    typealias SwiftType = [WrittenAgain]
+
+    public static func write(_ value: [WrittenAgain], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWrittenAgain.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WrittenAgain] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WrittenAgain]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWrittenAgain.read(from: &buf))
         }
         return seq
     }
@@ -25142,6 +25485,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot() != 56991) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_begin_unsent() != 15634) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind() != 23029) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25437,6 +25783,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() != 45322) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() != 46348) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() != 12063) {

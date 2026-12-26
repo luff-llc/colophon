@@ -1,0 +1,422 @@
+//! What a device wrote under a key the library removed, and never sent (§9.5): the device goes on with a new key, is
+//! shown each such change, and writes the ones its person picks again as its own.
+#![allow(clippy::unwrap_used, clippy::too_many_lines)]
+#[path = "v05_engine_support/mod.rs"]
+mod support;
+use colophon_core::v05::account::{Unsent, UnsentChanges};
+use colophon_core::v05::engine::{Engine, Written};
+use colophon_core::v05::records::{HeldRecord, Level, OperationHeader};
+use colophon_core::v05::suggest;
+use colophon_core::v05::write::records::NamespaceDeclaration;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use support::*;
+
+const NOW: i64 = T0 + 3 * HOUR;
+
+/// A library with a phone and a laptop that was removed while it had changes no home got, and is let in again with a
+/// new key that may do less.
+struct World {
+    s: Setup,
+    host: Host,
+    phone: Engine<MemSource>,
+    phone_src: MemSource,
+    phone_id: String,
+    /// The laptop's files from before.
+    old_src: MemSource,
+    old: String,
+    new: String,
+    /// What it had not sent, by what it says.
+    ids: BTreeMap<&'static str, String>,
+    /// What the phone wrote since.
+    theirs: BTreeMap<&'static str, String>,
+    /// What the laptop sent before it was removed.
+    sent: String,
+    /// The phone's suggestion for a card that was written since.
+    proposal: String,
+}
+
+fn unlock(e: &mut Engine<MemSource>, host: &Host, id: &str) {
+    let steps = e.begin_unlock_epochs();
+    e.finish_unlock_epochs(host.answer_epochs(id, steps)).unwrap();
+}
+
+/// The ID of the record a write made.
+fn made(written: &Written) -> String {
+    let record = written.stores.iter().find(|(path, _)| path.starts_with("ops/")).unwrap();
+    OperationHeader::parse(&record.1).unwrap().0.id
+}
+
+fn world() -> World {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let kind = |name: &str, merge: &str, fields: Value, rules: Value| {
+        let version = if rules.is_null() { 1 } else { 2 };
+        let mut kind = json!({"name": name, "version": version, "merge": merge, "required": [], "maxBytes": 400, "fields": fields});
+        if !rules.is_null() {
+            kind["rules"] = rules;
+        }
+        kind
+    };
+    let kinds = vec![
+        kind("request", "fields", json!({"text": {"type": "string"}, "basis": {"type": "id"}}), json!({"basis": "basis"})),
+        kind("card", "fields", json!({"title": {"type": "string"}, "file": {"type": "string"}}), Value::Null),
+        kind("log", "append", json!({"text": {"type": "string"}}), Value::Null),
+    ];
+    let work = NamespaceDeclaration { namespace: "work".into(), kinds: kinds.clone(), members: vec![] };
+    let diary = NamespaceDeclaration { namespace: "diary".into(), kinds, members: vec![] };
+    let (d, seed) = (f.d.clone(), f.host.fresh());
+    let declared = f.account.begin_add_namespaces(&[work, diary], std::slice::from_ref(&d), seed).unwrap();
+    run(&mut f.account, &f.host, declared);
+    let all = || terms_for(&[("notes", "write"), ("work", "write"), ("diary", "write")]);
+    let [phone_id, old] = [("Phone", 31), ("Laptop", 32)].map(|(label, seed)| {
+        let id = f.host.identity(seed);
+        admit(&mut f, &id, label, "device", all(), all());
+        id
+    });
+    let authority = MemSource::new();
+    authority.store_account(&f.account);
+    let sim = SimHome::new(&f, &home, "https://home.example", f.account.now_ms());
+    let mut s = Setup { f, home, sim, authority };
+    let mut host = std::mem::replace(&mut s.f.host, Host::new());
+    let home = s.home.clone();
+    let (phone_src, old_src) = (device_source(&s), device_source(&s));
+    let mut phone = member_engine(&s.f, &host, &phone_src, &phone_id, NOW);
+    let mut laptop = member_engine(&s.f, &host, &old_src, &old, NOW);
+
+    // A suggestion of the phone's that nobody answers yet.
+    let children = json!({"children": [{"kind": "card", "payload": {"id": "t", "title": "Suggested"}}]});
+    let asks = phone.begin_write("work", suggest::KIND, children, Level::Propose, host.fresh()).unwrap().unwrap();
+    let proposal = made(&engine_finish(&mut phone, &host, &phone_src, asks));
+    engine_write(&mut phone, &mut host, &phone_src, "work", "card", json!({"id": "t", "title": "Written"}));
+    let asked = made(&engine_write(&mut phone, &mut host, &phone_src, "work", "request", json!({"id": "r", "text": "asked"})));
+    engine_write(&mut phone, &mut host, &phone_src, "work", "card", json!({"id": "c", "title": "Card"}));
+    for (e, src, at) in [(&mut phone, &phone_src, 100), (&mut laptop, &old_src, 200)] {
+        let faults = sync_pass(e, src, &home, &mut s.sim, &host, NOW + at);
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+
+    // One more the laptop sent, which its removal keeps.
+    laptop.advance(NOW + 300).unwrap();
+    let sent = made(&engine_write(&mut laptop, &mut host, &old_src, "work", "log", json!({"text": "sent"})));
+    let faults = sync_pass(&mut laptop, &old_src, &home, &mut s.sim, &host, NOW + 300);
+    assert!(faults.is_empty(), "{faults:?}");
+
+    // Offline from here. The phone has a change of its own by then, which the laptop never sees.
+    phone.advance(NOW + 500).unwrap();
+    let crossed = made(&engine_write(&mut phone, &mut host, &phone_src, "work", "card", json!({"id": "x", "title": "Crossed"})));
+    laptop.advance(NOW + 1_000).unwrap();
+    let mut ids = BTreeMap::new();
+    let mut write = |name: &'static str, ns: &str, kind: &str, payload: Value| {
+        let id = made(&engine_write(&mut laptop, &mut host, &old_src, ns, kind, payload));
+        ids.insert(name, id.clone());
+        id
+    };
+    write("title", "work", "card", json!({"id": "c", "title": "My card"}));
+    let over = write("over", "work", "request", json!({"id": "r", "text": "over", "basis": asked}));
+    write("over again", "work", "request", json!({"id": "r", "text": "over again", "basis": over}));
+    let first = write("first", "work", "request", json!({"id": "q", "text": "first"}));
+    write("second", "work", "request", json!({"id": "q", "text": "second", "basis": first}));
+    write("log", "work", "log", json!({"text": "a line"}));
+    write("crossed", "work", "card", json!({"id": "x", "title": "Mine, later"}));
+    write("answered", "work", "card", json!({"id": "t", "title": "Mine"}));
+    write("notebook", "notes", "createNotebook", json!({"id": "n", "title": "Mine"}));
+    write("diary", "diary", "log", json!({"text": "secret"}));
+    let children = json!({"children": [{"kind": "request", "payload": {"id": "s", "text": "suggested"}}]});
+    let asks = laptop.begin_write("work", suggest::KIND, children, Level::Propose, host.fresh()).unwrap().unwrap();
+    ids.insert("suggestion", made(&engine_finish(&mut laptop, &host, &old_src, asks)));
+    let had: BTreeSet<String> = old_src.listing().into_iter().collect();
+    let digest = engine_blob(&mut laptop, &mut host, &old_src, "work", "text/plain", b"a picture", "f", false).digest;
+    let file = old_src.listing().into_iter().find(|p| p.starts_with("ops/") && !had.contains(p)).unwrap();
+    ids.insert("file", OperationHeader::parse(&old_src.get(&file).unwrap()).unwrap().0.id);
+    let with = made(&engine_write(&mut laptop, &mut host, &old_src, "work", "card", json!({"id": "p", "title": "With", "file": digest})));
+    ids.insert("card", with);
+
+    // The owner removes it and lets it in again, and the phone writes on two of the same records.
+    let owner_src = device_source(&s);
+    let mut owner = controller_engine(&s.f, &host, &owner_src, &d, NOW + 2_000);
+    sync_pass(&mut owner, &owner_src, &home, &mut s.sim, &host, NOW + 2_000);
+    let removal = owner.account().begin_end_member(&old, std::slice::from_ref(&d)).unwrap();
+    engine_finish(&mut owner, &host, &owner_src, removal);
+    owner.advance(NOW + 3_000).unwrap();
+    let new = host.identity(33);
+    let terms = terms_for(&[("notes", "read"), ("work", "write")]);
+    let request = request_for(&s.f, &host, &new, "Laptop", "device", terms.clone(), NOW + 3_000);
+    let seen = paired_on(owner.account(), &request);
+    let entry = owner.account().begin_approve(&request.raw, terms, &[d], host.fresh(), seen).unwrap();
+    engine_finish(&mut owner, &host, &owner_src, entry);
+    let faults = sync_pass(&mut owner, &owner_src, &home, &mut s.sim, &host, NOW + 3_500);
+    assert!(faults.is_empty(), "{faults:?}");
+    sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 4_000);
+    unlock(&mut phone, &host, &phone_id);
+    let mut theirs = BTreeMap::from([("crossed", crossed)]);
+    for (name, kind, payload) in [
+        ("title", "card", json!({"id": "c", "title": "Their card"})),
+        ("over", "request", json!({"id": "r", "text": "theirs", "basis": asked})),
+    ] {
+        theirs.insert(name, made(&engine_write(&mut phone, &mut host, &phone_src, "work", kind, payload)));
+    }
+    let faults = sync_pass(&mut phone, &phone_src, &home, &mut s.sim, &host, NOW + 4_500);
+    assert!(faults.is_empty(), "{faults:?}");
+    World { s, host, phone, phone_src, phone_id, old_src, old, new, ids, theirs, sent, proposal }
+}
+
+impl World {
+    /// The device with its new key, `in_place`: on the files it had, or on new ones with the earlier records set aside.
+    fn laptop(&mut self, in_place: bool) -> (Engine<MemSource>, MemSource, Vec<HeldRecord>, BTreeSet<String>) {
+        let src = if in_place { self.old_src.clone() } else { device_source(&self.s) };
+        let mut e = member_engine(&self.s.f, &self.host, &src, &self.new, NOW + 5_000);
+        self.sync(&mut e, &src, NOW + 5_000);
+        let (mut apart, mut files) = (Vec::new(), BTreeSet::new());
+        if !in_place {
+            for path in self.old_src.listing() {
+                if path.starts_with("ops/") {
+                    apart.push(HeldRecord { bytes: self.old_src.get(&path).unwrap(), path });
+                } else if path.starts_with("blobs/") {
+                    files.insert(path);
+                }
+            }
+        }
+        (e, src, apart, files)
+    }
+
+    fn sync(&mut self, e: &mut Engine<MemSource>, src: &MemSource, at: i64) {
+        let id = self.new.clone();
+        // The first pass has no key yet to read a position with.
+        for _ in 0..2 {
+            sync_pass(e, src, &self.s.home, &mut self.s.sim, &self.host, at);
+            unlock(e, &self.host, &id);
+        }
+        let faults = sync_pass(e, src, &self.s.home, &mut self.s.sim, &self.host, at);
+        assert!(faults.is_empty(), "{faults:?}");
+    }
+
+    fn sent_by(&self, member: &str) -> usize {
+        self.s.sim.files.keys().filter(|p| p.starts_with(&format!("ops/{member}/"))).count()
+    }
+}
+
+fn names(ids: &BTreeMap<&'static str, String>, found: &UnsentChanges) -> Vec<&'static str> {
+    let name = |id: &String| *ids.iter().find(|(_, had)| *had == id).unwrap().0;
+    found.changes.iter().map(|c| name(&c.id)).collect()
+}
+
+/// The texts the section `work` shows, by who wrote them.
+fn shown(e: &Engine<MemSource>, by: &str) -> Vec<Value> {
+    let view = serde_json::to_value(e.view("work").unwrap()).unwrap()["value"]["admitted"].clone();
+    view.as_array().unwrap().iter().filter(|o| o["author"] == by && !o["kind"].as_str().unwrap().starts_with("colophon."))
+        .map(|o| o["payload"].clone()).collect()
+}
+
+#[test]
+fn a_removed_device_writes_again_what_its_person_picks() {
+    for in_place in [false, true] {
+        let mut w = world();
+        let (before, old) = (w.sent_by(&w.old), w.old.clone());
+        let (mut e, src, apart, files) = w.laptop(in_place);
+        assert_eq!(w.sent_by(&old), before, "{in_place}: nothing it wrote under the old key goes to a home");
+        assert_eq!(shown(&e, &old), [json!({"text": "sent"})], "{in_place}");
+
+        let earlier = [old.clone()];
+        let mut again: BTreeMap<String, String> = BTreeMap::new();
+        fn of<'a>(earlier: &'a [String], apart: &'a [HeldRecord], again: &'a BTreeMap<String, String>) -> Unsent<'a> {
+            Unsent { earlier, apart, again }
+        }
+        // Only a key the device noted as its own counts.
+        let nobody = Unsent { earlier: &[], ..of(&earlier, &apart, &again) };
+        assert_eq!(e.unsent_changes(nobody, &files).unwrap(), UnsentChanges::default());
+        let other = [w.phone_id.clone(), w.new.clone()];
+        assert_eq!(e.unsent_changes(Unsent { earlier: &other, ..of(&earlier, &apart, &again) }, &files).unwrap(), UnsentChanges::default());
+
+        let found = e.unsent_changes(of(&earlier, &apart, &again), &files).unwrap();
+        let order = ["title", "over", "over again", "first", "second", "log", "crossed", "answered", "suggestion", "file", "card"];
+        let listed = names(&w.ids, &found);
+        assert_eq!(listed.iter().filter(|n| **n != "notebook").copied().collect::<Vec<_>>(), order, "{in_place}");
+        assert_eq!(found.unreadable, BTreeMap::from([("diary".to_owned(), 1)]), "{in_place}: the new key may not read it");
+        let get = |name: &str| found.changes.iter().find(|c| c.id == w.ids[name]).unwrap().clone();
+        for change in &found.changes {
+            let code = change.refused.as_ref().map(|r| r.code.as_str());
+            assert_eq!(code, (change.id == w.ids["notebook"]).then_some("notAllowed"), "{in_place}: {change:?}");
+            assert_eq!(change.suggestion, change.id == w.ids["suggestion"]);
+        }
+        // What each goes over, and what has to go first.
+        for name in ["title", "over", "over again", "crossed"] {
+            let (newer, theirs) = (get(name).newer.unwrap(), &w.theirs[if name == "over again" { "over" } else { name }]);
+            assert_eq!((&newer.operation, &newer.author), (theirs, &w.phone_id), "{in_place}: {name}");
+            assert_eq!(newer.author_label, "Phone");
+        }
+        assert_eq!(json!(get("title").newer.unwrap().replaces), json!({"title": "Their card"}));
+        assert_eq!(json!(get("over again").newer.unwrap().replaces), json!({"text": "theirs"}));
+        assert_eq!(json!(get("crossed").newer.unwrap().replaces), json!({"title": "Crossed"}), "{in_place}: written first, unseen");
+        for name in ["first", "second", "log", "answered", "suggestion", "file", "card"] {
+            assert_eq!(get(name).newer, None, "{in_place}: {name}");
+        }
+        assert_eq!(get("second").needs, [w.ids["first"].clone()], "{in_place}");
+        assert_eq!(get("card").needs, [w.ids["file"].clone()], "{in_place}");
+        assert!(get("over again").needs.is_empty(), "{in_place}: it goes over what stands now");
+
+        // The chunks of a picked file are copied over first.
+        for path in &files {
+            src.put(path, w.old_src.get(path).unwrap());
+        }
+        e.refresh(src.listing()).unwrap();
+        e.advance(NOW + 6_000).unwrap();
+        // The person was told of nothing newer: a yes to that is no yes to go over it.
+        let blind = BTreeMap::from([(w.ids["title"].clone(), None), (w.ids["second"].clone(), None)]);
+        let step = e.begin_unsent(of(&earlier, &apart, &again), &blind, w.host.fresh()).unwrap();
+        assert!(step.next.is_none());
+        let codes: Vec<_> = step.refused.iter().map(|(id, why)| (id.clone(), why.code.as_str())).collect();
+        assert_eq!(codes, [(w.ids["title"].clone(), "newer"), (w.ids["second"].clone(), "needs")], "{in_place}");
+
+        // Everything but what goes over the phone's words, with the one title.
+        let picks = ["title", "first", "second", "log", "suggestion", "file", "card", "notebook"];
+        let picked: BTreeMap<String, Option<String>> =
+            picks.iter().map(|n| (w.ids[n].clone(), get(n).newer.map(|newer| newer.mark))).collect();
+        let mut written = Vec::new();
+        for round in 0.. {
+            // The app stops at any point: after it noted the new ID, or after it stored the write.
+            if round % 3 == 0 {
+                e = member_engine(&w.s.f, &w.host, &src, &w.new, NOW + 6_000 + round);
+                unlock(&mut e, &w.host, &w.new);
+            }
+            let step = e.begin_unsent(of(&earlier, &apart, &again), &picked, w.host.fresh()).unwrap();
+            let Some(action) = step.next else {
+                assert_eq!(step.refused.iter().map(|(id, why)| (id, why.code.as_str())).collect::<Vec<_>>(),
+                    [(&w.ids["notebook"], "notAllowed")], "{in_place}");
+                break;
+            };
+            let (id, new) = *action.info().again.clone().unwrap();
+            again.insert(id.clone(), new.clone());
+            if round % 2 == 0 {
+                continue;
+            }
+            let done = engine_finish(&mut e, &w.host, &src, action);
+            assert_eq!(made(&done), new, "{in_place}: the ID that was noted");
+            written.push(id);
+            assert!(round < 40);
+        }
+        let picked: Vec<_> = order.iter().filter(|n| picks.contains(n)).map(|n| w.ids[n].clone()).collect();
+        assert_eq!(written, picked, "{in_place}: each once, in their old order");
+        let left = e.unsent_changes(of(&earlier, &apart, &again), &files).unwrap();
+        let mut rest = names(&w.ids, &left);
+        rest.retain(|n| *n != "notebook");
+        assert_eq!(rest, ["over", "over again", "crossed", "answered"], "{in_place}: what was not picked stays");
+        // A note is one of what this device wrote: another's record under it leaves the change in the list.
+        let mut wrong = again.clone();
+        wrong.insert(w.ids["over"].clone(), w.theirs["over"].clone());
+        assert_eq!(e.unsent_changes(of(&earlier, &apart, &wrong), &files).unwrap(), left, "{in_place}");
+
+        // Another device has them as this one's, dated today.
+        let (home, new) = (w.s.home.clone(), w.new.clone());
+        let faults = sync_pass(&mut e, &src, &home, &mut w.s.sim, &w.host, NOW + 7_000);
+        assert!(faults.is_empty(), "{in_place}: {faults:?}");
+        let phone_src = w.phone_src.clone();
+        let faults = sync_pass(&mut w.phone, &phone_src, &home, &mut w.s.sim, &w.host, NOW + 8_000);
+        assert!(faults.is_empty(), "{in_place}: {faults:?}");
+        assert_eq!(w.sent_by(&old), before, "{in_place}: still nothing");
+        let theirs = shown(&w.phone, &new);
+        let texts: Vec<_> = theirs.iter().map(|p| p.get("text").or(p.get("title")).unwrap().clone()).collect();
+        assert_eq!(texts, ["My card", "first", "second", "a line", "With"], "{in_place}");
+        assert_eq!(theirs[2]["basis"], json!(again[&w.ids["first"]]), "{in_place}: it names the new one");
+        let view = serde_json::to_value(w.phone.view("work").unwrap()).unwrap()["value"]["admitted"].clone();
+        let dates = view.as_array().unwrap().iter().filter(|o| o["author"] == json!(new)).map(|o| o["created"].as_str().unwrap().to_owned());
+        assert!(dates.into_iter().all(|d| colophon_core::v05::encoding::parse_date(&d).unwrap() >= NOW + 6_000), "{in_place}");
+    }
+}
+
+/// Someone writes on the record between the question and the write: the yes was to go over what was shown.
+#[test]
+fn a_yes_goes_over_only_what_was_shown() {
+    let mut w = world();
+    let (mut e, src, apart, files) = w.laptop(false);
+    let (earlier, again) = ([w.old.clone()], BTreeMap::new());
+    let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
+    let found = e.unsent_changes(of, &files).unwrap();
+    let title = found.changes.iter().find(|c| c.id == w.ids["title"]).unwrap();
+    let picked = BTreeMap::from([(title.id.clone(), Some(title.newer.clone().unwrap().mark))]);
+
+    let (home, phone_src) = (w.s.home.clone(), w.phone_src.clone());
+    let later = engine_write(&mut w.phone, &mut w.host, &phone_src, "work", "card", json!({"id": "c", "title": "Later"}));
+    sync_pass(&mut w.phone, &phone_src, &home, &mut w.s.sim, &w.host, NOW + 6_000);
+    w.sync(&mut e, &src, NOW + 6_500);
+    let step = e.begin_unsent(of, &picked, w.host.fresh()).unwrap();
+    assert!(step.next.is_none());
+    assert_eq!(step.refused.iter().map(|(_, why)| (why.code.as_str(), why.detail.clone())).collect::<Vec<_>>(), [("newer", made(&later))]);
+    let found = e.unsent_changes(of, &files).unwrap();
+    let title = found.changes.iter().find(|c| c.id == w.ids["title"]).unwrap();
+    assert_eq!(title.newer.as_ref().unwrap().operation, made(&later), "asked again, it shows that one");
+}
+
+/// A suggestion that was made before all the laptop had seen, and said yes to after it was removed, is news to it.
+#[test]
+fn an_older_suggestion_accepted_since_is_newer() {
+    let mut w = world();
+    let (home, phone_src) = (w.s.home.clone(), w.phone_src.clone());
+    let yes = w.phone.account().begin_resolution("work", true, std::slice::from_ref(&w.proposal), w.host.fresh()).unwrap();
+    engine_finish(&mut w.phone, &w.host, &phone_src, yes);
+    let faults = sync_pass(&mut w.phone, &phone_src, &home, &mut w.s.sim, &w.host, NOW + 4_700);
+    assert!(faults.is_empty(), "{faults:?}");
+    for in_place in [false, true] {
+        let (e, _, apart, files) = w.laptop(in_place);
+        let (earlier, again) = ([w.old.clone()], BTreeMap::new());
+        let found = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
+        let newer = found.changes.iter().find(|c| c.id == w.ids["answered"]).unwrap().newer.clone().unwrap();
+        assert_eq!(newer.operation, suggest::child_id(&w.proposal, 0), "{in_place}");
+        assert_eq!(json!(newer.replaces), json!({"title": "Suggested"}), "{in_place}");
+    }
+}
+
+/// Only what never left this device is its to bring back.
+#[test]
+fn what_got_to_a_home_is_not_listed_as_unsent() {
+    for in_place in [false, true] {
+        let mut w = world();
+        // Someone with a copy of the old key sent one, and the removal kept none of it.
+        let path = |id: &str| w.old_src.listing().into_iter().find(|p| {
+            p.starts_with("ops/") && OperationHeader::parse(&w.old_src.get(p).unwrap()).unwrap().0.id == id
+        }).unwrap();
+        let (log, sent) = (path(&w.ids["log"]), path(&w.sent));
+        w.s.sim.files.insert(log.clone(), w.old_src.get(&log).unwrap());
+        w.s.sim.log.push(log);
+        // And one the removal kept is served one by one no more.
+        w.s.sim.files.remove(&sent);
+        w.s.sim.log.retain(|p| *p != sent);
+        let (e, _, apart, files) = w.laptop(in_place);
+        let (earlier, again) = ([w.old.clone()], BTreeMap::new());
+        let found = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
+        assert!(found.changes.iter().all(|c| c.id != w.ids["log"] && c.id != w.sent), "{in_place}");
+        assert_eq!(found.unsettled, BTreeMap::from([("work".to_owned(), 1)]), "{in_place}");
+    }
+}
+
+/// A record that was changed in the folder, or lies at a path that isn't its own, is not this device's word.
+#[test]
+fn a_record_that_was_tampered_with_is_not_listed() {
+    let mut w = world();
+    let (e, _, mut apart, files) = w.laptop(false);
+    let (earlier, again) = ([w.old.clone()], BTreeMap::new());
+    let whole = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
+    for record in &mut apart {
+        let mut envelope: Value = serde_json::from_slice(&record.bytes).unwrap();
+        let mut signature = envelope["signature"].as_str().unwrap().to_owned();
+        signature.replace_range(0..1, if signature.starts_with('A') { "B" } else { "A" });
+        envelope["signature"] = signature.into();
+        record.bytes = colophon_core::v05::encoding::canonical(&envelope).unwrap();
+    }
+    let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
+    assert!(!whole.changes.is_empty());
+    assert_eq!(e.unsent_changes(of, &files).unwrap(), UnsentChanges::default());
+    let (e, _, mut apart, _) = w.laptop(false);
+    for record in &mut apart {
+        record.path = record.path.replace("/work/", "/notes/");
+    }
+    let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
+    let found = e.unsent_changes(of, &files).unwrap();
+    assert!(found.changes.iter().all(|c| c.namespace != "work"), "{:?}", found.changes);
+    // A file that isn't whole can't be written, nor what names it.
+    let (e, _, apart, _) = w.laptop(false);
+    let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
+    let found = e.unsent_changes(of, &BTreeSet::new()).unwrap();
+    let code = |name: &str| found.changes.iter().find(|c| c.id == w.ids[name]).unwrap().refused.clone().unwrap().code;
+    assert_eq!((code("file"), code("card")), ("fileMissing".into(), "needs".into()));
+}

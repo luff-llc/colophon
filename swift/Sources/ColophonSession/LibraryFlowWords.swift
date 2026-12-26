@@ -120,13 +120,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         }
         return ("This is your library from another device", lines)
     }
-    func removed(_ removed: RemovedDevice, canAskAnotherDevice: Bool = true) -> (title: String, lines: [String]) {
+    func removed(_ removed: RemovedDevice) -> (title: String, lines: [String]) {
         var title = "\(capitalThisDevice) was removed from your library"
         if let since = removed.since { title += " \(Self.onDay(since))" }
         var lines: [String] = []
         if removed.canUsePasskey {
             lines.append("If that was a mistake, use your library’s passkey to come back: \(thisDevice) gets a new key, and the passkey lets it in.")
-        } else if canAskAnotherDevice {
+        } else if removed.canAskAgain {
             lines.append("You can ask a device that has your library to let \(thisDevice) back in.")
         }
         let stays = removed.canStillRead ? "What is already here stays on \(thisDevice). " : ""
@@ -157,6 +157,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return (title,
                     ["What is on \(thisDevice) stays here, but it no longer syncs. Leave it to start fresh; nothing is deleted.",
                      "To open a library you already have, leave first, then choose \(Page.useExisting) in Settings > Library."])
+        case .choiceUnread(let choice):
+            return ("\(appName) couldn’t read \(choice.unreadName)",
+                    [choice.choiceKnown
+                        ? "It’s the library you chose for \(appName) on \(thisDevice). Nothing was changed."
+                        : "What you decided about the two libraries on \(thisDevice) may be in it, so \(appName) won’t choose for you. Nothing was changed.",
+                     (choice.needsUpdate ? "It was changed by a newer version of a LUFF app: update \(appName), or" : "Try again, or")
+                     + " open \(choice.otherName) without it. \(appName) tries again the next time it opens."])
         case .other:
             return ("\(appName) couldn’t open your library",
                     ["Nothing here was changed. Try again, or leave this library to start fresh: what is on \(thisDevice) is kept aside, not deleted."])
@@ -271,6 +278,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         static let leaveLibrary = "Leave This Library"
         public static func update(_ appName: String) -> String { "Update \(appName)" }
         public static let tryAgain = "Try Again"
+        static let openWithoutUnread = "Open Without It"
         public static let shareLink = "Share Link"
         public static let cancel = "Cancel"
         public static let unlock = "Open Library"
@@ -313,6 +321,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case .changedMeanwhile: "The libraries changed while this ran. Try again."
         case .homeUnreachable: "Your home couldn’t be reached. Check the connection and try again."
         case .iCloudStopped: "iCloud hasn’t sent all of your library yet. Check that \(thisDevice) is online, is signed in to iCloud and has free storage, then try again. Your items are still in iCloud."
+        case .historyUnclear: "The records on \(thisDevice) are incomplete, so it can’t ask again from here. Leave the library on \(thisDevice), then ask with the library’s address."
         case .earlierHomeUnreachable: "The home of \(appName)’s earlier library couldn’t be reached. Check the connection and try again."
         }
     }
@@ -342,6 +351,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "That passkey isn’t a library passkey, so it can’t open a library. Library passkeys are named “LUFF library, made in …”. If your library has none, choose \(SignIn.askAnother) instead."
         case .passkeyForAnotherLibrary: return "That passkey opens a different library. Choose another, or set this one aside."
         case .couldNotFinish: return "That didn’t finish. Nothing changed."
+        case .openedWithout(let name): return "Opened without \(name), which couldn’t be read. Nothing in it was changed."
         case .suggestionUnconfirmed: return "Your choice was saved here. The library’s decision couldn’t be confirmed."
         case .suggestionChanged(true): return "A suggestion you declined now shows as accepted."
         case .suggestionChanged(false): return "A suggestion you accepted now shows as declined."

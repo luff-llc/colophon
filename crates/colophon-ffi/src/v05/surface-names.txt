@@ -55,6 +55,7 @@ AccountEngine.begin_tool_proposal
 AccountEngine.begin_tools
 AccountEngine.begin_unlock_epochs
 AccountEngine.begin_unlock_slot
+AccountEngine.begin_unsent
 AccountEngine.begin_update_kind
 AccountEngine.begin_upkeep
 AccountEngine.begin_veto
@@ -177,6 +178,8 @@ AccountEngine.tool_ledger
 AccountEngine.tools_json
 AccountEngine.transfer_seed
 AccountEngine.unlock_epochs_before_load
+AccountEngine.unsent_json
+AccountEngine.unsent_refused_json
 AccountEngine.upkeep_falls_to
 AccountEngine.verdict_of
 AccountEngine.verify_batch
@@ -703,6 +706,7 @@ record:AccountStop
 record:AccountStop.layout
 record:AccountStop.seq
 record:ActionInfo
+record:ActionInfo.again
 record:ActionInfo.heads
 record:ActionInfo.kept
 record:ActionInfo.name
@@ -1218,6 +1222,12 @@ record:UnlockInput.enc
 record:UnlockInput.kind
 record:UnlockInput.salt
 record:UnlockSecret
+record:Unsent
+record:Unsent.again
+record:Unsent.apart
+record:Unsent.apart_files
+record:Unsent.earlier
+record:UnsentPick
 record:VerifyProgress
 record:WebSocketConfig
 record:WebSocketConfig.close_ms
@@ -1255,3 +1265,4 @@ record:Written
 record:Written.artifact
 record:Written.changes
 record:Written.stores
+record:WrittenAgain

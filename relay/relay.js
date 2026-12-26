@@ -691,7 +691,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (held && held.account !== op.account) throw new Error(`provision.operator.slot ${op.slot} serves account ${held.account}, not provision.operator.account ${op.account}`);
     if (configured.has(REPLAY_DIR) || table.get(REPLAY_DIR)) throw new Error(`${REPLAY_DIR} is the provisioning replay table, not a slot name, while gate "grant" is on`);
     if (homeModule && !homeModule.call({ op: 'provision_access', query: 'audience', audience: provisioning.audience }).valid) {
-      throw new Error(`provision.audience ${JSON.stringify(provisioning.audience)} is not an audience (§10.1: an https URL with no port, query or fragment, or a urn:)`);
+      throw new Error(`provision.audience ${JSON.stringify(provisioning.audience)} is not an audience (§10.1: an https URL with no query or fragment and no port 443 written out, or a urn:)`);
     }
     for (const [name, h] of homeSlots) if (h.base === provisioning.audience.replace(/\/+$/, '')) throw new Error(`provision.audience is the base of slot ${name}: the door's audience must be its own`);
     if (granting) provisionReplay = await ProvisionReplay.open(path.resolve(dataDir), { wasm: homeModule, clock, table });

@@ -46,9 +46,12 @@ import Testing
         #expect(LibraryFlowScreen.decide(.otherLibrary(OtherLibrary(unsentItems: 12)), words: words) == .journey)
 
         let day = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 3)))
-        let removed = try message(.removed(RemovedDevice(since: day, canStillRead: true)))
+        var away = RemovedDevice(since: day, canStillRead: true)
+        #expect(try message(.removed(away)).controls.map(\.action) == [.leave], "a library without a home can’t be asked")
+        away.canAskAgain = true
+        let removed = try message(.removed(away))
         #expect(removed.title.hasPrefix("This iPhone was removed from your library on "))
-        #expect(removed.primary?.action == .askAnotherDevice && removed.secondary?.action == .leave)
+        #expect(removed.primary?.action == .askToBeLetInAgain && removed.secondary?.action == .leave)
         #expect(removed.secondary?.title == "Start a New Library Here", "leaving opens a new, empty library: the button says so")
         // A library with a passkey lets the removed device come back with a fresh key of its own.
         let comeBack = try message(.removed(RemovedDevice(since: day, canStillRead: true, canUsePasskey: true)))
@@ -67,11 +70,18 @@ import Testing
 
     /// Each full screen is a title, one or two sentences and a primary button: never an error with Retry.
     @Test func everyFullScreenIsAFewSentencesAndAButton() throws {
+        let unread = UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .earlier, unreadName: "Reader’s library",
+                                  otherName: "your library", needsUpdate: false, choiceKnown: false)
+        // A copy that can't be read has a way on that changes nothing, and never offers to leave.
+        let stopped = try message(.cannotOpen(.choiceUnread(unread)))
+        #expect(stopped.primary?.action == .tryAgain && stopped.secondary?.action == .openWithoutUnread)
+        #expect(!stopped.controls.contains { $0.action == .leave })
         let states: [LibraryState] = [.foundRecords(FoundLibrary(canUsePasskey: false, unsentItems: 0)),
                                       .foundRecords(FoundLibrary(canUsePasskey: true, unsentItems: 5)),
                                       .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable,
                                       .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
-                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other)]
+                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other),
+                                      .cannotOpen(.choiceUnread(unread))]
         for state in states {
             let screen = try message(state)
             #expect(!screen.title.isEmpty && (1...2).contains(screen.lines.count), "\(state)")
@@ -348,7 +358,9 @@ import Testing
             change.finish = finish
             sentences += [words.waitingChange(change).title] + words.waitingChange(change).lines + words.finishConfirmation(change).lines
         }
-        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {
+        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other,
+                                        .choiceUnread(UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .kept, unreadName: "your library",
+                                                                   otherName: "Reader’s library", needsUpdate: true, choiceKnown: true))] {
             sentences += [words.cannotOpen(problem).title] + words.cannotOpen(problem).lines
         }
         for phase: SessionPhase in [.updateRequired, .failed(error: .keysUnavailable(detail: "x")), .unavailable(reason: "namespace x"),

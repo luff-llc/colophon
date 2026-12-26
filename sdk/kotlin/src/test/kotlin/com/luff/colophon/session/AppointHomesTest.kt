@@ -5,6 +5,7 @@ import com.luff.colophon.AccountIdentityKind
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.KeyDescriptorView
 import com.luff.colophon.ListedPath
+import com.luff.colophon.Pending
 import com.luff.colophon.SignForm
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -300,6 +301,30 @@ class AppointHomesTest {
         } finally {
             devices.forEach { it.close() }
             relay.stop()
+        }
+    }
+
+    /** A key an earlier version signed for is not signed a second time while that change may still take effect, vetoed or not. */
+    @Test fun aKeyAnEarlierVersionSignedForIsNotSignedTwice() = runBlocking<Unit> {
+        for (vetoes in listOf(listOf(), listOf("veto"))) {
+            val first = Device(createWithoutHome = true, now = clock)
+            try {
+                first.session.create()
+                assertEquals(SessionPhase.Ready, first.session.phase, first.describe())
+                val passkey = TestPasskey()
+                val id = KeyCustody.keyId(passkey)
+                val due = now.get() + 10_000
+                first.session.worker.earlierChangesForTests = listOf(Pending(digest = "ab", by = "1", signers = listOf(), issuedMs = now.get(), anchorSeq = 1uL,
+                    firstSeenSeq = 1uL, dueMs = due, vetoDeadlineMs = null, fullSet = false, components = listOf("keyring"), removes = listOf(), adds = listOf(id),
+                    vetoes = vetoes, vetoable = false))
+                val before = changes(first.medium)
+                val adding = AdditionalController(passkey, "Passkey", passkeyRoles)
+                assertEquals(HomesAppointment.Pending(listOf("ab")), first.session.appointHomes(listOf(), adding))
+                assertEquals(before, changes(first.medium))
+                now.set(due)
+                assertEquals(HomesAppointment.Done, first.session.appointHomes(listOf(), adding))
+                assertEquals(before + 1, changes(first.medium))
+            } finally { first.close() }
         }
     }
 }
