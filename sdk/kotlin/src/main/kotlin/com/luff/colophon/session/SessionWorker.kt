@@ -2022,10 +2022,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val missingPeerHead = HttpAnswer(0u, emptyList(), ByteArray(0))
         val homes = engine.run { it.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
-        val me = runCatching { engine.run { it.me() } }.getOrNull()
-        val awaitingApproval = me?.kind == StandingKind.UNKNOWN
-        // Its time ran out in the history here, and a home also says `refused:revoked` of an end that the library's law set: that is no removal.
-        val ranOut = me?.member?.let { m -> m.revokedAt == null && m.lastMs?.let { nowMs > it } == true } == true
+        val awaitingApproval = runCatching { engine.run { it.me() }.kind == StandingKind.UNKNOWN }.getOrDefault(false)
         for (home in homes) {
             val configured = transportFor(home) ?: continue
             if (deferred(home.id, result)) continue
@@ -2149,7 +2146,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                 (answer.status == 422u || answer.status == 403u)
                             if (refusal != null && (!authorityRefusal || refusal.retryAfterSeconds != null)) {
                                 val wait = refusal.retryAfterSeconds
-                                val code = if (refusal.code == "refused:revoked" && ranOut) "refused:expired" else refusal.code
+                                val code = refusal.code
                                 val problem = when {
                                     // Only an immediate 401 challenge can ask the engine for a call.
                                     refusal.status == 401 && wait == null -> null
