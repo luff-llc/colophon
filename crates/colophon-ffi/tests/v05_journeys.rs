@@ -2276,6 +2276,10 @@ fn an_address_no_reader_takes_is_refused_before_a_key_signs() {
             assert_eq!(refused.is_some(), wider, "{place}: {address}: {refused:?}");
         }
     }
+    let two = signed(&asks.raw, &agent, &|body| {
+        body["terms"] = json!({"services": [{"audience": GOOD[0], "purposes": ["task.read"]}, {"audience": GOOD[1], "purposes": ["task.read"]}]});
+    });
+    assert_eq!(code(ctl.approve_statement(two, calls(GOOD[1]).to_string(), by()).err()), None);
     for address in BAD {
         for (place, refused) in answers(address) {
             assert_eq!(refused, malformed, "{place}: {address}");

@@ -6050,10 +6050,10 @@ fn combine_records_one_successor_and_resumes_after_interruption() {
             created: &created,
         })
     };
-    for bad in ["https://home.example:443", "https://HOME.example", "https://home.example:", "http://home.example"] {
+    for bad in ["https://home.example:443", "https://HOME.example", "https://home.example:", "http://home.example", "https://home.example//"] {
         assert!(read_at(bad).is_err(), "{bad}");
     }
-    assert!(read_at("https://home.example:8443").is_ok());
+    assert!(read_at("https://home.example:8443").is_ok() && read_at("https://home.example/").is_ok());
     let reading = read_at("https://home.example").unwrap();
     let call = finish_history_read(
         &reading,
@@ -9670,4 +9670,158 @@ fn an_older_librarys_names_are_listed_on_one_plain_line() {
     ).unwrap();
     let member = opened.members().into_iter().find(|m| m.member.id == phone).expect("the device is a member");
     assert_eq!(member.member.label, plain("Phone"));
+}
+
+/// The library of `account` as if its last entry, a change of law that let `home` in, had been signed with `address`
+/// in that home's request.
+fn with_home_once_at(f: &Fixture, home: &str, address: &str) -> std::result::Result<Account, Failure> {
+    let open = |text: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(text.as_str().unwrap()).unwrap()).unwrap() };
+    let mut objects = f.account.objects().clone();
+    let read = |bytes: &Vec<u8>| -> Value { serde_json::from_slice(bytes).unwrap() };
+    let at = objects.entries.iter().position(|e| open(&read(e)["body"])["seq"] == json!(f.account.head().0)).unwrap();
+    let mut entry = read(&objects.entries[at]);
+    let mut body = open(&entry["body"]);
+    let request = STANDARD.decode(body["members"][0]["request"].as_str().unwrap()).unwrap();
+    body["members"][0]["request"] = json!(b64(&asking_from(&f.host, home, &request, address)));
+    entry["body"] = json!(b64(&canonical(&body).unwrap()));
+    entry["signature"] = json!(b64(&f.host.ids[&f.d].sign(&canonical(&body).unwrap())));
+    objects.entries[at] = canonical(&entry).unwrap();
+    reopened(f, objects)
+}
+
+/// The request of `home`, signed again by it with another address in it.
+fn asking_from(host: &Host, home: &str, request: &[u8], address: &str) -> Vec<u8> {
+    let mut request: Value = serde_json::from_slice(request).unwrap();
+    let mut asked: Value = serde_json::from_slice(&STANDARD.decode(request["body"].as_str().unwrap()).unwrap()).unwrap();
+    asked["service"]["endpoints"] = json!([address]);
+    let asked = canonical(&asked).unwrap();
+    request["body"] = json!(b64(&asked));
+    request["signature"] = json!(b64(&host.ids[home].sign(&asked)));
+    canonical(&request).unwrap()
+}
+
+fn reopened(f: &Fixture, objects: Objects) -> std::result::Result<Account, Failure> {
+    let entries = objects.entries.len() as u64;
+    let account = Account::open_with_modules(
+        objects, vec![], None, Identity::Controller(f.d.clone()), f.account.now_ms(), f.account.modules(),
+    )?;
+    if account.head().0 == entries { Ok(account) } else { Err(Failure::Malformed(format!("stands at {}", account.head().0))) }
+}
+
+/// Another home comes in and `home` goes.
+fn moves_house(f: &mut Fixture, account: &mut Account, home: &str) -> String {
+    let next = f.host.identity(71);
+    let good = next_home_asks(f, account, &next);
+    let (acts, admissions) = home_acts(account, &[("https://next.example", &good)]);
+    let evidence = account.begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some([9; 32])).unwrap();
+    run(account, &f.host, evidence);
+    for (act, args) in [("home.main", json!({"home": next})), ("home.remove", json!({"home": home}))] {
+        let evidence = account.begin_acts(&[(act.to_owned(), args)], vec![], std::slice::from_ref(&f.d), Some([8; 32])).unwrap();
+        run(account, &f.host, evidence);
+    }
+    next
+}
+fn next_home_asks(f: &Fixture, account: &Account, next: &str) -> Vec<u8> {
+    let p = f.host.ids[next].public();
+    let created = colophon_core::v05::write::format_date(account.now_ms());
+    let asked = prepare_request(&RequestSpec {
+        account: account.id(), signing: &p.signing, agreement: &p.agreement, label: "Next home", kind: "server",
+        terms: json!({"serves": ["home"]}), created: &created, custody: None, operator: None,
+        endpoints: Some(vec!["https://next.example".into()]),
+    }).unwrap();
+    let signature = f.host.ids[next].sign(asked.step().body()).to_vec();
+    finish_request(&asked, &SignatureResult { signature, assertion: None }).unwrap().raw
+}
+
+const NOT_NOW: [&str; 5] = ["https://home.example:443/", "https://HOME.example/", "https://home.example/%2e/", "https://home.example:08443", "https://home.example//x"];
+
+/// Apps from before 1.0 let a home in by almost any address that begins with `https://`, by a transition and later by
+/// a change of law. Both entries stay in the history. The library opens, its owner puts another home in the place of
+/// that one, and no key is asked to sign such an address again. What could pass for another address stays refused, and
+/// so does every one of them in a 1.0 library.
+#[test]
+fn an_older_library_opens_with_a_home_at_an_address_nobody_may_name_now() {
+    let mut new = create(&["library"]);
+    let home = appoint_home(&mut new);
+    assert!(with_home_once_at(&new, &home, "https://home.example:8443/").is_ok());
+    for address in NOT_NOW {
+        assert!(with_home_once_at(&new, &home, address).is_err(), "{address} in a 1.0 library");
+    }
+
+    before_v1();
+    let mut f = create(&["library"]);
+    since_v1();
+    let home = appoint_home(&mut f);
+    let long = |n: usize| format!("https://home.example/{}", "x".repeat(n - 21));
+    for bad in ["https://", "https://good.example@evil.example/", "https://home.example\\x", "https://home.example?x", "https://home.example#x",
+        "https://home.example/a b", "https://home.example\n", "https://home.example\u{202e}", "http://home.example", &long(513)] {
+        assert!(with_home_once_at(&f, &home, bad).is_err(), "{bad:?}");
+    }
+    assert!(with_home_once_at(&f, &home, &long(512)).is_ok());
+    for address in NOT_NOW {
+        let mut opened = with_home_once_at(&f, &home, address).unwrap();
+        assert_eq!(opened.homes()[0].endpoints, [address]);
+
+        // The next home asks from such an address: its request is no request, so nothing is voted on.
+        let next = f.host.identity(71);
+        let good = next_home_asks(&f, &opened, &next);
+        let odd = asking_from(&f.host, &next, &good, address);
+        let refused = HomeRequestFetched::from_home(opened.id(), address, &odd);
+        assert_eq!(refused.unwrap_err().code(), "malformed");
+        let voted = |request: &[u8]| {
+            let act = vec![("home.add".to_owned(), json!({"request": b64(request), "terms": {"serves": ["home"]}}))];
+            opened.acts_statement(&act, vec![], std::slice::from_ref(&f.d)).err().map(|e| e.code())
+        };
+        assert_eq!(voted(&odd).as_deref(), Some("malformed"));
+        assert_eq!(voted(&good), None);
+        // Nor with what was checked of the good request.
+        let checked = home_acts(&opened, &[("https://next.example", &good)]).1;
+        let act = vec![("home.add".to_owned(), json!({"request": b64(&odd), "terms": {"serves": ["home"]}}))];
+        let begun = opened.begin_acts_admitting(&act, checked, vec![], std::slice::from_ref(&f.d), Some([9; 32]));
+        assert!(begun.is_err(), "{address}");
+
+        let next = moves_house(&mut f, &mut opened, &home);
+        let again = reopened(&f, opened.objects().clone()).unwrap();
+        assert_eq!(again.homes().iter().filter(|h| h.status == "home").map(|h| h.id.clone()).collect::<Vec<_>>(), [next]);
+    }
+}
+
+/// The move to 1.0 brings the records and no home, so it goes through with that home still there and after it is gone.
+#[test]
+fn an_older_library_whose_home_nobody_may_name_now_moves_to_1_0() {
+    for gone in [false, true] {
+        before_v1();
+        let mut k = Kitchen::with(cards());
+        k.write("card", json!({"id": "a", "title": "One"}));
+        since_v1();
+        let home = appoint_home(&mut k.f);
+        let mut account = with_home_once_at(&k.f, &home, "https://home.example:443/").unwrap();
+        if gone {
+            moves_house(&mut k.f, &mut account, &home);
+        }
+        k.f.account = account;
+        k.phone = member_session(&k.f, k.phone.identity().id());
+        Kitchen::tell(&mut k.phone, &k.records);
+        assert_eq!(k.values("card"), [json!({"title": "One"})]);
+
+        let mut new = Kitchen::with(cards());
+        let importer = new.f.host.identity(32);
+        let entry = |n: &str| json!({"namespace": n, "access": "write"});
+        let asked = json!({"records": [entry("kitchen"), entry("reading.books")]});
+        let mut granted = asked.clone();
+        granted["import"] = json!(true);
+        granted["expires"] = json!(colophon_core::v05::write::format_date(T0 + HOUR));
+        admit(&mut new.f, &importer, "Importer", "device", asked, granted);
+        new.phone = member_session(&new.f, &importer);
+        let without: Vec<String> = vec!["notes".into()];
+        let plan = k.phone.upgrade_plan(&[&k.phone], &without).unwrap();
+        for (namespace, batch) in new.phone.upgrade_batches(&plan).unwrap() {
+            assert!(!json!(batch).to_string().contains("home.example"));
+            write_as(&mut new.f, &mut new.phone, &namespace, colophon_core::imports::BATCH_KIND, json!(batch));
+        }
+        assert_eq!(new.values("card"), k.values("card"));
+        assert!(new.phone.homes().is_empty());
+        let check = k.phone.upgrade_check(&[&k.phone], &new.phone, &BTreeSet::new(), &without).unwrap();
+        assert!(check.same, "gone: {gone}: {:?}", serde_json::to_value(&check));
+    }
 }

@@ -549,7 +549,7 @@ fn history_read(spec: &HistoryReadSpec<'_>, reader: HistoryReader) -> Result<Pre
     )?;
     let base = spec.audience.trim_end_matches('/');
     require(
-        valid_address(base),
+        valid_address(spec.audience),
         "the audience is a home's https:// address",
     )?;
     require(

@@ -48,6 +48,14 @@ pub fn valid_audience(s: &str) -> bool {
     s.strip_prefix("urn:").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b == b':' || unreserved(b)))
 }
 
+/// An address of a home in a history from before 1.0: visible ASCII with a host, and nothing that hides which.
+/// It may name what [`valid_address`] refuses, such as a host in capitals or port 443, and then no call goes to it.
+pub(crate) fn older_address(s: &str) -> bool {
+    byte_len_in(s, 1, 512)
+        && s.bytes().all(|b| b.is_ascii_graphic() && !b"@\\?#".contains(&b))
+        && s.strip_prefix("https://").is_some_and(|rest| !matches!(rest.as_bytes().first(), None | Some(b'/' | b':')))
+}
+
 /// A port as an address names it: 1 to 65535 with no leading zero, and never 443.
 fn valid_port(s: &str) -> bool {
     s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0') && s != "443" && s.parse::<u16>().is_ok()
@@ -713,6 +721,19 @@ mod tests {
             json!({"services":[{"audience":AUD,"purposes":["x"]}],"conditions":c}),
             TermsKind::Member,
         )
+    }
+
+    #[test]
+    fn older_addresses() {
+        let long = |n: usize| format!("https://home.example/{}", "x".repeat(n - 21));
+        for good in ["https://home.example", "https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", &long(512)] {
+            assert!(older_address(good), "{good}");
+        }
+        for bad in ["", "https://", "https:///x", "https://:443", "http://home.example", "https://good.example@evil.example/",
+            "https://h\\x", "https://h?x", "https://h#x", "https://h /x", "https://h\t", "https://h\r\n", "https://h\0", "https://h\u{202e}",
+            "https://h\u{ff0e}example", &long(513)] {
+            assert!(!older_address(bad), "{bad:?}");
+        }
     }
 
     #[test]

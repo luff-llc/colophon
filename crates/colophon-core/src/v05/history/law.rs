@@ -2648,7 +2648,7 @@ impl State {
     }
 }
 
-/// The signed request a member's item (`members[]`) carries.
+/// The signed request a member's item (`members[]`) of a change nobody signed yet carries.
 fn embedded_request(item: &Value) -> Result<crate::v05::members::Request> {
     let mut item = Obj::new(item.clone(), "members[]")?;
     let bytes = item.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)?;
@@ -2952,6 +2952,7 @@ impl State {
         for item in items {
             let ctx = crate::v05::members::GrantContext {
                 account: self.account(),
+                v1: self.is_v1(),
                 issued_ms: entry.issued,
                 namespaces: &self.namespaces,
                 known_keys,

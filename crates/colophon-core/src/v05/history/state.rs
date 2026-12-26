@@ -2838,6 +2838,7 @@ pub(crate) fn transition_members(
             &known,
             issued_ms,
             home,
+            s.is_v1(),
         )?;
         unknown.0.extend(u.0);
         for p in [&request.signing, &request.agreement] {
@@ -4333,6 +4334,7 @@ fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
             let (_, fields) = AuthorityHeader::split(v.clone())?;
             let ctx = GrantContext {
                 account: &s.account,
+                v1: s.is_v1(),
                 issued_ms: e.issued,
                 namespaces: &s.namespaces,
                 known_keys: &s.points,
