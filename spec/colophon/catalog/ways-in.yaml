@@ -1068,9 +1068,18 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/HomeInbox.kt#HomeInbox",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowRequests.kt#askAtHome",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#refreshRequests",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#dontAllow"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/HomeInboxTest.kt#aWaitingDeviceIsListedHearsDontAllowAndIsLetInByItsCheck",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/HomeInboxTest.kt#aRowIsCheckedAgainOnThisDevice",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/HomeInboxTest.kt#aNoGivenWhileTheFlowIsBusyStopsTheConfirmation"
+        ]
       },
       "js": {
         "status": "implemented",

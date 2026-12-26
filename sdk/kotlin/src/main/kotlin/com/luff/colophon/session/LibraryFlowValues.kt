@@ -50,6 +50,8 @@ sealed class LibraryFlowNotice {
     data object CannotLetIn : LibraryFlowNotice()
     /** The checks on the two devices haven't been compared yet ([DeviceLibraryFlow.confirmCheck]). */
     data class CompareCheckFirst(val name: String) : LibraryFlowNotice()
+    /** More than ten minutes passed since [name]'s request was read: it is read again before anyone is let in. */
+    data class CheckTooLate(val name: String) : LibraryFlowNotice()
     /** The person said the two checks differ: the request was turned down. */
     data class ChecksDiffered(val name: String, val kind: DeviceAsking.Kind) : LibraryFlowNotice()
     /** A security key needs the library to have a home first (add a passkey, which gives it one). */
@@ -266,6 +268,7 @@ data class LibraryPageFacts(
     val canChangeKeys: Boolean,
     /** The line another device types to use this library (`<library ID> <home>`); null without a home. */
     val libraryAddress: String?,
+    /** The requests this device can answer: those waiting at the home ([DeviceLibraryFlow.joinRequests]) and those it holds, one a device. */
     val devicesAsking: List<LibraryDeviceRequest>,
     /** The end of a test library, while it lasts. */
     val testLibraryEndsMs: Long?,

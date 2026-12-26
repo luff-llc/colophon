@@ -43,17 +43,36 @@ is done from another device or with the passkey.
 ## Asking a device that has the library
 
 `flow.askAnotherDevice(address)` shows `Waiting`: its code for the other device, its check and `endsMs`. A request can be
-allowed for seven days.
+allowed for seven days. The request also goes to the library's home (`HomeInbox`), so the library's devices list it
+without a scan (`Waiting.atHome`), and Don't Allow is heard here (`declinedAtMs`). A home that keeps no inbox changes
+nothing: the code is the way in.
 
 ```kotlin
 flow.checkAgain()   // Open once let in. Not online: Waiting.cannotReachHome, the code stays up and checking goes on
-flow.askAgain()     // once waiting.hasEnded(now): a new request takes the ended one's place
+flow.askAgain()     // once waiting.declinedAtMs is set or waiting.hasEnded(now): a new request takes its place
 flow.stopAsking()   // the request is forgotten, and the first choice shows again
 ```
 
-A library asked for beside the one here (`askForExistingLibrary`) has the same: `existingLibraryRequest.hasEnded(now)`,
-`checkExistingLibrary()`, `askAgainForExistingLibrary()` and `stopAskingForExistingLibrary()`. The words are
+A library asked for beside the one here (`askForExistingLibrary`) has the same: `existingLibraryRequest` with `atHome`,
+`declinedAtMs` and `hasEnded(now)`, `checkExistingLibrary()`, `askAgainForExistingLibrary()` and `stopAskingForExistingLibrary()`. The words are
 `LibraryFlowWords.screen(state)` and `LibraryFlowWords.Waiting`.
+
+## Letting a device in
+
+```kotlin
+flow.watchRequests(everyMs = 15_000)                             // while Let a Device In shows: flow.joinRequests
+val asking = flow.read(request.code, RequestSource.RELAYED)      // then show words.asking(asking)
+if (theyMatch) { if (flow.confirmCheck(asking)) flow.allow(asking) } else flow.checksDiffer(asking)
+flow.refuse(asking)                                              // or, from the list: flow.dontAllow(request)
+```
+
+- A request from the list was carried by the home, so it is `RELAYED`: `allow` refuses it until the person said that both
+  screens show the same check. An answer counts for ten minutes after the request was read.
+- `refuse` and `checksDiffer` also decline the request at the home when it waits there, so the asking device hears it. A
+  newer request from the same device is left waiting.
+- `facts(sessionState).devicesAsking` includes the devices waiting at the home. Build the facts again when
+  `joinRequests` changes. Only a device that can change the library's keys answers; the others can show `joinRequests`.
+- Listing and declining are `colophon.home.read` calls by this app's own key (`ColophonSession.inboxCall`).
 
 ## Chat apps through the relay
 

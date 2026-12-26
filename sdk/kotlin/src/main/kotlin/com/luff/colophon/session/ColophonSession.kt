@@ -400,6 +400,20 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(worker.signCall(audience, purpose, argsJson))
     }
 
+    /** What [HomeInbox.list] and [HomeInbox.decline] take: the `Authorization` value, and the library's place at its home. */
+    class InboxCall(val authorization: String, val home: String)
+
+    /**
+     * Signs a call to this library's home for its inbox of devices asking to join: `GET /requests`, or
+     * `POST /requests/<member ID>/decline`. Sign a fresh one for each request. A session with no home, or a path outside
+     * `/requests`, throws.
+     */
+    suspend fun inboxCall(method: String, path: String): InboxCall = facade {
+        restore()
+        val (call, home) = worker.inboxCall(method, path)
+        InboxCall("Colophon " + P256.base64url(call), home)
+    }
+
     /**
      * Provisions a slot at a home's door by this member's grant (the reference home's gate `"grant"`, relay/README.md):
      * signs a fresh call for `audience` with purpose `home.provision` and args exactly the body

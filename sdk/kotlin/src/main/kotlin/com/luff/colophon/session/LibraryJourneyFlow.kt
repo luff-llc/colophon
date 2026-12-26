@@ -681,6 +681,11 @@ internal class LibraryJourneyFlow(
         if (!asked) throw SessionError.DestinationChanged()
     }
 
+    /** What the library's home said about the request [code]. */
+    fun homeSaid(code: String, said: DeviceLibraryRequests.AtHome?) {
+        _asked.value = _asked.value?.let { if (it.code == code) it.copy(atHome = said?.kept ?: false, declinedAtMs = said?.declinedAtMs) else it }
+    }
+
     /** The two libraries once the other device let this app in; null while it hasn't. */
     suspend fun checkAsked(): LibraryPair? {
         val request = _asked.value ?: throw SessionError.DestinationChanged()

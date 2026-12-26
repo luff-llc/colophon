@@ -72,10 +72,13 @@ class LibraryFlowWords(
             if (state.note.passkey == null && state.note.home == null) listOf(
                 "${names(state.apps).capitalized()} has your library but no passkey yet. Open ${names(state.apps)}, add a passkey in Library, then come back here.")
             else listOf("${names(state.apps).capitalized()} already uses your library on $thisDevice. Use your passkey once to open it in $appName."))
-        is LibraryFlowState.Waiting -> if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
+        is LibraryFlowState.Waiting -> if (state.declinedAtMs != null) Screen("Not let in ${onDay(state.declinedAtMs, nowMs)}", listOf(
+            "A device that has your library didn’t let $thisDevice in. If that was a mistake, ask again and allow the new request there. Or start over on $thisDevice."))
+        else if (state.hasEnded(nowMs)) Screen("Your other device didn’t let $thisDevice in", listOf(
             "The request ended ${onDay(state.endsMs, nowMs)} before a device that has your library allowed it. Ask again for a new code, or stop asking."))
         else Screen("Let $thisDevice in", listOf(
-            "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
+            if (state.atHome) "On a device that has your library, open a LUFF app and choose Let a Device In in Library: $thisDevice is listed there. Or scan this code."
+            else "On a device that has your library, open a LUFF app, choose Let a Device In in Library, and scan this code.",
             "On a computer that has your library’s key, run colophon approve with the request.",
             "Asked on ${moment(state.askedAtMs)}. The request can be allowed until ${moment(state.endsMs)}.") +
             listOfNotNull(state.check?.let { "$capitalThisDevice is $it. If your other device shows anything else, don’t allow it there." },
@@ -172,8 +175,36 @@ class LibraryFlowWords(
     /** The waiting screen's buttons. */
     object Waiting {
         const val stopAsking = "Stop Asking"                   // stopAsking()
-        const val askAgain = "Ask Again"                       // askAgain(), once the request ended
+        const val askAgain = "Ask Again"                       // askAgain(), once the request ended or was declined
+        const val startOver = "Start Over"                     // stopAsking(), once it was declined
     }
+
+    /** Let a Device In: the devices waiting at the home. */
+    object LetIn {
+        const val waitingTitle = "Asking to join"
+        const val allow = "Allow"                              // read(request.code, RELAYED), compare the check, then allow()
+        const val refuse = "Don’t Allow"                       // dontAllow(request)
+        const val cannotAnswer = "Only a device that can change your library’s keys can let a device in. You can see who is asking here."
+        const val show = "Show"                                // the Library page's notice opens Let a Device In
+    }
+
+    /** A row in Let a Device In: who asks, what for, when it asked and when the request ends. */
+    fun joinRequest(r: LibraryJoinRequest): Screen {
+        val reads = readOnly(r.reads, r.changes, r.suggests)
+        val asks = listOfNotNull(
+            reads.takeIf { it.isNotEmpty() }?.let { "Asks to read ${it.joinToString(", ")}." },
+            r.changes.takeIf { it.isNotEmpty() }?.let { "Asks to change ${it.joinToString(", ")}." },
+            r.suggests.takeIf { it.isNotEmpty() }?.let { "Asks to suggest changes to ${it.joinToString(", ")}; you approve them." }) +
+            r.services.map { "Asks to sign for ${service(it)}." } + listOfNotNull("Asks for more than can be given here.".takeIf { r.asksForMore })
+        return Screen("“${r.name}”", asks.ifEmpty { listOf("It asks for nothing in your library.") } +
+            "Asked ${moment(r.askedMs)}. The request ends ${moment(r.endsMs)}.")
+    }
+
+    /** The Library page's notice while devices wait. */
+    fun joinRequestsNotice(requests: List<LibraryJoinRequest>): String = requests.singleOrNull()
+        ?.let { "“${it.name}” is asking to join your library." } ?: "${requests.size} devices are asking to join your library."
+
+    private fun service(s: ServiceTerms) = "${s.audience} (${if (s.purposes == listOf("*")) "all purposes" else s.purposes.joinToString(", ")})"
 
     /** The waiting line while the library's home can't be reached. */
     val waitingOffline: String get() = "Not online. $capitalThisDevice keeps asking when it’s back."
@@ -204,6 +235,7 @@ class LibraryFlowWords(
             if (kind.sent) "" else " It gets in once $thisDevice syncs."
         LibraryFlowNotice.CannotLetIn -> "Only a device that can change your library’s keys lets another device in. Use the device where you made your library, or its passkey."
         is LibraryFlowNotice.CompareCheckFirst -> "Not let in yet. First check that “${kind.name}” shows the same as $thisDevice."
+        is LibraryFlowNotice.CheckTooLate -> "“${kind.name}” wasn’t let in: more than 10 minutes passed. Choose Let a Device In and start again."
         is LibraryFlowNotice.ChecksDiffered -> "“${kind.name}” wasn’t let in: the two devices didn’t show the same. Don’t let it in if it asks again this way. Scan the code on the other device with this camera instead. If it showed nothing to compare, " +
             (if (kind.kind == DeviceAsking.Kind.AGENT) "update the colophon command there" else "update it") + " and ask again."
         LibraryFlowNotice.NeedsHomeFirst -> "Add a passkey first: it gives your library a home, which a security key needs."
@@ -356,7 +388,7 @@ class LibraryFlowWords(
             DeviceAsking.Kind.APP -> "An app calling itself “${a.name}”"
             DeviceAsking.Kind.AGENT -> "An agent calling itself “${a.name}”"
         }
-        val notGiven = a.services.map { "It asks to sign for ${it.audience} (${if (it.purposes == listOf("*")) "all purposes" else it.purposes.joinToString(", ")}). It won’t get that." } +
+        val notGiven = a.services.map { "It asks to sign for ${service(it)}. It won’t get that." } +
             listOfNotNull("It asks for more than can be given here, such as starting sessions of its own. It won’t get that.".takeIf { a.asksForMore })
         return Screen("Let this device in?", listOfNotNull(
             // First, and without the asker's own name: a name could hold a false check. The title leaves it out too.

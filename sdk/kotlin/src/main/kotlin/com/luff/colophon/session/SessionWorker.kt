@@ -2177,6 +2177,28 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         written.artifact ?: throw AccountException.Internal("internal", "a call returned no envelope")
     }
 
+    /**
+     * A `colophon.home.read` call for `method path` with no body at this session's first home, signed by this device's
+     * member key with no links and judged by the core first: what the home's inbox of join requests takes to list the
+     * waiting requests and decline one ([HomeInbox]). The call's bytes, and the home's endpoint.
+     */
+    suspend fun inboxCall(method: String, path: String): Pair<ByteArray, String> = gated {
+        if (engine == null) reconcile()
+        val engine = engine; val custody = memberCustody; val id = memberId; val home = homeConfigurations.firstOrNull()
+        if (engine == null || custody == null || id == null || home == null) throw SessionError.NotReady()
+        if (path != "/requests" && !path.startsWith("/requests/")) throw SessionError.InvalidCommand()
+        val audience = base(home.endpoint)
+        val signing = custody.provider(id).publicKeys().signing
+        val at = nowMs
+        engine.run { it.advance(at) }
+        // The SHA-256 of the empty body, as the home binds the call (`home_call_args`).
+        val empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        val args = Json.write(mapOf("method" to method, "path" to path, "body" to empty))
+        val target = CallTarget(listOf(audience), listOf(), listOf(), listOf(audience))
+        val written = engine.execute(custody) { e -> withEntropy(32) { e.beginCall(signing, listOf(), audience, "colophon.home.read", args, target, it) } }
+        (written.artifact ?: throw AccountException.Internal("internal", "a call returned no envelope")) to home.endpoint
+    }
+
     /** The configured transport of the home `home` (matched by its endpoints), if any: where its ticket requests go. */
     suspend fun transportOf(home: String): HomeTransport? = onLane {
         val engine = engine ?: return@onLane null

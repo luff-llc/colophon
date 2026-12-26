@@ -108,9 +108,10 @@ enum class LibraryJourneyFailure {
 }
 
 /** Asking another device to let this app into a library beside the one it has: show [code] as [LibraryFlowState.Waiting] does. */
-data class ExistingLibraryRequest(val address: LibraryAddress, val code: String, val askedAtMs: Long) {
+data class ExistingLibraryRequest(val address: LibraryAddress, val code: String, val askedAtMs: Long, val atHome: Boolean = false,
+                                  val declinedAtMs: Long? = null) {
     val endsMs: Long get() = DeviceLibraryFlow.requestEnds(code, askedAtMs)
-    /** Whether it ended unanswered at [nowMs]: show Ask Again ([DeviceLibraryFlow.askAgainForExistingLibrary]) and Stop Asking. */
+    /** Whether it ended unanswered at [nowMs]: show Ask Again ([DeviceLibraryFlow.askAgainForExistingLibrary]) and Stop Asking, as when it was declined. */
     fun hasEnded(nowMs: Long): Boolean = nowMs >= endsMs
 }
 
