@@ -660,7 +660,9 @@ fn tells(kinds: &[Value], kind: &str) -> bool {
     // The rules of the library's core. One that isn't among them may stand in the way of an undo too.
     const KNOWN: [&str; 6] = ["basis", "basisFree", "once", "requiredWhen", "transitions", "writers"];
     let or_none = |v: &Value, is: fn(&Value) -> bool| v.is_null() || is(v);
-    let names = |v: &Value| v.as_array().is_some_and(|l| l.iter().all(Value::is_string));
+    fn names(v: &Value) -> bool {
+        v.as_array().is_some_and(|l| l.iter().all(Value::is_string))
+    }
     let steps = |v: &Value| v.as_object().is_some_and(|m| m.values().all(Value::is_object));
     let rules = &kind["rules"];
     or_none(&kind["language"], |v| v == 1)
@@ -668,6 +670,7 @@ fn tells(kinds: &[Value], kind: &str) -> bool {
         && or_none(rules, |v| v.as_object().is_some_and(|m| m.keys().all(|k| KNOWN.contains(&k.as_str()))))
         && or_none(&rules["once"], names)
         && or_none(&rules["transitions"], steps)
+        && ["requiredWhen", "writers"].iter().all(|r| or_none(&rules[*r], |v| v.as_object().is_some_and(|m| m.values().all(names))))
 }
 
 /// Whether the library would refuse to put back what a change wrote over in a record, or to put away one it made.
@@ -691,6 +694,14 @@ fn lasting(brief: &Brief, kinds: &[Value], kind: &str, set: &Map<String, Value>,
             || set.contains_key(away) && holds(&rules["once"], away)
             || asks.and_then(Value::as_array).into_iter().flatten().any(|f| f.as_str().is_none_or(|f| f != away && !set.contains_key(f)));
     };
+    // An undo leaves the record as it is now. One from before a rule may lack what the rule asks for by today.
+    let lacks = |(test, asked): (&String, &Value)| {
+        let holding = test.split_once('=').is_some_and(|(f, v)| now.get(f).is_some_and(|now| text(now) == v));
+        holding && asked.as_array().into_iter().flatten().filter_map(Value::as_str).any(|f| now.get(f).is_none())
+    };
+    if rules["requiredWhen"].as_object().is_some_and(|m| m.iter().any(lacks)) {
+        return true;
+    }
     let old = |field: &str| now.get(field).filter(|v| !v.is_null());
     set.iter().any(|(field, new)| {
         let back = rules["transitions"].get(field).is_none_or(|t| {
