@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountPairing
 import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
@@ -34,11 +35,12 @@ class Device(
     keys: AsyncKeyProvider? = null,
     /** The owner controller, when not `owner` (a passkey, say). */
     ownerKey: AsyncKeyProvider? = null,
+    memberKind: AccountMemberKind = AccountMemberKind.APP,
 ) {
     val configuration = SessionConfiguration(
         memberLabel = "Test device", namespaces = namespaces, services = services, libraryNamespaces = libraryNamespaces, medium = storage, privateDirectory = dir, keys = keys ?: member,
         ownerController = ownerKey ?: owner, homes = homes, createWithoutHome = createWithoutHome, additionalControllers = additional,
-        deviceSecrets = secrets, history = history, headQuorum = headQuorum, now = now)
+        deviceSecrets = secrets, history = history, headQuorum = headQuorum, now = now, memberKind = memberKind)
     val session = ColophonSession(configuration)
 
     suspend fun close() { session.shutdown(); dir.deleteRecursively() }
