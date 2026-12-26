@@ -454,6 +454,13 @@ pub fn open(env: &mut Env, dir: MemberDir) -> CliResult<Session> {
     if MemberFile::load(&dir)?.joined {
         return Session::open(env, dir);
     }
+    // Taking up an answer reads the home and stores the library here.
+    if crate::host::Preview::active() {
+        return Err(CliError::refused(
+            "preview",
+            "this computer hasn't opened that library yet, and a dry run doesn't: run `colophon sync` first",
+        ));
+    }
     match admit(env, &dir)? {
         Some(s) => Ok(s),
         None => Err(CliError::standing(
