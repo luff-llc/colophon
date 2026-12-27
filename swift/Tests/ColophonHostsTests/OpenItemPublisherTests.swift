@@ -106,8 +106,14 @@ import ColophonSession
         phone.follow(a.device.session, a.stream)
         #expect(phone.shown.map(\.item.id) == ["none", "one"])
 
+        // The switch off and on again is the same session: what was shown meanwhile stays, also while none was open. It is the
+        // same library, read by the same people.
         phone.follow(nil, nil)
         app.session = nil
+        phone.show(OpenItem(id: "meanwhile", title: "Meanwhile"), on: "meanwhile")
+        phone.follow(a.device.session, a.stream)
+        #expect(phone.shown.map(\.item.id) == ["none", "one", "meanwhile"])
+        phone.follow(nil, nil)
         phone.show(OpenItem(id: "between", title: "Between"), on: "between")
         app.session = b.device.session
         phone.show(OpenItem(id: "two", title: "Two"), on: "page")
