@@ -46,7 +46,11 @@ import ColophonSession
         a.network.down()
         try #require(await waitUntil {
             reader.livePollCeiling == ceiling && reader.lastSynced != beforeOutage
-        }, "A installed the fallback and ran its first outage pass")
+        }, """
+        A installed the fallback and ran its first outage pass: ceiling \(String(describing: reader.livePollCeiling)), \
+        \(reader.syncState), last \(String(describing: reader.lastSynced)) before \(String(describing: beforeOutage)), \
+        \(reader.homeFaults) \(reader.homeIssues)
+        """)
         await reader.drainSync()
 
         let fallbackDeadline = DispatchTime.now() + .seconds(3)
