@@ -4,6 +4,7 @@
 import { EPOCH, openEpoch } from "./epochs.mjs";
 import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unreadKinds } from "./kinds.mjs";
 import { RECORD, RESULTS, readRecords } from "./records.mjs";
+import { pbkdf2Sync } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
 import { answer, FIELDS, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
@@ -219,10 +220,10 @@ expectSame("the policy and the daily limits listed", { policy: POLICY, rate: RAT
 console.log(`founding: ${founding.cases.length} first entries`);
 
 // ---- the check of a request that someone carried -----------------------------------------------
-const { label, alphabet, bits, groups: sizes, values } = json("../format.json").requestCheck;
+const { label, rounds, alphabet, bits, groups: sizes, values } = json("../format.json").requestCheck;
 expectSame("the checks of requests", values.length, 4);
 for (const { why, request, check } of values) {
-  const digest = sha(Buffer.concat([Buffer.from(label), Buffer.from(request, "base64")]));
+  const digest = pbkdf2Sync(Buffer.from(request, "base64"), label, rounds, 32, "sha256").toString("hex");
   const letters = BigInt(`0x${digest}`).toString(2).padStart(256, "0").slice(0, bits).match(/.{5}/g)
     .map((five) => alphabet[parseInt(five, 2)]);
   expectSame(`the check of ${why}`, sizes.map((size) => letters.splice(0, size).join("")).join(" "), check);

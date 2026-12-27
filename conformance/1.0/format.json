@@ -54,7 +54,7 @@
     "colophon/receipt/5": "signed",
     "colophon/recovery/3": "derived",
     "colophon/relay/3": "carried",
-    "colophon/request-check/2": "derived",
+    "colophon/request-check/3": "derived",
     "colophon/request/5": "signed",
     "colophon/rule/1": "carried",
     "colophon/session-frame/6": "derived",
@@ -649,6 +649,7 @@
     "clockAhead": 1024,
     "largest": 16777216
   },
+  "recordClocks": "A record's clock is at most `record.clockAhead` above the highest one before it, in the order of the fold, that counts in its section, or above 0 where none does. The clock of a record counts if the record is signed by someone who is or was a member, cites the entry that let its writer in or a later one, and is not itself too far ahead. Nothing else that is said of the record matters: one that is refused or held counts too, and one that is let go of later still does. A record that is malformed, has a wrong signature or is by nobody of the library doesn't count. One that is `newerFormat` counts, since its header is read. So the same records and the same history give the same answer in whatever order they came. While a reader lacks a record, or the entry that lets its writer in, those after it can be too far ahead: it shows them as `refused:clockJump`, without effect, keeps them, and judges them again when more arrives.",
   "recordNumbers": "Every number in a record is a double, written as JavaScript writes it (RFC 8785, 3.2.2.3). The names in an object are in the order of their code points, which RFC 8785 sorts otherwise. A field of the type integer holds a whole number within `largestInteger`.",
   "rule": {
     "required": [
@@ -747,11 +748,9 @@
     }
   },
   "requestCheck": {
-    "label": "colophon/request-check/2",
-    "of": [
-      "label",
-      "request"
-    ],
+    "label": "colophon/request-check/3",
+    "derive": "PBKDF2 with HMAC-SHA-256 (RFC 8018): the request is the password and the label the salt. The check is the first `bits` bits, five to a letter.",
+    "rounds": 65536,
     "request": "The exact bytes the asking device sent, with its signature: a request to join, or a request to add a key with its proof. Both devices read the same bytes; a request with any byte changed is another request.",
     "bits": 60,
     "groups": [
@@ -764,22 +763,22 @@
       {
         "why": "a request to join",
         "request": "eyJib2R5IjoiZXlKaFkyTnZkVzUwSWpvaU16RTFZekV6WVdVM04ySmtPR0psTm1VNU5HWmtZV0l4WkRJNU1qZzJZVEEwWldRNU1qZG1ZemMxT1dJMllUazFaRFE0WmpnMlpqZzNOVE0xTlRNNFpDSXNJbU55WldGMFpXUWlPaUl5TURJMkxURXhMVEV4VkRBNE9qQXdPakF3V2lJc0ltdHBibVFpT2lKa1pYWnBZMlVpTENKc1lXSmxiQ0k2SWxCb2IyNWxJaXdpYldWdFltVnlJanA3SW1GbmNtVmxiV1Z1ZENJNklrSkljVU5PVERsallsQmxPVmd5YUd4M1FqSTVXblZQUWtsQlYzaEphMVYwWlVwWFNFbHhiMmhvZG5GcmQxaEtZWE13ZGpGRk1qQTVOVm9yUVhCVWRsb3ZXR2hoVWpKU2IxVkVVMmR2UkcxcVFpdEVRbWsxVVQwaUxDSnphV2R1YVc1bklqb2lRa2MzYVU5dWRtSndjRFpGUkRWTWJUbG1WbWhSZW14M1NIbFNNemwyYm5WNVFWRm5ORWhUY1VGYVJHNXNZV000Y0haQmVrc3dWMXBuVkhCWFFXUktZbGQwVkhWYVoyTlpWVVpQUms1WllrOUZlRXN3YmswMFBTSjlMQ0p3Y205MGIyTnZiQ0k2SW1OdmJHOXdhRzl1TDNKbGNYVmxjM1F2TlNJc0luUmxjbTF6SWpwN0luSmxZMjl5WkhNaU9sdDdJbUZqWTJWemN5STZJbmR5YVhSbElpd2libUZ0WlhOd1lXTmxJam9pYm05MFpYTWlmVjE5ZlE9PSIsInNpZ25hdHVyZSI6ImR0VW1FWmExb2xiek9xOTg3UUEzcklWd1laYjBXdlVtVG1SYmNnNW5tcTRRZVhiVGNwUzFGWC9JZVN2Y0ZmNkp6L0J5ZWFIQ0E1eTNtSDc4ZFpvUWpRPT0ifQ==",
-        "check": "AKHV 6MAB 4JSB"
+        "check": "NLLD HSPK 2FPA"
       },
       {
         "why": "the same request, its signature written in the other valid form",
         "request": "eyJib2R5IjoiZXlKaFkyTnZkVzUwSWpvaU16RTFZekV6WVdVM04ySmtPR0psTm1VNU5HWmtZV0l4WkRJNU1qZzJZVEEwWldRNU1qZG1ZemMxT1dJMllUazFaRFE0WmpnMlpqZzNOVE0xTlRNNFpDSXNJbU55WldGMFpXUWlPaUl5TURJMkxURXhMVEV4VkRBNE9qQXdPakF3V2lJc0ltdHBibVFpT2lKa1pYWnBZMlVpTENKc1lXSmxiQ0k2SWxCb2IyNWxJaXdpYldWdFltVnlJanA3SW1GbmNtVmxiV1Z1ZENJNklrSkljVU5PVERsallsQmxPVmd5YUd4M1FqSTVXblZQUWtsQlYzaEphMVYwWlVwWFNFbHhiMmhvZG5GcmQxaEtZWE13ZGpGRk1qQTVOVm9yUVhCVWRsb3ZXR2hoVWpKU2IxVkVVMmR2UkcxcVFpdEVRbWsxVVQwaUxDSnphV2R1YVc1bklqb2lRa2MzYVU5dWRtSndjRFpGUkRWTWJUbG1WbWhSZW14M1NIbFNNemwyYm5WNVFWRm5ORWhUY1VGYVJHNXNZV000Y0haQmVrc3dWMXBuVkhCWFFXUktZbGQwVkhWYVoyTlpWVVpQUms1WllrOUZlRXN3YmswMFBTSjlMQ0p3Y205MGIyTnZiQ0k2SW1OdmJHOXdhRzl1TDNKbGNYVmxjM1F2TlNJc0luUmxjbTF6SWpwN0luSmxZMjl5WkhNaU9sdDdJbUZqWTJWemN5STZJbmR5YVhSbElpd2libUZ0WlhOd1lXTmxJam9pYm05MFpYTWlmVjE5ZlE9PSIsInNpZ25hdHVyZSI6ImR0VW1FWmExb2xiek9xOTg3UUEzcklWd1laYjBXdlVtVG1SYmNnNW5tcTd2aG9rcmpXdEs2NEEzaHRRajZnRjE3UGFJTkFWVm11ZzhJVXZHaHNrVXhBPT0ifQ==",
-        "check": "KW25 NR38 5LPQ"
+        "check": "ZB5A D9X9 UQJP"
       },
       {
         "why": "a request to add a key, with its proof",
         "request": "eyJrZXlSZXF1ZXN0IjoxLCJhY2NvdW50IjoiMzExNTNjMTNhNTczYmQ4ZmU2ZTk0ZmRhYjFkMjkyODZhMDRlZDkyN2ZjNzU5Yjk1YTVkNDhmODZmODc1MzU1MyIsImNvbnRyb2xsZXIiOnsia2V5Ijp7ImZvcm0iOiJyYXciLCJzaWduaW5nIjoiQklNRjZqQUJaejVOanV2YUdmMFQrc254NTFmM3Bybm0rVkxUSWZybG11WGNuQXBVNDRIMjlValZueVh5S2hDb0crQUhaNUo0aXRMc2c4WXpRMlpkdDZFPSIsImFncmVlbWVudCI6IkJBeVFIVUk4Z3h5b1hpZkhQQ1k3b1RKeUc3blhxRXhQQTRDeXBuVnYxZ0V6SElod0kwM3NoNFVFd1hRVVQ2U3hTMmFtVVdrV0J0Z1hQbFc5TitPQlZwND0ifSwibGFiZWwiOiJMYXB0b3AiLCJyb2xlcyI6WyJhcHByb3ZlIiwiY29udHJvbCJdfSwicHJvb2YiOiIzcFRvNGpkZmNhYTlReE5xUTNIZGpMMHh5S3dVcS9qcTE2aGhnSHJGRjlPTGhicXBBVWpUY1VZZVZrMXJIWnc0aE91dDZkcUxVVE04bGRFVCtxQ0hKdz09In0=",
-        "check": "FLY7 QUAP MXVC"
+        "check": "WPTS V85Z JLRV"
       },
       {
         "why": "that request to add a key, with spaces and line breaks between its parts",
         "request": "ewogImtleVJlcXVlc3QiOiAxLAogImFjY291bnQiOiAiMzExNTNjMTNhNTczYmQ4ZmU2ZTk0ZmRhYjFkMjkyODZhMDRlZDkyN2ZjNzU5Yjk1YTVkNDhmODZmODc1MzU1MyIsCiAiY29udHJvbGxlciI6IHsKICAia2V5IjogewogICAiZm9ybSI6ICJyYXciLAogICAic2lnbmluZyI6ICJCSU1GNmpBQlp6NU5qdXZhR2YwVCtzbng1MWYzcHJubStWTFRJZnJsbXVYY25BcFU0NEgyOVVqVm55WHlLaENvRytBSFo1SjRpdExzZzhZelEyWmR0NkU9IiwKICAgImFncmVlbWVudCI6ICJCQXlRSFVJOGd4eW9YaWZIUENZN29USnlHN25YcUV4UEE0Q3lwblZ2MWdFekhJaHdJMDNzaDRVRXdYUVVUNlN4UzJhbVVXa1dCdGdYUGxXOU4rT0JWcDQ9IgogIH0sCiAgImxhYmVsIjogIkxhcHRvcCIsCiAgInJvbGVzIjogWwogICAiYXBwcm92ZSIsCiAgICJjb250cm9sIgogIF0KIH0sCiAicHJvb2YiOiAiM3BUbzRqZGZjYWE5UXhOcVEzSGRqTDB4eUt3VXEvanExNmhoZ0hyRkY5T0xoYnFwQVVqVGNVWWVWazFySFp3NGhPdXQ2ZHFMVVRNOGxkRVQrcUNISnc9PSIKfQo=",
-        "check": "VYND N4UR 52PW"
+        "check": "CGKX 74TG E3U4"
       }
     ]
   },

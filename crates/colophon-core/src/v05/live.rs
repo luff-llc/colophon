@@ -18,7 +18,7 @@
 //!   epoch key is not held (`unavailable`); neither replaces anything.
 //! * The epoch is current at the cited seq (`wrongEpoch`); the decrypted operation matches the
 //!   stamp: its kind and payload give this slot (`invalidPayload`).
-//! * The 1,024 bound of §11.4 against the highest earlier admitted durable header clock in the
+//! * The 1,024 bound of §11.4 against the highest earlier durable header clock that counts in the
 //!   namespace (`clockJump`).
 //! * Per `(author, namespace, slot)` the current head is the valid candidate of the highest
 //!   generation. Two different bodies at one generation are equivocation: that generation
@@ -28,7 +28,7 @@
 use super::history::law::Retained;
 use colophon_law::rules::Answer;
 use super::ids::AccountId;
-use super::records::{EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
+use super::records::{Reach, CLOCK_AHEAD, EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
 use super::terms::Access;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -220,7 +220,7 @@ fn judge_one(
         return Err(LiveVerdict::Refused("invalidPayload"));
     }
     let before = durable.earlier(&hd.namespace, (hd.clock, &hd.author, &hd.id));
-    if hd.clock > before.saturating_add(1_024) {
+    if hd.clock > before.saturating_add(CLOCK_AHEAD) {
         return Err(LiveVerdict::Refused("clockJump"));
     }
     // The home can still serve a previous generation. It has passed all the
@@ -247,13 +247,14 @@ fn judge_one(
     })
 }
 
-/// What the live judgement reads of the judged durable records: the admitted headers of each
-/// namespace in fold order (for the 1,024 bound), the digests admitted (an exact retained copy)
+/// What the live judgement reads of the judged durable records: the headers of each namespace
+/// whose clocks count, in fold order (for the 1,024 bound), the admitted ones, the digests admitted (an exact retained copy)
 /// and the `(author, id)` pairs admitted (`duplicateID`). It is a function of the judgement,
 /// built whole by [`DurableIndex::of`] and grown by [`DurableIndex::add`] (the same code), so a
 /// derivation that grew record by record holds the index a rebuild gives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DurableIndex {
+    counted: BTreeMap<String, BTreeSet<(u64, String, String)>>,
     admitted: BTreeMap<String, BTreeSet<(u64, String, String)>>,
     retained: BTreeSet<String>,
     ids: BTreeSet<(String, String)>,
@@ -269,8 +270,13 @@ impl DurableIndex {
         }
         x
     }
-    /// Add one judged record (a record that is not admitted adds nothing).
+    /// Add one judged record (one that is not admitted adds at most its clock).
     pub(crate) fn add(&mut self, j: &super::records::Judged) {
+        if j.reach == Reach::Counts {
+            if let (Some(ns), Some(a), Some(id)) = (&j.namespace, &j.author, &j.id) {
+                self.counted.entry(ns.clone()).or_default().insert((j.clock, a.clone(), id.clone()));
+            }
+        }
         if j.outcome != Outcome::Admitted {
             return;
         }
@@ -291,9 +297,9 @@ impl DurableIndex {
             self.retained.insert(d.to_string());
         }
     }
-    /// The highest admitted durable clock in `ns` at a fold position before `key`.
+    /// The highest durable clock that counts in `ns` at a fold position before `key`.
     fn earlier(&self, ns: &str, key: (u64, &str, &str)) -> u64 {
-        self.admitted.get(ns).map_or(0, |v| {
+        self.counted.get(ns).map_or(0, |v| {
             v.range(..(key.0, key.1.to_string(), key.2.to_string()))
                 .next_back()
                 .map_or(0, |k| k.0)
@@ -540,7 +546,7 @@ pub(crate) fn sort_heads(heads: &mut [LiveHead]) {
 /// What the live judgement keeps of the candidates held, by path, to find which slots a new
 /// durable record can change: a record that is exactly a candidate's body (a retained copy), one
 /// that shares a candidate's `(author, id)` (`duplicateID`), or, for any record, a slot whose
-/// candidate was refused as `clockJump` (the bound reads the highest earlier admitted clock,
+/// candidate was refused as `clockJump` (the bound reads the highest earlier clock that counts,
 /// which only a new record can raise). A function of the candidates and their verdicts, built
 /// whole by [`LiveIndex::of`] and kept in step by [`LiveIndex::set_group`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -628,8 +634,11 @@ impl LiveIndex {
     pub(crate) fn has_nonce(&self, epoch: u64, nonce: &[u8]) -> bool {
         self.by_nonce.contains_key(&(epoch, nonce.to_vec()))
     }
-    /// The paths whose verdicts a newly admitted durable record can change.
+    /// The paths whose verdicts a new durable record can change.
     pub(crate) fn affected_by(&self, j: &super::records::Judged, out: &mut BTreeSet<String>) {
+        if j.reach == Reach::Counts {
+            out.extend(self.jumped.iter().cloned());
+        }
         if j.outcome != Outcome::Admitted {
             return;
         }
@@ -643,7 +652,6 @@ impl LiveIndex {
                 out.extend(s.iter().cloned());
             }
         }
-        out.extend(self.jumped.iter().cloned());
     }
 }
 

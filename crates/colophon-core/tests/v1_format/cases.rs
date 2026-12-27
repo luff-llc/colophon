@@ -3,6 +3,7 @@
 //! Nothing here calls the verifier or the law crate. The expected law after each accepted entry
 //! is computed by [`install`] below, from the rule alone.
 mod bringing;
+mod clocks;
 mod closing;
 mod combined;
 mod ending;
@@ -736,6 +737,7 @@ pub fn build(format: &Value) -> Out {
     records::cases(&mut out);
     rules::cases(&mut out);
     vault::cases(&mut out);
+    clocks::cases(&mut out);
     limits::cases(&mut out);
     members(&mut out);
     approvers(&mut out);

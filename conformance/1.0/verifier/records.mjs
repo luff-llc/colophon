@@ -259,10 +259,14 @@ function readSection(s, world, name, read, held, reader, say) {
   if (!documents) throw new NotRead("sectionsWithoutKinds");
   const keys = s.epochs[name].map((_, i) => openEpoch(s, { ...reader, namespace: name, epoch: i + 1 }));
   const seen = new Set();
+  // What a clock is measured from.
   let highest = 0;
   const ops = [];
   for (const op of read) {
     const { h, member } = op;
+    // It counts from the entry that let its writer in, whatever else is said of it.
+    const tooFar = h.clock > highest + RECORD.clockAhead;
+    if (!tooFar && h.authority >= member.seq) highest = h.clock;
     const created = date(h.created);
     const { since, asked } = closedSince(s, op, held);
     if (since === "unavailable") {
@@ -304,11 +308,10 @@ function readSection(s, world, name, read, held, reader, say) {
       continue;
     }
     op.owners = isOwners(s, op, held);
-    if (h.clock > highest + RECORD.clockAhead) {
+    if (tooFar) {
       say(op.at, "refused:clockJump");
       continue;
     }
-    highest = Math.max(highest, h.clock);
     const key = keys[h.epoch - 1];
     if (!key) {
       say(op.at, "held:unavailable");

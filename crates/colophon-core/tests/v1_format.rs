@@ -27,7 +27,7 @@ use colophon_core::v05::history::home::{admit, authority_receipts, HomeState};
 use colophon_core::v05::history::law::{enact_body, always_recorded, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{Account, EpochSecret, Identity};
+use colophon_core::v05::account::{Account, Incoming, EpochSecret, Identity};
 use colophon_core::v05::records::{judge_records, operation_path, EpochKeys, HeldRecord, ProposalState, RecordAuthority};
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
@@ -319,6 +319,7 @@ fn a_request_that_someone_carried_has_the_check_listed() {
     let listed = &format()["requestCheck"];
     assert_eq!(listed["label"].as_str().unwrap().as_bytes(), pairing::CHECK_LABEL);
     assert_eq!(listed["alphabet"].as_str().unwrap().as_bytes(), pairing::CHECK_ALPHABET);
+    assert_eq!(listed["rounds"], pairing::CHECK_ROUNDS);
     let mut read = 0;
     for v in listed["values"].as_array().unwrap() {
         use base64::Engine as _;
@@ -582,6 +583,56 @@ fn records(case: &Value, objects: &Objects) -> Value {
         .collect();
     let verdicts: Vec<String> = judged.records.iter().map(|r| r.outcome.code()).collect();
     json!({"verdicts": verdicts, "sections": sections})
+}
+
+/// Records and entries arrive one at a time, in several orders, and are judged as they come. In the end every
+/// reader says what the case says, and on the way each says what one would that opened the library with the same.
+#[test]
+fn records_that_arrive_in_any_order_end_the_same() {
+    let mut dice = damage::Dice::seeded(41);
+    let mut asked = 0;
+    for file in std::fs::read_dir(home().join("law")).unwrap() {
+        let path = file.unwrap().path();
+        if !path.file_name().unwrap().to_str().unwrap().starts_with("clock-") {
+            continue;
+        }
+        asked += 1;
+        let case: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+        let entries = envelopes(case.get("entries"));
+        let records = held_records(&case);
+        let expected: Vec<String> = serde_json::from_value(case["expect"]["records"]["verdicts"].clone()).unwrap();
+        for round in 0..12 {
+            // Every other time the last entry comes among the records, which is where a member is put out.
+            let late = round % 2 == 1;
+            let first = entries.len() - usize::from(late);
+            let objects = Objects { entries: entries[..first].to_vec(), ..Objects::default() };
+            let mut account = opened(&case, &objects, vec![]);
+            let mut order: Vec<Option<usize>> = (0..records.len()).map(Some).collect();
+            if late {
+                order.push(None);
+            }
+            for i in (1..order.len()).rev() {
+                order.swap(i, dice.below(i + 1));
+            }
+            for next in order {
+                let incoming = match next {
+                    Some(i) => Incoming { records: vec![records[i].clone()], ..Incoming::default() },
+                    None => Incoming {
+                        objects: Objects { entries: entries[first..].to_vec(), ..Objects::default() },
+                        ..Incoming::default()
+                    },
+                };
+                account.merge(incoming, now).unwrap();
+                account.verify_derivation().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            }
+            // A record by nobody of the library waits outside it, in case an entry lets its writer in.
+            let of = |r: &HeldRecord| account.verdict_of(&r.path, &r.bytes).unwrap_or_else(|| "refused:notGranted".into());
+            let says: Vec<String> = records.iter().map(of).collect();
+            assert_eq!(says, expected, "{} in round {round}", path.display());
+        }
+    }
+    assert!(asked >= 6, "the cases for clocks are there");
 }
 
 #[test]

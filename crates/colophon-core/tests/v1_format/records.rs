@@ -152,6 +152,12 @@ impl Records {
         self.verdicts.push(verdict);
         id
     }
+    /// One with a signature that isn't its writer's.
+    pub(super) fn forged(&mut self, record: &Draft<'_>) {
+        let (env, _) = record.seal(&self.c);
+        self.c.records.push(with(&env, json!({"signature": b64(&[1; 64])})));
+        self.verdicts.push("badSignature");
+    }
     pub(super) fn write(&mut self, by: &Key, clock: u64, kind: &str, payload: Value) -> String {
         self.add(&draft(by, clock, kind, text(&payload)), "admitted")
     }
@@ -235,9 +241,7 @@ fn nobody(out: &mut Out) {
     r.add(&draft(&derived("v1/records/stranger"), 1, "card", titled("a")), "refused:notGranted");
     let id = r.write(&PHONE, 2, "card", json!({"id": "b", "title": "b"}));
     // Someone else's signature on the record of one who is in.
-    let (env, _) = draft(&ANN, 3, "card", titled("c")).seal(&r.c);
-    r.c.records.push(with(&env, json!({"signature": b64(&[1; 64])})));
-    r.verdicts.push("badSignature");
+    r.forged(&draft(&ANN, 3, "card", titled("c")));
     r.done(out, "record-by-nobody", json!({"card": [row("b", &id, json!({"title": "b"}))]}), 0);
 }
 
@@ -530,7 +534,7 @@ fn named(out: &mut Out) {
 }
 
 /// Records of a few writers at random, in no order: writes, suggestions, and answers to any of them,
-/// at clocks that are often the same, before and after the kinds change. `scripts/fuzz-format.sh`
+/// at clocks that are often the same or, in some cases, far apart, before and after the kinds change. `scripts/fuzz-format.sh`
 /// asks both readers what they make.
 pub fn drawn(dice: &mut Dice) -> Value {
     let fields = json!({"title": {"type": "string", "max": 4}, "state": {"type": "string"}, "owner": {"type": "string"},
@@ -551,6 +555,7 @@ pub fn drawn(dice: &mut Dice) -> Value {
     let mut c = library_of("Records drawn at random", ORDER, kinds).c;
     let (then, mut digests) = (c.chain.envs.len(), vec!["9".repeat(64)]);
     let mut ids: Vec<String> = vec!["0".repeat(32)];
+    let (apart, clocks) = if dice.one_in(3) { (400, 40) } else { (1, 12) };
     for n in 0..60 {
         // The owner's key goes, and with it what any of the owner's devices is. Some of what they
         // wrote is named, some by a chain that may go anywhere, and some isn't.
@@ -626,7 +631,7 @@ pub fn drawn(dice: &mut Dice) -> Value {
         };
         let level = if suggests { "propose" } else { "write" };
         let v = if dice.one_in(40) { 2 } else { 1 };
-        let made = draft(by, 1 + dice.below(12) as u64, kind, text(&payload));
+        let made = draft(by, 1 + apart * dice.below(clocks) as u64, kind, text(&payload));
         let authority = dice.one_in(3).then_some(then);
         let previous = dice.one_in(2).then(|| dice.pick(&digests).clone());
         let (env, id) = Draft { level, v, authority, previous, ..made }.seal(&c);
