@@ -2480,8 +2480,6 @@ actor SessionWorker {
             saved: nil, deviceKey: key, nowMs: nowMs)
         do {
             try await named(owner)
-            // What this session knows of the home's answers, and the files don't say.
-            if let late = try await engine?.run({ try $0.lateChanges() }), !late.isEmpty { try await owner.run { try $0.holdLate(changes: late) } }
             guard try await owner.run({ try $0.controllers() }).contains(where: { $0.id == ownerID }) else { throw SessionError.ownerRequired }
             let answered = journal.shownTransitions
             try await owner.run { try $0.answerCameSecond(changes: answered) }

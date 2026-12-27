@@ -629,13 +629,21 @@ fn current_passkeys(state: &crate::v05::history::State, now_ms: i64) -> Vec<Pass
 /// The descriptor of controller `id` in a verified history, when it is a current WebAuthn
 /// controller (present, final, not suspended, §8.5): its `rp`, credential and origins, read
 /// from the history rather than from an invite. `None` for a removed, provisional, suspended or
-/// raw controller, or an ID the keyring does not hold.
+/// raw controller, or an ID the keyring does not hold. The heads a device keeps beside its history
+/// may be among `entries`: a change they prove came too late is left out.
 pub fn current_webauthn_controller(
     entries: Vec<Vec<u8>>,
     id: &str,
     now_ms: i64,
 ) -> Result<Option<crate::v05::descriptor::KeyDescriptor>> {
     use crate::v05::history::{Claim, Principal};
+    let (heads, entries): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|bytes| crate::v05::heads::is_head(bytes));
+    let (pending, entries): (Vec<_>, Vec<_>) = entries.into_iter().partition(|bytes| receipt(bytes).is_ok());
+    let held = Objects { entries, pending, ..Objects::default() };
+    let Objects { mut entries, pending, .. } = crate::v05::history::late::without_late(held, &heads, now_ms);
+    entries.extend(pending);
     let (verdict, _) = verified(entries, now_ms)?;
     let state = verdict
         .state

@@ -1200,11 +1200,6 @@ impl Account {
         self.homes()
     }
 
-    /// The homes as they were before the entry at `seq`.
-    pub(crate) fn homes_before(&self, seq: u64) -> Vec<HomeInfo> {
-        self.authority_prefix(seq.saturating_sub(1)).map_or_else(Vec::new, |before| self.homes_at(&before))
-    }
-
     fn homes_at(&self, st: &crate::v05::history::State) -> Vec<HomeInfo> {
         // A library from before 1.0 shows only the one its policy names, as it always did.
         let primary = if st.is_v1() { st.main_home() } else { st.keyring().policy.primary_home().map(str::to_string) };

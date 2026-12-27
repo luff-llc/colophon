@@ -1655,12 +1655,6 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func historyJson(namespace: String, offset: UInt64, limit: UInt64) throws  -> String
     
     /**
-     * Hold these changes as too late, as another engine of this host on the same files does (`late_changes`). Give them to
-     * an engine opened beside one that synced, before anything else: the files don't say it.
-     */
-    func holdLate(changes: [String]) throws 
-    
-    /**
      * The homes the account names.
      */
     func homes() throws  -> [Home]
@@ -1692,11 +1686,6 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Whether the vault seed is held.
      */
     func isUnlocked() throws  -> Bool
-    
-    /**
-     * The changes held here that came to the library's home too late for it to take, by ID.
-     */
-    func lateChanges() throws  -> [String]
     
     /**
      * The latest epoch of a namespace.
@@ -3407,19 +3396,6 @@ open func historyJson(namespace: String, offset: UInt64, limit: UInt64)throws  -
 }
     
     /**
-     * Hold these changes as too late, as another engine of this host on the same files does (`late_changes`). Give them to
-     * an engine opened beside one that synced, before anything else: the files don't say it.
-     */
-open func holdLate(changes: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_hold_late(
-            self.uniffiCloneHandle(),
-        FfiConverterSequenceString.lower(changes),uniffiCallStatus
-    )
-}
-}
-    
-    /**
      * The homes the account names.
      */
 open func homes()throws  -> [Home]  {
@@ -3490,18 +3466,6 @@ open func isUnlocked()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(
-            self.uniffiCloneHandle(),uniffiCallStatus
-    )
-})
-}
-    
-    /**
-     * The changes held here that came to the library's home too late for it to take, by ID.
-     */
-open func lateChanges()throws  -> [String]  {
-    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
-        uniffiCallStatus in
-    uniffi_colophon_ffi_fn_method_accountengine_late_changes(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -24764,7 +24728,8 @@ public func deviceStep(inputJson: String)throws  -> String  {
 /**
  * The descriptor (`rp`, credential, origins) of controller `id` in a verified history, when
  * it is a current WebAuthn controller; none for a removed, provisional, suspended or raw
- * controller or an unknown ID. The history must verify (`ok`), else its failure.
+ * controller or an unknown ID. The history must verify (`ok`), else its failure. `entries` may hold the receipts
+ * and heads of a device's files too: a change those heads prove came too late doesn't count.
  */
 public func accountCurrentWebauthnController(entries: [ByteString], id: String, nowMs: Int64)throws  -> KeyDescriptorView?  {
     return try  FfiConverterOptionTypeKeyDescriptorView.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -25394,6 +25359,19 @@ public func accountVaultPublic(seed: Data)throws  -> KeyDescriptorView  {
 })
 }
 /**
+ * [`account_verify_history`] for the files a device keeps, read without its engine: a change that the device took back,
+ * because it came to the library's home too late, does not stand. The head kept in `heads/` proves which one that is.
+ */
+public func accountVerifyDeviceHistory(objects: AuthorityObjects, nowMs: Int64)throws  -> HistoryReport  {
+    return try  FfiConverterTypeHistoryReport_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_verify_device_history(
+        FfiConverterTypeAuthorityObjects_lower(objects),
+        FfiConverterInt64.lower(nowMs),uniffiCallStatus
+    )
+})
+}
+/**
  * The history verifier, with no identity: from the authority objects and the clock, the §1
  * result code, the verified branch, why it stopped, the account ID and the conflicts it
  * decided. It needs and keeps no state.
@@ -25523,7 +25501,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_func_device_step() != 26101) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() != 989) {
+    if (uniffi_colophon_ffi_checksum_func_account_current_webauthn_controller() != 34067) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_history_page() != 58681) {
@@ -25656,6 +25634,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_vault_public() != 49234) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_verify_device_history() != 50727) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_verify_history() != 15209) {
@@ -25928,9 +25909,6 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_history_json() != 24206) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_hold_late() != 8740) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_homes() != 60073) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25947,9 +25925,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() != 9517) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_late_changes() != 64721) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() != 3767) {

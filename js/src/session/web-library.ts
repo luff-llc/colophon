@@ -146,6 +146,16 @@ interface Locator {
 const TABS_CLOSE_WITHIN_MS = 2000;
 /** How long the first screen waits before it tries again by itself, doubling up to the last. */
 const FIRST_RETRY_MS = 30_000, LAST_RETRY_MS = 5 * 60_000;
+/** What `mountWebLibrary` says over the content of a change made here that did not happen (`notices.cameSecond`), and its buttons. @internal */
+export function lostChange(session: Pick<ColophonSession, 'notices' | 'members' | 'answerCameSecond' | 'writeAgain'>, words: LibraryFlowWords):
+  { lines: string[]; answer?: { label: string; run(): Promise<void> }; again?: { label: string; run(): Promise<void> } } {
+  const second = session.notices.cameSecond;
+  if (!second) return { lines: [] };
+  const { title, lines, answer, again } = words.changesLost(second, id => session.members.find(m => m.id === id)?.label ?? 'A device');
+  return { lines: [`${title}.`, ...lines],
+    ...(answer ? { answer: { label: answer, run: () => session.answerCameSecond(second.changes.map(c => c.id)) } } : {}),
+    ...(again ? { again: { label: again, run: () => session.writeAgain() } } : {}) };
+}
 const stores = ['records', 'private', 'keys', 'device'] as const;
 
 /** Every sentence these screens show, for one app. */
@@ -746,6 +756,13 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       const refused = held.filter(item => item.fate.kind === 'refused');
       return refused.length === 0 ? [] : [action(words.seen, () => { for (const item of refused) void library.outbox.dismiss(item.id).then(readHeld, () => {}); }, 'plain', 'library.changesSeen')];
     };
+    // A change made here that did not happen, until the person answers.
+    const lost = () => lostChange(session, flowWords);
+    const lostActions = (): WebLibraryAction[] => {
+      const { answer, again } = lost();
+      return [...(answer ? [action(answer.label, () => { void answer.run(); }, 'plain', 'library.changesLost.answer')] : []),
+        ...(again ? [action(again.label, () => { void again.run().catch(() => { /* the status says why nothing goes out */ }); }, 'plain', 'library.changesLost.again')] : [])];
+    };
     const act = (gateAction: GateAction): (() => void) | undefined => {
       switch (gateAction) {
         case 'retry': case 'unlock': case 'checkAgain': return () => { void performGateAction(session, gateAction); };
@@ -780,7 +797,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         return;
       }
       const sync = syncLines(gate.status);
-      const next = renderer.status({ lines: [gate.status ?? '', ...sync, ...heldLines(sync.length > 0), ...dateLines()].filter(Boolean), actions: [...actions(gate.actions), ...heldActions()] });
+      const next = renderer.status({ lines: [gate.status ?? '', ...sync, ...lost().lines, ...heldLines(sync.length > 0), ...dateLines()].filter(Boolean), actions: [...actions(gate.actions), ...lostActions(), ...heldActions()] });
       next.dataset.testid = 'library.status';
       if (!content) {
         content = options.content(session, handle);

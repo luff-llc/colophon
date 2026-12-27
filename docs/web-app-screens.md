@@ -96,6 +96,8 @@ Words are in `flow.words`, `LetInWords` and `webLibraryWords`. `flow = new Libra
 ## A change that didn't happen (keys.change-lost)
 > Holds from the commit that adds this section.
 
+- `mountWebLibrary`: nothing to add. It says it in `status`, with the actions `library.changesLost.answer` and `library.changesLost.again`: leave room for several sentences there.
+- With a `LibraryFlow` the notice `changesLost` comes by itself and again at the next launch until the person answers, so an app that shows `flow.state.notice` tells it already. A `switch` over the kinds needs the new case. The two buttons are only on the app's own screen:
 - While `notices.cameSecond` is set show `flow.words.changesLost(second, id => …)` (the name of a device or key) near the top of Library. It says which change, and why: another device was first, or the home got it over five minutes late (`LostChange.tooLate`).
 - Buttons: `answer` -> `answerCameSecond(second.changes.map(c => c.id))`; `again` -> `writeAgain()`. Each is there only while it does something. Never answer or write again unasked.
 

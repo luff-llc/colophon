@@ -42,7 +42,7 @@ enum NoticeWords {
 
     static let cameSecond = "A change you made didn’t happen"
     static let cameSecondWhy = "Another of your devices changed the library first. Make your change again if you still want it."
-    static let cameTooLateWhy = "Your library’s home takes a change only within five minutes, and this device couldn’t reach it in time. Make your change again if you still want it."
+    static let cameTooLateWhy = "Your library’s home takes a change only within five minutes, and this device couldn’t reach it in time. If this keeps happening, check that its date and time are right. Make your change again if you still want it."
     static let cameSecondOrTooLateWhy = "Another of your devices changed the library first, or this device couldn’t reach your library’s home within five minutes. Make your changes again if you still want them."
     /// Why these changes didn't happen.
     static func why(_ changes: [LostChange]) -> String {

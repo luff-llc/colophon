@@ -358,6 +358,7 @@ class LibraryFlowWords(
         is LibraryFlowNotice.ChangeWaiting -> kind.untilMs?.let { "This change takes effect on ${moment(it)}, after your library’s waiting time." }
             ?: "This change takes effect after your library’s waiting time."
         is LibraryFlowNotice.KeyRemovedWithMore -> "“${kind.name}” is being removed with other changes. Read them all in ${Page.waitingChanges}, then finish them there."
+        is LibraryFlowNotice.ChangesLost -> changesLost(kind.second) { kind.names[it] ?: "A device" }.let { "${it.title}. ${it.lines.joinToString(" ")}" }
         LibraryFlowNotice.ChangeStaysWaiting -> "The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again."
         LibraryFlowNotice.ChangeReadsDifferently -> "Your library changed since you read this, so nothing was done. Read the change again, then finish it."
         LibraryFlowNotice.ChangeNoLongerWaits -> "That change isn’t waiting any more: it took effect, or someone stopped it."
@@ -777,7 +778,7 @@ class LibraryFlowWords(
             when {
                 changes.isEmpty() -> null
                 late == 0 -> "Another of your devices changed the library first. Make your change again if you still want it."
-                late == changes.size -> "Your library’s home takes a change only within five minutes, and $thisDevice couldn’t reach it in time. Make your change again if you still want it."
+                late == changes.size -> "Your library’s home takes a change only within five minutes, and $thisDevice couldn’t reach it in time. If this keeps happening, check that its date and time are right. Make your change again if you still want it."
                 else -> "Another of your devices changed the library first, or $thisDevice couldn’t reach your library’s home within five minutes. Make your changes again if you still want them."
             },
             if (second.waiting == 0uL) null else "${things(second.waiting)} you wrote on $thisDevice after a change that didn’t happen can’t reach your other devices yet. Nothing is deleted."))

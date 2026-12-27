@@ -314,6 +314,8 @@ impl Method {
 enum Tag {
     Head,
     RefreshHead,
+    /// The head once the home refused an entry as too late: what that head stops at is what it refused.
+    HeadAfterLate,
     /// The head of another home of the account (`peer`, at its `base`): a call needs fresh heads
     /// from `headQuorum` homes (§12.3 step 4), fetched before anything that needs a call.
     PeerHead {
@@ -442,6 +444,8 @@ struct Home {
     split: Option<Split>,
     /// The seq and digest of the history entry this pass's latest head covers, when the account accepted it.
     accepted_head: Option<(u64, String)>,
+    /// It turned out to have an entry it had called late, and no head that says so is kept beside the files yet.
+    brought_back: bool,
     /// The request in flight, and whether it carried a call (for the 401 retry).
     last_item: Option<Queued>,
     carried_call: bool,
@@ -526,6 +530,7 @@ impl Default for Home {
             ahead: None,
             split: None,
             accepted_head: None,
+            brought_back: false,
             last_item: None,
             carried_call: false,
             pass_pages: 0,
@@ -792,6 +797,7 @@ fn is_public(tag: &Tag) -> bool {
         tag,
         Tag::Head
             | Tag::RefreshHead
+            | Tag::HeadAfterLate
             | Tag::PeerHead { .. }
             | Tag::PushAuthority { .. }
             | Tag::PushPending { .. }
@@ -2698,6 +2704,12 @@ impl<S: RecordSource> Engine<S> {
                     self.halt(home);
                 }
             }
+            Tag::HeadAfterLate => {
+                self.on_head(home, &response, false, &mut report)?;
+                if response.status == 200 {
+                    self.set_late_aside(home, response.body, &mut report)?;
+                }
+            }
             Tag::PeerHead { .. } | Tag::Readers => {}
             Tag::PullAuthority => self.on_pull_authority(home, &response, &mut report)?,
             Tag::PullSplit => self.on_pull_split(home, &response, &mut report)?,
@@ -2780,6 +2792,7 @@ impl<S: RecordSource> Engine<S> {
             }
             if let Some(changes) = self.account.note_late(&digest, false)? {
                 super::absorb(&mut report.changes, changes);
+                self.home_mut(home).brought_back = true;
             }
         }
         let now = self.account.now_ms();
@@ -2787,11 +2800,13 @@ impl<S: RecordSource> Engine<S> {
             [head] => claimed_head(head),
             _ => None,
         };
-        // The first time a home covers the place of an entry it had called late.
-        let known = self.home_mut(home).acked;
-        let decided = claimed.as_ref().filter(|(seq, _)| self.account.late_between(known, *seq));
+        // The first time a home covers the place of an entry it had called late: the head kept beside the files, which
+        // says that it doesn't, has had its time.
+        let (known, back) = (self.home_mut(home).acked, self.home_mut(home).brought_back);
+        let decided = claimed.as_ref().filter(|(seq, _)| back || self.account.late_between(known, *seq));
         let decided = decided.and_then(|_| objects.heads.first().cloned());
         let faults_before = report.faults.len();
+        let served = objects.entries.iter().filter_map(|bytes| Some(parse_entry(bytes).ok()?.seq)).max();
         let mut pending = objects.pending.clone();
         // Store dependencies first so an interrupted host write can be reopened safely.
         pending.sort_by_key(|bytes| receipt(bytes).is_ok());
@@ -2805,6 +2820,9 @@ impl<S: RecordSource> Engine<S> {
             false,
         )?;
         let pending_grew = pending_before != self.account.objects().pending.len();
+        if let Some(seq) = served.filter(|_| decides(&self.exchange_homes(), home)) {
+            self.account.note_recorded(seq.min(self.account.head().0));
+        }
         self.note_intake(&intake, &c, pending_grew);
         self.note_receipts(&pending);
         self.store_pending(&pending, report);
@@ -2843,6 +2861,7 @@ impl<S: RecordSource> Engine<S> {
         {
             self.home_mut(home).accepted_head = claimed;
             if let Some(head) = decided {
+                self.home_mut(home).brought_back = false;
                 self.keep_head(home, head, report);
             }
         }
@@ -3597,8 +3616,9 @@ impl<S: RecordSource> Engine<S> {
                     return Ok(());
                 }
                 let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
-                if let Some(entry) = entry.as_ref().filter(|_| code == "refused:late") {
-                    self.set_late_aside(home, entry, report)?;
+                if code == "refused:late" {
+                    // It took what it could before the one it refused, and says neither which that is nor how far it came.
+                    self.enqueue(home, Tag::HeadAfterLate, Method::Get, "/head".into(), vec![], vec![]);
                 }
                 report.faults.push(Fault::Refused {
                     home: home.into(),
@@ -3624,22 +3644,25 @@ impl<S: RecordSource> Engine<S> {
 
     /// A home takes an entry only within a time after its date (§13.1 Clock), so one that was made
     /// here while the library's first home could not be reached and came to it later is taken by
-    /// nobody, and nor is anything that goes on from it. It did not happen: the library goes on from
-    /// the entry before it, and the person is told as of a change that came second.
-    fn set_late_aside(&mut self, home: &str, entry: &crate::v05::history::Entry, report: &mut Report) -> Result<()> {
-        // The homes before the entry: a change that moves the main home doesn't choose who judges it.
-        let decides = decides(&self.account.homes_before(entry.seq), home);
-        let stands = self.account.branch_digests().contains(&entry.env.digest);
-        // What another home holds doesn't count: it takes a change only after this one.
-        let not_there = self.home_mut(home).acked < entry.seq;
-        // By this device's clock too: a home whose clock is wrong may take it once that is put right.
-        let old = self.account.now_ms() > entry.issued.saturating_add(crate::v05::history::home::WINDOW);
-        if !(decides && stands && not_there && old) {
-            return Ok(());
+    /// nobody, and nor is anything that goes on from it. Once that home's signed `head` proves it, it
+    /// did not happen: the library goes on from the entry before it, and the person is told as of a
+    /// change that came second. The head stays with the files, so whoever opens them sees the same.
+    fn set_late_aside(&mut self, home: &str, head: Vec<u8>, report: &mut Report) -> Result<()> {
+        let late = self.account.proven_late(std::slice::from_ref(&head));
+        for digest in &late {
+            self.take_back(digest, &mut report.changes)?;
         }
-        if let Some(changes) = self.account.note_late(&entry.env.digest, true)? {
+        if !late.is_empty() {
+            self.keep_head(home, head, report);
+        }
+        Ok(())
+    }
+
+    /// Hold the entry `digest` as one that came too late.
+    pub(super) fn take_back(&mut self, digest: &str, total: &mut Changes) -> Result<()> {
+        if let Some(changes) = self.account.note_late(digest, true)? {
             self.note_intake(&Intake::default(), &changes, false);
-            super::absorb(&mut report.changes, changes);
+            super::absorb(total, changes);
         }
         Ok(())
     }

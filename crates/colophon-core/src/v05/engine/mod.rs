@@ -823,6 +823,7 @@ impl<S: RecordSource> Engine<S> {
                     let version = if is_replaceable(p) { source.content_version(p).unwrap_or(None) } else { None };
                     hold_object(&mut ix, &mut objects, k, p, bytes, version);
                 }
+                let heads = objects.heads.clone();
                 let mut account = Account::open_configured(
                     objects,
                     Vec::new(),
@@ -832,6 +833,11 @@ impl<S: RecordSource> Engine<S> {
                     options.waiting,
                     &options.modules,
                 )?;
+                // What another engine on these files took back.
+                for late in account.proven_late(&heads) {
+                    account.note_late(&late, true)?;
+                }
+                account.begin_recorded();
                 let held_receipts: BTreeSet<_> = account
                     .objects()
                     .pending
@@ -1287,6 +1293,7 @@ impl<S: RecordSource> Engine<S> {
         records.sort();
         let now = self.account.now_ms();
         let mut total = Changes::default();
+        let mut heads = objects.heads.clone();
         let mut first = Some(objects);
         // A resumed open merges what its saved state covers at once: in batches, each batch would fold its namespace
         // again from nothing until the saved fold is a prefix of what is held (a whole fold per batch).
@@ -1359,6 +1366,10 @@ impl<S: RecordSource> Engine<S> {
                 }
                 self.note_local_intake(intake, &c);
                 absorb(&mut total, c);
+            }
+            // What another engine on these files took back.
+            for late in self.account.proven_late(&std::mem::take(&mut heads)) {
+                self.take_back(&late, &mut total)?;
             }
             if chunk.is_none() {
                 break;
@@ -1602,17 +1613,6 @@ impl<S: RecordSource> Engine<S> {
     /// The changes held here that came to the home that decides too late for it to take, by ID.
     pub fn late_changes(&self) -> Vec<String> {
         self.account.late_entries()
-    }
-
-    /// Hold these changes as too late, as another engine on the same files does ([`Self::late_changes`]). The files don't
-    /// say it, so without this an engine opened beside it goes on from changes that did not happen until it syncs.
-    pub fn hold_late(&mut self, changes: impl IntoIterator<Item = String>) -> Result<()> {
-        for digest in changes {
-            if self.account.holds_entry(&digest) {
-                self.account.note_late(&digest, true)?;
-            }
-        }
-        Ok(())
     }
     /// The account ID.
     pub fn id(&self) -> &crate::v05::ids::AccountId {

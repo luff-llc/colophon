@@ -9,6 +9,7 @@
 pub mod envelope;
 pub mod home;
 pub mod keyring;
+pub mod late;
 pub mod law;
 mod state;
 pub mod work;
@@ -147,6 +148,10 @@ pub struct Persisted {
     /// Entries of this device that reached the home too late for it to take (§13.1 Clock), by body
     /// digest. They are held and neither they nor what follows them stands.
     late: BTreeSet<String>,
+    /// The place in the history up to which the library's home may have had it, as far as this device can tell: what
+    /// was already here when this state began, and what the home that decides served. A home that lacks any of it
+    /// went back, so nothing up to here is ever late. `None` until the engine that opened the files says.
+    recorded: Option<u64>,
 }
 
 /// Current format of a local history checkpoint.
@@ -213,6 +218,14 @@ struct Checkpoint {
     /// [`Persisted::late`] (additive: absent means none).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     late: BTreeSet<String>,
+    /// [`Persisted::recorded`] (additive: absent means none, as in a home's own state).
+    #[serde(default, skip_serializing_if = "nothing_recorded")]
+    recorded: Option<u64>,
+}
+
+/// A mark at the start says no more than none: a state that was saved is never taken for a new one.
+fn nothing_recorded(seq: &Option<u64>) -> bool {
+    seq.unwrap_or(0) == 0
 }
 
 /// Verifier snapshots are immutable in normal use. Clones retain the verified state and objects.
@@ -253,6 +266,7 @@ impl Persisted {
             stop_floor: None,
             folded_here: false,
             late: BTreeSet::new(),
+            recorded: None,
         }
     }
 
@@ -268,6 +282,16 @@ impl Persisted {
 
     pub(crate) fn has_late(&self) -> bool {
         !self.late.is_empty()
+    }
+
+    /// Up to where the library's home may have had the history, as far as this device can tell.
+    pub(crate) fn recorded(&self) -> Option<u64> {
+        self.recorded
+    }
+
+    /// The home may have the history up to `seq`. It never goes back.
+    pub(crate) fn note_recorded(&mut self, seq: u64) {
+        self.recorded = self.recorded.max(Some(seq));
     }
 
     /// The late entries among these, which come in the order of their seqs, and all that goes on
@@ -432,6 +456,7 @@ impl Persisted {
             stop_floor: previous.stop_floor,
             folded_here: !resumed || previous.folded_here,
             late: previous.late.clone(),
+            recorded: previous.recorded,
             checkpoint: Some(SharedCheckpoint(Arc::new(Checkpoint {
                 libraries,
                 version: CHECKPOINT_VERSION,
@@ -448,6 +473,7 @@ impl Persisted {
                 required_version: verdict.required_version,
                 stop_floor: previous.stop_floor,
                 late: previous.late.clone(),
+                recorded: previous.recorded,
             }))),
         }
     }
@@ -487,6 +513,7 @@ impl Persisted {
             folded_here: false,
             checkpoint: None,
             late: self.late.clone(),
+            recorded: self.recorded,
         };
         if let Some(seq) = self.stopped() {
             p = p.with_stop_floor(seq, None);
@@ -504,6 +531,7 @@ impl Persisted {
         let cp = if cp.high_water == self.high_water
             && cp.head_marks == self.head_marks
             && cp.stop_floor == self.stop_floor
+            && cp.recorded.unwrap_or(0) == self.recorded.unwrap_or(0)
         {
             Cow::Borrowed(cp)
         } else {
@@ -511,6 +539,7 @@ impl Persisted {
             cp.high_water = self.high_water.clone();
             cp.head_marks = self.head_marks.clone();
             cp.stop_floor = self.stop_floor;
+            cp.recorded = self.recorded;
             Cow::Owned(cp)
         };
         serde_json::to_vec(cp.as_ref()).map_err(|e| crate::v05::malformed(e.to_string()))
@@ -536,6 +565,7 @@ impl Persisted {
             stop_floor: cp.stop_floor,
             folded_here: false,
             late: cp.late.clone(),
+            recorded: Some(cp.recorded.unwrap_or(0)),
             checkpoint: Some(SharedCheckpoint(Arc::new(cp))),
         })
     }
@@ -569,6 +599,7 @@ impl Persisted {
             head_marks: marks,
             stop_floor: floor,
             late: serde_json::from_value(saved["late"].clone()).unwrap_or_default(),
+            recorded: Some(saved["recorded"].as_u64().unwrap_or(0)),
             ..Self::default()
         };
         Self::checkpoint(objects, &previous, now_ms)

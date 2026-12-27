@@ -952,9 +952,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         try {
             named(owner)
             owner.follower = engine
-            // What this session knows of the home's answers, and the files don't say.
-            val late = engine?.run { it.lateChanges() }.orEmpty()
-            if (late.isNotEmpty()) owner.run { it.holdLate(late) }
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
             if (expected != null && (locked || expected !== engine)) throw SessionError.StaleRevision()
             val answered = journal.shownTransitions

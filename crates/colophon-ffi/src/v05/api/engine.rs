@@ -1563,16 +1563,6 @@ impl AccountEngine {
             Ok(())
         })
     }
-    /// The changes held here that came to the library's home too late for it to take, by ID.
-    pub fn late_changes(&self) -> Result<Vec<String>, AccountError> {
-        self.run_early(|e| Ok(e.late_changes()))
-    }
-    /// Hold these changes as too late, as another engine of this host on the same files does (`late_changes`). Give them to
-    /// an engine opened beside one that synced, before anything else: the files don't say it.
-    pub fn hold_late(&self, changes: Vec<String>) -> Result<(), AccountError> {
-        let changes = names(changes, "changes")?;
-        self.run_early(|e| Ok(e.hold_late(changes)?))
-    }
     /// What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
     /// `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
     /// (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says

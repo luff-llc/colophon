@@ -229,7 +229,8 @@ at another home of the account, sent to that home, answered with this home) so a
 follows. A signer behind a home's fresh head is judged at what it holds; one that does not find itself there may
 still read with its own key at a home it is behind (an approval it has not fetched), and the home decides.
 
-Standalone: `account_verify_history`, `account_webauthn_check(KeyDescriptorView, body, der_signature,
+Standalone: `account_verify_history`, `account_verify_device_history` (the same for a device's own files, without a
+change the device took back because it came to its home too late), `account_webauthn_check(KeyDescriptorView, body, der_signature,
 authenticator_data, client_data, WebauthnMode)`, `account_key_id`,
 `account_webauthn_prf_input`, `account_vault_public`, `account_format_date`, `account_request_info`,
 `account_default_policy` and `account_agent_default_kinds(namespace, access)`. For write or proposal access

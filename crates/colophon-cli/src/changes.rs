@@ -80,6 +80,9 @@ pub(crate) fn second_words(s: &Session, second: &CameSecond) -> Option<String> {
             }
         }
         out.push("Do it again if you still want it.".into());
+        if second.changes.iter().any(|c| c.too_late) {
+            out.push("If this keeps happening, check that this computer's date and time are right.".into());
+        }
     }
     let records = |n: u64| if n == 1 { "1 record".to_string() } else { format!("{n} records") };
     if !second.still_in.is_empty() {

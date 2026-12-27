@@ -249,6 +249,10 @@ export class LibraryFlowWords {
       case 'changeWaiting':
         return notice.dueMs === undefined || notice.dueMs <= nowMs ? 'This change takes effect after your library’s waiting period.'
           : `This change can take effect ${when(notice.dueMs, nowMs)}, after your library’s waiting period.`;
+      case 'changesLost': {
+        const { title, lines } = this.changesLost(notice.second, id => notice.names[id] ?? 'A device');
+        return `${title}. ${lines.join(' ')}`;
+      }
       case 'changeStaysWaiting':
         return 'The change stays waiting. Finishing it now would take back what someone wrote while it waited, or put out someone let in since. To keep that, stop the change and make it again.';
       case 'changeReadsDifferently': return 'Your library changed since you read this, so nothing was done. Read the change again, then finish it.';
@@ -506,7 +510,7 @@ export class LibraryFlowWords {
       lines.push(`What you write in ${this.thisDevice} stays here until you remove them again or let them stay.${held === 0n ? '' : ` ${things(held)} ${held === 1n ? 'is' : 'are'} waiting.`}`);
     }
     if (changes.length > 0) lines.push(late === 0 ? 'Another of your devices changed the library first. Make your change again if you still want it.'
-      : late === changes.length ? `Your library’s home takes a change only within five minutes, and ${this.thisDevice} couldn’t reach it in time. Make your change again if you still want it.`
+      : late === changes.length ? `Your library’s home takes a change only within five minutes, and ${this.thisDevice} couldn’t reach it in time. If this keeps happening, check that its date and time are right. Make your change again if you still want it.`
       : `Another of your devices changed the library first, or ${this.thisDevice} couldn’t reach your library’s home within five minutes. Make your changes again if you still want them.`);
     if (waiting > 0n) lines.push(`${things(waiting)} you wrote in ${this.thisDevice} after a change that didn’t happen can’t reach your other devices yet. Nothing is deleted.`);
     return { title: changes.length > 0 ? 'A change you made didn’t happen' : 'Some of what you wrote here is waiting', lines,

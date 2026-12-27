@@ -14,6 +14,7 @@ use super::action::PendingAction;
 use super::unlock::EpochAgreement;
 use super::{Account, Identity};
 use crate::v05::history::home::verify_branch;
+use crate::v05::history::late::{late_by_heads, Late};
 use crate::v05::history::{parse_entry, Entry, Objects, State};
 use crate::v05::records::{EpochKeys, OperationHeader, Outcome, RecordAuthority};
 use crate::v05::{suggest, Failure, Result};
@@ -173,9 +174,29 @@ impl Account {
         self.persisted.late_entries().cloned().collect()
     }
 
-    /// Whether the entry `digest` is held here.
-    pub(crate) fn holds_entry(&self, digest: &str) -> bool {
-        self.objects.entries.iter().any(|bytes| parse_entry(bytes).is_ok_and(|e| e.env.digest == digest))
+    /// The entries that one of these signed `heads` proves came too late ([`late_by_heads`]) and that this device doesn't
+    /// hold as that yet. Not among them is what the home may have had: a copy of the home from before it signs as well,
+    /// and then it is the home that lost something.
+    pub(crate) fn proven_late(&self, heads: &[Vec<u8>]) -> Vec<String> {
+        let had = |late: &Late| {
+            let marked = self.persisted.head_mark(&late.home).map_or(0, |(seq, _)| seq);
+            late.seq <= marked.max(self.persisted.recorded().unwrap_or(0)) && self.d.verdict.branch.contains(&late.digest)
+        };
+        let late = late_by_heads(&self.objects, &self.persisted, heads, self.now_ms);
+        late.into_iter().filter(|l| !self.persisted.is_late(&l.digest) && !had(l)).map(|l| l.digest).collect()
+    }
+
+    /// The home that decides may have the history up to `seq`.
+    pub(crate) fn note_recorded(&mut self, seq: u64) {
+        self.persisted.note_recorded(seq);
+    }
+
+    /// These files were opened without a saved state: anyone may have taken what they hold to the home before, and
+    /// nothing here says whether it was.
+    pub(crate) fn begin_recorded(&mut self) {
+        if self.persisted.recorded().is_none() {
+            self.persisted.note_recorded(self.head().0);
+        }
     }
 
     /// Whether an entry held as too late for the home has its place after `after` and up to `to`.

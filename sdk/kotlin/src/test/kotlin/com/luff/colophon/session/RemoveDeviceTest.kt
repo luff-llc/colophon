@@ -4,7 +4,9 @@ import com.luff.colophon.CameSecond
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.LostChange
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
@@ -52,9 +54,15 @@ class RemoveDeviceTest {
             val shown = words.changesLost(told) { "Tablet" }
             assertEquals(listOf("A change you made didn’t happen", told.changes[0].text, "“Tablet” is still in your library.",
                 "What you write on this phone stays here until you remove them again or let them stay.",
-                "Your library’s home takes a change only within five minutes, and this phone couldn’t reach it in time. Make your change again if you still want it."),
+                "Your library’s home takes a change only within five minutes, and this phone couldn’t reach it in time. If this keeps happening, check that its date and time are right. Make your change again if you still want it."),
                 listOf(shown.title) + shown.lines)
             assertEquals("Let Them Stay", words.answerLost(told))
+            // The flow says it without being asked, in the notice every app draws, until the person dismisses it.
+            val notice = withTimeout(10_000) { phone.flow.notice.first { it is LibraryFlowNotice.ChangesLost } }!!
+            assertEquals("A change you made didn’t happen. " + words.changesLost(told) { "Taupe on Tablet" }.lines.joinToString(" "), words.notice(notice))
+            phone.flow.dismissNotice()
+            test.sync(phone)
+            assertEquals(null, phone.flow.notice.value)
             // One of each says both.
             val both = words.changesLost(CameSecond(listOf(told.changes[0], LostChange("b", "law", "Two.", false)), listOf(), 0uL, 2uL, 2uL)) { it }
             assertEquals(listOf("Another of your devices changed the library first, or this phone couldn’t reach your library’s home within five minutes. Make your changes again if you still want them.",

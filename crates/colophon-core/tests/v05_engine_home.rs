@@ -675,10 +675,11 @@ fn a_change_that_reaches_the_home_too_late_did_not_happen_and_the_owner_goes_on(
 
     let mut now = NOW + 591_000;
     let told = |e: &Engine<MemSource>| e.notices(0, &Default::default(), &[]).came_second;
-    for e in [&mut owner, &mut member] {
+    for (first, e) in [(true, &mut owner), (false, &mut member)] {
         assert_eq!(e.account().head(), ended);
         let faults = sync_pass(e, &src, &home, &mut w.s.sim, &w.host, now);
-        assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late"), "{faults:?}");
+        // The engine beside it has it from the files, and brings the home nothing it would refuse.
+        assert!(if first { matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late") } else { faults.is_empty() }, "{faults:?}");
         // The next exchange has nothing to say.
         now += 1_000;
         assert_eq!(sync_pass(e, &src, &home, &mut w.s.sim, &w.host, now), []);
@@ -688,7 +689,7 @@ fn a_change_that_reaches_the_home_too_late_did_not_happen_and_the_owner_goes_on(
         assert!(told.changes[0].event == "revoked" && told.changes[0].text.contains("Phone"));
     }
     assert_eq!(told(&member).unwrap().waiting, 1);
-    // It is remembered with what the device saves, and learned again from the home without that.
+    // It is remembered with what the device saves, and the files alone say it too, to an engine that asked nobody.
     let options = || EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
     let me = || colophon_core::v05::account::Identity::Controller(d.clone());
     let saved = owner.save([7; 32]).unwrap();
@@ -697,15 +698,8 @@ fn a_change_that_reaches_the_home_too_late_did_not_happen_and_the_owner_goes_on(
     assert_eq!((kept.account().head(), told(&kept)), (before.clone(), told(&owner)));
     let mut anew = Engine::open(src.clone(), src.listing(), me(), options(), None, now).unwrap();
     anew.load().unwrap();
-    assert_eq!(anew.account().head(), ended);
-    // Or from the engine beside it, before anything else. What it doesn't hold it passes over.
-    let mut beside = Engine::open(src.clone(), src.listing(), me(), options(), None, now).unwrap();
-    beside.load().unwrap();
-    let late = owner.late_changes();
-    assert_eq!(late.len(), 1);
-    beside.hold_late(late.into_iter().chain(["ab".repeat(32)])).unwrap();
-    assert_eq!((beside.account().head(), told(&beside)), (before.clone(), told(&owner)));
-    assert_eq!(beside.late_changes(), owner.late_changes());
+    assert_eq!((anew.account().head(), told(&anew)), (before.clone(), told(&owner)));
+    assert_eq!((anew.late_changes(), owner.late_changes().len()), (owner.late_changes(), 1));
     sync_pass(&mut anew, &src, &home, &mut w.s.sim, &w.host, now);
     assert_eq!(anew.account().head(), before);
 
@@ -721,6 +715,117 @@ fn a_change_that_reaches_the_home_too_late_did_not_happen_and_the_owner_goes_on(
         assert!(told(e).unwrap().still_in.is_empty());
     }
     assert_eq!(owner.account().head().0, before.0 + 1);
+}
+
+/// What the wire does to the head, and whether it hides the answer to an upload.
+struct Flaky<'a> {
+    inner: &'a mut SimHome,
+    head: u16,
+    lose_post: bool,
+}
+impl Wire for Flaky<'_> {
+    fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        let path = req.url.strip_prefix("https://home.example").unwrap_or("");
+        if path == "/head" && self.head != 200 {
+            return Response { status: self.head, headers: vec![], body: b"{}".to_vec() };
+        }
+        let r = self.inner.call(host, req, now_ms);
+        if self.lose_post && req.method == Method::Post && path == "/authority" {
+            return Response { status: 503, headers: vec![], body: vec![] };
+        }
+        r
+    }
+}
+
+/// A home names no entry when it refuses one as too late, and it keeps those before it. So the device takes back only
+/// what the home's next signed head proves it lacks, and nothing while it gives no head.
+#[test]
+fn only_what_the_homes_head_lacks_is_taken_back() {
+    for head in [200, 404, 503] {
+        let mut w = world();
+        let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+        let src = device_source(&w.s);
+        let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+        let rekey = |e: &mut Engine<MemSource>, host: &mut Host| {
+            let action = e.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), host.fresh()).unwrap();
+            engine_finish(e, host, &src, action);
+            e.account().head()
+        };
+        // The home took the first and its answer was lost. The second is made later, and comes too late.
+        let first = rekey(&mut owner, &mut w.host);
+        let mut lost = Flaky { inner: &mut w.s.sim, head: 200, lose_post: true };
+        sync_pass(&mut owner, &src, &home, &mut lost, &w.host, NOW + 1_000);
+        assert_eq!(w.s.sim.head_seq(), first.0);
+        owner.advance(NOW + 400_000).unwrap();
+        let second = rekey(&mut owner, &mut w.host);
+        let mut flaky = Flaky { inner: &mut w.s.sim, head, lose_post: false };
+        let faults = sync_pass(&mut owner, &src, &home, &mut flaky, &w.host, NOW + 1_000_000);
+        let late = |f: &Fault| matches!(f, Fault::Refused { code, .. } if code == "refused:late");
+        assert!(faults.iter().any(late), "{faults:?}");
+        if head != 200 {
+            assert_eq!((owner.account().head(), owner.late_changes().len()), (second.clone(), 0), "{head}: it waits");
+            sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 1_001_000);
+        }
+        assert_eq!((owner.account().head(), owner.late_changes()), (first, vec![second.1]), "{head}");
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 1_002_000), []);
+    }
+}
+
+/// A home may answer with a head from a while ago. One from before the change ran out of time proves nothing yet.
+#[test]
+fn a_head_from_before_the_time_ran_out_proves_nothing() {
+    struct Old<'a>(&'a mut SimHome, i64);
+    impl Wire for Old<'_> {
+        fn call(&mut self, host: &Host, r: &Request, now_ms: i64) -> Response {
+            let at = if r.url.ends_with("/head") { self.1 } else { now_ms };
+            self.0.call(host, r, at)
+        }
+    }
+    let mut w = world();
+    let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    let before = owner.account().head();
+    let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    engine_finish(&mut owner, &w.host, &src, action);
+    let made = owner.account().head();
+    for (signed, stands) in [(NOW + 300_000, &made), (NOW + 300_001, &before)] {
+        let faults = sync_pass(&mut owner, &src, &home, &mut Old(&mut w.s.sim, signed), &w.host, NOW + 330_000);
+        assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late"), "{faults:?}");
+        assert_eq!(&owner.account().head(), stands);
+    }
+}
+
+/// A home that went back signs new heads too. What a device can't tell apart from what the home once had, because it was
+/// there when it began or came from that home, is never taken back.
+#[test]
+fn a_home_that_went_back_takes_no_change_back() {
+    let mut w = world();
+    let frozen = w.s.sim.clone();
+    w.authority_grows();
+    let (f, _) = w.pass('l', Mode::Honest, NOW + 2_000);
+    assert!(f.is_empty(), "{f:?}");
+    let (home, now) = (w.s.home.clone(), NOW + 600_000);
+    let mut anew = member_engine(&w.s.f, &w.host, &w.laptop_src, &w.laptop_id, now);
+    let before = anew.account().head();
+    assert!(before.0 > frozen.head_seq());
+    for at in [now, now + 1_000] {
+        let mut stale = Wrapped { inner: &mut w.s.sim, mode: Mode::Stale(Box::new(frozen.clone())), seen: vec![] };
+        let faults = sync_pass(&mut anew, &w.laptop_src, &home, &mut stale, &w.host, at);
+        assert!(faults.iter().any(|f| matches!(f, Fault::Refused { code, .. } if code == "refused:late")), "{faults:?}");
+        assert_eq!((anew.account().head(), anew.late_changes().len()), (before.clone(), 0));
+    }
+    // It keeps that with what it saves.
+    let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
+    let me = colophon_core::v05::account::Identity::Member(w.laptop_id.clone());
+    let saved = anew.save([7; 32]).unwrap();
+    let mut kept = Engine::open(w.laptop_src.clone(), w.laptop_src.listing(), me, options, Some(&saved), now).unwrap();
+    kept.load().unwrap();
+    let mut stale = Wrapped { inner: &mut w.s.sim, mode: Mode::Stale(Box::new(frozen)), seen: vec![] };
+    sync_pass(&mut kept, &w.laptop_src, &home, &mut stale, &w.host, now + 2_000);
+    assert_eq!((kept.account().head(), kept.late_changes().len()), (before, 0));
 }
 
 /// A home that called a change late and serves it all the same has it, so it happened.
@@ -769,7 +874,10 @@ fn a_change_called_late_that_the_home_has_stands() {
     assert!(lists.2 && !faults.is_empty(), "{faults:?}");
     assert_eq!(owner.account().head().0, made.0 - 1);
     assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 601_000), []);
-    assert_eq!((owner.account().head(), owner.status().code.as_str()), (made, "ok"));
+    assert_eq!((owner.account().head(), owner.status().code.as_str()), (made.clone(), "ok"));
+    // The files say so as well.
+    let anew = controller_engine(&w.s.f, &w.host, &src, &d, NOW + 602_000);
+    assert_eq!((anew.account().head(), anew.late_changes().len()), (made, 0));
 }
 
 /// The law names the home that orders a library's changes, and the list of homes shows which it is. Until that one
