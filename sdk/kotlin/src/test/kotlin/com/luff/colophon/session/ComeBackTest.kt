@@ -20,6 +20,7 @@ class ComeBackTest {
         var stops = 0
         /** The device would keep a new pair in software. */
         var noHardware = false
+        override suspend fun checkReplace() { if (noHardware) throw KeyCustodyException.NoSecureHardware() }
         override suspend fun replace() {
             if (noHardware) throw KeyCustodyException.NoSecureHardware()
             if (stops > 0) { stops--; throw IllegalStateException("stopped") }
@@ -420,6 +421,9 @@ class ComeBackTest {
         assertFalse(asker.open().syncNow())
         asker.keys.stops = 1
         asker.flow.leave()
+        // It has left, so the library isn't shown as open any more.
+        assertEquals<LibraryFlowState>(LibraryFlowState.Unavailable, asker.flow.state.value)
+        assertNotNull(asker.flow.notice.value)
         assertEquals(removed, asker.keys.id)
         asker.restart()
         assertNotEquals(removed, asker.keys.id)
@@ -446,6 +450,52 @@ class ComeBackTest {
         asker.keys.noHardware = false
         asker.restart()
         assertNotEquals(removed, asker.keys.id)
+        assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
+    }
+
+    /** A device that can't make the new key gives nothing up for it: the library stays open, and can still be read and left. */
+    @Test(timeout = 300_000)
+    fun aDeviceThatCannotMakeTheNewKeyKeepsItsLibrary() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.keys.noHardware = true
+        repeat(2) {
+            for (withPasskey in listOf(false, true)) {
+                asker.flow.askToBeLetInAgain(withPasskey)
+                assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.NoSecureHardware, asker.flow.notice.value)
+                assertEquals(library.libraryId, asker.open().libraryId)
+                assertTrue(asker.open().hasUsableContent)
+                assertEquals(library.libraryId, asker.device.notes.read()?.account)
+                assertEquals(removed, asker.keys.id)
+            }
+            asker.restart()
+        }
+        asker.keys.noHardware = false
+        assertFalse(asker.open().syncNow())
+        asker.flow.askToBeLetInAgain()
+        assertIs<LibraryFlowState.Waiting>(asker.flow.state.value, "${asker.flow.notice.value}")
+        assertNotEquals(removed, asker.keys.id)
+    }
+
+    /** Asking again was cut short, and the person leaves instead: the new key is still made, and nobody is asked. */
+    @Test(timeout = 300_000)
+    fun leavingTakesBackAnAskingThatWasCutShort() = inWorld {
+        val removed = asker.keys.id
+        library.revoke(removed)
+        settled(library)
+        assertFalse(asker.open().syncNow())
+        asker.keys.stops = 2
+        asker.flow.askToBeLetInAgain()
+        assertEquals<LibraryFlowState>(LibraryFlowState.Unavailable, asker.flow.state.value)
+        asker.flow.leave()
+        assertEquals<LibraryFlowState>(LibraryFlowState.Unavailable, asker.flow.state.value)
+        assertNotNull(asker.flow.notice.value)
+        assertEquals(removed, asker.keys.id)
+        asker.restart()
+        assertNotEquals(removed, asker.keys.id)
+        assertNull(asker.device.notes.read(), "it asked after the person left")
         assertIs<LibraryFlowState.FoundRecords>(asker.flow.state.value, "${asker.flow.notice.value}")
     }
 

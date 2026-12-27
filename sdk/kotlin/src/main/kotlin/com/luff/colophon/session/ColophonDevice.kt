@@ -166,6 +166,11 @@ class DeviceApp(
     /** Whether this app can go on with a new key once its library removed the one it has. */
     internal val canReplaceMemberKey: Boolean get() = memberKeys is ReplaceableKeyProvider
 
+    /** Throws when this device can't make the new key, before anything is given up for it. */
+    internal suspend fun checkReplaceMemberKey() {
+        (memberKeys as? ReplaceableKeyProvider ?: throw KeyCustodyException.Unsupported()).checkReplace()
+    }
+
     /** This app was removed and has left: it goes on with a new key ([ColophonDevice.settleRemoval]). */
     internal suspend fun replaceMemberKey() {
         (memberKeys as? ReplaceableKeyProvider ?: throw KeyCustodyException.Unsupported()).replace()

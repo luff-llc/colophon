@@ -1052,6 +1052,8 @@ class DeviceLibraryFlow(
             if (!removed.readItsRemoval && (now.settledSyncState != HomeSyncState.Unauthorized || !now.removedAtHome))
                 throw SessionError.DestinationChanged()
         }
+        // A device that can't make the new key would lose the library here for nothing: it stays as it is.
+        app.checkReplaceMemberKey()
         ColophonDevice.owe(app, note.account, LibraryAddress(note.account, home))
         removed.shutdown()
         keyWatch?.cancel()
@@ -1253,15 +1255,17 @@ class DeviceLibraryFlow(
         val open = session
         val removed = state.value is LibraryFlowState.Removed || open?.state?.value?.removedAtHome == true
         if (!removed) open?.endPush() // a home keeps no address of a removed device
+        val endsPushes = open == null && !removed
         open?.shutdown()
         keyWatch?.cancel()
         waitingKeyFile.delete()
         approvalAsked.value = null
-        if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(endsPushes = open == null); app = original }
+        if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(endsPushes); app = original }
         else {
-            // A library never lets a removed key in again, so the launch below makes a new one.
-            if (removed && app.canReplaceMemberKey) ColophonDevice.owe(app, app.notes.read()?.account, null)
-            ColophonDevice.leave(app, endsPushes = open == null)
+            // A library never lets a removed key in again, so the launch below makes a new one. Not while a second library is
+            // here, which needs the key this app has (a launch that broke off right after it was joined leaves this one open).
+            if (removed && app.canReplaceMemberKey && !journeys.hasPair) ColophonDevice.owe(app, app.notes.read()?.account, null)
+            ColophonDevice.leave(app, endsPushes)
             descriptorFile.delete()
             unsurePasskeyFile.delete()
         }
@@ -1272,9 +1276,10 @@ class DeviceLibraryFlow(
         _entryDates.value = mapOf()
         candidate = null
         machine.reset()
-        // Leaving is done either way; the person hears that this device can't make the key it would go on with.
-        try { launch() } catch (_: KeyCustodyException.NoSecureHardware) {
-            _state.value = LibraryFlowState.Unavailable; _notice.value = LibraryFlowNotice.NoSecureHardware
+        // Leaving is done either way: a launch that fails now doesn't lead back to the library. The person hears why, also
+        // that this device can't make the key it would go on with.
+        try { launch() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            _state.value = LibraryFlowState.Unavailable; _notice.value = failed(e)
         }
     }
 

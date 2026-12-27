@@ -71,6 +71,22 @@ class KeystoreKeys private constructor(
         @JvmSynthetic internal fun over(pairs: KeystorePairs, prefix: String, softwareAllowed: Boolean) =
             KeystoreKeys { materialize(prefix, null, pairs, softwareAllowed) }
 
+        /**
+         * Throws what opening a new pair here would, and keeps nothing: a pair is made as [prefix], which is no pair in use,
+         * and deleted. One that an earlier check left behind goes first.
+         */
+        @JvmSynthetic internal fun check(context: Context, prefix: String) = check(AndroidPairs, prefix, isDebuggable(context))
+        @JvmSynthetic @Synchronized
+        internal fun check(pairs: KeystorePairs, prefix: String, softwareAllowed: Boolean) {
+            val signingAlias = "$prefix.signing"
+            val agreementAlias = "$prefix.agreement"
+            val making = "$prefix.making"
+            val gone = { for (alias in listOf(signingAlias, agreementAlias, making)) pairs.delete(alias) }
+            gone()
+            create(signingAlias, agreementAlias, making, null, pairs, softwareAllowed)
+            gone()
+        }
+
         /** One at a time in a process: another object of the same prefix must not take a pair being made for one left behind. */
         @Synchronized
         private fun materialize(prefix: String, presence: KeystorePresence?, pairs: KeystorePairs, softwareAllowed: Boolean): Loaded {

@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -123,6 +124,11 @@ class LaunchAndSyncTest {
             tablet.flow.checkKeys()
             assertIs<LibrarySyncStatus.Refused>(tablet.session.state.value.syncStatus)
             assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value)
+            // A redirect is no answer at all: that exchange failed.
+            tablet.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url) HttpAnswer(302u, listOf(Header("Location", "https://elsewhere.test/")), ByteArray(0)) else null }
+            assertFalse(tablet.session.syncNow())
+            tablet.flow.checkKeys()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.HomeNotAnswering, tablet.flow.notice.value)
             // It says it has something else there: read again next time, so nothing failed and something is left.
             tablet.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url) HttpAnswer(412u, emptyList(), ByteArray(0)) else null }
             assertTrue(tablet.session.syncNow(), "what it means for its other callers stays")

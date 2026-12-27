@@ -94,6 +94,8 @@ object AndroidDevice {
             // The first use makes the pair, and from then on it is the highest.
             withContext(Dispatchers.IO) { AndroidSession.memberKeys(context, prefix((numbers(aliases()).maxOrNull() ?: 0) + 1)) }.publicKeys()
         }
+        // Its name has no number, so it is never taken for a member key.
+        override suspend fun checkReplace() = withContext(Dispatchers.IO) { KeystoreKeys.check(context, "$KEY_ALIAS.check") }
 
         private companion object {
             val NUMBERED = Regex(Regex.escape(KEY_ALIAS) + "\\.([0-9]+)\\.(?:signing|agreement)")

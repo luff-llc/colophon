@@ -177,6 +177,24 @@ class KeystoreFallbackTest {
         assertEquals(setOf("app.making", "app.signing", "app.agreement"), good.held.keys)
     }
 
+    /** Whether a new pair could be made is found out without keeping one, or touching the pair in use. */
+    @Test
+    fun aCheckKeepsNothing() = runBlocking {
+        val safe = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+        val pairs = Pairs(KeyProperties.SECURITY_LEVEL_SOFTWARE)
+        val used = KeystoreKeys.over(pairs, "app", softwareAllowed = true).publicKeys().signing
+        try { KeystoreKeys.check(pairs, "app.check", softwareAllowed = false); fail("could be made") } catch (_: KeyCustodyException.NoSecureHardware) {}
+        assertEquals(setOf("app.signing", "app.agreement"), pairs.held.keys)
+        KeystoreKeys.check(pairs, "app.check", softwareAllowed = true)
+        pairs.level = safe; pairs.agreementLevel = safe
+        // One that a check left behind when the process ended is no answer, and goes.
+        pairs.diesAfter = "app.check.agreement"
+        try { KeystoreKeys.check(pairs, "app.check", softwareAllowed = false); fail("went on") } catch (_: Error) {}
+        KeystoreKeys.check(pairs, "app.check", softwareAllowed = false)
+        assertEquals(setOf("app.signing", "app.agreement"), pairs.held.keys)
+        assertArrayEquals(used, KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys().signing)
+    }
+
     /** Keys from before the mark have none. */
     @Test
     fun aPairWithoutAMarkLoads() = runBlocking {

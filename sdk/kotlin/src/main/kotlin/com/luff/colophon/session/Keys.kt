@@ -112,6 +112,11 @@ interface AsyncKeyProvider {
  */
 interface ReplaceableKeyProvider : AsyncKeyProvider {
     suspend fun replace()
+    /**
+     * Throws as [replace] would where this device can't make a new key ([KeyCustodyException.NoSecureHardware]), and changes
+     * nothing: the key stays the one in use. Asked before an app gives anything up for a new key.
+     */
+    suspend fun checkReplace() {}
 }
 
 /** A provider failure, classified at its origin (the session keeps storage and core errors apart from it). */
