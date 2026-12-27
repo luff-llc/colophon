@@ -5,7 +5,9 @@
 mod support;
 use colophon_core::model::Outcome;
 use colophon_core::v05::account::{Account, Finished, Identity};
-use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode, Saved};
+use colophon_core::v05::engine::{
+    AuditSuspended, Engine, EngineOptions, OpenMode, RecordSource, Saved, VerifyBatchError,
+};
 use colophon_core::v05::history::Objects;
 use colophon_core::v05::records::{
     judge_records, HeldRecord, Level, Outcome as Admission, RecordAuthority,
@@ -439,6 +441,59 @@ fn different_bytes_at_an_immutable_path_fail_closed() {
     // Sticky: the engine answers nothing more until the host opens a fresh one.
     assert!(e.view("notes").is_err());
     assert!(e.refresh(src2.listing()).is_err());
+}
+
+#[test]
+fn an_audit_read_the_host_declines_while_suspending_keeps_the_engine_and_its_place() {
+    struct Suspending {
+        inner: MemSource,
+        refuse: std::sync::atomic::AtomicBool,
+    }
+    impl RecordSource for Suspending {
+        fn read(&self, path: &str) -> colophon_core::Result<Vec<u8>> {
+            self.inner.read(path)
+        }
+        fn read_many_for_audit(
+            &self,
+            paths: &[String],
+        ) -> Result<Vec<colophon_core::Result<Vec<u8>>>, AuditSuspended> {
+            if self.refuse.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return Err(AuditSuspended);
+            }
+            Ok(self.read_many(paths))
+        }
+    }
+    let w = world(2);
+    let src = std::sync::Arc::new(Suspending {
+        inner: w.src.clone(),
+        refuse: std::sync::atomic::AtomicBool::new(false),
+    });
+    let mut e = Engine::open(
+        src.clone(),
+        w.src.listing(),
+        Identity::Member(w.member.clone()),
+        EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY)
+            .with_modules(support::data_modules::registry()),
+        None,
+        w.f.account.now_ms(),
+    )
+    .unwrap();
+    let steps = e.begin_unlock_epochs();
+    e.finish_unlock_epochs(w.f.host.answer_epochs(&w.member, steps))
+        .unwrap();
+    let held = e.stats().held_paths;
+    assert!(held > 1);
+    let first = e.verify_batch(1).unwrap();
+    assert_eq!(first.checked, 1);
+    src.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(matches!(
+        e.verify_batch(held),
+        Err(VerifyBatchError::Suspended)
+    ));
+    assert!(e.view("notes").is_ok());
+    // The same batch, from where the audit stood.
+    let retry = e.verify_batch(held).unwrap();
+    assert_eq!((retry.checked, retry.remaining), (held - 1, 0));
 }
 
 #[test]

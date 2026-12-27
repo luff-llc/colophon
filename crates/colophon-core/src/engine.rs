@@ -7,6 +7,11 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+/// The host declined to read for an integrity audit before touching storage (the app is being
+/// suspended). It says nothing about the records: the audit is tried again later.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuditSuspended;
+
 /// Host-owned immutable storage. Reads must return one coherent record or an error.
 /// A listing is supplied separately at open/refresh; the core never enumerates storage itself.
 pub trait RecordSource {
@@ -17,6 +22,15 @@ pub trait RecordSource {
     /// its storage. Reads one at a time unless the host does better.
     fn read_many(&self, paths: &[String]) -> Vec<Result<Vec<u8>>> {
         paths.iter().map(|p| self.read(p)).collect()
+    }
+    /// `read_many` for the rolling integrity audit. `Err(AuditSuspended)` only when the host
+    /// declined the whole read because it is being suspended; any other failure is an answer per
+    /// path, and an unreadable record fails the audit closed.
+    fn read_many_for_audit(
+        &self,
+        paths: &[String],
+    ) -> std::result::Result<Vec<Result<Vec<u8>>>, AuditSuspended> {
+        Ok(self.read_many(paths))
     }
     /// Provider content-version token (etag, inode/mtime version, etc.). A changed token
     /// invalidates cached verification even when bytes happen to be identical. None means
@@ -54,6 +68,12 @@ impl<T: RecordSource + ?Sized> RecordSource for Arc<T> {
     }
     fn read_many(&self, paths: &[String]) -> Vec<Result<Vec<u8>>> {
         (**self).read_many(paths)
+    }
+    fn read_many_for_audit(
+        &self,
+        paths: &[String],
+    ) -> std::result::Result<Vec<Result<Vec<u8>>>, AuditSuspended> {
+        (**self).read_many_for_audit(paths)
     }
 }
 

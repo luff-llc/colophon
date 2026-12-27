@@ -8,21 +8,39 @@ import os
 /// open, refresh or load, the rolling audit), and the medium reads that list under one lock and one check of the folder.
 final class MediumSource: HostSource, @unchecked Sendable {
     let medium: any RecordMedium
-    init(_ medium: any RecordMedium) { self.medium = medium }
+    /// Whether the app is being suspended (`LockActivity.isStopping`). Tests give their own.
+    let stopping: @Sendable () -> Bool
+    init(_ medium: any RecordMedium, stopping: @escaping @Sendable () -> Bool = { LockActivity.isStopping }) {
+        self.medium = medium
+        self.stopping = stopping
+    }
 
     // Drain Foundation's autoreleased file reads between callbacks in a long engine job.
     func read(path: String) throws -> Data { try autoreleasepool { try medium.read(path) } }
 
     /// One answer per path, in order. A path the batch left out is read alone, so its own error is the one given.
+    ///
+    /// Once the app's background time has ended, every new file lock is refused (`LockActivity`). That refusal is told
+    /// to the core as the whole call's `storageSuspended`, never as a path that can't be read: the rolling audit then
+    /// keeps the engine and checks the batch again later, where an unreadable record would end the library's session.
     func readMany(paths: [String]) throws -> [HostRead] {
-        try autoreleasepool {
-            let found = try medium.read(paths)
-            return paths.map { path in
-                if let bytes = found[path] { return HostRead(bytes: bytes, error: nil) }
-                do { return HostRead(bytes: try medium.read(path), error: nil) }
-                catch { return HostRead(bytes: Data(), error: String(describing: error)) }
+        do {
+            return try autoreleasepool {
+                let found = try medium.read(paths)
+                return try paths.map { path in
+                    if let bytes = found[path] { return HostRead(bytes: bytes, error: nil) }
+                    do { return HostRead(bytes: try medium.read(path), error: nil) }
+                    catch where Self.isSuspension(error, stopping: stopping()) { throw error }
+                    catch { return HostRead(bytes: Data(), error: String(describing: error)) }
+                }
             }
+        } catch where Self.isSuspension(error, stopping: stopping()) {
+            throw AccountError.Unavailable(code: ColophonError.storageSuspendedCode, detail: "storage suspended the audit read")
         }
+    }
+    /// A lock refused because the app is being suspended: nothing was read.
+    static func isSuspension(_ error: any Error, stopping: Bool = LockActivity.isStopping) -> Bool {
+        error as? StorageError == .busy && stopping
     }
 
     func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }

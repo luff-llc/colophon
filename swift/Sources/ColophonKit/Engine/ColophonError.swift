@@ -6,6 +6,15 @@ import Foundation
 /// `detail` is for logs: the bindings promise it never carries key material, and nothing here adds
 /// any. Branch on the case (or `code`), never on the text.
 public enum ColophonError: Error, Equatable, Hashable, Sendable {
+    /// The code a host gives a read it declined because the app is being suspended (`AccountError.storageSuspended` in
+    /// the core). An integrity audit that met it kept the engine and is tried again later.
+    public static let storageSuspendedCode = "storageSuspended"
+    /// An integrity audit was put off because the app is being suspended: nothing failed.
+    public var isStorageSuspended: Bool {
+        if case .unavailable(let code, _) = self { return code == Self.storageSuspendedCode }
+        return false
+    }
+
     case malformed(code: String, detail: String)
     case badSignature(code: String, check: SignatureCheck?, detail: String)
     case newerFormat(code: String, detail: String)

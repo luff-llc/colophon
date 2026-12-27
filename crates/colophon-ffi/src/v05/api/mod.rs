@@ -92,7 +92,9 @@ pub trait HostSource: Send + Sync {
     /// The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
     /// it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
     /// lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
-    /// whole call fails every path.
+    /// whole call fails every path. During the integrity audit, an `Unavailable` error with code `storageSuspended`
+    /// (`AccountError::storage_suspended`) for the whole call means the host is being suspended and read nothing: the
+    /// audit keeps the engine and tries the batch again later.
     fn read_many(&self, paths: Vec<String>) -> Result<Vec<HostRead>, AccountError>;
     /// A blob chunk's stored bytes: an empty vector means not held here (missing); an error
     /// means inaccessible.
@@ -166,6 +168,32 @@ impl Source {
             busy,
         }
     }
+    /// The host's answer to a `read_many`, one result per path.
+    #[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
+    fn answers(
+        &self,
+        paths: &[String],
+        answers: Result<Vec<HostRead>, AccountError>,
+    ) -> Vec<colophon_core::Result<Vec<u8>>> {
+        let failed = |e: &AccountError| colophon_core::Error(e.detail_text());
+        match answers {
+            Ok(answers) => answers
+                .into_iter()
+                .map(|a| match a.error {
+                    None => Ok(a.bytes.into()),
+                    Some(detail) => {
+                        let e = AccountError::host(detail);
+                        self.note(&e);
+                        Err(failed(&e))
+                    }
+                })
+                .collect(),
+            Err(e) => {
+                self.note(&e);
+                paths.iter().map(|_| Err(failed(&e))).collect()
+            }
+        }
+    }
     fn note(&self, e: &AccountError) {
         if let Ok(mut f) = self.fault.lock() {
             if f.is_none() {
@@ -182,26 +210,19 @@ impl colophon_core::engine::RecordSource for Source {
             colophon_core::Error(e.detail_text())
         })
     }
-    #[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
     fn read_many(&self, paths: &[String]) -> Vec<colophon_core::Result<Vec<u8>>> {
         let _in = InHost::enter(&self.busy);
-        let failed = |e: &AccountError| colophon_core::Error(e.detail_text());
+        let answers = self.host.read_many(paths.to_vec());
+        self.answers(paths, answers)
+    }
+    fn read_many_for_audit(
+        &self,
+        paths: &[String],
+    ) -> Result<Vec<colophon_core::Result<Vec<u8>>>, colophon_core::engine::AuditSuspended> {
+        let _in = InHost::enter(&self.busy);
         match self.host.read_many(paths.to_vec()) {
-            Ok(answers) => answers
-                .into_iter()
-                .map(|a| match a.error {
-                    None => Ok(a.bytes.into()),
-                    Some(detail) => {
-                        let e = AccountError::host(detail);
-                        self.note(&e);
-                        Err(failed(&e))
-                    }
-                })
-                .collect(),
-            Err(e) => {
-                self.note(&e);
-                paths.iter().map(|_| Err(failed(&e))).collect()
-            }
+            Err(e) if e.is_storage_suspended() => Err(colophon_core::engine::AuditSuspended),
+            answers => Ok(self.answers(paths, answers)),
         }
     }
     fn content_version(&self, path: &str) -> colophon_core::Result<Option<String>> {

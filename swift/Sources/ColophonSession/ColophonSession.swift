@@ -195,8 +195,7 @@ import Observation
             if canPublish(lease, generation) {
                 // Cancellation cannot restore an engine the audit already discarded.
                 if case ColophonError.integrity = error, phase == .ready { fail(error) }
-                else if !Task.isCancelled, !(error is CancellationError),
-                        !(error as? StorageError == .busy && LockActivity.isStopping) { lastError = error.localizedDescription }
+                else if !Task.isCancelled, !(error is CancellationError), !Self.isSuspension(error) { lastError = error.localizedDescription }
             }
             throw error
         }
@@ -1713,13 +1712,17 @@ import Observation
         default: lastError = error.localizedDescription
         }
     }
+    /// The app is being suspended and refused a lock, or an audit was put off for that: nothing failed.
+    nonisolated static func isSuspension(_ error: any Error) -> Bool {
+        MediumSource.isSuspension(error) || (error as? ColophonError)?.isStorageSuspended == true
+    }
     /// What last failed the session, for a caller that opened it only to read: the phase alone hides the cause.
     private(set) var lastFailure: (any Error)?
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
         // The app is being suspended and refused the lock: nothing failed. The content stays, and the next foreground
         // entry (`unlock()`) or refresh redoes the work.
-        if error as? StorageError == .busy, LockActivity.isStopping { return }
+        if Self.isSuspension(error) { return }
         // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase
         // the person already sees, not a new fault, so the phase and the readable content stay.
         if phase.isStopped, let colophon = error as? ColophonError, colophon.isNewerFormat || colophon.code.hasPrefix("unavailable") { return }

@@ -184,6 +184,18 @@ impl AccountError {
             detail: cap(detail.as_ref()),
         }
     }
+    /// What a host answers when it declines a read before touching storage because it is being
+    /// suspended (iOS refuses new file locks once background time ends). An integrity audit
+    /// keeps the engine and tries that batch again; any other read error is a fault.
+    pub fn storage_suspended() -> Self {
+        Self::Unavailable {
+            code: "storageSuspended".into(),
+            detail: "storage suspended the audit read".into(),
+        }
+    }
+    pub(crate) fn is_storage_suspended(&self) -> bool {
+        matches!(self, Self::Unavailable { code, .. } if code == "storageSuspended")
+    }
     pub fn host(detail: impl AsRef<str>) -> Self {
         Self::Host {
             code: "host".into(),

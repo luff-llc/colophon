@@ -306,6 +306,72 @@ fn a_locked_engine_refuses_typed_and_does_not_consume_what_was_prepared() {
 }
 
 #[test]
+fn an_audit_the_host_declines_while_suspending_is_retried_and_the_engine_kept() {
+    // iOS: once the app's background time ends, the host refuses new file locks. An audit batch
+    // read then refused is not evidence about the library: the engine stays usable, and the
+    // same batch is checked on the next try. Only the typed code counts as that refusal.
+    struct Switchable {
+        inner: MemSource,
+        error: Arc<Mutex<Option<AccountError>>>,
+    }
+    impl HostSource for Switchable {
+        fn read_many(
+            &self,
+            paths: Vec<String>,
+        ) -> Result<Vec<colophon_ffi::v05::HostRead>, AccountError> {
+            if let Some(error) = self.error.lock().unwrap().take() {
+                return Err(error);
+            }
+            self.inner.read_many(paths)
+        }
+        fn read(&self, path: String) -> Result<Vec<u8>, AccountError> {
+            self.inner.read(path)
+        }
+        fn read_blob(&self, path: String) -> Result<Vec<u8>, AccountError> {
+            self.inner.read_blob(path)
+        }
+    }
+    let suspended = || AccountError::Unavailable {
+        code: "storageSuspended".into(),
+        detail: "storage suspended the audit read".into(),
+    };
+    let mut host = Host::new();
+    let (src, account, d, _m) = world(&mut host);
+    let error = Arc::new(Mutex::new(None));
+    let e = open_over(
+        Box::new(Switchable {
+            inner: src.clone(),
+            error: error.clone(),
+        }),
+        &src,
+        &account,
+        &format!("controller:{d}"),
+    );
+    let ins = e.begin_unlock_slot(0).unwrap();
+    e.finish_unlock_slot(0, host.answer_slot(&ins)).unwrap();
+    let held = e.stats().unwrap().held_paths;
+    *error.lock().unwrap() = Some(suspended());
+    let r = e.verify_batch(held);
+    assert!(
+        matches!(&r, Err(AccountError::Unavailable { code, .. }) if code == "storageSuspended"),
+        "{:?}",
+        r.err()
+    );
+    assert_eq!(e.status().unwrap().kind, StatusKind::Ok);
+    assert!(!e.members().unwrap().is_empty());
+    let retry = e.verify_batch(held).unwrap();
+    assert_eq!((retry.checked, retry.remaining), (held, 0));
+
+    // The same words in an ordinary host error are an unreadable record: fail closed.
+    *error.lock().unwrap() = Some(AccountError::host(suspended().detail()));
+    assert!(matches!(
+        e.verify_batch(held),
+        Err(AccountError::Integrity { .. })
+    ));
+    assert!(matches!(e.status(), Err(AccountError::Integrity { .. })));
+}
+
+#[test]
 fn an_engine_whose_source_changed_answers_nothing_more_not_even_a_read() {
     let mut host = Host::new();
     let (src, account, d, _m) = world(&mut host);
