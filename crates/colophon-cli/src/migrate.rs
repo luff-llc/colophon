@@ -499,11 +499,11 @@ fn migrate_owner(
     };
     let now = env.now();
     let (device_dir, device) = make_device(
-        &env.root,
+        env,
         &mut owner,
         &account,
         home,
-        &format!("{label}'s device"),
+        &crate::second_key::device_name(&label),
         &spaces,
         DEVICE,
         None,

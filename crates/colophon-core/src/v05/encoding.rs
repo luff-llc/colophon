@@ -6,6 +6,7 @@
 use super::{malformed, require, Failure, Result, Unknown};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{Map, Number, Value};
 use sha2::{Digest, Sha256};
 
@@ -53,13 +54,74 @@ pub mod bounds {
     pub const MAX_INTEGER: u64 = (1 << 53) - 1;
 }
 
+/// Read signed JSON into a type, refusing a list that stands for an object. A derived reader
+/// takes the fields of a struct from a list too, by position, which no other reader of the
+/// format does: the two would disagree about the same bytes.
+pub(crate) fn from_signed<T: DeserializeOwned + Serialize>(
+    value: &Value,
+) -> std::result::Result<T, serde_json::Error> {
+    fn listed(given: &Value, read: &Value) -> bool {
+        match (given, read) {
+            (Value::Object(given), Value::Object(read)) => given
+                .iter()
+                .any(|(name, value)| read.get(name).is_some_and(|read| listed(value, read))),
+            (Value::Array(given), Value::Array(read)) => {
+                given.iter().zip(read).any(|(given, read)| listed(given, read))
+            }
+            (Value::Array(_), Value::Object(_)) => true,
+            _ => false,
+        }
+    }
+    let read: T = serde_json::from_value(value.clone())?;
+    if listed(value, &serde_json::to_value(&read)?) {
+        return Err(serde::de::Error::custom("a list stands for an object"));
+    }
+    Ok(read)
+}
+
 /// Encode a JSON value canonically (§2.1): object keys sorted recursively by their UTF-8 bytes,
 /// no insignificant whitespace, strings and numbers exactly as the serde_json 1.0.145 writer
 /// spells them (Ryū for binary64). Non-finite numbers are refused.
 pub fn canonical(value: &Value) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_canonical(value, &mut out, usize::MAX)?;
+    write_canonical(value, &mut out, usize::MAX, write_number)?;
     Ok(out)
+}
+
+/// [`canonical`] for what a 1.0 record holds, where a number may be a fraction. Every number is
+/// spelled as JavaScript spells it (RFC 8785, 3.2.2.3), which leaves each value one spelling that
+/// every reader can give: `15`, `0.000001`, `1e+21`, and no `15.0` or `-0`. A whole number that a
+/// double does not hold is refused: other readers would see another number.
+pub(crate) fn canonical_record(value: &Value) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    write_canonical(value, &mut out, usize::MAX, write_record_number)?;
+    Ok(out)
+}
+
+/// How many bytes the value takes in a record, as every reader counts it.
+pub(crate) fn record_len(value: &Value) -> Result<usize> {
+    let mut out = Vec::new();
+    write_canonical(value, &mut out, usize::MAX, |n, out| {
+        out.extend_from_slice(spelled(n.as_f64().unwrap_or(0.0)).as_bytes());
+        Ok(())
+    })?;
+    Ok(out.len())
+}
+
+/// The value with every number as [`canonical_record`] spells it, a whole number that no double
+/// holds being the nearest one that does: what an older library's record brings to a 1.0 library.
+pub(crate) fn with_record_numbers(value: &Value) -> Value {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .and_then(|f| serde_json::from_str(&spelled(f)).ok())
+            .unwrap_or_else(|| value.clone()),
+        Value::Array(items) => items.iter().map(with_record_numbers).collect(),
+        Value::Object(fields) => Value::Object(
+            fields.iter().map(|(name, value)| (name.clone(), with_record_numbers(value))).collect(),
+        ),
+        _ => value.clone(),
+    }
 }
 
 /// [`canonical`] for a value from outside the core (a tool call's input): refused `malformed`
@@ -76,7 +138,7 @@ pub fn canonical_bounded(value: &Value, max_bytes: usize) -> Result<Vec<u8>> {
 pub fn canonical_bounded_at(value: &Value, max_bytes: usize, max_depth: usize) -> Result<Vec<u8>> {
     within_bounds(value, max_bytes, max_depth.min(MAX_NESTING))?;
     let mut out = Vec::new();
-    write_canonical(value, &mut out, max_bytes)?;
+    write_canonical(value, &mut out, max_bytes, write_number)?;
     Ok(out)
 }
 
@@ -136,18 +198,61 @@ fn within_bounds(value: &Value, max_bytes: usize, max_depth: usize) -> Result<()
     }
 }
 
-fn write_canonical(value: &Value, out: &mut Vec<u8>, limit: usize) -> Result<()> {
+type WriteNumber = fn(&Number, &mut Vec<u8>) -> Result<()>;
+
+fn write_number(n: &Number, out: &mut Vec<u8>) -> Result<()> {
+    if n.as_f64().is_some_and(|f| !f.is_finite()) {
+        return Err(malformed("non-finite number"));
+    }
+    serde_json::to_writer(out, n).map_err(|_| malformed("number"))
+}
+
+fn write_record_number(n: &Number, out: &mut Vec<u8>) -> Result<()> {
+    let text = n.as_f64().filter(|f| f.is_finite()).map(spelled).ok_or_else(|| malformed("non-finite number"))?;
+    if !n.is_f64() && n.to_string() != text {
+        return Err(malformed(format!(
+            "the number {n} is larger than every reader holds exactly: write it as text"
+        )));
+    }
+    out.extend_from_slice(text.as_bytes());
+    Ok(())
+}
+
+/// A finite double as JavaScript's `Number::toString` writes it.
+fn spelled(f: f64) -> String {
+    if f == 0.0 {
+        return "0".into();
+    }
+    // The shortest digits that give this double back, and where its decimal point stands.
+    let text = format!("{:e}", f.abs());
+    let (digits, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+    let digits = digits.replace('.', "");
+    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let zeros = |n: i32| "0".repeat(usize::try_from(n).unwrap_or(0));
+    let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+    let size = match point {
+        1..=21 if count <= point => format!("{digits}{}", zeros(point - count)),
+        1..=21 => {
+            let (whole, rest) = digits.split_at(usize::try_from(point).unwrap_or(0));
+            format!("{whole}.{rest}")
+        }
+        -5..=0 => format!("0.{}{digits}", zeros(-point)),
+        _ => {
+            let (first, rest) = digits.split_at(1);
+            let dot = if rest.is_empty() { "" } else { "." };
+            format!("{first}{dot}{rest}e{:+}", point - 1)
+        }
+    };
+    if f < 0.0 { format!("-{size}") } else { size }
+}
+
+fn write_canonical(value: &Value, out: &mut Vec<u8>, limit: usize, number: WriteNumber) -> Result<()> {
     let over = |out: &Vec<u8>, more: usize| out.len().saturating_add(more) > limit;
     match value {
         Value::Null => out.extend_from_slice(b"null"),
         Value::Bool(true) => out.extend_from_slice(b"true"),
         Value::Bool(false) => out.extend_from_slice(b"false"),
-        Value::Number(n) => {
-            if n.as_f64().is_some_and(|f| !f.is_finite()) {
-                return Err(malformed("non-finite number"));
-            }
-            serde_json::to_writer(&mut *out, n).map_err(|_| malformed("number"))?;
-        }
+        Value::Number(n) => number(n, out)?,
         Value::String(s) => {
             // An escape only lengthens a string, so this is checked before it is written.
             if over(out, s.len().saturating_add(2)) {
@@ -161,7 +266,7 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>, limit: usize) -> Result<()>
                 if i > 0 {
                     out.push(b',');
                 }
-                write_canonical(item, out, limit)?;
+                write_canonical(item, out, limit, number)?;
             }
             out.push(b']');
         }
@@ -179,7 +284,7 @@ fn write_canonical(value: &Value, out: &mut Vec<u8>, limit: usize) -> Result<()>
                 }
                 serde_json::to_writer(&mut *out, key).map_err(|_| malformed("key"))?;
                 out.push(b':');
-                write_canonical(&map[key], out, limit)?;
+                write_canonical(&map[key], out, limit, number)?;
             }
             out.push(b'}');
         }
@@ -242,6 +347,24 @@ pub fn canonical_body(bytes: &[u8], bound: usize) -> Result<Value> {
     require(value.is_object(), "body is not a JSON object")?;
     require(canonical(&value)? == bytes, "body is not canonical JSON")?;
     Ok(value)
+}
+
+/// Every number in `value` is whole and at most 2^53 − 1 either way, so that every reader holds
+/// it exactly and spells it the same.
+pub(crate) fn numbers_are_whole(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => {
+            n.as_i64().is_some_and(|n| n.unsigned_abs() <= bounds::MAX_INTEGER)
+        }
+        Value::Array(items) => items.iter().all(numbers_are_whole),
+        Value::Object(fields) => fields.values().all(numbers_are_whole),
+        _ => true,
+    }
+}
+
+/// The entry `seq` of a branch, the first being 1.
+pub(crate) fn nth<T>(branch: &[T], seq: u64) -> Option<&T> {
+    usize::try_from(seq.checked_sub(1)?).ok().and_then(|at| branch.get(at))
 }
 
 /// Lowercase hex SHA-256 of exact bytes (§2.2).
@@ -589,6 +712,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_list_never_stands_for_a_signed_object() {
+        use crate::v05::{slots::Slot, vault::SealedBox};
+        use serde_json::json;
+        let (a, b) = ("QUFB", "QkJC");
+        let seal = json!({"enc": a, "ciphertext": b});
+        let slot = |sealed: Value| json!({"kind": "sealed", "controllers": ["c"], "label": "l", "sealed": sealed});
+        assert!(from_signed::<SealedBox>(&seal).is_ok());
+        assert!(from_signed::<Slot>(&slot(seal)).is_ok());
+        assert!(from_signed::<SealedBox>(&json!([a, b])).is_err());
+        assert!(from_signed::<Slot>(&slot(json!([a, b]))).is_err());
+        assert!(from_signed::<Slot>(&json!(["sealed", ["c"], "l", {"enc": a, "ciphertext": b}])).is_err());
+        let child = json!({"key": "k", "kind": "note", "payload": {}});
+        let batch = |child: Value| json!({"key": "k", "evidence": {}, "children": [child]});
+        assert!(from_signed::<crate::imports::ImportBatch>(&batch(child)).is_ok());
+        assert!(from_signed::<crate::imports::ImportBatch>(&batch(json!(["k", "note", {}, false]))).is_err());
+    }
+    #[test]
     fn canonical_accepts_only_exact_bytes() {
         for ok in [
             br#"{}"#.as_slice(),
@@ -622,6 +762,27 @@ mod tests {
             );
         }
         assert!(canonical_body(br#"{"a":1}"#, 6).is_err());
+    }
+
+    #[test]
+    fn a_record_spells_a_number_as_javascript_does() {
+        // The texts are what `String(number)` gives there.
+        for text in [
+            "0", "15", "-15", "0.5", "-0.1", "2.75", "123.456", "0.000001", "0.0000012", "1e-7", "1.5e-7",
+            "100000000000000000000", "123456789012345680000", "1e+21", "1.2e+21", "9007199254740991",
+            "9007199254740992", "18446744073709552000", "5e-324", "1.7976931348623157e+308",
+        ] {
+            let value = strict_parse(format!("[{text}]").as_bytes()).unwrap();
+            let bytes = canonical_record(&value);
+            assert_eq!(String::from_utf8(bytes.unwrap()).unwrap(), format!("[{text}]"));
+        }
+        for text in ["15.0", "-0", "-0.0", "1e-6", "1e21", "1e2", "0.10", "9007199254740993", "18446744073709551615"] {
+            let raw = format!("[{text}]");
+            let value = strict_parse(raw.as_bytes()).unwrap();
+            assert!(canonical_record(&value).map_or(true, |bytes| bytes != raw.as_bytes()), "{text}");
+            let nearest = with_record_numbers(&value);
+            assert_eq!(strict_parse(&canonical_record(&nearest).unwrap()).unwrap(), nearest, "{text}");
+        }
     }
 
     #[test]

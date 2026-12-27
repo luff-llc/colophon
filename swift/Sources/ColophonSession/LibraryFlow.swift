@@ -46,6 +46,9 @@ public enum LibraryProblem: Sendable, Equatable {
     case homeGone
     /// A test library whose end date has passed (nil: the date isn't known). It no longer syncs.
     case testLibraryEnded(Date?)
+    /// What the person decided about this device's two libraries is in a library that can't be read here. Nothing is
+    /// decided for them: they can try again, or open the other library as it is.
+    case choiceUnread(UnreadChoice)
     /// Anything else. Nothing on the device was changed.
     case other
 
@@ -53,9 +56,23 @@ public enum LibraryProblem: Sendable, Equatable {
     public var canLeave: Bool {
         switch self {
         case .homeGone, .testLibraryEnded, .other: true
-        case .updateRequired, .keysUnavailable, .deviceFull: false
+        // Leaving would set aside one library's records and forget the other.
+        case .updateRequired, .keysUnavailable, .deviceFull, .choiceUnread: false
         }
     }
+}
+
+/// The library whose copy on this device couldn't be read when a launch looked for the person's decision, and the one
+/// that can be opened without it.
+public struct UnreadChoice: Sendable, Equatable {
+    public var pair: LibraryPair
+    public var unread: LibrarySide
+    public var unreadName: String
+    public var otherName: String
+    /// The copy was written by a newer version: updating the app reads it.
+    public var needsUpdate: Bool
+    /// The decision was read, and it names the library that can't be opened. False: the decision itself is what's missing.
+    public var choiceKnown: Bool
 }
 
 /// How the open library's sync stands, for the Library row, the page header and the status line over the content.
@@ -70,6 +87,10 @@ public enum LibrarySyncStatus: Sendable, Equatable {
     case refused(LibraryRefusal, lastSynced: Date?)
     /// The home stopped accepting this device's calls, or the exchange could not finish.
     case notAccepted(lastSynced: Date?)
+    /// The library has a change this version of the app can't read. Changes stay on this device until the app is updated.
+    case updateNeeded(lastSynced: Date?)
+    /// The home says this device was removed from the library. What it holds stays readable; nothing new comes or goes.
+    case removed(lastSynced: Date?)
 }
 
 /// Why a home refused this device's changes, as a person can act on it.
@@ -188,6 +209,15 @@ public struct WaitingForDevice: Sendable, Equatable {
     public var declined: Date?
     /// The device of the library that answered this device's short code ("Mike's iPad"), when it came that way.
     public var answeredBy: String?
+    /// What this device shows of its own request: twelve characters in three groups, such as `K7QF 9M2T XC4D`. Show it as
+    /// long as this device waits. The device that lets it in shows the same, unless its camera read the request.
+    public var check: String?
+    /// The library's address came by a short code, through a home: ask with `LibraryFlowWords.Check` whether the other
+    /// device shows the same check, and answer `joiningCheckMatches(_:)` or `joiningCheckDiffers(_:)`. The library opens
+    /// here in no app before They Match.
+    public var comparesCheck = false
+    /// This device was let in, and only `comparesCheck` keeps the library closed here: show the check, not the code.
+    public var wasLetIn = false
     public init(code: String, link: URL?, approvers: [String], canUsePasskey: Bool) {
         self.code = code; self.link = link; self.approvers = approvers; self.canUsePasskey = canUsePasskey
     }
@@ -231,11 +261,27 @@ public enum LetInProblem: Sendable, Equatable {
     case codeNotFound
     /// The library's home could not be asked about the code.
     case cannotReachHome
+    /// Another request is being compared in this app, such as in another window: finish it there, or wait ten minutes.
+    case comparingAnother
+    /// Five requests were read in this app within the hour and not confirmed: the next one an hour after the first.
+    case tooManyTries
+    /// Its name or what it asks for holds line breaks or other characters that can change how the words beside them look.
+    case notPlain
+}
+
+/// Where a code given to `read(code:from:)` came from. Say `.camera` only for a code this app's
+/// own live camera has just read from the other device's screen; a picture, a link, a file or a list is `.relayed`.
+public enum CodeSource: Sendable, Equatable {
+    /// This device's camera read it off the asking device's own screen.
+    case camera
+    /// Anything else: pasted, opened as a link, or from the home (`LibraryJoinRequest.code`, `LibraryDeviceRequest.code`).
+    /// The person compares the request's check on both devices before it can be allowed.
+    case relayed
 }
 
 /// A device waiting at the library's home to be let in (its request posted to the home's inbox): who asks, what for,
 /// when it asked and when the request ends. Shown in Let a Device In and as a notice on the Library page, with Allow
-/// (`read(code:)` with `code`, then `allow`) and Don't Allow (`dontAllow(_:)`).
+/// (`read(code:from:)` with `code` and `.relayed`, `confirmCheck(of:)`, then `allow`) and Don't Allow (`dontAllow(_:)`).
 public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     /// The asking device's member ID.
     public var id: String
@@ -244,13 +290,22 @@ public struct LibraryJoinRequest: Sendable, Equatable, Identifiable {
     public var reads: [String]
     public var changes: [String]
     public var suggests: [String]
+    /// The services it asks to sign for. A row that names them allows none: that is `DeviceAsking.allowedServices`.
+    public var services: [ServiceTerms]
+    /// It also asks for something that is never given here (`DeviceAsking.asksForMore`).
+    public var asksForMore: Bool
     public var asked: Date
     public var ends: Date
-    /// Its request as one line, for `read(code:)`.
+    /// Its request as one line, for `read(code:from:)` with `.relayed`.
     public var code: String
-    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], asked: Date, ends: Date,
-                code: String) {
+    /// Whether the asking app is new enough for this library; its words are `LibraryFlowWords.appAge(_:)`.
+    public var appAge: LibraryAppAge = .fine
+    /// What the asking app said it reads.
+    var appReads: UInt32?
+    public init(id: String, name: String, reads: [String], changes: [String], suggests: [String] = [], services: [ServiceTerms] = [],
+                asksForMore: Bool = false, asked: Date, ends: Date, code: String) {
         self.id = id; self.name = name; self.reads = reads; self.changes = changes; self.suggests = suggests
+        self.services = services; self.asksForMore = asksForMore
         self.asked = asked; self.ends = ends; self.code = code
     }
 }
@@ -289,6 +344,8 @@ public struct RemovedDevice: Sendable, Equatable {
     /// The library has a passkey this device could use to come back in (`signInWithPasskey()` from `.removed`): a fresh
     /// key for this device, let in by the passkey.
     public var canUsePasskey = false
+    /// The library has a home, so this device can ask to be let in again (`askToBeLetInAgain(withPasskey:)`).
+    public var canAskAgain = false
     public init(since: Date?, canStillRead: Bool) { self.since = since; self.canStillRead = canStillRead }
     public init(since: Date?, canStillRead: Bool, canUsePasskey: Bool) {
         self.init(since: since, canStillRead: canStillRead)
@@ -340,6 +397,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case homeAddressInvalid
         /// The home did not accept the setup code, or answered nothing usable.
         case homeRefused
+        /// The home called `name` is too old for this library, or for the change: it has to be updated first. Nothing
+        /// changed. `name` is empty when it isn't known.
+        case homeNeedsUpdate(name: String)
         /// The main home, or the only home, cannot be removed; make another home the main one first.
         case homeCannotRemove
         /// What was typed is not a library address (`<library ID> <home>`).
@@ -348,12 +408,29 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case joinFailed(JoinProblem, restored: Bool)
         /// This device stopped asking. `restored`: the library it had before is back.
         case joinStopped(restored: Bool)
+        /// The person said the device that answered this one's code shows another check: this device stopped asking.
+        /// `restored`: the library it had before is back.
+        case joiningCheckDiffered(restored: Bool)
         /// The device was let in, but the change has not reached the home yet: it gets in once this device syncs.
         case letInNotSent(name: String)
+        /// It was let in without everything it asked for: a service the screen didn't allow, or something never given here.
+        /// Not `sent`: it gets in once this device syncs.
+        case letInWithLess(name: String, sent: Bool)
+        /// It asks only for services, and none was allowed (`DeviceAsking.allowedServices`): it was not let in, and the
+        /// request can still be answered.
+        case noServiceAllowed(name: String)
+        /// Opened as it is, without the other library on this device, whose copy couldn't be read (`openWithoutUnread`).
+        case openedWithout(name: String)
         /// Find My Library found no library, or could not look: why (`HomeProvisioning.find(setupCode:)`).
         case hostedLookup(HomeLookupFailure)
         /// Only a device that can change the library's keys, or its passkey, lets another device in.
         case cannotLetIn
+        /// The request's check has not been compared yet (`LibraryFlow.confirmCheck(of:)`), so it was not let in.
+        case checkNotCompared(name: String)
+        /// The person said the asking device shows another check: the request was turned away.
+        case checkDiffered(name: String, kind: DeviceAsking.Kind)
+        /// The request was read more than ten minutes ago: it has to be read again before it can be let in.
+        case checkTooLate(name: String)
         /// A new key (`name`) waits the library's recovery delay before it takes effect: until `until`, when known.
         case keyWaiting(name: String, until: Date?)
         /// Removing a key waits the library's recovery delay: until `until`, when known.
@@ -364,9 +441,34 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case accessWaiting(name: String, until: Date?)
         /// This device became a key of the library (after Make This Device a Key).
         case becameKey
+        /// Removing the key `name` is part of a change that does more: the person sees all of it in Waiting Changes and
+        /// finishes it there.
+        case keyRemovedWithMore(name: String)
+        /// The device `name` was removed, and a key with its name stays: it may be the device's.
+        case deviceMayHoldKey(name: String)
+        /// The change still waits: until `until`, when a home recorded it.
+        case changeWaiting(until: Date?)
+        /// Finishing the change would take back what someone wrote while it waited, or put out someone let in since: it
+        /// stays waiting.
+        case changeStaysWaiting
+        /// The library moved on since the person read the change, which may do something else now. Nothing was done.
+        case changeReadsDifferently
+        /// What waits is not what the person read before they stopped it all. Nothing was stopped. The screen shows what
+        /// waits now, and offers `stopAllChanges()`: someone who keeps making changes can't hold off a stop.
+        case waitingChanged
+        /// The change took effect meanwhile, or was called off.
+        case changeNoLongerWaits
+        /// As `changeNoLongerWaits`, and what still waits is this device's own permission to bring items in.
+        case onlyBringInWaits
+        /// What waited was stopped, and there is more to say: some of what the person read had taken effect or was called
+        /// off before, the home doesn't have the stop yet, or something else waits by now. For the last, offer
+        /// `stopAllChanges()` as after `waitingChanged`.
+        case changesStopped(StoppedChanges)
+        /// This device could not finish the change; another one that can change the library's keys may.
+        case changeNotFinishedHere
     }
     /// Why it didn't finish, when the flow knows: shown under the notice in plain words.
-    public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable, earlierHomeUnreachable, iCloudStopped }
+    public enum Cause: Sendable, Equatable { case libraryDidNotOpen, changedMeanwhile, homeUnreachable, earlierHomeUnreachable, iCloudStopped, historyUnclear }
     public var id: UUID
     public var kind: Kind
     public var cause: Cause?
@@ -395,6 +497,8 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     /// A removal of this key is waiting; it stops being a key at `removingAt`, when known.
     public var isBeingRemoved = false
     public var removingAt: Date?
+    /// The change that removes it does more than that: it is finished from the list of waiting changes (`LibraryFlow.finishChange`), not by removing the key again.
+    public var isRemovedWithMore = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner
@@ -409,12 +513,22 @@ public struct LibraryDevice: Sendable, Equatable, Identifiable {
     public var lastSeen: Date?
     /// The key of the library this device holds (it was made a key), removed with it. Nil when it holds none.
     public var keyID: String?
+    /// The library has a key with this device's name that names no device, and nothing says whose it is. Removing the device
+    /// leaves that key: say so before, and point to Keys.
+    public var mayHoldKey = false
     /// The parts it reads, changes and may only suggest changes to.
     public var reads: [String] = []
     public var changes: [String] = []
     public var suggests: [String] = []
+    /// The services it may sign for; nil when this device can't list them (its access has conditions, or it may start
+    /// sessions of its own).
+    public var services: [ServiceTerms]? = []
     /// When its access ends, if it was let in for a while.
     public var ends: Date?
+    /// How it keeps up with the library: the worst of its apps. Nil while no home has said.
+    public var following: LibraryFollowing?
+    /// The app `following` is about, when it said its name.
+    public var followingApp: String?
     public init(id: String, name: String, isThisDevice: Bool, added: Date?, lastSeen: Date?) {
         self.id = id; self.name = name; self.isThisDevice = isThisDevice; self.added = added; self.lastSeen = lastSeen
     }
@@ -428,9 +542,17 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
     public var changes: [String]
     /// The parts where changes need the person's approval.
     public var suggests: [String]
+    /// The services it may sign for, none once its access ended; nil when this device can't list them (its access has
+    /// conditions, or it may start sessions of its own).
+    public var services: [ServiceTerms]? = []
     public var ends: Date?
     /// Its access ended (`ends` passed): it stays listed so it can be given access again.
     public var hasEnded = false
+    /// When a home last saw it. Nil while none has.
+    public var lastSeen: Date?
+    /// How it keeps up with the library, and the app that is about: as `LibraryDevice` has them.
+    public var following: LibraryFollowing?
+    public var followingApp: String?
     var account: String?
     public internal(set) var isAgent = false
     var grantSequence: UInt64?
@@ -443,7 +565,8 @@ public struct LibraryAccess: Sendable, Equatable, Identifiable {
 /// Review of one grant under the current law. While expired these are the rights
 /// that would return, never evidence of current access.
 public struct LibraryRenewal: Sendable, Equatable, Decodable {
-    public enum Result: Sendable, Equatable { case confirmed, reviewAgain, unconfirmed }
+    /// `waiting`: signed, and in force once the library's own delay is over.
+    public enum Result: Sendable, Equatable { case confirmed, waiting, reviewAgain, unconfirmed }
     public struct Record: Sendable, Equatable, Decodable {
         public enum Level: String, Sendable, Decodable { case read = "Read", propose = "Propose", write = "Write" }
         public let namespace: String
@@ -471,9 +594,10 @@ public struct LibraryRenewal: Sendable, Equatable, Decodable {
 
     public var latestEnd: Date? { limit.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 
+    /// The same access, whatever its end: a renewal moves that, and the library's own limit with it.
     func sameGrant(as other: Self) -> Bool {
         account == other.account && member == other.member && name == other.name && since == other.since
-            && limit == other.limit && records == other.records && services == other.services && remaining == other.remaining
+            && records == other.records && services == other.services && remaining == other.remaining
     }
 }
 
@@ -498,6 +622,91 @@ public struct LibraryHome: Sendable, Equatable, Identifiable {
     }
 }
 
+/// A change to the library that waits out its delay, with everything it is known to do. `LibraryFlowWords.waitingChange`
+/// says it; `LibraryFlow.finishChange` takes the one the person read.
+public struct LibraryWaitingChange: Sendable, Equatable, Identifiable {
+    /// Whether the person read all that waits `now`, with what each does: one they read that waits no more makes no
+    /// difference, nor does a wait that ended meanwhile. An `id` is made from all its change says and who signed it.
+    public static func same(_ shown: [Self], _ now: [Self]) -> Bool {
+        now.allSatisfy { change in shown.contains { $0.id == change.id && $0.does == change.does } }
+    }
+    /// A key, device, app or agent. `name` is nil when the library has none for it.
+    public struct Party: Sendable, Equatable {
+        public var name: String?
+        public var isThisDevice: Bool
+        /// When a passkey or security key was made, which tells it from another of its kind.
+        public var made: Date?
+        public init(name: String?, isThisDevice: Bool = false, made: Date? = nil) {
+            self.name = name; self.isThisDevice = isThisDevice; self.made = made
+        }
+    }
+    /// `changesRules`: it may change the library's keys and rules. Otherwise it only lets others in, `hasLimits`: within
+    /// limits of its own.
+    public struct NewKey: Sendable, Equatable {
+        public var key: Party
+        public var changesRules: Bool
+        public var hasLimits: Bool
+        public init(key: Party, changesRules: Bool, hasLimits: Bool = false) {
+            self.key = key; self.changesRules = changesRules; self.hasLimits = hasLimits
+        }
+    }
+    public struct Effects: Sendable, Equatable {
+        public var letsIn: [Party] = []
+        public var putsOut: [Party] = []
+        public var givesMore: [Party] = []
+        /// Someone can change less than now, as far as this device can tell.
+        public var takesWriting = false
+        public var addsKeys: [NewKey] = []
+        public var removesKeys: [Party] = []
+        /// It changes which homes keep the library, or which one is the main one.
+        public var changesHomes = false
+        /// The hosts of the homes it lets in.
+        public var newHomes: [String] = []
+        public var isRecovery = false
+        /// Nothing here proves that this is all: it may change other rules of the library too.
+        public var mayDoMore = true
+        public init() {}
+        /// What `change` does, its keys, devices, apps and agents named by `party` (an ID, and the label the change gives).
+        init(_ change: WaitingChange, party: (String, String?) -> Party) {
+            letsIn = change.admits.map { party($0.id, $0.label) }
+            putsOut = change.removes.map { party($0, nil) }
+            givesMore = change.widens.map { party($0, nil) }
+            takesWriting = change.endsWriting
+            addsKeys = change.addsKeys.map {
+                NewKey(key: party($0.id, $0.label), changesRules: change.addsOwners.contains($0.id), hasLimits: change.addsLimited.contains($0.id))
+            }
+            removesKeys = change.dropsKeys.map { party($0, nil) }
+            changesHomes = change.homes
+            for endpoint in change.homeEndpoints {
+                let host = URL(string: endpoint)?.host() ?? endpoint
+                if !newHomes.contains(host) { newHomes.append(host) }
+            }
+            isRecovery = change.recovery
+            // The one proof the core gives that a change does nothing beside what its fields name.
+            mayDoMore = !change.removesKeyOnly
+        }
+    }
+    public enum Finish: Sendable, Equatable {
+        /// Its wait is over, and this device can finish it.
+        case now
+        /// It still waits: for its date, or for a home to record it.
+        case later
+        /// This device can't: its key may not change the library's keys, or is one the change removes.
+        case elsewhere
+    }
+    public var id: String
+    /// Whose key signed it.
+    public var madeBy: Party
+    public var does: Effects
+    /// A home recorded it, which its wait counts from. Before that `due` is the earliest it can take effect.
+    public var isRecorded: Bool
+    public var due: Date
+    public var finish: Finish
+    public init(id: String, madeBy: Party, does: Effects, isRecorded: Bool, due: Date, finish: Finish) {
+        self.id = id; self.madeBy = madeBy; self.does = does; self.isRecorded = isRecorded; self.due = due; self.finish = finish
+    }
+}
+
 /// A request another device showed, read and checked, for the person to allow or refuse.
 public struct DeviceAsking: Sendable, Equatable, Identifiable {
     /// What is asking: another device of the person's, an app from another maker, or an agent (a program acting for them).
@@ -519,15 +728,40 @@ public struct DeviceAsking: Sendable, Equatable, Identifiable {
         let extra: [String]
     }
     var operations: [OperationScope] = []
-    var services: [ServiceTerms] = []
+    /// Whether the asking app is new enough for this library, to say before the person allows it. It stops nothing: `allow`
+    /// works all the same. Its words are `LibraryFlowWords.appAge(_:)`.
+    public var appAge: LibraryAppAge = .fine
+    /// The services it asks to sign for.
+    public var services: [ServiceTerms]
+    /// The services Allow gives it. None until the screen sets this to those of `services` it shows the person, each with the
+    /// purposes it shows (all of them, or fewer). `LibraryFlowWords.letIn` says which are given and which are not, so set it
+    /// before asking for those words.
+    public var allowedServices: [ServiceTerms] = []
+    /// It also asks for something that is never given here: to let sessions it starts sign for its services, to bring
+    /// another library in, or something this version doesn't know.
+    public internal(set) var asksForMore = false
+    /// What Allow leaves out of the services it asks for.
+    var servicesLeftOut: [ServiceTerms] {
+        services.compactMap { asked in
+            let given = allowedServices.filter { $0.audience == asked.audience }.flatMap(\.purposes)
+            let left = given.contains("*") ? [] : asked.purposes.filter { !given.contains($0) }
+            return left.isEmpty ? nil : ServiceTerms(audience: asked.audience, purposes: left)
+        }
+    }
     /// The end of its access. Starts as the end the request asks for (nil: none); the approving screen may set an earlier
     /// one before `allow`, never a later one.
     public var ends: Date?
     /// The end the request itself asked for, kept so the screen cannot offer a later one.
     public let askedEnd: Date?
+    /// The check of the request, as the asking device shows its own: twelve characters in three groups, such as
+    /// `K7QF 9M2T XC4D`. Shown for a device also when the camera read it, as the other device may ask its person.
+    public internal(set) var check: String?
+    /// The request came another way than the camera: `allow` refuses it until the person says that the asking device
+    /// shows the same `check` (`confirmCheck(of:)`). When it doesn't, `checkDoesNotMatch(of:)`.
+    public internal(set) var comparesCheck = false
     public init(id: String, name: String, kind: Kind = .device, reads: [String], changes: [String],
-                suggests: [String] = [], ends: Date? = nil) {
-        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes
+                suggests: [String] = [], services: [ServiceTerms] = [], ends: Date? = nil) {
+        self.id = id; self.name = name; self.kind = kind; self.reads = reads; self.changes = changes; self.services = services
         self.suggests = suggests; self.ends = ends; self.askedEnd = ends
     }
 }
@@ -557,19 +791,44 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     // Bind the decision to the exact app and registration shown, even if another
     // proposal for the same name arrives before the person answers.
     var registrationID: String?
-    var destination: LibraryApp?
+    /// The app a yes is about, in a suggestion for `library`. Its ID is the suggester's own, or one the library knows.
+    public internal(set) var destination: LibraryApp?
+    /// The name, publisher and link of `destination` are only what the suggester says: the library doesn't have them yet.
+    /// Don't show or open its link before the person said yes.
+    public internal(set) var destinationIsClaimed = false
+    /// What the library has of `destination` now, which a yes would replace.
+    public internal(set) var replaces: LibraryApp?
     // The identity and component revisions are part of the decision rechecked before signing.
     var reviewContext: UUID?
     var reviewedHeads: [String] = []
     var bookReviewed = false
     /// Whether the full change could be shown and its target is available.
     public var canAccept: Bool {
+        // Several records at once are shown by the app whose they are, not in one line here.
+        if kind == "colophon.suggest" { return false }
         if namespace == "reading.books" { return bookReviewed }
-        return destination != nil || !(namespace == "library" && ["app", "default"].contains(kind))
+        // In `library` only an app and a default say what a yes would do, and they name their app.
+        return namespace != "library" || (["app", "default"].contains(kind) && destination != nil)
     }
     public init(id: String, namespace: String, from: String, kind: String, line: String?) {
         self.id = id; self.namespace = namespace; self.from = from; self.kind = kind; self.line = line
     }
+}
+
+/// What became of a person's answer to one suggestion.
+public enum SuggestionAnswer: Sendable, Equatable {
+    /// The library holds it.
+    case settled
+    /// Another device had answered the other way, and that stands.
+    case differs(accepted: Bool)
+    /// An app's details and its place as the default were answered in opposite ways.
+    case split(detailsAccepted: Bool)
+    /// Saved on this device. The library’s decision couldn’t be confirmed yet.
+    case unconfirmed
+    /// Nothing was signed. With no notice, it can’t be accepted here, is gone, or is no longer
+    /// what the person was shown: read the suggestions again. While `LibraryFlow.leavingBehind`
+    /// asks, a yes there answers it.
+    case notAnswered(LibraryNotice?)
 }
 
 /// The flow an app holds for the life of its process. Implemented in `ColophonSession`
@@ -586,6 +845,20 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var isOffline: Bool { get }
     /// How the open library's sync stands, with when it last synced.
     var syncStatus: LibrarySyncStatus { get }
+    /// A change the person started that waits for their word, because some devices couldn't follow the library after it.
+    /// Nothing changed yet.
+    var leavingBehind: LibraryLeavingBehind? { get }
+    /// The person said go ahead: runs that change again.
+    func continueLeavingBehind() async
+    /// The person said no: nothing changed.
+    func keepEveryone()
+    /// This app's own access to its data was removed or ran out, while this device is still in the library.
+    var ownAccessEnded: LibraryOwnAccessEnded? { get }
+    /// Gives this app its access back. Only when `ownAccessEnded` says it can.
+    func giveOwnAccessBack() async
+    /// Since when the library has had changes this version of the app can't read. Set only after an hour of it, and
+    /// only on evidence that this version is too old: a home that hands over nothing, or something broken, never sets it.
+    var cannotFollowSince: Date? { get }
     /// The one-key nudge is due (enough items or days, not asked too often).
     var passkeyNudgeDue: Bool { get }
     /// Whether a device can ask to be let in with a code.
@@ -598,6 +871,11 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     var access: [LibraryAccess] { get }
     /// A key this device is still adding (see `LibraryPendingKey`). Nil when none.
     var pendingKey: LibraryPendingKey? { get }
+    /// The changes that wait out the library's delay, each with all it does.
+    var waitingChanges: [LibraryWaitingChange] { get }
+    /// Stopping the changes that wait also stops this device's own permission to bring items in, which `waitingChanges`
+    /// leaves out. Say so before (`LibraryFlowWords.StopChange.message(bringIn:)`).
+    var stopsBringIn: Bool { get }
     /// The keys this device holds or is adding, for notices to tell the person's own change from another's.
     var ownKeyIDs: Set<String> { get }
     /// The parts of the library this app can give a device, app or agent access to, for the Edit Access screen.
@@ -670,6 +948,11 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Whether the app can find a library it hosts from the person's purchase or a rented home's setup code
     /// (`findHostedLibrary(setupCode:)`). Only where `canUseAnotherLibrary`.
     var canFindHostedLibrary: Bool { get }
+    /// Whether agents the person let in may know what they do in the apps on this device as it happens (what plays, what is
+    /// open), before anything is saved. One switch for every app on the device, off until the person turns it on. Nil while
+    /// this app tells nothing, so its screens show no switch.
+    var followAlong: Bool? { get }
+    func setFollowAlong(_ on: Bool)
 
     /// Reads the device and settles `state`. On a device with nothing, makes the library
     /// silently and ends in `.open(.created)`. If a passkey for a library is immediately
@@ -702,6 +985,18 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func removeKey(_ id: String) async
     /// Finishes adding `pendingKey` once its wait is over: one more prompt for that key, then it opens the library alone.
     func finishPendingKey() async
+    /// Finishes the waiting change the person read whole (`shown`), once its wait is over: with the passkeys and security
+    /// keys that stay, where it removes a key. One the library moved on from, or that would take back what someone wrote
+    /// while it waited, stays waiting, with a notice.
+    func finishChange(_ shown: LibraryWaitingChange) async
+    /// Calls off every change that waits, not one alone. `shown` is all of `waitingChanges` as it was when the person was
+    /// asked, not as it is when they answer: when something else waits by then, nothing is stopped, with a notice, and
+    /// `waitingChanges` has it to read. It has no default: an app's own flow that still has `stopChanges()` must change.
+    func stopChanges(_ shown: [LibraryWaitingChange]) async
+    /// Calls off whatever waits, read or not, at once: this call checks nothing and asks nothing. Call it only after the
+    /// person was told that something else waits (the notice `.waitingChanged`, or `.changesStopped` with `moreWaits`) and
+    /// then said yes to `LibraryFlowWords.StopAllChanges`, title and message. No default either.
+    func stopAllChanges() async
 
     /// From Another Device, for a device with no library address: shows a short code (`anotherDevice`) that a device
     /// of the library types in Let a Device In. Once that device answers, this one asks to join its library and ends in
@@ -713,6 +1008,11 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func stopWaiting() async
     /// After the request ended unanswered: makes a new request and waits again.
     func askAgain() async
+    /// They Match, on the device that joins by a short code (`WaitingForDevice.comparesCheck`): the other device shows the
+    /// check of `shown`, the screen the person answered on.
+    func joiningCheckMatches(_ shown: WaitingForDevice) async
+    /// They Don’t Match there: this device stops asking and opens nothing of that library.
+    func joiningCheckDiffers(_ shown: WaitingForDevice) async
 
     /// Whether this device can let another in (it can change the library's keys, itself or with its passkey).
     var canLetDevicesIn: Bool { get }
@@ -733,24 +1033,39 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Stops showing the code. Nothing was set aside yet.
     func stopAskingAnotherDevice() async
     /// Let a Device In by the short code another device shows: tells that device which library this is, then waits
-    /// (while the calling task runs, until the code ends) for its request and reads it as `read(code:)` does. Nil when
+    /// (while the calling task runs, until the code ends) for its request and reads it as `read(code:from:)` does. Nil when
     /// none came; `letInProblem` says why.
     func letIn(shortCode: String) async -> DeviceAsking?
     /// The device that showed the code `letIn(shortCode:)` answered, while its request is awaited.
     var awaitingCodeFrom: String? { get }
     /// Reads a code or link another device shows. Nil when it is not a request for this library; `letInProblem` says why.
-    func read(code: String) async -> DeviceAsking?
-    /// Why the last `read(code:)` gave nil.
+    /// `source` decides whether the person has to compare the request's check first.
+    func read(code: String, from source: CodeSource) async -> DeviceAsking?
+    /// Why the last `read(code:from:)` gave nil.
     var letInProblem: LetInProblem? { get }
     /// What setting aside the library on this device would set aside: nil when nothing is in it. Every way to use
     /// another library sets it aside, so a screen confirms with these words first.
     func contentsIfSetAside() async -> LibraryContents?
     /// Passkey sign-in is not offered because this device's library has a home: it is left first.
     var signInNeedsLeaveFirst: Bool { get }
-    func allow(_ asking: DeviceAsking) async
+    /// They Match: the asking device shows the same check. The result is the request `allow` now takes, to show in place
+    /// of `asking`; nil when it is no longer the one being reviewed: a notice says
+    /// why, unless the person turned it away meanwhile or the library is no longer open.
+    func confirmCheck(of asking: DeviceAsking) async -> DeviceAsking?
+    /// They Don’t Match: the request is turned away, and a notice says not to let it in.
+    func checkDoesNotMatch(of asking: DeviceAsking) async
+    /// Lets it in with the records it asks for, and of its services with `asking.allowedServices` only. A request whose
+    /// check still has to be compared (`DeviceAsking.comparesCheck`) is refused. Whether the access was saved in the
+    /// library: when it wasn't, `notice` says why, unless the person turned the request away meanwhile.
+    @discardableResult func allow(_ asking: DeviceAsking) async -> Bool
+    /// Whether this very request was allowed and saved: `allow` can end before the person gave their word on a change that
+    /// leaves a device behind (`leavingBehind`), so a screen that waited for that word asks here. When it wasn't saved,
+    /// `notice` says why.
+    func wasAllowed(_ asking: DeviceAsking) -> Bool
     func refuse(_ asking: DeviceAsking) async
-    /// Removes a device and, when it holds one, its key of the library.
-    func removeDevice(_ id: String) async
+    /// Removes a device and, when it holds one, its key of the library. `shown` is its row as the person saw it when they
+    /// were asked: when its key reads differently by now, nothing is removed.
+    func removeDevice(_ shown: LibraryDevice) async
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal?
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result
     func removeAccess(_ id: String) async
@@ -764,11 +1079,15 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     /// Accept: the change is made, as the suggester's own. Decline: it is not. Either way it stops waiting.
     func accept(_ suggestion: LibrarySuggestion) async
     func decline(_ suggestion: LibrarySuggestion) async
+    /// Accepts or declines several, one after another, and syncs once. It gives an answer for each row and shows no
+    /// notice for one that went another way. A row that is missing was not answered.
+    func answer(_ suggestions: [LibrarySuggestion], accept: Bool) async -> [LibrarySuggestion.ID: SuggestionAnswer]
 
     /// Adds a home the person runs or rents, by its address (`https://host`) and the setup code it printed, if its door
     /// asks for one. Needs a second key (a passkey) first. Signed with every key this device can use, so it takes effect
     /// at once when those are all the library's keys; otherwise the home checks it for the library's waiting period.
-    func addHome(address: URL, setupCode: String?) async
+    /// Pass the address as it was typed, not a `URL` made from it: `URL` changes letters that no home's name may have.
+    func addHome(address: String, setupCode: String?) async
     /// Makes `id` the main home.
     func makeMainHome(_ id: String) async
     /// Removes a home. Refused for the main home and for the only home. Works while the home is down when every key of
@@ -780,6 +1099,12 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
     func setAsideAndContinue() async
     /// Leaves the library on this device. Records that never reached a home are kept aside.
     func leave() async
+    /// This device was removed, and asks the same library to let it in again, with a new key: from `.removed`, or from the
+    /// open library once its home says so (`ColophonSession.removedAtHome`). It ends in `.waiting`, or with the library
+    /// open when `withPasskey` and the person's passkey lets it in at once. Nothing written here is deleted.
+    func askToBeLetInAgain(withPasskey: Bool) async
+    /// From `cannotOpen(.choiceUnread)`: opens the library that can be read and records nothing.
+    func openWithoutUnread() async
     /// Asks to join the library named by `address` (`<library ID> <home address>`, as Copy Library Address and the
     /// `colophon` CLI give it). The library open here is set aside, and the flow ends in `.waiting`: its `code` is the
     /// request, one line that a device or the CLI that has the library approves (`colophon approve <code>`).
@@ -818,10 +1143,14 @@ public struct LibrarySuggestion: Sendable, Equatable, Identifiable {
 public extension LibraryFlow {
     var testLibraryEnds: Date? { nil }
     var syncStatus: LibrarySyncStatus { isOffline ? .offline(lastSynced: nil) : home == nil ? .deviceOnly : .synced(at: nil) }
+    var ownAccessEnded: LibraryOwnAccessEnded? { nil }
+    func giveOwnAccessBack() async {}
+    var cannotFollowSince: Date? { nil }
     var waitingCheckedAt: Date? { nil }
     var keySetup: LibraryKeySetup? { nil }
     var keyApproval: LibraryKeyApproval? { nil }
     func makeThisDeviceAKey() async {}
+    func openWithoutUnread() async {}
     func checkKeys() async {}
     func retireComputerKeys() async {}
     func bringInTerms(for plan: CombinePlan) -> LibraryApproval? { nil }
@@ -864,6 +1193,8 @@ public extension LibraryFlow {
     var canUseAnotherLibrary: Bool { false }
     var canChangeKeys: Bool { true }
     var canFindHostedLibrary: Bool { false }
+    var followAlong: Bool? { nil }
+    func setFollowAlong(_ on: Bool) {}
     var canLetDevicesIn: Bool { canChangeKeys }
     func contentsIfSetAside() async -> LibraryContents? { nil }
     var signInNeedsLeaveFirst: Bool { false }
@@ -875,9 +1206,12 @@ public extension LibraryFlow {
     var ownKeyIDs: Set<String> { [] }
     var accessParts: [String] { [] }
     func finishPendingKey() async {}
+    var waitingChanges: [LibraryWaitingChange] { [] }
+    func finishChange(_ shown: LibraryWaitingChange) async {}
     func renewalReview(for access: LibraryAccess) async -> LibraryRenewal? { nil }
     func giveAccessAgain(_ review: LibraryRenewal, until end: Date?) async -> LibraryRenewal.Result { .reviewAgain }
     func changeAccess(_ id: String, reads: [String], suggests: [String], changes: [String], ends: Date?, reviewed: LibraryRenewal?) async {}
     func accept(_ suggestion: LibrarySuggestion) async {}
     func decline(_ suggestion: LibrarySuggestion) async {}
+    func answer(_ suggestions: [LibrarySuggestion], accept: Bool) async -> [LibrarySuggestion.ID: SuggestionAnswer] { [:] }
 }

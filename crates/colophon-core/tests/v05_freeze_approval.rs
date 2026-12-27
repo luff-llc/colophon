@@ -13,15 +13,16 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use colophon_core::v05::account::{AccessRequest, Change};
+use colophon_core::v05::encoding::{canonical, decode_base64, encode_base64};
 use colophon_core::v05::ids::AccountId;
 use colophon_core::v05::pairing::{
-    scanned_request, ConfirmedPairing, ExistingWaiting, FailureLimiter, Joiner, PairingAbort,
+    check_of_request, relayed_request, request_check, request_is_plain, scanned_request, ConfirmedPairing, ExistingWaiting, FailureLimiter, Joiner, PairingAbort,
     PermitRefused, QrJoiner, QrPayload, ScannedQr, CONFIRMED_PAIRING_LIFETIME_MS,
 };
 use colophon_core::v05::write::authority::TransitionRule;
 use colophon_core::v05::write::calls::RequestSpec;
 use colophon_core::v05::write::{format_date, SignatureResult};
-use serde_json::json;
+use serde_json::{json, Value};
 use support::*;
 
 /// A fixture with one requesting device `m` (not yet a member) and its signed request.
@@ -357,6 +358,76 @@ fn a_scanned_request_must_verify_and_name_the_account() {
         .unwrap_err(),
         PairingAbort::InvalidRequest
     );
+}
+
+/// The same signature written its second way, `(r, n - s)`.
+fn other_form(signature: &[u8]) -> Vec<u8> {
+    let sig = p256::ecdsa::Signature::from_slice(signature).unwrap();
+    let (r, s) = sig.split_scalars();
+    p256::ecdsa::Signature::from_scalars(r, -s).unwrap().to_bytes().to_vec()
+}
+
+#[test]
+fn a_relayed_request_approves_only_once_its_check_is_confirmed() {
+    let (f, _m, req) = with_request();
+    let now = f.account.now_ms();
+    let permit = || FailureLimiter::new().permit(now).unwrap();
+    let code = relayed_request(f.account.id(), &req.raw, permit()).unwrap();
+    // The joining device makes the same of the request it sent.
+    assert_eq!(code.digits(), check_of_request(&req.raw).unwrap());
+    // It is the check of every byte: the same key asking the same library again has another one, and
+    // so has the same request with its signature in the other form, which is valid too.
+    assert_eq!(code.digits(), request_check(&req.raw));
+    let mut envelope: Value = serde_json::from_slice(&req.raw).unwrap();
+    let signature = decode_base64(envelope["signature"].as_str().unwrap(), 64).unwrap();
+    envelope["signature"] = json!(encode_base64(&other_form(&signature)));
+    let rewritten = canonical(&envelope).unwrap();
+    let again = relayed_request(f.account.id(), &rewritten, permit()).unwrap();
+    assert_eq!(again.digits(), request_check(&rewritten));
+    assert_ne!(again.digits(), code.digits());
+    // Spelled in any other way it is no request.
+    let spaced = serde_json::to_vec_pretty(&envelope).unwrap();
+    assert_eq!(relayed_request(f.account.id(), &spaced, permit()).unwrap_err(), PairingAbort::InvalidRequest);
+    let other = create_v(&["notes"], 4);
+    assert_eq!(
+        relayed_request(other.account.id(), &req.raw, permit()).unwrap_err(),
+        PairingAbort::WrongAccount
+    );
+    let scanned = scanned_request(f.account.id(), &req.raw, permit()).unwrap();
+    assert_eq!(code.confirm(), scanned);
+}
+
+/// The asker writes the label, and the approving screen shows it beside the check.
+#[test]
+fn a_request_is_read_only_if_its_words_are_plain_lines() {
+    let (f, m, asked) = with_request();
+    let permit = || FailureLimiter::new().permit(f.account.now_ms()).unwrap();
+    let body = colophon_core::v05::members::Request::parse(&asked.raw, true).unwrap().body;
+    // No app of ours signs such words: the asker here writes its request itself.
+    let own_words = |label: &str, purpose: &str| {
+        let mut body: Value = serde_json::from_slice(&body).unwrap();
+        body["label"] = json!(label);
+        body["terms"]["conditions"] = json!([{"eq": ["args.purpose", purpose]}]);
+        let body = canonical(&body).unwrap();
+        let mut envelope: Value = serde_json::from_slice(&asked.raw).unwrap();
+        envelope["signature"] = json!(b64(&f.host.ids[&m].sign(&body)));
+        envelope["body"] = json!(b64(&body));
+        canonical(&envelope).unwrap()
+    };
+    for (label, purpose, plain) in [
+        ("Zoë’s 👩‍💻 iPad", "sync", true),
+        ("iPad\nK7QF 9M2T XC4D", "sync", false),
+        ("iPad\u{2028}K7QF 9M2T XC4D", "sync", false),
+        ("iPad \u{202e}D4CX", "sync", false),
+        ("iPad", "sync\nK7QF 9M2T XC4D", false),
+    ] {
+        let raw = own_words(label, purpose);
+        let answer = if plain { Ok(()) } else { Err(PairingAbort::InvalidRequest) };
+        assert_eq!(request_is_plain(&raw), plain);
+        assert!(check_of_request(&raw).is_ok(), "signed as it should be: {label:?}");
+        assert_eq!(relayed_request(f.account.id(), &raw, permit()).map(|_| ()), answer, "{label:?}");
+        assert_eq!(scanned_request(f.account.id(), &raw, permit()).map(|_| ()), answer, "{label:?}");
+    }
 }
 
 #[test]

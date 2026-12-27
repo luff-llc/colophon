@@ -1,7 +1,7 @@
 [
   {
     "name": "app",
-    "version": 1,
+    "version": 2,
     "merge": "fields",
     "fields": {
       "name": { "type": "string", "max": 200 },
@@ -9,16 +9,24 @@
       "link": { "type": "string", "max": 2048 }
     },
     "required": ["link", "name", "publisher"],
-    "maxBytes": 8192
+    "maxBytes": 8192,
+    "rules": {
+      "writers": {
+        "link": ["controllers"],
+        "name": ["controllers"],
+        "publisher": ["controllers"]
+      }
+    }
   },
   {
     "name": "default",
-    "version": 1,
+    "version": 2,
     "merge": "replace",
     "fields": {
       "app": { "type": "id" }
     },
     "required": ["app"],
-    "maxBytes": 4096
+    "maxBytes": 4096,
+    "rules": { "writers": { "app": ["controllers"] } }
   }
 ]

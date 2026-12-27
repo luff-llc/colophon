@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import BackgroundTasks
+#endif
 import ColophonSession
 import ColophonHosts
 
@@ -6,7 +9,32 @@ import ColophonHosts
     // One host follows the open session and its home streams across all windows.
     private static let library = makeLibrary()
 
+    #if os(iOS)
+    /// The background refresh this app may ask for (`BGTaskSchedulerPermittedIdentifiers` in Info.plist).
+    private static let refresh = (Bundle.main.bundleIdentifier ?? "") + ".refresh"
+    @Environment(\.scenePhase) private var phase
+
     var body: some Scene {
+        window
+            .onChange(of: phase) { _, phase in if phase == .background { Self.askForRefresh() } }
+            .backgroundTask(.appRefresh(Self.refresh)) {
+                await Self.askForRefresh()
+                // Syncs, and tells of new changes waiting to take effect.
+                await Self.library?.backgroundRefresh()
+            }
+    }
+
+    /// iOS decides when the refresh runs, and whether it does.
+    private static func askForRefresh() {
+        let request = BGAppRefreshTaskRequest(identifier: refresh)
+        request.earliestBeginDate = .now + 15 * 60
+        try? BGTaskScheduler.shared.submit(request)
+    }
+    #else
+    var body: some Scene { window }
+    #endif
+
+    private var window: some Scene {
         WindowGroup {
             if let library = Self.library {
                 SampleView(library: library)

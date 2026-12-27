@@ -20,6 +20,8 @@ final class Relay: Sendable {
     struct Missing: Error, CustomStringConvertible { let description: String }
     let base: String
     private let boundPort = OSAllocatedUnfairLock<UInt16>(initialState: 0)
+    /// While set, changes of the library do not reach the home.
+    let holdsChanges = OSAllocatedUnfairLock(initialState: false)
     private let key = P256.Signing.PrivateKey()
     private let agreement = P256.KeyAgreement.PrivateKey()
     private let dir: URL
@@ -53,6 +55,7 @@ final class Relay: Sendable {
         precondition(port > 0, "start the relay before using its address")
         return "127.0.0.1:\(port)/v1/libraries/home"
     }
+    var isStarted: Bool { boundPort.withLock { $0 } > 0 }
     private var clockFile: URL { dir.appendingPathComponent("clock") }
     func touch() { try? String(Int64(Date().timeIntervalSince1970 * 1000)).write(to: clockFile, atomically: true, encoding: .utf8) }
 
@@ -124,6 +127,10 @@ final class Relay: Sendable {
         func send(_ request: HttpRequest) async throws -> HttpAnswer {
             relay.touch()
             guard request.url.hasPrefix(relay.base) else { throw URLError(.unsupportedURL) }
+            // Only an upload has this path without a query.
+            if request.url.hasSuffix("/authority"), relay.holdsChanges.withLock({ $0 }) { throw HomeTransportError.offline("held back") }
+            // A session asks a home what it reads before it makes a library there; this one starts for that library.
+            guard relay.isStarted else { throw HomeTransportError.offline("the relay has not started") }
             let local = "http://\(relay.local)" + request.url.dropFirst(relay.base.count)
             return try await inner.send(HttpRequest(ticket: request.ticket, home: request.home, method: request.method, url: local, headers: request.headers, body: request.body))
         }

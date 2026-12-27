@@ -216,7 +216,9 @@ import ColophonSession
         //    c. A's own poll brings the revocation in: its endpoint reports the stale view and, with the new one
         //       installed, A is no longer entitled.
         let revoking = nowMs()
+        relay.holdsChanges.withLock { $0 = true }
         try await b.device.session.revoke(memberID: a.id)
+        relay.holdsChanges.withLock { $0 = false }
         b.cell.host.accountChanged()
         try await b.when("B installs the new head") { b.log.all.contains { $0.at >= revoking && { if case .account = $0 { true } else { false } }($0.event) } }
         #expect(await a.stream.live)

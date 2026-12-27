@@ -71,8 +71,8 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 
 | Kind | Payload | Reducer |
 | --- | --- | --- |
-| `addBook` | `id,title,creator:Text; isbn:Text?,pages:Int?,coverID:Int?,publicationYear:Int?,catalogKey:Text?` | Create once, unplanned initial reading, immutable added order. Duplicate ID conflicts unless exact logical retry. |
-| `editBook` | `id; title,creator,isbn,catalogKey:Text?; pages,coverID,publicationYear:Int?; expect:Rev?` | Patch metadata against metadata head; explicit null clears nullable fields. |
+| `addBook` | `id,title,creator:Text; isbn:Text?,pages:Int?,coverID:Int?,publicationYear:Int?,catalogKey:Text?,suggestedBy:{ref,label:Text,url?:Text}?` | Create once, unplanned initial reading, immutable added order. `suggestedBy`: see below the table. Duplicate ID conflicts unless exact logical retry. |
+| `editBook` | `id; title,creator,isbn,catalogKey:Text?; pages,coverID,publicationYear:Int?; suggestedBy:{…}?; expect:Rev?` | Patch metadata against metadata head; explicit null clears nullable fields. |
 | `deleteBook` | `id; expect:Rev?` | Tombstone book and hide children, compare activity head. |
 | `setPlan` | `id,status; started:ReadingDate?,finished:ReadingDate?,reread:Bool=false,expect:Rev?` | Compare plan head; replace current reading or append reading with ID=operation ID. Omitted dates preserve, explicit null clears (intentional improvement over 0.1). Reread starts with null dates. A `ReadingDate` is `YYYY`, `YYYY-MM` or `YYYY-MM-DD`: the precision the reader knows. A year-only finish (an imported "Read in 2019") counts in `finishedYear` and year counts like a dated one; nothing invents a day. |
 | `setHolding` | `id; ownership:owned\|borrowed\|library\|service\|none; format:print\|ebook\|audiobook?; via:Text?; expect:Rev?` | Compare the holding head. `via` (≤4 KiB) names a lender, library or service. Omitted `format` and `via` preserve their values. Explicit null clears them. |
@@ -83,6 +83,19 @@ status strings stay evidence, not silently coerced to unplanned. ISBN is descrip
 | `resolvePlan` | `id,status,started:ReadingDate?,finished:ReadingDate?,expect:Rev,resolves:Rev[]` | "Keep this plan" for a book whose plan changed on two devices: compare the plan head shown, and `resolves` is exactly the sorted, non-empty set of the book's active plan alternatives shown. Then replace the current reading as `setPlan` does and settle those alternatives. A stale head or another set is kept as an alternative of its own. |
 | `deleteNote` | `id; expect:Rev?` | Permanent note tombstone. |
 | `setCopyLoan` | `id,status:needsReturn\|returned,requestID:ID; reflection:Text?,proposal:JSON?,expect:Rev?` | App/device only; compare loan head; signer-scoped request receipt. Returned is the signer's confirmed action, not a payload claim of another person's signature. |
+
+`suggestedBy` names the record that suggested a book: `ref` {namespace, kind, id} without an anchor, a
+`label` a person can read (≤1,024 characters) and the record's http(s) address (≤2,048 characters).
+
+- It is its author's word. `books` and `book` say who that is beside it, in `suggestion`
+  {author, authorLabel, origin, candidate}, and nothing checks what the record says.
+- `candidate` is true while the plan is `unplanned` and the book was added with a source. An `editBook`
+  that names one later makes no candidate of the book, and one by someone else ends its being one.
+- `editBook` with null takes it away. `addBook` does not take null.
+- A new write must have this shape. The fold does not judge the field: it keeps what came, as an
+  earlier version keeps any field it doesn't know, so both have the same heads. A value of another
+  shape stays under `extensions` and is not shown as `suggestedBy`.
+- An import that gives the suggesting record a new ID gives it to `ref` too.
 
 Keep object activity, metadata, plan, progress, holding and loan heads separately. Book edits must not
 invalidate a plan expectation. Any effective child mutation advances parent activity. Preserve
@@ -104,7 +117,8 @@ Query shapes (`Attributed` adds the README authenticated fields):
 
 | Query(arguments) | Result value | Consumer / index |
 | --- | --- | --- |
-| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. |
+| `books(status?:Text, finishedYear?:Int, ownership?:Text, search?:Text, fields?:compact, removed?:Bool, cursor?, limit?)` | Page of `{id,title,creator,isbn?,coverID?,status,page?,pages?,fraction,started?,finished?,holding?,noteCount,conflictCount,revision}` by default | Shelf sections and search. Addition order descending, ID tie-break. `finishedYear:null` selects undated. `removed:true` lists the books the person removed instead, so an import can leave them out. |
+| `findBooks(statuses?:Text[1…7], finishedYear?:Int, place?:Text, notes?:Text, search?:Text, cursor?, limit?)` | Page of compact book rows; with `notes`, each adds `matchedNotes:{count,newest:{id,textPreview}}` | Agents' questions: reading now, read (in a year), at hand or away, paused or set aside, a book by its notes. Every filter given must match; `statuses` matches any. Addition order descending. |
 | `book(id)` | `{book:Attributed, heads:{metadata,plan,progress,loan,holding?,activity},currentReading,loan?,holding?,extensions}` | Detail/save, no embedded notes/history. |
 | `bookCounts()` | `{total,byStatus:{Text:Int},finishedYears:[{year:Int?,count:Int}],conflicts:Int}` | Sidebar/year headings, maintained counts. |
 | `bookNotes(book,cursor?,limit?,order:oldest\|newest=newest)` | Page of `{id,textPreview,quotePreview?,location?,revision,alternativeCount,authorLabel}` | Notes rows, parent/order index. |
@@ -156,13 +170,9 @@ These additions are proposed. Agent policy uses the terms in
 | Kind | Payload | Reducer | Agent policy |
 | --- | --- | --- | --- |
 | `setShelving` | `id; tags:Text[]?; priority:Int?; expect:Rev?` | Compare the shelving head. Tags trimmed, de-duplicated, ≤64 of ≤256 bytes; `priority` 1–5 or null. Does not touch metadata or plan heads. | Allowed |
-| `recommend` | `id,title,creator:Text; reason:Text; isbn:Text?,catalogKey:Text?; book:ID?` | Create once. A recommendation is its own object, never a book and never a plan. `book` links one already on the shelf. Shown with its signer; an agent's is shown as written by AI. | Allowed |
-| `resolveRecommendation` | `id; outcome:taken\|dismissed; book:ID?; expect:Rev?` | First valid resolution wins. `taken` names the book it became; the app writes `addBook` in the same batch when the book is new. | Withheld |
 
 - `book(id)` gains `shelving?` with its own head. `books(…)` gains `format?` and `tag?` filters
   and returns `tags` and `priority?`.
-- New queries: `recommendations(state?:open|taken|dismissed, cursor?, limit?)` and
-  `recommendation(id)`.
 - An external tracker's export is imported by an app or device under the `import` term, with the
   source identity and original row retained as evidence. It is not replayed as an agent's writes:
   that would sign a person's past notes as written by AI. Shelf names with no equivalent stay in

@@ -1,0 +1,23 @@
+[
+  {
+    "name": "chore",
+    "version": 1,
+    "merge": "fields",
+    "fields": { "done": { "type": "boolean" }, "removed": { "type": "boolean" }, "title": { "type": "string", "max": 200 } },
+    "required": ["title"],
+    "maxBytes": 1024
+  },
+  {
+    "name": "plant",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "name": { "type": "string", "max": 100 },
+      "place": { "type": "string", "max": 100 },
+      "removed": { "type": "boolean" },
+      "watered": { "type": "boolean" }
+    },
+    "required": ["name"],
+    "maxBytes": 1024
+  }
+]

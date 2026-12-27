@@ -15,6 +15,7 @@ import com.luff.colophon.session.AsyncKeyProvider
 import com.luff.colophon.session.DeviceApp
 import com.luff.colophon.session.DeviceLibraryFlow
 import com.luff.colophon.session.LibraryFlowSettings
+import com.luff.colophon.session.ReplaceableKeyProvider
 import org.luff.colophon.keys.CredentialClient
 import com.luff.colophon.session.DeviceAuthority
 import com.luff.colophon.session.DeviceNote
@@ -27,6 +28,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.luff.colophon.session.AndroidSession
 import java.io.File
+import java.security.KeyStore
 import java.security.MessageDigest
 
 /**
@@ -54,11 +56,44 @@ object AndroidDevice {
         return DeviceApp(appName = appName, deviceLabel = deviceLabel, namespaces = namespaces, libraryNamespaces = libraryNamespaces,
             medium = AndroidSession.medium(app, LIBRARY), privateDirectory = AndroidSession.privateDirectory(app, LIBRARY),
             memberKeys = memberKeys(app), deviceSecrets = AndroidSession.deviceSecrets(app), notes = notes(app),
-            siblings = { siblings(app) }, homeTransport = homeTransport)
+            siblings = { siblings(app) }, homeTransport = homeTransport, scheduler = AndroidLibrary.scheduler())
     }
 
-    /** This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. */
-    fun memberKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, KEY_ALIAS)
+    /**
+     * This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. An app
+     * that was removed from its library goes on with another one; the earlier stays in Keystore.
+     */
+    fun memberKeys(context: Context): AsyncKeyProvider = NumberedKeys(context.applicationContext)
+
+    /** The member key with the highest number in Keystore; the first has none. Keystore alone says which that is. */
+    private class NumberedKeys(private val context: Context) : ReplaceableKeyProvider {
+        private var opened: Pair<Int, AsyncKeyProvider>? = null
+
+        private fun aliases(): Set<String> =
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.aliases().toList().toSet()
+        private fun prefix(number: Int) = if (number == 0) KEY_ALIAS else "$KEY_ALIAS.$number"
+        private fun numbers(aliases: Set<String>): List<Int> =
+            aliases.mapNotNull { NUMBERED.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
+
+        @Synchronized private fun current(): AsyncKeyProvider {
+            val aliases = aliases()
+            // A pair whose making was cut short is none.
+            val number = numbers(aliases).filter { n -> listOf("signing", "agreement").all { "${prefix(n)}.$it" in aliases } }.maxOrNull() ?: 0
+            opened?.takeIf { it.first == number }?.let { return it.second }
+            return AndroidSession.memberKeys(context, prefix(number)).also { opened = number to it }
+        }
+        override suspend fun publicKeys() = withContext(Dispatchers.IO) { current() }.publicKeys()
+        override suspend fun sign(body: ByteArray) = withContext(Dispatchers.IO) { current() }.sign(body)
+        override suspend fun sharedSecret(peer: ByteArray) = withContext(Dispatchers.IO) { current() }.sharedSecret(peer)
+        override suspend fun replace() {
+            // The first use makes the pair, and from then on it is the highest.
+            withContext(Dispatchers.IO) { AndroidSession.memberKeys(context, prefix((numbers(aliases()).maxOrNull() ?: 0) + 1)) }.publicKeys()
+        }
+
+        private companion object {
+            val NUMBERED = Regex(Regex.escape(KEY_ALIAS) + "\\.([0-9]+)\\.(?:signing|agreement)")
+        }
+    }
 
     /**
      * This app's owner key: the controller of a library this app makes, so the library is made without a prompt, as on

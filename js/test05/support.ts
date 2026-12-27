@@ -1,7 +1,7 @@
 // Shared by the Bun run and the browser run: nothing here touches Node, Bun or the DOM.
 import {
-  ColophonSession, FetchHomeTransport, glue, MemoryDeviceSecrets, MemoryMedium, MemoryPrivateStore, plain, WebCryptoKeyProvider,
-  type AdditionalController, type AsyncKeyProvider, type DeviceSecretStore, type HistoryAccess, type HomeConfiguration, type HomeTransport,
+  ColophonSession, FetchHomeTransport, glue, MemoryDeviceSecrets, MemoryMedium, MemoryPrivateStore, plain, SecretBytes, WebCryptoKeyProvider,
+  type AdditionalController, type AsyncKeyProvider, type DeviceSecretStore, type HistoryAccess, type HomeConfiguration, type HomeTransport, type KeyAssertion, type KeyDescriptor, type PublicKeys,
   type AccessRequest, type PrivateStore, type ServiceTerms, type RecordMedium, type RequestInfo, type SigningStep, type WriteReceipt,
 } from '../src/session/index.js';
 
@@ -21,16 +21,16 @@ export class Device {
   static async make(options: {
     medium?: RecordMedium; member?: AsyncKeyProvider; owner?: AsyncKeyProvider; homes?: HomeConfiguration[]; createWithoutHome?: boolean;
     additional?: AdditionalController[]; namespaces?: string[]; services?: ServiceTerms[]; libraryNamespaces?: string[]; now?: () => number; history?: HistoryAccess; headQuorum?: number; secrets?: DeviceSecretStore;
-    privateStore?: PrivateStore; exchangeTimeMs?: number;
+    privateStore?: PrivateStore; exchangeTimeMs?: number; memberKind?: glue.AccountMemberKind; label?: string;
   } = {}): Promise<Device> {
     const medium = options.medium ?? new MemoryMedium();
     const member = options.member ?? await WebCryptoKeyProvider.generate();
     const owner = options.owner ?? await WebCryptoKeyProvider.generate();
     const session = new ColophonSession({
-      memberLabel: 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
+      memberLabel: options.label ?? 'Test device', namespaces: options.namespaces ?? ['notes'], services: options.services, libraryNamespaces: options.libraryNamespaces, now: options.now, medium, privateStore: options.privateStore ?? new MemoryPrivateStore(),
       keys: member, ownerController: owner, homes: options.homes ?? [], createWithoutHome: options.createWithoutHome ?? (options.homes === undefined),
       additionalControllers: options.additional ?? [], deviceSecrets: options.secrets ?? new MemoryDeviceSecrets(), history: options.history,
-      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs,
+      headQuorum: options.headQuorum, exchangeTimeMs: options.exchangeTimeMs, memberKind: options.memberKind,
     });
     return new Device(medium, member, owner, session);
   }
@@ -39,6 +39,47 @@ export class Device {
     const s = this.session.state;
     return `phase ${JSON.stringify(s.phase)} error ${s.lastError ?? '-'} issues ${JSON.stringify(s.homeIssues)} faults ${JSON.stringify(s.homeFaults.map(f => [glue.ExchangeFaultKind[f.fault.kind], f.fault.status, f.fault.code, f.fault.what, f.fault.why]))} sync ${JSON.stringify(s.syncState)}`;
   }
+}
+
+/** A passkey in software: it signs the way an authenticator does and counts how often a person was asked. */
+export class SoftPasskey implements AsyncKeyProvider {
+  readonly form = glue.SignForm.Webauthn;
+  asked = 0;
+  private constructor(private readonly keys: CryptoKeyPair, private readonly signing: Uint8Array) {}
+  static async make(): Promise<SoftPasskey> {
+    const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    return new SoftPasskey(keys, new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey)));
+  }
+  async publicKeys(): Promise<PublicKeys> { return { signing: this.signing.slice(), agreement: new Uint8Array() }; }
+  async keyDescriptor(): Promise<KeyDescriptor> {
+    return { form: this.form, signing: this.signing.slice(), rp: 'id.example.com', credential: this.signing.slice(1, 17), origins: [], authorityOrigins: [] };
+  }
+  async sign(): Promise<Uint8Array> { throw new Error('a passkey signs no raw bytes'); }
+  async sharedSecret(): Promise<SecretBytes> { throw new Error('a passkey agrees on no secret'); }
+  assert(challenge: string, prfSalt?: Uint8Array): Promise<KeyAssertion> { return this.answer(challenge, prfSalt); }
+  /** An answer that says only that someone was there, not who. */
+  assertUnverified(challenge: string): Promise<KeyAssertion> { return this.answer(challenge, undefined, 1); }
+  private async answer(challenge: string, prfSalt?: Uint8Array, flags = 5): Promise<KeyAssertion> {
+    this.asked++;
+    const sha = async (...parts: Uint8Array[]): Promise<Uint8Array> =>
+      new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(parts.flatMap(p => [...p]))));
+    const text = (value: string): Uint8Array => new TextEncoder().encode(value);
+    const clientData = text(JSON.stringify({ challenge, origin: 'https://id.example.com', type: 'webauthn.get' }));
+    const authenticatorData = new Uint8Array([...await sha(text('id.example.com')), flags, 0, 0, 0, 0]);
+    const signed = new Uint8Array([...authenticatorData, ...await sha(clientData)]);
+    const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.keys.privateKey, signed));
+    // An authenticator answers in DER.
+    const integer = (bytes: Uint8Array): number[] => {
+      const start = bytes.findIndex(b => b !== 0);
+      const body = [...bytes.slice(start)];
+      if (body[0]! >= 0x80) body.unshift(0);
+      return [2, body.length, ...body];
+    };
+    const body = [...integer(raw.slice(0, 32)), ...integer(raw.slice(32))];
+    return { signature: new Uint8Array([0x30, body.length, ...body]), authenticatorData, clientData,
+      prf: prfSalt && SecretBytes.adopt(await sha(text('test-prf'), prfSalt)) };
+  }
+  async prf(salt: Uint8Array): Promise<SecretBytes> { return (await this.assert('AAAA', salt)).prf!; }
 }
 
 /** The number of admitted records in a namespace's fold (`view_json`). */
@@ -90,7 +131,7 @@ export class RelayHome {
     return new RelayHome(host, base, await host.freePort(), signing,
       new Uint8Array(await crypto.subtle.exportKey('raw', signing.publicKey)), new Uint8Array(await crypto.subtle.exportKey('raw', agreement.publicKey)), clock);
   }
-  private async touch(): Promise<void> {
+  async touch(): Promise<void> {
     if (this.clock && this.host.setClock) await this.host.setClock(this.port, this.clock()); else await this.host.touchClock(this.port);
   }
   /** One scheduler pass of the relay, on its clock, finished: the deterministic way to publish heads. */
@@ -138,6 +179,17 @@ export class RelayHome {
         return answer;
       },
     };
+  }
+  /** The transport to anything at this relay's origin, such as its meeting place, and to the library's place on it. */
+  originTransport(): HomeTransport {
+    const inner = new FetchHomeTransport({ allowingLoopbackHttp: true }), library = this.transport();
+    const from = new URL(this.base).origin, to = new URL(this.host.local(this.port)).origin;
+    return { send: async (request, signal) => {
+      if (request.url.startsWith(this.base)) return library.send(request, signal);
+      await this.touch();
+      assert(request.url.startsWith(`${from}/`), `a request for another host: ${request.url}`);
+      return inner.send({ ...request, url: to + request.url.slice(from.length) }, signal);
+    } };
   }
   /** This relay's door (`POST /v1/provision`) as this runtime reaches it. */
   get door(): string { return this.host.local(this.port).replace(/\/v1\/libraries\/home$/, '/v1/provision'); }

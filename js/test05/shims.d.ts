@@ -13,12 +13,14 @@ declare module 'bun:test' {
     not: Matchers; rejects: { [K in keyof Matchers]: Matchers[K] extends (...args: infer A) => void ? (...args: A) => Promise<void> : never };
   }
   export function expect(actual: unknown): Matchers;
+  export function spyOn<T extends object, K extends keyof T>(target: T, name: K): { mockImplementation(body: T[K]): { mockRestore(): void } };
 }
 declare module 'node:os' { export function tmpdir(): string; }
 declare module 'node:fs' {
   export function chmodSync(path: string, mode: number): void;
   export function symlinkSync(target: string, path: string, type?: 'file' | 'dir'): void;
   export function mkdtempSync(prefix: string): string;
+  export function lutimesSync(path: string, atime: number | Date, mtime: number | Date): void;
   export function utimesSync(path: string, atime: number | Date, mtime: number | Date): void;
   export function writeFileSync(path: string, data: string | Uint8Array, options?: { mode: number }): void;
   export function readFileSync(path: string, encoding: 'utf8'): string;
@@ -30,7 +32,7 @@ interface BunSubprocess { exited: Promise<number>; kill(signal?: string | number
 interface BunServer { port: number | undefined; stop(force?: boolean): Promise<void> }
 declare const Bun: {
   spawn(command: string[], options?: Record<string, unknown>): BunSubprocess;
-  spawnSync(command: string[], options?: Record<string, unknown>): { exitCode: number; stderr: { toString(): string } };
+  spawnSync(command: string[], options?: Record<string, unknown>): { exitCode: number; stdout: { toString(): string }; stderr: { toString(): string } };
   serve(options: { port: number; hostname: string; idleTimeout?: number; tls?: unknown; fetch(request: Request): Response | Promise<Response> }): BunServer;
   build(options: Record<string, unknown>): Promise<{ success: boolean; logs: unknown[] }>;
   file(path: string): Blob;

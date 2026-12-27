@@ -61,9 +61,18 @@ class LibraryOutboxTest {
             assertEquals("forAnotherLibrary", refused.reason.code)
             assertEquals(2, admitted(device.session))
 
-            // Synced: what was applied before is sent.
-            outbox.synced(System.currentTimeMillis())
-            assertIs<OutboxFate.Sent>(outbox.fate(newer.id))
+            // One made while the library it was for was brought into this one goes in here.
+            val moved = outbox.add(note("moved"), library = "earlier-library")
+            outbox.drain(device.session, from = { "earlier-library" }, cameIn = { false })
+            assertIs<OutboxFate.Applied>(outbox.fate(moved.id))
+            assertEquals(3, admitted(device.session))
+
+            // Leaving a library ends what waits for it, and nothing else.
+            val left = outbox.add(note("left"), library = "left-library")
+            val stays = outbox.add(note("stays"), library = device.session.libraryId)
+            outbox.removeAll("left-library")
+            assertEquals("forAnotherLibrary", assertIs<OutboxFate.Refused>(outbox.fate(left.id)).reason.code)
+            assertEquals(listOf(stays.id), outbox.status.value.items.map { it.id })
         } finally {
             device.close()
             folder.deleteRecursively()
@@ -76,7 +85,7 @@ class LibraryOutboxTest {
         val notes = FileDeviceNote(File(dir, "note.json"))
         val device = DeviceApp(appName = "Reader", deviceLabel = "Test phone", namespaces = listOf("notes"), medium = MemoryMedium(),
             privateDirectory = File(dir, "session"), memberKeys = SoftwareKeys(), deviceSecrets = MemoryDeviceSecrets(), notes = notes,
-            siblings = { listOf() })
+            siblings = { listOf() }, scheduler = LibraryScheduler())
         val settings = LibraryFlowSettings(appName = "Reader", relyingParty = "example.org", homeFor = { "https://home.example/" },
             homeLabel = "Test home", homeRequest = { _, _ -> error("no home in this test") })
         val passkeys = object : LibraryPasskeys {
@@ -87,7 +96,7 @@ class LibraryOutboxTest {
         }
         val flow = DeviceLibraryFlow(device, settings, passkeys, SoftwareKeys())
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val library = Library(flow, LibraryOutbox(File(dir, "outbox"), MemoryDeviceSecrets()), scope)
+        val library = Library(device, flow, scope)
         try {
             // Before any library: the write is kept, and ready says what the person must answer.
             val early = library.write(note("early"))
@@ -95,9 +104,16 @@ class LibraryOutboxTest {
             try {
                 library.ready()
                 fail("no library yet")
-            } catch (e: LibraryNotReady) {
+            } catch (e: LibraryUnavailable) {
+                assertEquals(LibraryFlowState.Starting, e.state, "a background entry never starts the first choice")
+            }
+            try {
+                library.ready(LibraryEntry.SCREEN)
+                fail("no library yet")
+            } catch (e: LibraryUnavailable) {
                 assertEquals(LibraryFlowState.FirstOpen, e.state)
             }
+            assertSame(library, Library.shared)
             assertEquals(OutboxFate.Waiting, library.settled(early, limitMs = 50))
 
             flow.startNewLibrary()
@@ -106,10 +122,64 @@ class LibraryOutboxTest {
             assertIs<OutboxFate.Applied>(library.outbox.fate(early.id))
             assertIs<OutboxFate.Applied>(library.write(note("now"), waitingAtMostMs = 10_000))
             assertEquals(2, admitted(opened.first()))
+
+            // Leaving the library ends what waits for it, so nothing asks for background work any more.
+            library.outbox.add(note("late"), library = opened.first().libraryId)
+            flow.leave()
+            assertTrue(library.outbox.status.value.items.isEmpty())
         } finally {
             scope.cancel()
             flow.session?.shutdown()
             dir.deleteRecursively()
+        }
+    }
+
+    /**
+     * A write whose run stopped between signing it and hearing that the library stored it goes in once: the next run
+     * finds it in the library. One that can't be kept on the device is refused, never held in memory only.
+     */
+    @Test(timeout = 120_000)
+    fun aStoppedRunNeverMakesAChangeTwiceAndAFailedSaveIsSaid() = runBlocking<Unit> {
+        val folder = Files.createTempDirectory("colophon-outbox-").toFile()
+        val secrets = MemoryDeviceSecrets()
+        val sealed = File(folder, "outbox.sealed")
+        // Stores the batch and stops: what the outbox had on disk then is what a killed process leaves.
+        var stopAfterStoring = false
+        var left = ByteArray(0)
+        val medium = MemoryMedium()
+        val stopping = object : RecordMedium by medium {
+            override fun write(writes: List<MediumWrite>) {
+                medium.write(writes)
+                if (stopAfterStoring && writes.any { it.path.startsWith("ops/") }) {
+                    stopAfterStoring = false; left = sealed.readBytes(); error("stopped here")
+                }
+            }
+        }
+        val device = Device(medium = medium, storage = stopping)
+        try {
+            device.session.create()
+            val before = admitted(device.session)
+            val first = LibraryOutbox(folder, secrets)
+            val ticket = first.add(note("once"))
+            stopAfterStoring = true
+            first.drain(device.session)
+            assertIs<OutboxFate.Applied>(first.fate(ticket.id), "the library says it is in")
+
+            sealed.writeBytes(left)
+            val next = LibraryOutbox(folder, secrets)
+            assertEquals(1, next.waitingCount(), "the next run still has it")
+            device.session.refresh()
+            next.drain(device.session)
+            assertIs<OutboxFate.Applied>(next.fate(ticket.id))
+            assertEquals(before + 1, admitted(device.session), "in the library once")
+
+            // A folder that can't be written: refused with the reason, and what waited before still waits.
+            val blocked = File(folder, "file").apply { writeText("not a folder") }
+            val refused = LibraryOutbox(File(blocked, "inside"), secrets).add(note("nowhere"))
+            assertEquals("storageUnavailable", assertIs<OutboxFate.Refused>(refused.fate).reason.code)
+        } finally {
+            device.close()
+            folder.deleteRecursively()
         }
     }
 }

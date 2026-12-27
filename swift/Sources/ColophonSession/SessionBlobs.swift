@@ -59,12 +59,16 @@ extension BlobError: LocalizedError {
     }
 }
 
-/// Result of a local garbage-collection pass.
+/// What `collectBlobGarbage()` deleted from this device: encrypted chunks and their bytes.
 public struct BlobCollection: Equatable, Sendable {
-    public var removedChunks = 0
-    public var removedBytes = 0
-    public var keptChunks = 0
-    public init() {}
+    public var removedChunks: Int
+    public var removedBytes: Int
+    public init(removedChunks: Int = 0, removedBytes: Int = 0) { self.removedChunks = removedChunks; self.removedBytes = removedBytes }
+}
+
+/// Asks one sync to check which unused chunks the homes hold; `freed` is what it then deleted (nil: it didn't get there).
+@MainActor final class UnusedCheck {
+    var freed: Result<BlobCollection, any Error>?
 }
 
 struct BlobManifestInfo: Sendable { let digest: String; let size: UInt64; let mediaType: String; let chunks: Int }
@@ -88,8 +92,8 @@ public struct BlobProgress: Equatable, Sendable {
 
 extension ColophonSession {
     /// Encrypts and stores `data` in 64 KiB content-addressed chunks under the namespace epoch key, then
-    /// publishes a signed `colophon.blobPublish` manifest with one live reference. Identical content already
-    /// published is not stored again; a reference is added instead. `required` asks every device to download it.
+    /// publishes a signed `colophon.blobPublish` manifest with one live reference. For identical content already
+    /// published, the chunks this device lacks are stored and a reference is added. `required` asks every device to download it.
     /// The hashing, encryption and chunk writes run off the main actor and outside the session's gate.
     public func putBlob(_ data: Data, namespace: String, mediaType: String, reference: String, required: Bool = false,
                         progress: (@Sendable (BlobProgress) -> Void)? = nil) async throws -> ColophonBlob {
@@ -110,9 +114,28 @@ extension ColophonSession {
         let lease = context
         let address = try await BlobIO.address(input, progress: progress)
         guard lease == context else { throw SessionError.destinationChanged }
+        do {
+            return try await publishBlob(input, address: address, lease: lease, namespace: namespace, mediaType: mediaType, reference: reference,
+                                         required: required, progress: progress)
+        } catch SessionError.staleRevision {
+            // Refused before anything was signed: another app on the same folder wrote while the chunks were stored, maybe
+            // this same file. The caller saw no revision to review, and this session has read the change now, so once more.
+            try Task.checkCancellation()
+            guard lease == context else { throw SessionError.destinationChanged }
+            return try await publishBlob(input, address: address, lease: lease, namespace: namespace, mediaType: mediaType, reference: reference,
+                                         required: required, progress: progress)
+        }
+    }
+
+    /// Stores what this device lacks of the file and writes its manifest, or a reference when it is published already.
+    private func publishBlob(_ input: BlobInput, address: BlobIO.Address, lease: UUID, namespace: String, mediaType: String, reference: String,
+                             required: Bool, progress: (@Sendable (BlobProgress) -> Void)?) async throws -> ColophonBlob {
         let staged: StagedBlob
         switch try await worker.beginBlobStage(namespace: namespace, mediaType: mediaType, digest: address.digest) {
         case .published(let existing):
+            if try await worker.blobAvailability(namespace: namespace, digest: address.digest) != .available {
+                try await BlobIO.restore(input, namespace: namespace, worker: worker, expected: address, progress: progress)
+            }
             staged = StagedBlob(digest: address.digest, size: Int(existing.size), mediaType: existing.mediaType, manifest: nil)
         case .write(let writer):
             let manifest = try await BlobIO.store(input, writer: writer, worker: worker, expected: address, progress: progress)
@@ -130,6 +153,13 @@ extension ColophonSession {
         }
         let command = try DomainCommand(namespace: namespace, kind: kind, payloadJSON: rawJSONObject(fields))
         let receipt = try await perform(command, observed: observedRevision)
+        // Until the reference was written nothing used a file published earlier, so freeing space, here or in another app
+        // on the same folder, could still take its chunks. From here on it can't: what it took meanwhile is stored again. When
+        // that fails the reference stays, and putting the file again with it is safe.
+        if staged.manifest == nil, lease == context,
+           case .missing? = try? await worker.blobAvailability(namespace: namespace, digest: staged.digest) {
+            try await BlobIO.restore(input, namespace: namespace, worker: worker, expected: address, progress: nil)
+        }
         return ColophonBlob(namespace: namespace, digest: staged.digest, size: staged.size, mediaType: staged.mediaType, receipt: receipt)
     }
 
@@ -211,11 +241,29 @@ extension ColophonSession {
         }
     }
 
-    /// 0.5 core does not collect blob garbage (spec 0.3 §7.2: a client removes a chunk only under confirmed
-    /// custody, and the core leaves that to a later package). This removes nothing and says so.
+    /// Frees the space of files nothing in the library uses any more. A chunk leaves this device only when every home has just
+    /// said it holds it; a file used again is downloaded again. Nothing calls this by itself, and the homes must run this
+    /// version's relay: an earlier one can say it holds a chunk whose file it lost.
+    ///
+    /// It syncs, deletes what the core names, and goes round again until a round deletes nothing (each asks about at most
+    /// 256 chunks). A home that can't be reached, or a sync with a fault, frees nothing, and `syncState`, `homeIssues` and
+    /// `homeFaults` say why. Nor does a library where a record could not be read since it was opened. Locking ends it early, with what it deleted
+    /// so far. An error means the store failed; what was deleted before it stays deleted.
     @discardableResult
-    public func collectBlobGarbage(gracePeriod: TimeInterval = 24 * 60 * 60, evictReplicated: Bool = false, discardSoleCopy: Bool = false) async throws -> BlobCollection {
-        BlobCollection()
+    public func collectBlobGarbage() async throws -> BlobCollection {
+        await restore()
+        guard phase == .ready || phase == .refreshing else { throw SessionError.notReady }
+        let lease = context
+        var collected = BlobCollection()
+        while true {
+            try Task.checkCancellation()
+            guard lease == context else { throw SessionError.destinationChanged }
+            let check = UnusedCheck()
+            await syncNow(checking: check)
+            guard let freed = try check.freed?.get(), freed.removedChunks > 0 else { return collected }
+            collected.removedChunks += freed.removedChunks
+            collected.removedBytes += freed.removedBytes
+        }
     }
 
     private func fetch(namespace: String, digest: String) async throws {
@@ -347,6 +395,21 @@ enum BlobIO {
         }
         guard hasher.finalize().map({ String(format: "%02x", $0) }).joined() == expected.digest, count == expected.size else { throw BlobError.digestMismatch }
         do { return Data(try writer.finish().utf8) } catch { throw ColophonError.wrap(error) }
+    }
+
+    /// The chunks of a file that is published already, for a device that lacks some: each is sealed again and stored where
+    /// it is missing. The engine refuses content that is not the chunk its manifest names.
+    @concurrent static func restore(_ input: BlobInput, namespace: String, worker: SessionWorker, expected: Address,
+                                    progress: (@Sendable (BlobProgress) -> Void)?) async throws {
+        requireBackground()
+        var index = 0, count = 0
+        try await input.forEachChunk { chunk in
+            try Task.checkCancellation()
+            try await worker.restoreBlobChunk(namespace: namespace, digest: expected.digest, index: index, plaintext: chunk)
+            index += 1; count += chunk.count
+            progress?(BlobProgress(stage: .storing, completed: Int64(count), total: Int64(expected.size)))
+        }
+        guard count == expected.size else { throw BlobError.digestMismatch }
     }
 
     /// Writes verified chunks to a private temporary file and moves it into place only after the stream finished

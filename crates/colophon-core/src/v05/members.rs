@@ -25,6 +25,9 @@ pub struct AuthorityHeader {
     pub seq: u64,
     /// SHA-256 hex of the preceding body; `None` only at seq 1.
     pub previous: Option<String>,
+    /// The recording by which the preceding entry is allowed, in a 1.0 library where that entry
+    /// needs one: the home's receipt in base64.
+    pub recorded: Option<String>,
     /// `issued` in ms, and its spelling.
     pub issued: (String, i64),
     /// The primary signer's ID.
@@ -48,6 +51,9 @@ impl AuthorityHeader {
             previous.is_none() == (seq == 1),
             "previous is null exactly at seq 1",
         )?;
+        // A first entry follows nothing, and an earlier library has no such field.
+        let named = seq > 1 && protocol == crate::v05::history::law::PROTOCOL;
+        let recorded = named.then(|| o.opt_string("recorded")).transpose()?.flatten();
         let issued = o.date("issued")?;
         let by = o.key_id("by")?;
         let kind = o.string("kind")?;
@@ -56,6 +62,7 @@ impl AuthorityHeader {
                 protocol,
                 seq,
                 previous,
+                recorded,
                 issued,
                 by,
                 kind,
@@ -135,6 +142,14 @@ impl Request {
             .then(|| self.created_ms.saturating_add(JOIN_REQUEST_LIFETIME_MS))
     }
 
+    /// When a home's inbox forgets this request: `created` + [`JOIN_REQUEST_LIFETIME_MS`] for a device's or an
+    /// app's (a browser asks as an app). `None` for an agent's or a server's, which no inbox takes. This bounds only
+    /// how long it waits at the home: an app's request scanned or pasted keeps no end ([`Self::join_ends_ms`]).
+    pub fn inbox_ends_ms(&self) -> Option<i64> {
+        matches!(self.kind, MemberKind::Device | MemberKind::App)
+            .then(|| self.created_ms.saturating_add(JOIN_REQUEST_LIFETIME_MS))
+    }
+
     /// Whether this is a device's request whose end has passed at `now_ms`.
     pub fn join_ended(&self, now_ms: i64) -> bool {
         self.join_ends_ms().is_some_and(|end| now_ms >= end)
@@ -148,9 +163,23 @@ impl Request {
     /// its `raw` signature under `member.signing`. With `embedded` (inside a grant), the
     /// envelope bytes must be canonical too. Unknown content is kept in `unknown`.
     pub fn parse(envelope: &[u8], embedded: bool) -> Result<Self> {
+        Self::parse_by(super::terms::valid_address, envelope, embedded)
+    }
+    /// The request that a signed entry carries, `v1` as [`super::history::State::is_v1`] says of its library.
+    /// Apps from before 1.0 let a home in by almost any address that begins with `https://`, and the entry stays
+    /// in the history when that home is gone. For reading such a history only: what a key is asked to sign, and
+    /// all of a 1.0 library, is [`Self::parse`].
+    pub(crate) fn parse_recorded(envelope: &[u8], embedded: bool, v1: bool) -> Result<Self> {
+        Self::parse_by(if v1 { super::terms::valid_address } else { super::terms::older_address }, envelope, embedded)
+    }
+    fn parse_by(is_address: fn(&str) -> bool, envelope: &[u8], embedded: bool) -> Result<Self> {
         let mut sink = Unknown::default();
         let unknown = &mut sink;
         let env = RawEnvelope::parse(envelope, bounds::REQUEST_BODY, embedded)?;
+        require(
+            crate::v05::encoding::numbers_are_whole(&env.value),
+            "a number that is not whole, or too large",
+        )?;
         let mut o = Obj::new(env.value.clone(), "request")?;
         require(
             o.string("protocol")? == "colophon/request/5",
@@ -210,7 +239,7 @@ impl Request {
                 let list = items
                     .into_iter()
                     .map(|v| match v {
-                        Value::String(e) if e.starts_with("https://") && e.len() <= 512 => Ok(e),
+                        Value::String(e) if is_address(&e) => Ok(e),
                         _ => Err(malformed("invalid service endpoint")),
                     })
                     .collect::<Result<Vec<_>>>()?;
@@ -244,6 +273,12 @@ impl Request {
             unknown: sink,
         })
     }
+
+    /// Whether its label, and its operator if it names one, are names a 1.0 library takes.
+    pub(crate) fn check_names(&self) -> Result<()> {
+        super::names::check_shown(&self.label, 200)?;
+        self.operator.as_deref().map_or(Ok(()), |operator| super::names::check_shown(operator, 200))
+    }
 }
 
 /// One epoch object, as used in `shares` and `epochs` (§11.1): `{namespace, epoch, seals}`
@@ -256,6 +291,34 @@ pub struct EpochSeals {
     pub epoch: u64,
     /// Recipient IDs sealed to.
     pub recipients: BTreeSet<String>,
+}
+/// The one line that names an epoch's key without giving it away: `check` on the epoch object
+/// that introduces it, in a 1.0 library. Lowercase hex.
+pub(crate) fn epoch_check(account: &AccountId, namespace: &str, epoch: u64, key: &[u8; 32]) -> String {
+    let mut h = <sha2::Sha256 as sha2::Digest>::new();
+    let named = format!("colophon/epoch-check/1\n{}\n{namespace}\n{epoch}\n", account.as_str());
+    sha2::Digest::update(&mut h, named.as_bytes());
+    sha2::Digest::update(&mut h, key);
+    crate::v05::encoding::hex(&sha2::Digest::finalize(h))
+}
+/// The epoch objects an entry introduces: in a 1.0 library each names its key by `check`, so
+/// nobody can later be handed another key as that epoch's. An earlier library has none.
+pub(crate) fn check_introduced(v1: bool, epochs: &Value) -> Result<()> {
+    for e in epochs.as_array().into_iter().flatten() {
+        let named = match e.get("check") {
+            None => false,
+            Some(c) => {
+                require(
+                    c.as_str().is_some_and(|c| crate::v05::encoding::is_lower_hex(c, 64)),
+                    "an epoch's check is 64 lowercase hex digits",
+                )?;
+                true
+            }
+        };
+        require(named || !v1, "a new epoch names its key by check")?;
+        require(!named || v1, "an epoch has a check only in a 1.0 library")?;
+    }
+    Ok(())
 }
 impl EpochSeals {
     pub(crate) fn check_share(
@@ -316,6 +379,10 @@ pub(crate) fn parse_epochs(
                 s.finish(unknown);
                 recipients.insert(id);
             }
+            // Judged where the epoch is introduced ([`check_introduced`]); a share repeats nothing.
+            if e.opt_string("check")?.is_some() {
+                require(field == "epochs", "only the entry that introduces an epoch has its check")?;
+            }
             e.finish(unknown);
             Ok(EpochSeals {
                 namespace,
@@ -337,8 +404,10 @@ pub struct GrantContext<'a> {
     /// Every signing and agreement point and key ID used by any principal in the history so
     /// far (§3.3). A grant to any of them is `malformed`.
     pub known_keys: &'a BTreeSet<Vec<u8>>,
-    /// Latest epoch per namespace, when the caller can check `shares` completeness.
+    /// Latest epoch per namespace, when the caller can check the `shares`.
     pub epochs: Option<&'a BTreeMap<String, u64>>,
+    /// Whether every epoch must be shared. If not, the member is owed the ones left out.
+    pub complete: bool,
 }
 
 /// A validated grant (§9.2).
@@ -400,10 +469,11 @@ pub(crate) fn check_granted_terms(
 pub(crate) fn read_granted(
     fields: &mut Obj,
     account: &AccountId,
+    v1: bool,
 ) -> Result<(Request, Terms, Unknown)> {
     let mut unknown = Unknown::default();
     let request_bytes = fields.bytes("request", bounds::REQUEST_BODY * 2 + 4_096)?;
-    let request = Request::parse(&request_bytes, true)?;
+    let request = Request::parse_recorded(&request_bytes, true, v1)?;
     unknown.0.extend(request.unknown.0.iter().cloned());
     require(&request.account == account, "request names another account")?;
     let terms = Terms::parse(fields.value("terms")?, TermsKind::Member)?;
@@ -452,6 +522,7 @@ pub(crate) fn check_granted(
 /// (§9.3). The component is exactly `{"request","terms"}`: `shares`, or any other member, is
 /// `malformed`. It meets every rule an immediate grant meets ([`check_granted`]); an appointed
 /// home (`home`) also serves `home`. Returns the request, the terms and their unknown content.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_transition_grant(
     component: Value,
     path: &str,
@@ -460,9 +531,10 @@ pub(crate) fn parse_transition_grant(
     known_keys: &BTreeSet<Vec<u8>>,
     issued_ms: i64,
     home: bool,
+    v1: bool,
 ) -> Result<(Request, Terms, Unknown)> {
     let mut fields = Obj::new(component, path)?;
-    let (request, terms, unknown) = read_granted(&mut fields, account)?;
+    let (request, terms, unknown) = read_granted(&mut fields, account, v1)?;
     fields.finish_closed()?;
     check_granted(&request, &terms, namespaces, known_keys, issued_ms)?;
     if home {
@@ -486,8 +558,13 @@ impl Grant {
         self.request.member_id()
     }
     /// Validate the fields of a `grant` entry (`request`, `terms`, `shares`) under §9.2–§9.3.
-    pub fn parse(mut fields: Obj, ctx: GrantContext<'_>) -> Result<Self> {
-        let (request, terms, mut sink) = read_granted(&mut fields, ctx.account)?;
+    pub fn parse(fields: Obj, ctx: GrantContext<'_>) -> Result<Self> {
+        Self::parse_recorded(fields, ctx, true)
+    }
+    /// The same of a member that comes in in a history, which is of a 1.0 library or not
+    /// ([`Request::parse_recorded`]).
+    pub(crate) fn parse_recorded(mut fields: Obj, ctx: GrantContext<'_>, v1: bool) -> Result<Self> {
+        let (request, terms, mut sink) = read_granted(&mut fields, ctx.account, v1)?;
         let unknown = &mut sink;
         let shares = parse_epochs(fields.array("shares")?, "shares", unknown)?;
         fields.finish(unknown);
@@ -505,7 +582,7 @@ impl Grant {
         for share in &shares {
             share.check_share(&member, &terms, ctx.epochs)?;
         }
-        if let (Some(epochs), Some(records)) = (ctx.epochs, terms.records()) {
+        if let (true, Some(epochs), Some(records)) = (ctx.complete, ctx.epochs, terms.records()) {
             for r in records {
                 let latest = epochs.get(&r.namespace).copied().unwrap_or(0);
                 for e in 1..=latest {
@@ -821,4 +898,20 @@ pub fn check_members_never_controllers(
         uses.push((Principal::Member(id), Usage::Agreement, agreement.clone()));
     }
     check_principals(&uses)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod epoch_check_tests {
+    use super::*;
+
+    /// The value is from another implementation of SHA-256 over the text the format gives.
+    #[test]
+    fn an_epochs_check_is_the_hash_the_format_names() {
+        let account = AccountId::parse(&"ab".repeat(32)).unwrap();
+        assert_eq!(
+            epoch_check(&account, "notes", 7, &[42; 32]),
+            "39feb90980a73e5f5d46fae04260905ead161d2e04ebee64bdb266832987c293"
+        );
+    }
 }

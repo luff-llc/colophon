@@ -39,8 +39,6 @@ fn the_web_build_creates_verifies_requests_pairs_and_refuses_hostile_input() {
         ],
         None,
         None,
-        None,
-        false,
         policy.to_string(),
         vec![d.clone()],
         vec![d.clone()],

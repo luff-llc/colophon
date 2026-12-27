@@ -124,6 +124,38 @@ COLOPHON_LOAD_FIXTURE=/tmp/load.json COLOPHON_LOAD_LIBRARIES=1000 cargo test --r
 bun relay/test/load/rush.js --fixture /tmp/load.json --libraries 1000 --hold-s 20 \
   --fanout-ms 5000 --fanout-writes 6 [--admission off] [--addresses 1]
 ```
+## Size of the browser module (26 December 2026)
+
+Every first visit to a web page downloads the module, so `js/scripts/check-size.mjs` holds it to
+a budget, about 5% over its size when the budget was last set. CI runs it after the build; run it
+yourself with `npm --prefix js run check:size`. If it fails, look for what grew before raising the
+budget: a new dependency, or generic code built once more for each type. Raise it in the change
+that needs the room, and say there what the room is for.
+
+Rust 1.100.1, wasm-bindgen 0.2.130, Linux x86-64, main at `f50af905`; bytes, gzip at level 9 and
+Brotli at level 11. Each row adds to the one above:
+
+| Step | Raw | gzip | Brotli |
+| --- | ---: | ---: | ---: |
+| Before | 22,153,632 | 4,520,468 | 2,738,637 |
+| Without function names | 12,242,076 | 3,618,037 | 2,322,077 |
+| `codegen-units = 1` | 11,373,291 | 3,470,518 | 2,254,002 |
+
+Neither step made creating a library, writing 200 notes or opening it again measurably slower
+(Node 22, nine alternating runs on a shared machine). Two that were tried and left out:
+
+- `opt-level = "z"` takes gzip to 2,807,945 bytes, but opening took about a third longer and
+  writing more than a quarter.
+- `wasm-opt -Os` (Binaryen 134), on the module before both steps, makes it smaller raw (10,542,548 bytes)
+  but larger over the network than removing the names alone (gzip 3,811,224).
+
+The budget was raised on 27 December from 11,950,000 raw and 3,650,000 gzip to 12,580,000 and 3,840,000, for a
+module of 11,979,783 and 3,658,116 (GitHub's build). The last two changes that took room are the
+apps' own features (#288: 136,609 raw) and who follows a library (95,929). Compared function by function, the last one is its own code: no new dependency, and nothing
+built again for each type.
+
+Without its names a stack trace shows `wasm-function[123]`. The module cargo leaves in the target
+directory keeps them.
 
 # Colophon 0.5 (16 November 2026)
 

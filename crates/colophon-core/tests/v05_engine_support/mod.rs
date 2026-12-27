@@ -266,6 +266,33 @@ pub fn act(f: &mut Fixture, name: &str, args: Value) -> Finished {
     run(&mut f.account, &f.host, evidence)
 }
 
+/// The acts that let homes in, and what was checked of each: the home at `address` answered with
+/// `request`.
+pub fn home_acts(
+    account: &Account,
+    homes: &[(&str, &[u8])],
+) -> (Vec<(String, Value)>, Vec<Admission>) {
+    homes
+        .iter()
+        .map(|(address, request)| {
+            let args = json!({"request": b64(request), "terms": {"serves": ["home"]}});
+            let home = HomeRequestFetched::from_home(account.id(), address, request).unwrap();
+            (("home.add".to_owned(), args), Admission::Home(home))
+        })
+        .unzip()
+}
+
+/// Let homes in by one change of law, signed by the device key.
+pub fn let_homes_in(f: &mut Fixture, homes: &[(&str, &[u8])]) -> Finished {
+    let (acts, admissions) = home_acts(&f.account, homes);
+    let seed = f.host.fresh();
+    let evidence = f
+        .account
+        .begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&f.d), Some(seed))
+        .unwrap();
+    run(&mut f.account, &f.host, evidence)
+}
+
 pub struct Fixture {
     pub host: Host,
     pub d: String,
@@ -303,8 +330,6 @@ pub fn params(host: &mut Host, d: &str, p: &str, k: &str, namespaces: &[&str]) -
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: Some({
             let mut p = default_policy();
             p["recoveryDelay"] = json!(3600);
@@ -528,7 +553,9 @@ impl MemSource {
     pub fn put(&self, path: &str, bytes: Vec<u8>) {
         let mut i = self.inner.lock().unwrap();
         *i.versions.entry(path.to_string()).or_default() += 1;
-        i.files.insert(path.to_string(), bytes);
+        let old = i.files.insert(path.to_string(), bytes);
+        // An entry is written once, as on any device's storage.
+        assert!(old.is_none_or(|old| !path.starts_with("authority/") || old == i.files[path]), "{path}");
     }
     pub fn get(&self, path: &str) -> Option<Vec<u8>> {
         self.inner.lock().unwrap().files.get(path).cloned()
@@ -642,6 +669,7 @@ pub fn shuffled<T: Clone>(items: &[T], mut seed: u64) -> Vec<T> {
 // A simulated home: the relay's wire (0.3 §8, 0.5 §14) over `history::home` admission.
 
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
+use colophon_core::v05::readers;
 use colophon_core::v05::engine::Engine as AccountEngine;
 use colophon_core::v05::history::home::{
     admit as home_admit, admit_pending_batch, HomeState, ServingInterval,
@@ -675,6 +703,8 @@ pub struct SimHome {
     /// Answer 401 to every request a real home guards (§13.4, §14) that carries no
     /// `Authorization: Colophon` call. The call itself is not judged here.
     pub require_calls: bool,
+    /// Says that it reads what this version writes, as a home of this version does.
+    pub up_to_date: bool,
     /// Serve the 0.6 stream: `POST /stream/ticket` and [`SimHome::stream_connect`]. Off, the
     /// ticket route answers 404, as a 0.5 home does.
     pub stream: bool,
@@ -750,6 +780,7 @@ impl SimHome {
             batch: true,
             batch_budget: 4 * 1024 * 1024,
             require_calls: false,
+            up_to_date: false,
             stream: true,
             tickets: BTreeMap::new(),
             minted: 0,
@@ -802,7 +833,7 @@ impl SimHome {
         }
         out
     }
-    fn store(&mut self, path: &str, bytes: Vec<u8>) {
+    pub fn store(&mut self, path: &str, bytes: Vec<u8>) {
         self.files.insert(path.to_string(), bytes);
         self.log.push(path.to_string());
     }
@@ -946,6 +977,15 @@ impl SimConn {
 }
 impl Wire for SimHome {
     fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        let mut answer = self.answer(host, req, now_ms);
+        if self.up_to_date {
+            answer.headers.push((readers::HEADER.into(), readers::READS.to_string()));
+        }
+        answer
+    }
+}
+impl SimHome {
+    fn answer(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
         let rest = req
             .url
             .strip_prefix(&self.base)
@@ -998,14 +1038,16 @@ impl Wire for SimHome {
                     .and_then(|s| s.parse().ok())
                     .unwrap_or(64);
                 let all: Vec<&Vec<u8>> = self.entries.range(after + 1..).map(|(_, e)| e).collect();
-                let page: Vec<Value> = all
-                    .iter()
-                    .take(limit.min(64))
-                    .map(|e| serde_json::from_slice(e).unwrap())
-                    .collect();
+                let page: Vec<&Vec<u8>> = all.iter().take(limit.min(64)).copied().collect();
+                let held = self.state.persisted().unwrap().objects().map(|o| o.pending.clone());
+                let held = held.unwrap_or_default();
+                let receipts = colophon_core::v05::history::home::authority_receipts(page.iter().copied(), &held);
+                let json = |list: &[&Vec<u8>]| -> Vec<Value> {
+                    list.iter().map(|bytes| serde_json::from_slice(bytes).unwrap()).collect()
+                };
                 resp(
                     200,
-                    json!({"entries": page, "receipts": [], "more": all.len() > limit.min(64)}),
+                    json!({"entries": json(&page), "receipts": json(&receipts), "more": all.len() > limit.min(64)}),
                 )
             }
             (Method::Post, "/authority") => {
@@ -1104,7 +1146,14 @@ impl Wire for SimHome {
             }
             (Method::Get, p) if p.starts_with("/records/") => {
                 let rec = &p["/records/".len()..];
+                let known = |b: &Vec<u8>| {
+                    let tag = format!("\"{}\"", hex(&Sha256::digest(b)));
+                    req.headers
+                        .iter()
+                        .any(|(k, v)| k == "If-None-Match" && *v == tag)
+                };
                 match self.files.get(rec) {
+                    Some(b) if known(b) => bytes_resp(304, Vec::new()),
                     Some(b) => bytes_resp(200, b.clone()),
                     None => resp(404, json!({})),
                 }
@@ -1205,7 +1254,11 @@ pub const DEVICE_KEY: [u8; 32] = [0x77; 32];
 
 /// Appoint a home (a transition recorded at once: there is no home yet to witness time).
 pub fn appoint_home(f: &mut Fixture) -> String {
-    let h = f.host.identity(70);
+    appoint_home_with(f, 70)
+}
+/// The same with the key of this seed.
+pub fn appoint_home_with(f: &mut Fixture, seed: u8) -> String {
+    let h = f.host.identity(seed);
     let p = f.host.ids[&h].public();
     let created = format_date(f.account.now_ms());
     let prepared = prepare_request(&RequestSpec {
@@ -1242,11 +1295,7 @@ pub fn appoint_home(f: &mut Fixture) -> String {
         assert_eq!(f.account.record_due().unwrap().len(), 1);
         return h;
     }
-    act(
-        f,
-        "home.add",
-        json!({"request": b64(&req.raw), "terms": {"serves": ["home"]}}),
-    );
+    let_homes_in(f, &[("https://home.example/", &req.raw)]);
     assert_eq!(f.account.homes().len(), 1);
     h
 }
@@ -1259,6 +1308,15 @@ pub fn home_appointment(
     n: u8,
     endpoint: &str,
 ) -> (String, Change) {
+    let (h, request) = home_request(host, account, n, endpoint);
+    let change = Change::homes(
+        json!({"appoint": [{"request": request, "terms": {"serves": ["home"]}}]}),
+    );
+    (h, change)
+}
+
+/// A new home's member ID and its signed request.
+pub fn home_request(host: &mut Host, account: &Account, n: u8, endpoint: &str) -> (String, String) {
     let h = host.identity(n);
     let p = host.ids[&h].public();
     let created = format_date(account.now_ms());
@@ -1280,10 +1338,7 @@ pub fn home_appointment(
         assertion: None,
     };
     let req = finish_request(&prepared, &sig).unwrap();
-    let change = Change::homes(
-        json!({"appoint": [{"request": b64(&req.raw), "terms": {"serves": ["home"]}}]}),
-    );
-    (h, change)
+    (h, b64(&req.raw))
 }
 
 /// A member's engine over `src`: opened, unlocked by its shares, records loaded.
@@ -1367,7 +1422,9 @@ pub fn engine_finish(
     src: &MemSource,
     action: impl Signed,
 ) -> colophon_core::v05::engine::Written {
-    let action = action.action(e.account(), host);
+    let mut action = action.action(e.account(), host);
+    // Whom a change leaves behind has tests of its own (`v05_engine_readers`).
+    action.leave_behind();
     let sigs = host.sign(action.steps());
     let w = e.finish_write(action, sigs).unwrap();
     src.publish_stores(&w.stores);

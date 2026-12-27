@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::rules::RuleUse;
+
 /// An account's identity, an opaque name. It never changes; keys and laws do. Lean: `AccountId := String`.
 pub type AccountId = String;
 
@@ -58,6 +60,9 @@ impl Level {
 pub enum Validator {
     /// this key
     Key(KeyId),
+    /// this rule says yes. Lean `Rules.lean`: `Validator.rule`, which stands there as a key under
+    /// the rule's own name; here it is a word of its own, so nothing mistakes it for a key.
+    Rule(RuleUse),
     /// whoever can speak for that account at that level: control passes through it
     Account(AccountId, Level),
     /// both must speak
@@ -71,7 +76,7 @@ pub enum Validator {
     /// at least k of these (Lean `atLeast`, which the model expands to both/either; theorem
     /// `atLeast_counts` says that equals counting, so it is counted here). k = 0 is anyone; k
     /// greater than the list is nobody.
-    AtLeast(usize, Vec<Validator>),
+    AtLeast(u64, Vec<Validator>),
 }
 
 impl Validator {
@@ -83,41 +88,65 @@ impl Validator {
         Validator::Either(Box::new(v), Box::new(w))
     }
 
-    /// Lean `Graph.lean`: `Validator.keys`, in order.
-    pub fn keys(&self) -> Vec<KeyId> {
+    /// Visit every key, rule and account it names, in order.
+    fn each<'a>(&'a self, visit: &mut dyn FnMut(&'a Validator)) {
         match self {
-            Validator::Key(k) => vec![k.clone()],
-            Validator::Account(..) | Validator::Anyone | Validator::Nobody => vec![],
-            Validator::AtLeast(_, vs) => vs.iter().flat_map(Validator::keys).collect(),
+            Validator::Key(_) | Validator::Rule(_) | Validator::Account(..) => visit(self),
+            Validator::Anyone | Validator::Nobody => {}
+            Validator::AtLeast(_, vs) => vs.iter().for_each(|v| v.each(visit)),
             Validator::Both(v, w) | Validator::Either(v, w) => {
-                let mut out = v.keys();
-                out.extend(w.keys());
-                out
+                v.each(visit);
+                w.each(visit);
             }
         }
+    }
+
+    /// Every key it names, in order. A rule is no key: nobody holds it, it proves nothing and it
+    /// opens no records. Lean `Graph.lean`: `Validator.keys` without the names of rules.
+    pub fn keys(&self) -> Vec<KeyId> {
+        let mut out = vec![];
+        self.each(&mut |v| {
+            if let Validator::Key(k) = v {
+                out.push(k.clone());
+            }
+        });
+        out
+    }
+
+    /// Every rule it names, in order.
+    pub fn rules(&self) -> Vec<RuleUse> {
+        let mut out = vec![];
+        self.each(&mut |v| {
+            if let Validator::Rule(r) = v {
+                out.push(r.clone());
+            }
+        });
+        out
+    }
+
+    /// Everything that could speak here: the keys, and the rules by the names they speak under.
+    /// Lean `Graph.lean`: `Validator.keys`.
+    fn voices(&self) -> Vec<KeyId> {
+        let mut out = self.keys();
+        out.extend(self.rules().iter().map(|r| r.voice().to_owned()));
+        out
     }
 
     /// Lean `Graph.lean`: `Validator.accounts`, in order.
     pub fn accounts(&self) -> Vec<(AccountId, Level)> {
-        match self {
-            Validator::Account(a, l) => vec![(a.clone(), *l)],
-            Validator::Key(_) | Validator::Anyone | Validator::Nobody => vec![],
-            Validator::AtLeast(_, vs) => vs.iter().flat_map(Validator::accounts).collect(),
-            Validator::Both(v, w) | Validator::Either(v, w) => {
-                let mut out = v.accounts();
-                out.extend(w.accounts());
-                out
+        let mut out = vec![];
+        self.each(&mut |v| {
+            if let Validator::Account(a, l) = v {
+                out.push((a.clone(), *l));
             }
-        }
+        });
+        out
     }
 
     fn has_account(&self) -> bool {
-        match self {
-            Self::Account(..) => true,
-            Self::Both(a, b) | Self::Either(a, b) => a.has_account() || b.has_account(),
-            Self::AtLeast(_, validators) => validators.iter().any(Self::has_account),
-            Self::Key(_) | Self::Anyone | Self::Nobody => false,
-        }
+        let mut found = false;
+        self.each(&mut |v| found |= matches!(v, Validator::Account(..)));
+        found
     }
 
     /// Lean `Tools.lean`: `Validator.open`: accepts someone holding nothing, with every other
@@ -127,29 +156,31 @@ impl Validator {
     }
 
     /// Lean `Tools.lean`: `Validator.closed`: refuses even someone holding every key it names,
-    /// with every account saying yes. `nobody`, "at least 1 of none", "3 of 2".
+    /// with every rule and every account saying yes. `nobody`, "at least 1 of none", "3 of 2".
     pub fn closed(&self) -> bool {
-        !self.speaks_with(&self.keys(), &|_, _| true)
+        !self.speaks_with(&self.voices(), &|_, _| true)
     }
 
     /// Lean: `speaksWith`: does it accept these keys, given an answer for every account?
     pub fn speaks_with(&self, keys: &[KeyId], hop: &dyn Fn(&str, Level) -> bool) -> bool {
         match self {
             Validator::Key(k) => keys.contains(k),
+            Validator::Rule(r) => keys.iter().any(|k| k == r.voice()),
             Validator::Account(a, l) => hop(a, *l),
             Validator::Both(x, y) => x.speaks_with(keys, hop) && y.speaks_with(keys, hop),
             Validator::Either(x, y) => x.speaks_with(keys, hop) || y.speaks_with(keys, hop),
             Validator::AtLeast(k, vs) => {
-                vs.iter().filter(|v| v.speaks_with(keys, hop)).count() >= *k
+                vs.iter().filter(|v| v.speaks_with(keys, hop)).count() as u64 >= *k
             }
             Validator::Anyone => true,
             Validator::Nobody => false,
         }
     }
 
-    /// Lean `Graph.lean`: `Validator.sources` (keys first, then accounts).
+    /// Lean `Graph.lean`: `Validator.sources` (keys and rules first, then accounts).
     pub fn sources(&self) -> Vec<Source> {
         let mut out: Vec<Source> = self.keys().into_iter().map(Source::Key).collect();
+        out.extend(self.rules().into_iter().map(Source::Rule));
         out.extend(
             self.accounts()
                 .into_iter()
@@ -187,6 +218,13 @@ impl Grant {
         self.acts.iter().any(|a| a == act) && lvl.rank() <= self.reach.rank()
     }
 
+    /// Does it give this act under this law? The level of the act decides, and a grant never reaches
+    /// the amend level.
+    pub fn reaches(&self, law: &Law, act: &str) -> bool {
+        let level = law.level_of(act);
+        level != Level::Amend && self.covers(level, act)
+    }
+
     /// Lean `Bounds.lean`: `Grant.within`: is this amount within the grant's bounds, given
     /// what was spent before?
     pub fn within(&self, amount: u64, spent: u64) -> bool {
@@ -201,6 +239,16 @@ impl Grant {
         self.expires.is_none_or(|e| now <= e)
     }
 }
+
+/// The acts that change a library itself. A law that does not name one gives it no less than the
+/// sensitive level.
+pub const STRUCTURAL: [&str; 10] = [
+    "endSessions", "keyring", "kind.update", "member.access", "member.add", "member.remove", "namespace.add", "rekey",
+    "renew", "vault",
+];
+
+/// How a law names an entry of a kind its readers do not have: `kind:` and the kind's name.
+pub const LATER_KIND: &str = "kind:";
 
 /// An account's law. Lean: `Law`, with `levelOf` written as the law file writes it: a default
 /// level and a table of exceptions.
@@ -238,9 +286,23 @@ impl Law {
         }
     }
 
-    /// Lean: `levelOf`, as `LawFile.parseLaw` builds it: `(levels.lookup act).getD defaultLevel`.
+    /// Lean: `levelOf`, as `LawFile.parseLaw` builds it: `(levels.lookup act).getD defaultLevel`,
+    /// but for the acts of [`Law::unnamed_level`].
     pub fn level_of(&self, act: &str) -> Level {
-        self.levels.get(act).copied().unwrap_or(self.default_level)
+        self.levels.get(act).copied().unwrap_or_else(|| self.unnamed_level(act))
+    }
+
+    /// The level of an act the law does not name. A default for everyday acts is not meant for
+    /// those that change the library itself, and what a later version may let someone do
+    /// ([`LATER_KIND`]) is for whoever changes the law until the law says otherwise.
+    pub fn unnamed_level(&self, act: &str) -> Level {
+        if act.starts_with(LATER_KIND) {
+            Level::Amend
+        } else if self.default_level == Level::Use && STRUCTURAL.contains(&act) {
+            Level::Sensitive
+        } else {
+            self.default_level
+        }
     }
 
     /// A law in which one validator holds every level: the silent start of an account.
@@ -269,6 +331,9 @@ impl Law {
     /// Lean: `Law.restamped`: grants of this law, in order, that keep their id across the change
     /// to `new` but become new grants, so links under them end. An act preview does not show it.
     pub fn restamped(&self, new: &Law) -> Vec<String> {
+        if !self.can_change() {
+            return vec![];
+        }
         let installed = self.install(new);
         self.grants
             .iter()
@@ -283,9 +348,41 @@ impl Law {
             .collect()
     }
 
+    /// Would installing `new` leave every grant and every door as it is? The order of the grants
+    /// and the stamps an author wrote say nothing.
+    pub fn stays(&self, new: &Law) -> bool {
+        let sorted = |mut law: Law| {
+            law.revision = self.revision;
+            law.grants.sort_by(|a, b| a.id.cmp(&b.id));
+            law
+        };
+        sorted(self.install(new)) == sorted(self.clone())
+    }
+
+    /// Is there a revision left to move to? A file holds none past 2^53 - 1, and a law nobody could
+    /// read back would be worse than a refusal. Every way to change a law asks this first. An
+    /// account starts at revision 0, so only a law written to begin near the end gets there.
+    /// Lean: `LawFile.installed`.
+    pub fn can_change(&self) -> bool {
+        self.revision < crate::file::LARGEST
+    }
+
+    /// What is installed when `new` replaces `self`, or why nothing is: a law that no file can hold
+    /// could never be read back. Lean: `LawFile.installed`.
+    pub fn installed(&self, new: &Law) -> Result<Law, String> {
+        if !self.can_change() {
+            return Err("this law has its last revision".into());
+        }
+        let law = self.install(new);
+        crate::file::check_law(&law).map_err(|e| e.to_string())?;
+        Ok(law)
+    }
+
     /// Lean: `Law.install`: what is installed when `new` replaces `self`. The next revision,
     /// and every grant stamped: one exactly as it was keeps its `since`, any other is new as of
     /// this revision. The author's own `revision` and `since` are ignored.
+    ///
+    /// Whoever changes a world uses [`Law::installed`].
     pub fn install(&self, new: &Law) -> Law {
         let r = self.revision + 1;
         let grants = new
@@ -422,7 +519,7 @@ pub enum Because {
 /// A grant never reaches the amend level: an amend-level act is decided by the law's amend
 /// validator alone, exactly as the amendment itself is (Lean `amend_agrees_with_permits`).
 pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Option<Because> {
-    let law = w.law(target)?;
+    let law = w.law(target).filter(|_| nameable(act))?;
     let s = crate::exact::Speakers::compute(w, keys);
     let lvl = law.level_of(act);
     if s.speaks(keys, law.validator(lvl)) {
@@ -435,6 +532,12 @@ pub fn permits_because(w: &World, keys: &[KeyId], target: &str, act: &str) -> Op
         .iter()
         .position(|g| g.covers(lvl, act) && s.speaks(keys, &g.holder))
         .map(Because::Grant)
+}
+
+/// Could a law name this act? One whose name needs an escape can stand in no law file, so nobody may
+/// do it. Lean: `LawFile.asIs`.
+pub fn nameable(act: &str) -> bool {
+    crate::file::written_as_is(act)
 }
 
 /// "Is it allowed?" Lean: `permits`.
@@ -469,7 +572,7 @@ impl Link {
 /// An act done through a link. Lean: `permitsVia`. Counts only against the one grant of the one
 /// account the link names, and never for an act at the amend level.
 pub fn permits_via(w: &World, keys: &[KeyId], link: &Link, target: &str, act: &str) -> bool {
-    let Some(law) = w.law(target) else {
+    let Some(law) = w.law(target).filter(|_| nameable(act)) else {
         return false;
     };
     let lvl = law.level_of(act);
@@ -492,6 +595,10 @@ pub enum Refusal {
     NoSuchAccount(AccountId),
     /// the keys do not speak at the amend level of the law in force; this is what it asks for
     NotAtAmendLevel(Validator),
+    /// it has the last revision a file can hold, so nothing changes it any more
+    LastRevision,
+    /// no law file could hold the new law, so nobody could read it back; this is why
+    Unreadable(String),
 }
 
 /// Change a law. Lean: `amend`. Happens only if the keys speak at the amend level of the law in
@@ -508,7 +615,10 @@ pub fn amend_checked(
     if !speaks(w, keys, &law.amend) {
         return Err(Refusal::NotAtAmendLevel(law.amend.clone()));
     }
-    let installed = law.install(&new_law);
+    if !law.can_change() {
+        return Err(Refusal::LastRevision);
+    }
+    let installed = law.installed(&new_law).map_err(Refusal::Unreadable)?;
     let mut next = w.clone();
     next.accounts.insert(target.to_owned(), installed);
     Ok(next)
@@ -552,6 +662,7 @@ pub fn newly_refused(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     Key(KeyId),
+    Rule(RuleUse),
     Account(AccountId, Level),
 }
 
@@ -715,7 +826,7 @@ pub fn enact(w: &World, now: u64, p: &Proposal) -> Option<World> {
 /// proposed against the old one is dead.
 pub fn cancel(w: &World, keys: &[KeyId], target: &str) -> Option<World> {
     let law = w.law(target)?;
-    if speaks(w, keys, &law.amend) || speaks(w, keys, &law.veto) {
+    if law.can_change() && (speaks(w, keys, &law.amend) || speaks(w, keys, &law.veto)) {
         let mut next = w.clone();
         next.accounts.insert(
             target.to_owned(),
@@ -774,7 +885,8 @@ pub fn permits_statement(w: &World, now: u64, domain: &str, ev: &[Signed], s: &S
     let What::Act(act) = &s.what else {
         return false;
     };
-    if s.domain != domain
+    if !nameable(act)
+        || s.domain != domain
         || !(w.fresh(&s.seen) || (w.known(&s.seen) && w.everyday(&s.target, act)))
         || !s.seen.iter().any(|(id, _)| id == &s.target)
     {
@@ -828,17 +940,20 @@ pub fn amend_statement_at(
     digest: &str,
 ) -> Option<World> {
     let law = w.law(&s.target)?;
-    let ok = made_at.saturating_add(law.amend_delay) <= now
+    let ok = law.can_change()
+        && made_at.saturating_add(law.amend_delay) <= now
         && s.domain == domain
         && w.fresh(&s.seen)
         && s.seen.contains(&(s.target.clone(), law.revision))
         && s.what == What::Amend(digest.to_owned())
         && speaks(&w.restrict(&s.seen), &keys_for(ev, s), &law.amend);
-    ok.then(|| {
-        let mut next = w.clone();
-        next.accounts.insert(s.target.clone(), law.install(new_law));
-        next
-    })
+    if !ok {
+        return None;
+    }
+    let mut next = w.clone();
+    next.accounts
+        .insert(s.target.clone(), law.installed(new_law).ok()?);
+    Some(next)
 }
 
 /// Why one part of a law exists, with the whole validator it asks for. Lean `Tools`:
@@ -880,6 +995,9 @@ pub enum Warning {
     VetoOpen,
     /// no key named anywhere in this world can change this law, by amendment or by recovery
     LockedOut,
+    /// the world's keys can change this law only when a rule says yes: if it says no, or nobody
+    /// can run it, nobody can
+    ChangeWaitsOnRule,
 }
 
 /// Lean `Tools`: `warnings`, in the model's order (validators written as the model spells them).
@@ -920,33 +1038,67 @@ pub fn warnings(w: &World, target: &str) -> Vec<Warning> {
     }
     if locked_out(w, target) {
         out.push(Warning::LockedOut);
+    } else if out_of_reach(w, target, Validator::keys) {
+        out.push(Warning::ChangeWaitsOnRule);
     }
     out
 }
 
-/// Lean `Recovery.lean`: `Law.keys`: every key a law names, anywhere in it.
+impl Law {
+    /// Every validator of this law: its five doors, then the holder of each grant.
+    pub fn validators(&self) -> impl Iterator<Item = &Validator> {
+        let doors = [
+            &self.use_,
+            &self.sensitive,
+            &self.amend,
+            &self.recovery,
+            &self.veto,
+        ];
+        doors
+            .into_iter()
+            .chain(self.grants.iter().map(|g| &g.holder))
+    }
+
+    /// Every rule this law names, each use once. Whoever judges by this law has to run them.
+    pub fn rules(&self) -> Vec<RuleUse> {
+        let mut out: Vec<RuleUse> = vec![];
+        for r in self.validators().flat_map(Validator::rules) {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+        out
+    }
+}
+
+/// Every key a law names, anywhere in it. Lean `Recovery.lean`: `Law.keys`, without its rules.
 pub fn law_keys(l: &Law) -> Vec<KeyId> {
-    let mut out = vec![];
-    for v in [&l.use_, &l.sensitive, &l.amend, &l.recovery, &l.veto] {
-        out.extend(v.keys());
-    }
-    for g in &l.grants {
-        out.extend(g.holder.keys());
-    }
-    out
+    l.validators().flat_map(Validator::keys).collect()
 }
 
-/// Lean `Recovery.lean`: `lockedOut`: all the keys named in the whole world, held together, can
-/// neither amend this law nor recover it. Legal; a drafting tool says so before adoption.
-pub fn locked_out(w: &World, target: &str) -> bool {
+/// Do all of these voices, from every law in the world and held together, still neither amend
+/// this law nor recover it?
+fn out_of_reach(w: &World, target: &str, voices: fn(&Validator) -> Vec<KeyId>) -> bool {
     let Some(law) = w.law(target) else {
         return false;
     };
-    let mut keys: Vec<KeyId> = w.accounts.values().flat_map(law_keys).collect();
-    keys.sort();
-    keys.dedup();
-    let s = crate::exact::Speakers::compute(w, &keys);
-    !s.speaks(&keys, &law.amend) && !s.speaks(&keys, &law.recovery)
+    let mut all: Vec<KeyId> = w
+        .accounts
+        .values()
+        .flat_map(Law::validators)
+        .flat_map(voices)
+        .collect();
+    all.sort();
+    all.dedup();
+    let s = crate::exact::Speakers::compute(w, &all);
+    !s.speaks(&all, &law.amend) && !s.speaks(&all, &law.recovery)
+}
+
+/// Lean `Recovery.lean`: `lockedOut`: all the keys named in the whole world, held together and
+/// with every rule saying yes, can neither amend this law nor recover it. Legal; a drafting tool
+/// says so before adoption.
+pub fn locked_out(w: &World, target: &str) -> bool {
+    out_of_reach(w, target, Validator::voices)
 }
 
 /// Lean `Recovery.lean`: `proposeRecovery`. Only those the law names for recovery can.
@@ -971,7 +1123,8 @@ pub fn propose_recovery(
 /// proposers still speak for recovery. Installs like an amendment; `cancel` kills it.
 pub fn recover(w: &World, now: u64, p: &Proposal) -> Option<World> {
     let law = w.law(&p.target)?;
-    if law.revision == p.revision
+    if law.can_change()
+        && law.revision == p.revision
         && p.made_at
             .checked_add(law.recovery_delay)
             .is_some_and(|t| t <= now)
@@ -979,7 +1132,7 @@ pub fn recover(w: &World, now: u64, p: &Proposal) -> Option<World> {
     {
         let mut next = w.clone();
         next.accounts
-            .insert(p.target.clone(), law.install(&p.new_law));
+            .insert(p.target.clone(), law.installed(&p.new_law).ok()?);
         Some(next)
     } else {
         None
@@ -1029,7 +1182,7 @@ pub fn paying_grant(
     spent: &Ledger,
 ) -> Option<Grant> {
     let live = w.at(now);
-    let law = live.law(target)?;
+    let law = live.law(target).filter(|_| nameable(act))?;
     let lvl = law.level_of(act);
     if lvl == Level::Amend {
         return None;
@@ -1059,7 +1212,7 @@ pub fn permits_amount(
     spent: &Ledger,
 ) -> bool {
     let live = w.at(now);
-    let Some(law) = live.law(target) else {
+    let Some(law) = live.law(target).filter(|_| nameable(act)) else {
         return false;
     };
     speaks(&live, keys, law.validator(law.level_of(act)))
@@ -1087,6 +1240,7 @@ pub struct Layer {
     pub default_level: Option<Level>,
     pub levels: BTreeMap<Act, Level>,
     pub grants: Vec<Grant>,
+    pub prove_new_keys: Option<bool>,
     /// ids of grants from farther layers that this layer removes
     pub drop: Vec<String>,
 }
@@ -1135,6 +1289,6 @@ pub fn resolve(layers: &[Layer]) -> Option<Law> {
         veto: first(layers, |l| &l.veto).unwrap_or(Validator::Nobody),
         recovery: first(layers, |l| &l.recovery).unwrap_or(Validator::Nobody),
         recovery_delay: first(layers, |l| &l.recovery_delay).unwrap_or(0),
-        prove_new_keys: true,
+        prove_new_keys: first(layers, |l| &l.prove_new_keys).unwrap_or(true),
     })
 }

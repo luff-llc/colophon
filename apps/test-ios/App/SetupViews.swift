@@ -107,6 +107,12 @@ struct WaitingView: View {
                     .font(.footnote).accessibilityIdentifier("waitingForApproval")
                 Text(TrustWords.waiting).font(.footnote).foregroundStyle(.secondary)
             }
+            if let payload, let request = try? PairingPayload.decodeRequest(payload), let check = try? accountRequestCheck(request: request) {
+                Section("This device shows") {
+                    CheckText(check: check)
+                    Text("The owner device must show the same before it approves this one.").font(.footnote)
+                }
+            }
             if let payload {
                 Section("This device's request") {
                     QRCodeView(text: payload)
@@ -122,6 +128,15 @@ struct WaitingView: View {
         .navigationTitle("Join")
         .task { payload = try? await model.requestPayload() }
         .refreshable { await model.sync() }
+    }
+}
+
+/// The check of a request, which both devices show.
+struct CheckText: View {
+    let check: String
+    var body: some View {
+        Text(check).font(.system(.title3, design: .monospaced)).textSelection(.enabled)
+            .accessibilityIdentifier("requestCheck").accessibilityValue(check)
     }
 }
 
@@ -141,8 +156,10 @@ struct PayloadText: View {
 /// ceremony land in the SDKs, an invite is not authenticated.
 enum TrustWords {
     static let invite = "Join only with an invite you got in person or over a channel you trust. The invite is not signed: it does not prove who made it, or that the home and the account are theirs."
-    static let waiting = "The owner device scans this request from this screen, so it approves this device's own key and no other. It does not prove that the invite came from the person you think."
-    static let approve = "This request was read from the new device's screen, so approving it admits that device's key and no other. It does not prove who holds the device. Reject it if you did not mean to add this device."
+    static let waiting = "The owner device scans this request from this screen, or compares what both devices show, so it approves this device's own key and no other. It does not prove that the invite came from the person you think."
+    static let compare = "This request was pasted or came as a link. Look at the new device: it must show the same letters and digits. Only then is this its own request."
+    static let differs = "The two devices don't show the same. This request was turned away. Take the request from the new device's own screen and read it again."
+    static let approve = "This request was read from the new device's screen or compared with it, so approving it admits that device's key and no other. It does not prove who holds the device. Reject it if you did not mean to add this device."
 }
 
 /// A link, a scan or a paste only fills this screen: nothing is stored and nothing is sent until the person confirms.

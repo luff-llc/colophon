@@ -12,6 +12,7 @@ import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
 import java.util.Collections
@@ -76,7 +77,7 @@ class RelayHome(val base: String,
      *  config file's `provision` object (the door), as JSON. */
     fun start(account: String, peers: List<RelayHome> = listOf(), provision: String? = null) {
         val bun = bun(); val module = module()
-        clock.writeText((clockSource?.invoke() ?: System.currentTimeMillis()).toString())
+        setClock(clockSource?.invoke() ?: System.currentTimeMillis())
         val config = File(dir, "config.json")
         val settings = linkedMapOf<String, Any?>()
         if (provision != null) settings["provision"] = Json.parse(provision)
@@ -124,11 +125,11 @@ class RelayHome(val base: String,
         dir.deleteRecursively()
     }
 
-    /** Swapped in whole: the relay reads the file at any moment, and stops if it finds it empty. */
-    @Synchronized fun setClock(ms: Long) {
-        val next = File(dir, "clock.next")
-        next.writeText(ms.toString())
-        Files.move(next.toPath(), clock.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+    /** Swapped in whole: the relay reads the file on every call, and one read in the middle of a write is empty. */
+    fun setClock(ms: Long) {
+        val staged = File.createTempFile("clock", ".tmp", dir)
+        staged.writeText(ms.toString())
+        Files.move(staged.toPath(), clock.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
     /** Sets the relay's clock: to the injected clock when there is one, else to now. */
     fun touch() = setClock(clockSource?.invoke() ?: System.currentTimeMillis())

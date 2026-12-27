@@ -130,6 +130,27 @@ impl BlobWriter {
             hash: Sha256::new(),
         })
     }
+    /// Seal the bytes of `manifest` again, exactly as they were: the same chunks at the same paths.
+    pub(crate) fn again(key: Vec<u8>, library: String, namespace: String, manifest: &BlobManifest, data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+        // One nonce seals one plaintext, so every part is what the manifest says before any is sealed.
+        let (mut parts, mut rest) = (Vec::new(), data);
+        for chunk in &manifest.chunks {
+            let size = usize::try_from(chunk.size).unwrap_or(usize::MAX).min(rest.len());
+            let (part, after) = rest.split_at(size);
+            ensure(digest(part) == chunk.digest, "The bytes are not those of this blob")?;
+            parts.push(part);
+            rest = after;
+        }
+        ensure(rest.is_empty(), "The bytes are not those of this blob")?;
+        let mut writer = Self::new(key, library, namespace, manifest.epoch, manifest.descriptor.media_type.clone(), [0; 32])?;
+        writer.manifest.upload.clone_from(&manifest.upload);
+        let stores = parts.into_iter().map(|part| writer.push(part)).collect::<Result<Vec<_>>>()?;
+        ensure(
+            stores.iter().map(|(path, _)| path).eq(manifest.chunks.iter().map(|chunk| &chunk.path)),
+            "The blob's chunks are sealed otherwise",
+        )?;
+        Ok(stores)
+    }
     /// Seal at most 64 KiB and return (immutable path, ciphertext). Persist before publication.
     pub fn push(&mut self, plaintext: &[u8]) -> Result<(String, Vec<u8>)> {
         ensure(
@@ -204,6 +225,37 @@ pub(crate) fn open_chunk(
         "Invalid blob plaintext digest/size",
     )?;
     Ok(bytes)
+}
+/// Seal chunk `index` of a published manifest again from its plaintext: the same path and
+/// ciphertext as the first time, or an error.
+pub(crate) fn reseal_chunk(
+    key: &[u8],
+    library: &str,
+    namespace: &str,
+    manifest: &BlobManifest,
+    index: usize,
+    plaintext: &[u8],
+) -> Result<(String, Vec<u8>)> {
+    manifest.validate()?;
+    let chunk = manifest
+        .chunks
+        .get(index)
+        .ok_or_else(|| Error("Invalid blob chunk index".into()))?;
+    ensure(
+        plaintext.len() as u64 == chunk.size && digest(plaintext) == chunk.digest,
+        "Invalid blob plaintext digest/size",
+    )?;
+    let ciphertext = crypto::seal(
+        key,
+        &chunk.nonce,
+        plaintext,
+        &aad(library, namespace, manifest, index)?,
+    )?;
+    ensure(
+        chunk.path == format!("blobs/{}", digest(&ciphertext)),
+        "Invalid blob ciphertext digest",
+    )?;
+    Ok((chunk.path.clone(), ciphertext))
 }
 /// Incremental full-content verifier for consumers streaming chunks. Do not mark the complete
 /// original verified until finish succeeds; per-chunk authentication alone cannot prove the total.

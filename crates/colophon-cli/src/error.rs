@@ -1,4 +1,6 @@
 //! What a command can end in, and the exit code each maps to (docs/agent-access.md §5).
+use colophon_core::v05::readers::LeftBehind;
+use colophon_core::v05::write::format_date;
 use serde_json::{json, Value};
 
 /// Success.
@@ -53,6 +55,25 @@ pub enum CliError {
         /// Who may complete it, by label.
         owners: Vec<String>,
     },
+    /// The change would leave these members behind, and nobody said to go ahead.
+    LeavesBehind {
+        /// The list in words, and how to go ahead.
+        detail: String,
+        /// Who, as data.
+        left: Vec<LeftBehind>,
+    },
+    /// This version can't read what a newer one wrote to the library. Never a home that was
+    /// merely not reached.
+    CannotFollow {
+        /// `newerFormat` when the change itself says so, else `cannotFollow`.
+        reason: &'static str,
+        /// Since when, how old this computer's copy is, and how to update.
+        detail: String,
+        /// Since when, in milliseconds.
+        since: Option<i64>,
+        /// The last catch-up that completed, in milliseconds.
+        as_of: Option<i64>,
+    },
     /// The home was not reached, or rate-limited us.
     Transport {
         /// A sentence for a person.
@@ -75,6 +96,8 @@ impl CliError {
             | Self::Refused { detail, .. }
             | Self::Standing { detail, .. }
             | Self::NeedsOwner { detail, .. }
+            | Self::LeavesBehind { detail, .. }
+            | Self::CannotFollow { detail, .. }
             | Self::Transport { detail, .. } => detail,
         };
         *detail = describe(detail);
@@ -124,7 +147,9 @@ impl CliError {
     pub fn exit_code(&self) -> i32 {
         match self {
             Self::Usage(_) | Self::Local(_) => EXIT_LOCAL,
-            Self::Refused { .. } | Self::HeadAhead => EXIT_REFUSED,
+            Self::Refused { .. } | Self::HeadAhead | Self::LeavesBehind { .. } | Self::CannotFollow { .. } => {
+                EXIT_REFUSED
+            }
             Self::Standing { .. } | Self::NeedsOwner { .. } => EXIT_NOT_JOINED,
             Self::Transport { .. } => EXIT_TRANSPORT,
         }
@@ -137,6 +162,8 @@ impl CliError {
             Self::Local(_) => "local",
             Self::Refused { reason, .. } | Self::Standing { reason, .. } => reason,
             Self::NeedsOwner { .. } => "needsOwner",
+            Self::LeavesBehind { .. } => "leavesBehind",
+            Self::CannotFollow { reason, .. } => reason,
             Self::Transport { retry_after, .. } => {
                 if retry_after.is_some() {
                     "rateLimited"
@@ -151,11 +178,13 @@ impl CliError {
         match self {
             Self::Usage(d) | Self::Local(d) => d,
             Self::HeadAhead => {
-                "The library's home has changes this computer can't check yet. Sync again in a moment."
+                "The library's home has changes this computer can't check yet. Sync again in a moment, and update this app if that doesn't help."
             }
             Self::Refused { detail, .. }
             | Self::Standing { detail, .. }
             | Self::NeedsOwner { detail, .. }
+            | Self::LeavesBehind { detail, .. }
+            | Self::CannotFollow { detail, .. }
             | Self::Transport { detail, .. } => detail,
         }
     }
@@ -172,6 +201,13 @@ impl CliError {
         if let Self::NeedsOwner { line, owners, .. } = self {
             v["cosign"] = json!(line);
             v["owners"] = json!(owners);
+        }
+        if let Self::LeavesBehind { left, .. } = self {
+            v["leavesBehind"] = crate::behind::rows(left);
+        }
+        if let Self::CannotFollow { since, as_of, .. } = self {
+            v["since"] = json!(since.map(format_date));
+            v["asOf"] = json!(as_of.map(format_date));
         }
         v
     }
@@ -196,6 +232,11 @@ impl From<colophon_core::v05::Failure> for CliError {
                     _ => f.detail(),
                 };
                 Self::refused(&code, detail)
+            }
+            Failure::Rule(why) => Self::refused("rule", &format!("The change breaks a rule of this kind of record ({why}).")),
+            Failure::Unavailable(why) if ["notReadByAll: ", "noHomeToSay: ", "noListYet: "].iter().any(|code| why.starts_with(code)) => {
+                let (code, words) = why.split_once(": ").unwrap_or((why, why));
+                Self::refused(code, crate::words::reason(code).unwrap_or(words))
             }
             _ => Self::Refused {
                 reason: f.code(),
@@ -232,6 +273,9 @@ mod tests {
         assert_eq!(CliError::standing("awaitingApproval", "").exit_code(), 3);
         assert_eq!(CliError::standing("notJoined", "").exit_code(), 3);
         assert_eq!(CliError::transport("down").exit_code(), 4);
+        // Refused at the finish or at the start, it is the same reason.
+        let older = CliError::from(colophon_core::v05::Failure::Unavailable(colophon_core::v05::readers::NOT_READ_BY_ALL.into()));
+        assert_eq!((older.reason(), older.exit_code()), ("notReadByAll", 2));
         let limited = CliError::Transport {
             detail: "slow down".into(),
             retry_after: Some(30),

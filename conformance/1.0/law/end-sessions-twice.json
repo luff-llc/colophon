@@ -1,0 +1,93 @@
+{
+  "entries": [
+    {
+      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMDowMFoiLCJrZXlyaW5nIjp7ImFkZFRocmVzaG9sZCI6MSwiY29udHJvbGxlcnMiOlt7ImtleSI6eyJhZ3JlZW1lbnQiOiJCTVI4YXFiNzRDTjBUWU82TlNjUEx3d21sOEdHQjdoYXhhL3V4QWM4UGRhSVJPUW9iK2V5WmtWeGJpQXpNWGVPZ3czdzkweFBwRERvTXNNM29uVFhiN3M9IiwiZm9ybSI6InJhdyIsInNpZ25pbmciOiJCUEE1MWhWdEN0SnV5REpOYjRISXF5dVp3K2MrRm14ZmJGcnBaTnFIUnJSM1FtZHRKNjdDWHdGUWxlMWFHUEpkQ01Jalk3WDhBd2lScjg1VURhUzVpMGM9In0sImxhYmVsIjoiT3duZXIiLCJyb2xlcyI6WyJhcHByb3ZlIiwiY29udHJvbCJdfV0sImNvdW50QnkiOiJrZXlzIiwicG9saWN5Ijp7ImNhbGxXaW5kb3ciOjMwMCwiaGVhZE1heEFnZSI6MzAwLCJoZWFkUXVvcnVtIjoxLCJoaXN0b3J5IjoibWVtYmVycyIsImxpbmtNYXhBZ2UiOjg2NDAwLCJtZW1iZXJSdWxlIjoic2luZ2xlIiwicmF0ZSI6eyJhY2NvdW50Ijp7ImJ5dGVzIjoxNjc3NzIxNiwiZW50cmllcyI6MjU2fSwic2lnbmVyIjp7ImJ5dGVzIjo0MTk0MzA0LCJlbnRyaWVzIjo2NH19LCJyZWNvdmVyeURlbGF5IjoyNTkyMDB9LCJyZWNvdmVyVGhyZXNob2xkIjowLCJzbG90cyI6W3siY29udHJvbGxlcnMiOlsiYjYwOWUwZmQyNWFjMmFlZmMxOTMxNTY1ODFlMTEyY2IiXSwia2luZCI6InNlYWxlZCIsImxhYmVsIjoicmF3IDExIiwic2VhbGVkIjp7ImNpcGhlcnRleHQiOiJkUy9vYytEcXV2ZFppY2VCTkZuMDdEeWhnalZjZ0tsOWk1UENkRkJBcEdhVGkzWXIwK0QrVDFlZENyWEtORDNyIiwiZW5jIjoiQkJ2OG1GVWh0RDFnK3VjVis3ZVN3TG9TZ0xkV3dyZHdzd1RQTW02QkRNSi8xK1AzNmt1TDRqUUxBUGMrOHFhdENKVURidFpLczJiS0ZURUJaRWI1Rk5BPSJ9fV0sInRocmVzaG9sZCI6MSwidmF1bHQiOnsiYWdyZWVtZW50IjoiQk5xQnkzc2RYU0ZJejRqMENuYVF0ZEJ3cGpNZ2ZxNWgwajFoQ2xsNzhIalNTR3Q0VUk3b1RiZlFRZ2RwejhlaFdlcDd2ZmZ4OWI0Y0hPMFo5QXZzY0k4PSIsInNpZ25pbmciOiJCSnlEczN3RlplVmU0QkMvVHRPZTk3RGp2eUk0WGFrTGQyVGdVWG5IRHRER0I2czh1VUtodFZqeFN2ek0zS1ZGclorcXFsRWQyejlHMGFpd2hCTzl4Tmc9In19LCJraW5kIjoiZ2VuZXNpcyIsImxhYmVsIjoiTGlicmFyeSIsIm5hbWVzcGFjZXMiOltdLCJwcmV2aW91cyI6bnVsbCwicHJvdG9jb2wiOiJjb2xvcGhvbi9hdXRob3JpdHkvNiIsInNlcSI6MX0=",
+      "signature": "91RkHZEfyKED/dcLBX7gkvur0MdM182oRVjZ+gNgmLd1S+A1g12jMaVz4LzyBX2/SC2zQIpbxWSkKGqgyKDWLg=="
+    },
+    {
+      "body": "eyJieSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIiwiZXZpZGVuY2UiOnsiYjYwOWUwZmQyNWFjMmFlZmMxOTMxNTY1ODFlMTEyY2IiOiJmUy9JUWEwUVVxaVl2andpWW1vN3ZPa2JZb3N2YXNGd0lLeDEzd2Izb2paRDJWcEhtT1lkSXh6Sk1OQmoxWVIzbEE2SkhJaDJrN1pPM2NpVUU4Zm1VUT09In0sImlzc3VlZCI6IjIwMjYtMTEtMTFUMDg6MDE6MDBaIiwia2V5cyI6W3sia2V5Ijp7ImFncmVlbWVudCI6IkJHNmhJWXpXOXArUlRReThLVGFxTTUwYUQ4VE81MnRQY3Y4dGl1NnljUHlQVU5yaXg4SFdRK0JlM25Tc0ZuM28ydXkvTWJRL3lFd1ZXMkloY3pPV3Zmbz0iLCJmb3JtIjoicmF3Iiwic2lnbmluZyI6IkJCUnVoY3d2TmcrdWdlMkNrZ3hhNkM3K1Naa0xTTFJwTnFXRXZwS2YzMDdtWWg3VUNxWTZCMVY1R2FEZUFIZDc0c21MU0o1TXB2TmZXdUxNYmIyTFludz0ifSwibGFiZWwiOiJVc2VyIiwicm9sZXMiOlsiY29udHJvbCJdfV0sImtpbmQiOiJsYXciLCJsYXciOnsiYW1lbmQiOnsia2V5IjoiYjYwOWUwZmQyNWFjMmFlZmMxOTMxNTY1ODFlMTEyY2IifSwiYW1lbmREZWxheSI6MCwiZGVmYXVsdExldmVsIjoic2Vuc2l0aXZlIiwiZ3JhbnRzIjpbeyJhY3RzIjpbInJla2V5Il0sImhvbGRlciI6eyJrZXkiOiJiNjA5ZTBmZDI1YWMyYWVmYzE5MzE1NjU4MWUxMTJjYiJ9LCJpZCI6ImNvbG9waG9uLnJla2V5IiwicGFzc09uIjpmYWxzZSwicmVhY2giOiJzZW5zaXRpdmUiLCJzaW5jZSI6MH0seyJhY3RzIjpbIm1lbWJlciJdLCJob2xkZXIiOnsia2V5IjoiYzI3NGRiNjZlN2E5MmJlYjVlY2Y3NzA4ZjA3N2YxM2UifSwiaWQiOiJjMjc0ZGI2NmU3YTkyYmViNWVjZjc3MDhmMDc3ZjEzZSIsInBhc3NPbiI6ZmFsc2UsInJlYWNoIjoic2Vuc2l0aXZlIiwic2luY2UiOjB9XSwibGV2ZWxzIjp7fSwicmVjb3ZlcnkiOiJub2JvZHkiLCJyZWNvdmVyeURlbGF5IjowLCJyZXZpc2lvbiI6MCwic2Vuc2l0aXZlIjp7ImtleSI6ImI2MDllMGZkMjVhYzJhZWZjMTkzMTU2NTgxZTExMmNiIn0sInVzZSI6eyJhdExlYXN0IjoxLCJvZiI6W3sia2V5IjoiYjYwOWUwZmQyNWFjMmFlZmMxOTMxNTY1ODFlMTEyY2IifSx7ImtleSI6IjdhMTRiNDNkNGU5MDEwZTc5ODdkODZlYzA1NGYwZDc5In1dfSwidmVyc2lvbiI6MSwidmV0byI6Im5vYm9keSJ9LCJtZW1iZXJzIjpbeyJyZXF1ZXN0IjoiZXlKaWIyUjVJam9pWlhsS2FGa3lUblprVnpVd1NXcHZhVTF0VVRCT2FtY3dUbnBKZUUxcVJYbFpha2sxV1cxRmQxcHRWVEJQVkdocldUSk5NVTlYV1RGTlYwWm9UMWRKTlUxWFZYbE5SMFV6VG5wT2EwOUViR3hQUkVWNldXMUdhRTlYV1RSUFJFRXlUVzFPYkZwVFNYTkpiVTU1V2xkR01GcFhVV2xQYVVsNVRVUkpNa3hVUlhoTVZFVjRWa1JCTkU5cVFYZFBha0YzVjJsSmMwbHRkSEJpYlZGcFQybEthRm95Vm5Wa1EwbHpTVzE0YUZsdFZuTkphbTlwVVZka2JHSnVVV2xNUTBwMFdsY3hhVnBZU1dsUGJuTnBXVmRrZVZwWFZuUmFWelV3U1dwdmFWRnJUbk5TVjNNd1UwZDBhMVpzY0hKVGEwWm9XVEZrZDJJemNEVldiRkp3VlhrNGVtVlhOVlJUZWtGNllrVTVjR05zYkU1T1NFNHdVbGhrTlZOVlVYSlZlbGw0VGxoV1dGUklaRE5sVmtVeVpGVktObGRxYUV0aE1FWTJVa2RXUmxOV1pHbFBWR3hDWTJ4YVlWWlRPVWRWVjJoMlVGTkpjMGx1VG5CYU1qVndZbTFqYVU5cFNrTlRhM2hJWWxkc2JFMXJUbkJUUmtKMVQwZE9kazVJYnpCUFNFcHBVMjFrVEZaSVVqWlZiVFZNV1ZoS00yRjZUa3hTUkdoclpESm9kRmRJVWpOVVJYTXdaRlZHUldWV2NEVlZNMjgwVXpGc00wMVdiRE5STW5SUFkwVmtjRlo1ZEhwaVZ6bEVXbms1TTFOcWJGQkxNVnBKVTFSbk9VbHVNSE5KYmtKNVlqTlNkbGt5T1hOSmFtOXBXVEk1YzJJelFtOWlNalIyWTIxV2VHUlhWbnBrUXpneFNXbDNhV1JIVm5saVdFMXBUMjV6YVdNeVZubGtiV3hxV2xoTmFVOXNkRGRKYlVZeFdrZHNiR0p0VG14SmFtOXBZVWhTTUdOSVRUWk1lVGwzWTIwNWNWcFhUakJqZVRWc1pVZEdkR05IZUd4TU0wNXFZak5DYkdONU9ETkphWGRwWTBoV2VXTkhPWHBhV0UxcFQyeHphV1JIUm5waGVUVjVXbGRHYTBsc01UbFlXREU1SWl3aWMybG5ibUYwZFhKbElqb2lSM2syYTNoUWVWcG9SbmhTWVUwMmQxRkNhbUpoZW1aNVowRlBSM1pWVGpsbEwxYzNWVkZrTUdOS1FUZHpNbnBUWlVOTE5saFJXRUp5TXpGVE56ZFhVSFpMY1RoNkwwWlhURzVpTTIwMmVYTkpNMnhHYVhjOVBTSjkiLCJzaGFyZXMiOltdLCJ0ZXJtcyI6eyJleHBpcmVzIjoiMjAyNi0xMS0xOFQwODowMDowMFoiLCJzZXJ2aWNlcyI6W3siYXVkaWVuY2UiOiJodHRwczovL3Byb2plY3RzLmV4YW1wbGUvc2NvcGVzLzciLCJwdXJwb3NlcyI6WyJ0YXNrLnJlYWQiXX1dfX1dLCJvcGVyYXRpb24iOiJhbWVuZCIsInByZXZpb3VzIjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsInByb29mcyI6eyI3YTE0YjQzZDRlOTAxMGU3OTg3ZDg2ZWMwNTRmMGQ3OSI6IkgvSzdpUkFTVFBqVDIvdFZiNEpIVUZUSUFHcy9NQklaQzU2VmxwWUxmN1JGTTd6R2s2NzgvUllKcHdFRllLMWVBS2ZFM0dITnlNMFEyV3pWcWVaUlpRPT0ifSwicHJvdG9jb2wiOiJjb2xvcGhvbi9hdXRob3JpdHkvNiIsInJldmlzaW9uIjowLCJzZXEiOjIsInN0YXRlbWVudCI6eyJhbWVuZCI6ImQ1MTMxYzI2MzZkMGUzZTdhOGNiOGMzZDdkOWYyMmFhZjkxOGIyY2NkN2RiOTI1YTc1MTUyYWFhYzU5MWMwNDkiLCJkb21haW4iOiJjb2xvcGhvbi1sYXcvdjEiLCJzZWVuIjpbeyJhY2NvdW50IjoiMmQ0Njg0NzIxMjEyYjI5YmEwZmU0OThkY2M1OWY1MWFhOWI5MWUyMGE3NzNkODllODEzYmFhOWY4ODA2MmNlZSIsInJldmlzaW9uIjowfV0sInRhcmdldCI6IjJkNDY4NDcyMTIxMmIyOWJhMGZlNDk4ZGNjNTlmNTFhYTliOTFlMjBhNzczZDg5ZTgxM2JhYTlmODgwNjJjZWUifX0=",
+      "signature": "QtwdfUA/dmCBRhi01bmA2X1GM5F0EuvihLmpMowGIxr4wczDfVXuNiGH38iU1fgLZhVNY05w28VF6MWP697zxw=="
+    },
+    {
+      "body": "eyJieSI6ImMyNzRkYjY2ZTdhOTJiZWI1ZWNmNzcwOGYwNzdmMTNlIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMTowNVoiLCJraW5kIjoiZW5kU2Vzc2lvbnMiLCJtZW1iZXIiOiJjMjc0ZGI2NmU3YTkyYmViNWVjZjc3MDhmMDc3ZjEzZSIsInByZXZpb3VzIjoiZDljZjQ1ODM2NjYwMjQyZTdhMzM0NTNlOWM4Nzk1ODcyOWVjYTBlM2NlNmJmYzhmYjA3YjdiZjgyOWQzNjNiMiIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJzZXEiOjN9",
+      "signature": "rYrNRoGKX1MKh0BbTnfjTckXLV470IHdisVKdzfOulGMBPE4C0D5uPMtk9l33kuTZU6Fu6NFc08p3/KwhFH/0Q=="
+    },
+    {
+      "body": "eyJieSI6ImMyNzRkYjY2ZTdhOTJiZWI1ZWNmNzcwOGYwNzdmMTNlIiwiaXNzdWVkIjoiMjAyNi0xMS0xMVQwODowMTowNloiLCJraW5kIjoiZW5kU2Vzc2lvbnMiLCJtZW1iZXIiOiJjMjc0ZGI2NmU3YTkyYmViNWVjZjc3MDhmMDc3ZjEzZSIsInByZXZpb3VzIjoiZDljZjQ1ODM2NjYwMjQyZTdhMzM0NTNlOWM4Nzk1ODcyOWVjYTBlM2NlNmJmYzhmYjA3YjdiZjgyOWQzNjNiMiIsInByb3RvY29sIjoiY29sb3Bob24vYXV0aG9yaXR5LzYiLCJzZXEiOjN9",
+      "signature": "x3MQnOEmB9cc/ZbcspUjI3Rrc+tpAQkqxD0VGt6PIpCiGup/ZuXPHI/9sfq/blvRyO+KOSqsRP8Xm4vePSX9jQ=="
+    }
+  ],
+  "expect": {
+    "answers": [],
+    "branch": [
+      "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
+      "d9cf45836660242e7a33453e9c87958729eca0e3ce6bfc8fb07b7bf829d363b2",
+      "e4799fa649633c6863be91995c19c7f28cdcbe38cdb7b6a3a66b916f956eed24"
+    ],
+    "law": {
+      "amend": {
+        "key": "b609e0fd25ac2aefc193156581e112cb"
+      },
+      "amendDelay": 0,
+      "defaultLevel": "sensitive",
+      "grants": [
+        {
+          "acts": [
+            "rekey"
+          ],
+          "holder": {
+            "key": "b609e0fd25ac2aefc193156581e112cb"
+          },
+          "id": "colophon.rekey",
+          "passOn": false,
+          "reach": "sensitive",
+          "since": 0
+        },
+        {
+          "acts": [
+            "member"
+          ],
+          "holder": {
+            "key": "c274db66e7a92beb5ecf7708f077f13e"
+          },
+          "id": "c274db66e7a92beb5ecf7708f077f13e",
+          "passOn": false,
+          "reach": "sensitive",
+          "since": 1
+        }
+      ],
+      "levels": {},
+      "recovery": "nobody",
+      "recoveryDelay": 0,
+      "revision": 1,
+      "sensitive": {
+        "key": "b609e0fd25ac2aefc193156581e112cb"
+      },
+      "use": {
+        "atLeast": 1,
+        "of": [
+          {
+            "key": "b609e0fd25ac2aefc193156581e112cb"
+          },
+          {
+            "key": "7a14b43d4e9010e7987d86ec054f0d79"
+          }
+        ]
+      },
+      "version": 1,
+      "veto": "nobody"
+    },
+    "lawDigest": "0e0bddfe58c79e12e7292d8be4d3ff4e746b23d21c514d86e5e75d32e9a7b11d",
+    "library": "2d4684721212b29ba0fe498dcc59f51aa9b91e20a773d89e813baa9f88062cee",
+    "members": [
+      "c274db66e7a92beb5ecf7708f077f13e"
+    ],
+    "owned": {},
+    "result": "ok",
+    "setAside": {},
+    "waiting": []
+  },
+  "now": "2026-11-12T08:00:00Z",
+  "rule": "What someone signs for itself alone, a member that ends its own sessions or a holder that leaves, gives way to an entry judged by the law at the same place, unless an entry signed under the law follows it. Of two such entries the earlier stands.",
+  "title": "A member ends its sessions twice at one place"
+}

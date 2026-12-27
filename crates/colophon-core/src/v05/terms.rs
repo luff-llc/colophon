@@ -1,21 +1,23 @@
 //! Terms (§10): fields, conditions, narrowing and request coverage.
 use super::encoding::{byte_len_in, canonical, compare_numbers, date, Obj};
 use super::{malformed, require, Result, Unknown};
+use colophon_law::modules::grants;
 use serde_json::{Number, Value};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
-/// Namespace grammar (§8.2): 1–128 bytes of lowercase ASCII letters, digits, `.` and `_`.
+/// Namespace grammar (§8.2).
 pub fn valid_namespace(s: &str) -> bool {
-    byte_len_in(s, 1, 128)
-        && s.bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_')
+    grants::is_namespace(s)
 }
-/// Record kind grammar (§10.1): 1–128 bytes of `A–Z a–z 0–9 . _ -`.
+/// Record kind grammar (§10.1): 1–128 bytes of `A–Z a–z 0–9 . _ -`, each part between two dots
+/// starting with a letter, a digit or `_`. A tool's name joins a namespace and a kind with `__`, and the
+/// first one is where the kind begins, because no namespace has that in it or ends with `_`.
 pub fn valid_kind(s: &str) -> bool {
     byte_len_in(s, 1, 128)
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
+        && grants::dotted(s)
 }
 /// Purpose grammar (§10.1): 1–128 bytes of `A–Z a–z 0–9 . _ : / -`.
 pub fn valid_purpose(s: &str) -> bool {
@@ -24,20 +26,155 @@ pub fn valid_purpose(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".:_/-".contains(&b))
 }
 /// Audience grammar (§10.1): 1–512 printable ASCII bytes, either an `https://` URL whose
-/// host follows the `rp` grammar, with an optional path and no port, query, fragment or user
-/// information, or a `urn:` URI.
+/// host follows the `rp` grammar, with an optional port and path and no query, fragment or user
+/// information, or a `urn:` URI. A port is written only where it isn't 443, which `https://` alone
+/// already says, and with no leading zero. A path is written in one way: segments of `A–Z a–z 0–9 - . _ ~`,
+/// none empty, `.` or `..`, and a last slash or none. A server that resolves `..` or decodes `%2e`
+/// would else be asked at one address and signed for at another. With and without the last slash are
+/// two audiences: compare the text, as a server that is asked does.
 pub fn valid_audience(s: &str) -> bool {
-    if !byte_len_in(s, 1, 512) || !super::descriptor::is_printable(s) {
+    if !byte_len_in(s, 1, 512) {
         return false;
     }
     if let Some(rest) = s.strip_prefix("https://") {
-        let (host, path) = match rest.find('/') {
-            Some(i) => (&rest[..i], &rest[i..]),
-            None => (rest, ""),
-        };
-        return super::descriptor::valid_rp(host) && !path.bytes().any(|b| b"?#@\\".contains(&b));
+        let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let path = path.strip_suffix('/').unwrap_or(path);
+        let (name, port) = host.split_once(':').map_or((host, None), |(name, port)| (name, Some(port)));
+        return super::descriptor::valid_rp(name)
+            && port.is_none_or(valid_port)
+            && (path.is_empty() && !rest.ends_with("//")
+                || path.split('/').all(|part| !matches!(part, "" | "." | "..") && part.bytes().all(unreserved)));
     }
-    s.strip_prefix("urn:").is_some_and(|r| !r.is_empty())
+    s.strip_prefix("urn:").is_some_and(|r| !r.is_empty() && r.bytes().all(|b| b == b':' || unreserved(b)))
+}
+
+/// An address of a home in a history from before 1.0. Its host is letters, digits, `.` and `-`, so the
+/// text says which one it is; it may still be one [`valid_address`] refuses, such as a host in capitals,
+/// port 443 or a path that isn't plain, and then no call goes to it. Nothing decodes a `%` in it: it is
+/// shown and compared as it stands.
+pub(crate) fn older_address(s: &str) -> bool {
+    let Some(rest) = s.strip_prefix("https://").filter(|_| s.len() <= 512) else {
+        return false;
+    };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (name, port) = host.split_once(':').unwrap_or((host, "0"));
+    name.bytes().any(|b| b.is_ascii_alphanumeric())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        && (1..=5).contains(&port.len())
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && path.bytes().all(|b| unreserved(b) || b"/%".contains(&b))
+}
+
+/// A port as an address names it: 1 to 65535 with no leading zero, and never 443.
+fn valid_port(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0') && s != "443" && s.parse::<u16>().is_ok()
+}
+
+/// The characters an address holds that need no escaping.
+fn unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"-._~".contains(&b)
+}
+
+/// The address of a home: an `https://` audience, because its signed calls name it. People are
+/// shown it, and this grammar has nothing in it that they can't see or could take for another letter.
+pub(crate) fn valid_address(s: &str) -> bool {
+    s.starts_with("https://") && valid_audience(s)
+}
+
+/// What a person typed or pasted as the address of a home a library is to have, in the one
+/// spelling a signed call can name ([`spelled_address`]). `None` where no home can have it, or where
+/// its host ends in a number and isn't an IPv4 address in full: programs read `10.1` in several ways,
+/// and one home would have several addresses.
+///
+/// Every SDK and the `colophon` command ask this, on the text as it was typed: a URL parser may
+/// already have turned other letters into ones that pass here.
+/// The cases are `conformance/device/addresses.json`.
+pub fn typed_address(typed: &str, loopback_http: bool) -> Option<String> {
+    let address = spelled_address(typed, loopback_http)?;
+    let (_, rest) = address.split_once("://")?;
+    let host = rest.split(['/', ':']).next().unwrap_or(rest);
+    plain_number(host).then_some(address)
+}
+
+/// The one spelling of an address a home has: `https://` and the host in lowercase, no port 443,
+/// no last slash, and a library's ID in lowercase where it names the library's place. Blanks around
+/// it don't count. It takes every address that a signed call can name, so a library that is already
+/// at one is found there. With `loopback_http` a home on this machine may have a plain `http://`
+/// address, for tests.
+pub fn spelled_address(typed: &str, loopback_http: bool) -> Option<String> {
+    let (scheme, rest) = typed.trim().split_once("://")?;
+    let (host, path) = rest.find('/').map_or((rest, ""), |at| rest.split_at(at));
+    let (scheme, host) = (scheme.to_ascii_lowercase(), host.to_ascii_lowercase());
+    let named_by_id = path
+        .strip_prefix("/v1/libraries/")
+        .is_some_and(|id| is_library_id(id.strip_suffix('/').unwrap_or(id)));
+    let path = if named_by_id { path.to_ascii_lowercase() } else { path.to_owned() };
+    // Read with its last slash: a second one before it makes no address.
+    let address = match scheme.as_str() {
+        "https" => {
+            let host = without_port(&host, ":443");
+            let address = format!("https://{host}{path}");
+            if !valid_address(&address) {
+                return None;
+            }
+            address
+        }
+        "http" if loopback_http => {
+            let host = without_port(&host, ":80");
+            let port = ["localhost", "[::1]"].into_iter().find_map(|name| host.strip_prefix(name));
+            let port = match port {
+                Some(port) => port,
+                None => {
+                    let (name, _) = host.split_once(':').unwrap_or((host, ""));
+                    name.parse::<std::net::Ipv4Addr>().ok().filter(std::net::Ipv4Addr::is_loopback)?;
+                    &host[name.len()..]
+                }
+            };
+            if !port.is_empty() && !port.strip_prefix(':').is_some_and(|port| port == "443" || valid_port(port))
+                || !valid_address(&format!("https://localhost{path}"))
+            {
+                return None;
+            }
+            format!("http://{host}{path}")
+        }
+        _ => return None,
+    };
+    Some(address.strip_suffix('/').unwrap_or(&address).to_owned())
+}
+
+/// A library's address as people copy it, `<library ID> <home>`: the ID in lowercase and the
+/// library's place at its home. A home given without a path keeps the library under its ID, at
+/// `/v1/libraries/<library ID>`; one with a path is that place. The library is there already, so its
+/// home has any address it can have ([`spelled_address`]).
+pub fn typed_library(typed: &str, loopback_http: bool) -> Option<(String, String)> {
+    let mut parts = typed.split_whitespace();
+    let (Some(id), Some(home), None) = (parts.next(), parts.next(), parts.next()) else {
+        return None;
+    };
+    let id = Some(id).filter(|id| is_library_id(id))?.to_ascii_lowercase();
+    let home = spelled_address(home, loopback_http)?;
+    let (_, rest) = home.split_once("://")?;
+    let place = if rest.contains('/') { home } else { format!("{home}/v1/libraries/{id}") };
+    Some((id, place))
+}
+
+/// The host without the port its scheme has anyway, where that is its one port.
+fn without_port<'a>(host: &'a str, usual: &str) -> &'a str {
+    let one = |name: &&str| !name.rsplit(']').next().unwrap_or(name).contains(':');
+    host.strip_suffix(usual).filter(one).unwrap_or(host)
+}
+
+fn is_library_id(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Whether a host in lowercase that ends in a number is an IPv4 address written in full. `10.1`,
+/// `3232235781` and `0xc0.0xa8.1.5` are addresses too, to some programs, and not always the same ones.
+fn plain_number(host: &str) -> bool {
+    let last = host.rsplit('.').next().unwrap_or(host);
+    let number = last.bytes().all(|b| b.is_ascii_digit())
+        || last.strip_prefix("0x").is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    !number || host.parse::<std::net::Ipv4Addr>().is_ok()
 }
 
 /// Record access (`write` ⊃ `propose` ⊃ `read`).
@@ -512,12 +649,12 @@ impl Terms {
             let Value::Array(items) = s else {
                 return Err(malformed("serves must be an array"));
             };
-            require(!items.is_empty(), "serves must not be empty")?;
+            require((1..=8).contains(&items.len()), "serves holds 1 to 8 names")?;
             for item in &items {
                 match item {
                     Value::String(x) if x == "home" => {}
-                    Value::String(x) => unknown.push(format!("terms.serves={x}")),
-                    _ => return Err(malformed("serves entries must be strings")),
+                    Value::String(x) if valid_purpose(x) => unknown.push(format!("terms.serves={x}")),
+                    _ => return Err(malformed("serves holds names, written as a purpose is")),
                 }
             }
             let mut seen = BTreeSet::new();
@@ -692,18 +829,126 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_address_gets_its_one_spelling() {
+        let cases: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../conformance/device/addresses.json")).unwrap();
+        for case in cases["addresses"].as_array().unwrap() {
+            let typed = case["typed"].as_str().unwrap();
+            let address = typed_address(typed, true);
+            assert_eq!(address.as_deref(), case["address"].as_str(), "{typed}");
+            // What it gives, it gives again.
+            assert_eq!(address.as_deref().and_then(|a| typed_address(a, true)), address, "{typed}");
+            // Without the test option only https is left, as it was.
+            assert_eq!(typed_address(typed, false), address.filter(|a| a.starts_with("https://")), "{typed}");
+        }
+        for case in cases["libraries"].as_array().unwrap() {
+            let typed = case["typed"].as_str().unwrap();
+            let library = typed_library(typed, true).map(|(id, place)| format!("{id} {place}"));
+            assert_eq!(library.as_deref(), case["library"].as_str(), "{typed}");
+        }
+    }
+
+    /// A library that is at such an address today takes in new devices there.
+    #[test]
+    fn a_library_address_takes_every_home_that_calls_can_name() {
+        let id = "ab".repeat(32);
+        let (mut named, mut numbers) = (0, 0);
+        for host in ["home.example", "h", "xn--a-0.example", "127.0.0.1", "10.1", "nas.1", "home.5", "3232235781", "192.168.01.5", "0xc0.0xa8.1.5",
+            "Home.example", "a..b", ".h", "h.", "-h", "my_home.example", "[::1]"] {
+            for port in ["", ":1", ":80", ":8443", ":65535", ":443", ":0", ":08443"] {
+                for path in ["", "/", "/a", "/B/~c_1.d-e/", "/v1/libraries/slot0001", "/a//b", "/%2e"] {
+                    let recorded = format!("https://{host}{port}{path}");
+                    let library = typed_library(&format!("{id} {recorded}"), false);
+                    // A library that was combined into another names that one's home by the same rule.
+                    let combined = crate::v05::history::CombinedLibrary::check_address(&recorded).is_ok();
+                    assert_eq!(combined, valid_address(&recorded), "{recorded}");
+                    if !valid_address(&recorded) {
+                        assert!(library.is_none_or(|(_, place)| valid_address(&place)), "{recorded}");
+                        continue;
+                    }
+                    named += 1;
+                    let bare = recorded.strip_suffix('/').unwrap_or(&recorded);
+                    let place = if matches!(path, "" | "/") { format!("{bare}/v1/libraries/{id}") } else { bare.to_owned() };
+                    assert_eq!(library, Some((id.clone(), place)), "{recorded}");
+                    // Only a home that is to be added has the stricter rule for numbers.
+                    let typed = typed_address(&recorded, false);
+                    numbers += usize::from(typed.is_none());
+                    assert_eq!(typed.is_none(), !plain_number(host), "{recorded}");
+                }
+            }
+        }
+        assert_eq!((named, numbers), (10 * 5 * 5, 6 * 5 * 5));
+        // A history from before 1.0 may hold a home at one of these. A device is let in there only where a call can name it.
+        for recorded in ["https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", "https://h:0", "https://.h",
+            "https://h.", "https://-h-", "https://a..b", "https://127.1/../x", "https://a:1", "https://a:65535/b", "https://xn--a-0.example/B/~c_1.d-e/"] {
+            assert!(older_address(recorded), "{recorded}");
+            let taken = spelled_address(recorded, false);
+            if valid_address(recorded) {
+                assert_eq!(taken.as_deref(), Some(recorded.trim_end_matches('/')), "{recorded}");
+            } else {
+                assert!(taken.is_none_or(|taken| valid_address(&taken)), "{recorded}");
+            }
+        }
+    }
+
+    #[test]
+    fn older_addresses() {
+        let long = |n: usize| format!("https://home.example/{}", "x".repeat(n - 21));
+        for good in ["https://home.example", "https://home.example:443/", "https://HOME.example", "https://h:08443", "https://h/%2e//x", &long(512),
+            "https://h:0", "https://h:00000", "https://h:99999", "https://.h", "https://h.", "https://-h-", "https://a..b", "https://127.1/../x", "https://h/%"] {
+            assert!(older_address(good), "{good}");
+        }
+        // Nothing the rule for a new address takes is lost.
+        for good in ["https://a", "https://a:1", "https://a:65535/b", "https://xn--a-0.example/B/~c_1.d-e/", "https://127.0.0.1:8443/"] {
+            assert!(valid_address(good) && older_address(good), "{good}");
+        }
+        for bad in ["", "https://", "https:///x", "https://:443", "http://home.example", "https://good.example@evil.example/",
+            "https://h\\x", "https://h?x", "https://h#x", "https://h /x", "https://h\t", "https://h\r\n", "https://h\0", "https://h\u{202e}",
+            "https://h\u{ff0e}example", &long(513), "https://good.example%2eevil.example/", "https://%65vil.example", "https://a%40b/",
+            "https://.", "https://...", "https://-", "https://%", "https://h:", "https://h:x", "https://h:99999999", "https://h:1:2",
+            "https://[::1]/", "https://]", "https://h/<img/src=x/onerror=alert(1)>", "https://h/;x", "https://h/\"", "https://h/$(x)"] {
+            assert!(!older_address(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn grammar() {
         assert!(valid_audience(AUD));
-        assert!(valid_audience("urn:example:x"));
+        for good in ["urn:example:x", "https://a", "https://a:1", "https://a:65535/b", "https://a:4430", "https://a:80/", "https://a/", "https://a/b/", "https://a/...", "https://a/B/~c_1.d-e"] {
+            assert!(valid_audience(good), "{good}");
+        }
         for bad in [
             "http://a",
-            "https://a:1",
+            // Nothing stands before it, so `readers::needs` finds a port in every address there can be.
+            " https://a:1",
+            "home:https://a:1",
+            "https://a https://b:1",
+            "HTTPS://a:1",
+            "a:1",
+            "http://a:1",
+            "https://a:",
+            "https://a:0",
+            "https://a:08443",
+            "https://a:443",
+            "https://a:443/b",
+            "https://a:65536",
+            "https://a:+1",
+            "https://a:1:2",
+            "https://:1",
             "https://a/x?y",
             "https://a#x",
             "https://A",
             "urn:",
             "https://u@a",
             "urn:a b",
+            "urn:a/b",
+            "https://a//",
+            "https://a//b",
+            "https://a/b//",
+            "https://a/./b",
+            "https://a/..",
+            "https://a/%2e",
+            "https://a/b;c",
         ] {
             assert!(!valid_audience(bad), "{bad}");
         }
@@ -715,6 +960,13 @@ mod tests {
         assert!(
             valid_namespace("reading.books") && !valid_namespace("Notes") && !valid_namespace("")
         );
+        for bad in [".", "..", "a..b", ".a", "a.", "-a", "a.-b"] {
+            assert!(!valid_namespace(bad) && !valid_kind(bad), "{bad}");
+        }
+        for kind in ["_a", "a._b", "a__b", "a_", "a_.b"] {
+            assert!(!valid_namespace(kind) && valid_kind(kind), "{kind}");
+        }
+        assert!(valid_namespace("0a.b_c") && valid_kind("Note-1.b"));
     }
 
     #[test]

@@ -21,7 +21,7 @@ class LibraryNamespacesTest {
         val d = Device(homes = homes, createWithoutHome = relay == null, namespaces = namespaces, libraryNamespaces = library)
         try {
             d.session.create()
-            assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
+            assertEquals(SessionPhase.Ready, d.settledPhase(), d.describe())
             assertTrue(d.session.state.value.members.any { it.grant?.namespaces == namespaces.sorted() }, "the member holds only its own namespaces")
         } finally { d.close(); relay?.stop() }
     }

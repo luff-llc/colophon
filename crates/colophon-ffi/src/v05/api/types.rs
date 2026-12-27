@@ -10,6 +10,107 @@
 //! them.
 use super::fault::AccountError;
 
+/// Bytes that cross the native boundary as one block. UniFFI reads and writes a `Vec<u8>` one byte at a time, which for a
+/// large library's saved state took longer than the engine's own work on it (24 Dec 2026). The bytes on the wire and the
+/// declared type are those of `Vec<u8>`, so every binding stays as it is: `Data`, `ByteArray`.
+#[cfg(feature = "native05")]
+#[derive(Default, PartialEq, Eq)]
+pub struct Block(pub Vec<u8>);
+/// The web build has no such boundary: wasm-bindgen copies a `Vec<u8>` as one block already.
+#[cfg(not(feature = "native05"))]
+pub type Block = Vec<u8>;
+
+#[cfg(feature = "native05")]
+mod block {
+    use super::Block;
+    use uniffi::{deps::anyhow, FfiConverter, Lift, Lower, MetadataBuffer, RustBuffer, TypeId};
+
+    impl From<Vec<u8>> for Block {
+        fn from(bytes: Vec<u8>) -> Self {
+            Block(bytes)
+        }
+    }
+    impl From<Block> for Vec<u8> {
+        fn from(block: Block) -> Self {
+            block.0
+        }
+    }
+    impl std::ops::Deref for Block {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+
+    // SAFETY: the same `FfiType`, metadata and wire format (a big-endian `i32` count, then the bytes) as UniFFI's own
+    // `Vec<u8>`, whose foreign side this one is read and written by; every length is checked against the buffer.
+    #[allow(unsafe_code)]
+    unsafe impl FfiConverter<crate::UniFfiTag> for Block {
+        type FfiType = RustBuffer;
+        fn lower(block: Self) -> RustBuffer {
+            <Self as Lower<crate::UniFfiTag>>::lower_into_rust_buffer(block)
+        }
+        fn try_lift(buffer: RustBuffer) -> anyhow::Result<Self> {
+            <Self as Lift<crate::UniFfiTag>>::try_lift_from_rust_buffer(buffer)
+        }
+        fn write(block: Self, out: &mut Vec<u8>) {
+            // As UniFFI's: more than `i32::MAX` bytes has no representation, and a panic here reaches the host as an error.
+            let count = i32::try_from(block.0.len()).expect("a block of at most i32::MAX bytes");
+            out.reserve(4 + block.0.len());
+            out.extend_from_slice(&count.to_be_bytes());
+            out.extend_from_slice(&block.0);
+        }
+        fn try_read(from: &mut &[u8]) -> anyhow::Result<Self> {
+            let (count, rest) = from.split_first_chunk::<4>().ok_or_else(|| anyhow::anyhow!("a block without its length"))?;
+            let count = usize::try_from(i32::from_be_bytes(*count))?;
+            let (bytes, rest) = rest.split_at_checked(count).ok_or_else(|| anyhow::anyhow!("a block shorter than its length"))?;
+            *from = rest;
+            Ok(Block(bytes.to_vec()))
+        }
+        const TYPE_ID_META: MetadataBuffer = <Vec<u8> as TypeId<crate::UniFfiTag>>::TYPE_ID_META;
+    }
+    uniffi::derive_ffi_traits!(local Block);
+
+    #[cfg(test)]
+    #[allow(clippy::unwrap_used)]
+    mod tests {
+        use super::*;
+        type T = crate::UniFfiTag;
+
+        /// What crosses is byte for byte what UniFFI writes for a `Vec<u8>`, and each reads what the other wrote.
+        #[test]
+        fn a_block_crosses_exactly_as_uniffis_bytes_do() {
+            let every: Vec<u8> = (0..=255).collect();
+            let large: Vec<u8> = (0..5_000_003u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+            for bytes in [vec![], vec![0], every, large] {
+                let (mut ours, mut theirs) = (vec![7], vec![7]);
+                <Block as Lower<T>>::write(Block(bytes.clone()), &mut ours);
+                <Vec<u8> as Lower<T>>::write(bytes.clone(), &mut theirs);
+                assert!(ours == theirs);
+                ours.push(9);
+                let mut left = &ours[1..];
+                assert!(<Block as Lift<T>>::try_read(&mut left).unwrap().0 == bytes);
+                assert_eq!(left, [9], "it leaves what follows");
+                let mut left = &ours[1..];
+                assert!(<Vec<u8> as Lift<T>>::try_read(&mut left).unwrap() == bytes);
+                assert!(<Block as Lift<T>>::try_lift(<Block as Lower<T>>::lower(Block(bytes.clone()))).unwrap().0 == bytes);
+            }
+        }
+
+        #[test]
+        fn a_block_that_lies_about_its_length_is_refused() {
+            for bad in [&[][..], &[0, 0, 0], &[0, 0, 0, 2, 1], &[255, 255, 255, 255, 1], &[127, 255, 255, 255, 1]] {
+                assert!(<Block as Lift<T>>::try_read(&mut &bad[..]).is_err());
+            }
+        }
+
+        #[test]
+        fn it_is_declared_as_uniffis_bytes() {
+            assert!(<Block as TypeId<T>>::TYPE_ID_META.as_ref() == <Vec<u8> as TypeId<T>>::TYPE_ID_META.as_ref());
+        }
+    }
+}
+
 /// A plain record. On the web build every field is a getter and a setter, the class has a
 /// constructor taking every field in order, and the record is `Clone` (wasm-bindgen's getters
 /// clone their field). `secret_record!` is the same without `Clone`.
@@ -468,6 +569,8 @@ record! {
         pub session: u64,
         /// The controllers that signed the entry that granted it (empty for a recording entry).
         pub granted_by: Vec<String>,
+        /// The last millisecond it is in: up to 999 ms after `expires_ms` where the library's law ends it.
+        pub last_ms: Option<i64>,
     }
 }
 record! {
@@ -560,6 +663,38 @@ record! {
         pub namespace: String,
         pub epoch: u64,
         pub provisional: bool,
+        /// This device holds the epoch's key, and so can pass it on.
+        pub held: bool,
+    }
+}
+record! {
+    /// One change of the library made here that did not happen, or that did although the homes refused it.
+    pub struct LostChange {
+        pub id: String,
+        /// What it was, as the library's story names it (`revoked`, `granted`, `law`).
+        pub event: String,
+        /// The same in words, with names.
+        pub text: String,
+    }
+}
+record! {
+    /// What came of changes made here that lost to another device's. The person makes a change again if they still
+    /// want it.
+    pub struct CameSecond {
+        /// The changes that did not happen and the person has not answered, oldest first.
+        pub changes: Vec<LostChange>,
+        /// The members and keys whose reading these changes ended, and who read on.
+        pub still_in: Vec<String>,
+        /// How many records written since are on this device only, for the sections those read. None goes out until the person
+        /// ends that reading again, or answers with `answer_came_second`.
+        pub held: u64,
+        /// How many records this device wrote under a change that came second and that the library can't take. No
+        /// other device reads them, and this one doesn't show them.
+        pub waiting: u64,
+        /// How many of those are left to write again with `begin_write_again`, at the most: 0 when none can be
+        /// now. Not among them are files, what names one, what the library refuses, and a section where someone
+        /// reads on that a change would have ended.
+        pub again: u64,
     }
 }
 record! {
@@ -571,6 +706,7 @@ record! {
         pub controllers_without_slot: Vec<String>,
         pub vault_retiring: bool,
         pub no_home: bool,
+        pub came_second: Option<CameSecond>,
     }
 }
 record! {
@@ -583,6 +719,26 @@ record! {
     pub struct HeadRef { pub namespace: String, pub digest: String }
 }
 record! {
+    /// A change an earlier key of this device made and the library never took, by its ID, and the ID it was written
+    /// again under.
+    pub struct WrittenAgain { pub old: String, pub new: String }
+}
+record! {
+    /// A change to write again, with the mark of what the person was shown it goes over (`newer.mark`), if there was any.
+    pub struct UnsentPick { pub id: String, pub over: Option<String> }
+}
+record! {
+    /// What the host knows of its earlier keys. `earlier`: their IDs, from this device's own store, never from names or
+    /// the library's history. `apart` and `apart_files`: records these keys wrote that are kept in another folder, and
+    /// the paths of the file chunks there. `again`: what was written again so far.
+    pub struct Unsent {
+        pub earlier: Vec<String>,
+        pub apart: Vec<Store>,
+        pub apart_files: Vec<String>,
+        pub again: Vec<WrittenAgain>,
+    }
+}
+record! {
     /// Facts about a prepared action.
     pub struct ActionInfo {
         pub name: String,
@@ -591,6 +747,8 @@ record! {
         pub walk_incomplete: bool,
         pub kept: Vec<String>,
         pub heads: Vec<HeadRef>,
+        /// Of a change written again (`begin_unsent`): its old ID and the new one. Note both before storing the write.
+        pub again: Option<WrittenAgain>,
     }
 }
 record! {
@@ -617,20 +775,20 @@ record! {
     /// One path's answer to `HostSource::read_many`: its bytes, or why it cannot be read now (it reaches the caller as
     /// `Host`). `bytes` is empty when `error` is set.
     pub struct HostRead {
-        pub bytes: Vec<u8>,
+        pub bytes: Block,
         pub error: Option<String>,
     }
 }
 record! {
     /// One sealed part of saved state.
-    pub struct SavedPart { pub namespace: String, pub bytes: Vec<u8> }
+    pub struct SavedPart { pub namespace: String, pub bytes: Block }
 }
 record! {
     /// The sealed state a host stores between sessions (caches sealed under the device key).
     /// An empty `verifier` and `checkpoint` mean "no saved state".
     pub struct SavedState {
-        pub verifier: Vec<u8>,
-        pub checkpoint: Vec<u8>,
+        pub verifier: Block,
+        pub checkpoint: Block,
         /// From a save: only the parts it made. To an open: every part the host holds.
         pub parts: Vec<SavedPart>,
         /// From a save: the parts from before that it still names. Keep those files; write `parts`, then the
@@ -685,8 +843,28 @@ record! {
     pub struct HttpAnswer { pub status: u32, pub headers: Vec<Header>, pub body: Vec<u8> }
 }
 record! {
+    /// A home, and the seq up to which it is known to hold this device's history of the library.
+    pub struct HomeHolds { pub home: String, pub seq: u64 }
+}
+record! {
+    /// A change of the library signed here that no home took, so that nothing here kept it. A home
+    /// can have it all the same: keep these, and tell the person when `refused_stands` says so.
+    pub struct RefusedChange { pub seq: u64, pub digest: String }
+}
+record! {
+    /// How an offer ended. `stores` is what to store, whatever became of it. With `refused` (the
+    /// home's code, or `fork` where another device's change came first) the engine holds what
+    /// `dropped` names and the device does not keep it: open the engine again.
+    pub struct OfferResult {
+        pub refused: Option<String>,
+        pub stores: Vec<Store>,
+        pub dropped: Vec<RefusedChange>,
+    }
+}
+record! {
     /// A fault of a home. Which fields are set depends on `kind`: `path` (Mismatch, Conflict,
-    /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused), `what` (Refused), `why`
+    /// Race), `feed` (NoProgress, More), `code` (BadObject, Refused, and NoProgress when an entry signed by the library's own
+    /// keys can't be read: `newerFormat`), `what` (Refused), `why`
     /// (Malformed), `purpose` and `audience` (Unauthorized), `endpoints` (Redirect), `status`
     /// (Status).
     pub struct ExchangeFault {
@@ -778,8 +956,6 @@ record! {
         pub slots: Vec<SlotPlan>,
         pub threshold: Option<u64>,
         pub recover_threshold: Option<u64>,
-        pub add_threshold: Option<u64>,
-        pub count_by_holders: bool,
         pub policy_json: String,
         pub signers: Vec<String>,
         pub rekey_signers: Vec<String>,

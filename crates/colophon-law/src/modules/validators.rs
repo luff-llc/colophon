@@ -7,15 +7,15 @@
 use super::approvers::HANDING;
 use super::{names, or, put_grant, refuse, without, Refused};
 use crate::model::{Grant, Law, Level, Validator};
+use crate::rules::RULE_PREFIX;
 
 /// What the id of the grant that leaves housekeeping to one owner alone starts with.
 pub const UPKEEP: &str = "owners.upkeep:";
 
 /// What each owner may still do alone when the owners decide together: seal what the law
 /// already lets someone read, change the lock after a key left, give a key of the law its own
-/// way in, and end a member's sessions. None of these lets anyone in. Ending a member is a
-/// change of law, so it takes every owner.
-pub const UPKEEP_ACTS: [&str; 4] = ["rekey", "vault", "keyring", "endSessions"];
+/// way in, and take access away from a member. None of these lets anyone in.
+pub const UPKEEP_ACTS: [&str; 5] = ["rekey", "vault", "keyring", "member.remove", "endSessions"];
 
 /// What a device may do once it is in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,9 +39,12 @@ impl Standing {
     }
 }
 
-fn key(id: &str) -> Result<Validator, Refused> {
+pub(crate) fn key(id: &str) -> Result<Validator, Refused> {
     if id.is_empty() {
         return refuse("a key needs an id");
+    }
+    if id.starts_with(RULE_PREFIX) {
+        return refuse("a key may not be named like a rule");
     }
     Ok(Validator::Key(id.to_owned()))
 }
@@ -223,6 +226,9 @@ fn put_upkeep(law: &mut Law, id: &str, holder: Validator) {
 
 /// `v` without one owner's voice: whoever decided with them decides without them.
 fn quiet(v: &Validator, gone: &Validator) -> Validator {
+    if !names(v, gone) {
+        return v.clone();
+    }
     match v {
         _ if v == gone => Validator::Nobody,
         Validator::Both(a, b) => match (quiet(a, gone), quiet(b, gone)) {
@@ -255,7 +261,8 @@ pub fn owner_remove(law: &Law, id: &str) -> Result<Law, Refused> {
 
 /// `device.remove` and `key.remove`: take a key out everywhere it speaks: every level, veto,
 /// recovery, and every grant it holds. A grant left with nobody to hold it is dropped. If no
-/// key could then change the rules, the law is still built: `model::warnings` says `LawFrozen`.
+/// key could then change the rules, the law is still built: `model::warnings` says `LawFrozen`,
+/// and the core signs no such act.
 pub fn key_remove(law: &Law, id: &str) -> Result<Law, Refused> {
     let k = key(id)?;
     let named = [
@@ -277,15 +284,13 @@ pub fn key_remove(law: &Law, id: &str) -> Result<Law, Refused> {
     next.amend = without(&law.amend, &k);
     next.veto = without(&law.veto, &k);
     next.recovery = without(&law.recovery, &k);
-    next.grants = law
-        .grants
-        .iter()
-        .map(|g| crate::model::Grant {
-            holder: without(&g.holder, &k),
-            ..g.clone()
-        })
-        .filter(|g| g.holder != Validator::Nobody || g.acts.is_empty())
-        .collect();
+    next.grants.retain_mut(|g| {
+        if !names(&g.holder, &k) {
+            return true;
+        }
+        g.holder = without(&g.holder, &k);
+        g.holder != Validator::Nobody || g.acts.is_empty()
+    });
     Ok(next)
 }
 
@@ -299,6 +304,35 @@ mod tests {
         let keys: Vec<String> = keys.iter().map(|k| (*k).to_owned()).collect();
         let _ = law;
         speaks(&crate::model::World::default(), &keys, v)
+    }
+
+    #[test]
+    fn removing_a_key_leaves_every_grant_it_does_not_hold_as_it_was() {
+        let grant = |id: &str, holder| crate::model::Grant {
+            id: id.into(),
+            holder,
+            acts: vec!["pay".into()],
+            pass_on: true,
+            expires: None,
+            reach: crate::model::Level::Use,
+            since: 0,
+            cap: Some(10),
+            budget: Some(10),
+        };
+        let phone = || Validator::Key("phone".into());
+        let mut law = Law::single(Validator::Key("owner".into()));
+        law.use_ = Validator::Key("retired".into());
+        law.grants = vec![
+            // each written in a way that says the same more shortly
+            grant("one", Validator::AtLeast(1, vec![phone()])),
+            grant("deep", Validator::Both(Box::new(Validator::AtLeast(1, vec![phone()])), Box::new(Validator::Anyone))),
+            grant("shut", Validator::Nobody),
+            grant("both", Validator::AtLeast(1, vec![Validator::Key("retired".into()), phone()])),
+        ];
+        let next = law.install(&key_remove(&law, "retired").unwrap());
+        assert_eq!(next.grants[..3], law.grants[..3]);
+        assert_eq!(next.grants[3].since, 1);
+        assert_eq!(next.grants[3].holder, phone());
     }
 
     #[test]

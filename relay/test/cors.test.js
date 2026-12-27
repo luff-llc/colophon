@@ -63,7 +63,7 @@ function assertPlain(r, what) {
 function assertListed(r, origin, what) {
   assertPlain(r, what);
   assert.equal(r.headers['access-control-allow-origin'], origin, `${what}: Allow-Origin`);
-  assert.equal(r.headers['access-control-expose-headers'], 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic', `${what}: Expose-Headers`);
+  assert.equal(r.headers['access-control-expose-headers'], 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic, Colophon-Reads', `${what}: Expose-Headers`);
   assert.equal(r.headers.vary, 'Origin', `${what}: Vary`);
 }
 
@@ -186,7 +186,7 @@ describe('CORS on a plain relay with an origin list', () => {
         assert.equal(r.status, 204, `${method} ${url}`);
         assertListed(r, ORIGIN, `preflight ${method} ${url}`);
         assert.equal(r.headers['access-control-allow-methods'], 'GET, POST, PUT, OPTIONS');
-        assert.equal(r.headers['access-control-allow-headers'], 'Authorization, Content-Type, If-Match, If-None-Match');
+        assert.equal(r.headers['access-control-allow-headers'], 'Authorization, Content-Type, If-Match, If-None-Match, Colophon-Reads');
         assert.equal(r.headers['access-control-max-age'], '600');
         assert.equal(r.headers['www-authenticate'], undefined, 'a preflight never asks for credentials');
         assert.equal(r.body.length, 0);

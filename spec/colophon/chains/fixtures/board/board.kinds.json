@@ -1,0 +1,14 @@
+[
+  {
+    "name": "card",
+    "version": 1,
+    "merge": "fields",
+    "fields": {
+      "name": { "type": "string", "max": 200 },
+      "column": { "type": "string", "max": 20 },
+      "minutes": { "type": "integer" }
+    },
+    "required": ["column", "name"],
+    "maxBytes": 4096
+  }
+]

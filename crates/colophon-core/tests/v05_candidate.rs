@@ -905,6 +905,7 @@ fn run_identical_activation(dir: &Path) -> Outcome {
         protocol: v["protocol"].as_str().unwrap().into(),
         seq: v["seq"].as_u64().unwrap(),
         previous: v["previous"].as_str().map(str::to_string),
+        recorded: None,
         issued: v["issued"].as_str().unwrap().to_string(),
         by: v["by"].as_str().unwrap().to_string(),
     };
@@ -1323,7 +1324,7 @@ fn run_records(dir: &Path, case: &Value) -> Outcome {
             .map(|p| {
                 let state = match &p.state {
                     ProposalState::Pending => serde_json::json!("pending"),
-                    ProposalState::Accepted { resolution, by, at } => {
+                    ProposalState::Accepted { resolution, by, at, .. } => {
                         serde_json::json!({"accepted": {
                         "by": by, "resolution": resolution, "at": [at.0, at.1, at.2]}})
                     }

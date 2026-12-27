@@ -11,6 +11,9 @@ public struct LibraryApp: Sendable, Equatable, Decodable {
     public init(id: String, name: String, publisher: String, link: String) {
         self.id = id; self.name = name; self.publisher = publisher; self.link = link
     }
+    /// Whether `link` can be followed (`recordLink`, which also makes the link of a record): it comes from the library, so
+    /// one that runs a script or names a file is refused.
+    var opens: Bool { recordLink(template: link, refJson: #"{"id":"a","kind":"note","namespace":"notes"}"#) != nil }
 }
 
 extension ColophonSession {
@@ -61,14 +64,14 @@ extension ColophonSession {
 }
 
 extension DomainCommand {
-    /// Writes this app's own `library.app` record.
+    /// This app's own `library.app` record. Only the owner's own device writes one; any other app suggests it (`propose`).
     public static func libraryApp(_ app: LibraryApp) throws -> Self {
         let payload = ["id": app.id, "name": app.name, "publisher": app.publisher, "link": app.link]
         return try Self(namespace: "library", kind: "app", payloadJSON: try JSONSerialization.data(withJSONObject: payload))
     }
 
     /// Makes `appID` the default app for `namespace`. Changes no access by itself: the app also needs write on the
-    /// namespace, given on the approve card.
+    /// namespace, given on the approve card. Written by the owner's own device, or suggested.
     public static func libraryDefault(for namespace: String, app appID: String) throws -> Self {
         let payload = ["id": namespace, "app": appID]
         return try Self(namespace: "library", kind: "default", payloadJSON: try JSONSerialization.data(withJSONObject: payload))

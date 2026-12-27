@@ -1,0 +1,16 @@
+[package]
+name = "colophon-rules"
+description = "Runs the rules an account installs: small Cedar programs that answer yes or no"
+version = "0.7.0"
+edition.workspace = true
+license.workspace = true
+# Cedar needs it.
+rust-version = "1.89"
+
+[dependencies]
+cedar-policy = "=4.16.0"
+serde_json.workspace = true
+stacker = "0.1.24"
+
+[lints]
+workspace = true

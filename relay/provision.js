@@ -215,6 +215,15 @@ function normalIp(a) {
   return mapped ? mapped[1] : a.toLowerCase();
 }
 
+/** What an address counts as: an IPv4 address itself, and for IPv6 its /64, which is what one
+ * customer is given at the least. */
+function clientNetwork(address) {
+  const ip = normalIp(address);
+  const bits = net.isIP(ip) === 6 ? ipBits(ip) : null;
+  if (!bits) return ip;
+  return `${(bits.value >> 64n).toString(16).padStart(16, '0').replace(/.{4}(?=.)/g, '$&:')}::/64`;
+}
+
 /** The address a trusted proxy sent without a usable client address: one bucket for all such. */
 export const SHARED_BUCKET = 'proxy:no-client-address';
 
@@ -227,15 +236,15 @@ export const SHARED_BUCKET = 'proxy:no-client-address';
  * header is ignored.
  */
 export function clientAddressResolver(cfg) {
-  if (!cfg) return (req) => req.socket?.remoteAddress ?? '';
+  if (!cfg) return (req) => clientNetwork(req.socket?.remoteAddress ?? '');
   return (req) => {
     const peer = req.socket?.remoteAddress ?? '';
-    if (!(cfg.trusted ? cfg.trusted(peer) : cfg.trustedPeers.has(normalIp(peer)))) return peer;
+    if (!(cfg.trusted ? cfg.trusted(peer) : cfg.trustedPeers.has(normalIp(peer)))) return clientNetwork(peer);
     const value = req.headers[cfg.header];
     if (typeof value !== 'string') return SHARED_BUCKET;
     const text = value.trim();
     if (net.isIP(text) === 0) return SHARED_BUCKET;
-    return normalIp(text);
+    return clientNetwork(text);
   };
 }
 
@@ -812,8 +821,10 @@ export function validKinds(kinds) {
  * The kind of data a namespace holds, for a paid slot's limit (the same map as the relay's
  * chat-app gateways): `listening.*` podcasts; `reading.books` and `reading.projects` books;
  * `reading.saved` saved; `notes`, `marks`, `connections` (and below) notes. `library` and
- * `library.*` (the catalog, defaults, purchases) every paid library may write: null. Anything
- * else is `other`, covered only by `*`.
+ * `library.*` (the catalog, defaults, purchases) every paid library may write: null. Any other
+ * app's section is its own kind, by its first word: `kitchen` and `kitchen.lists` are `kitchen`. So
+ * a purchase can name an app this home has never heard of. A section that takes one of the four
+ * names above for itself is `other`, covered only by `*`.
  */
 export function kindOfNamespace(ns) {
   if (ns === 'library' || ns.startsWith('library.')) return null;
@@ -821,7 +832,8 @@ export function kindOfNamespace(ns) {
   if (ns === 'reading.books' || ns === 'reading.projects') return 'books';
   if (ns === 'reading.saved') return 'saved';
   if (['notes', 'marks', 'connections'].some((p) => ns === p || ns.startsWith(`${p}.`))) return 'notes';
-  return 'other';
+  const own = ns.split('.')[0];
+  return ['podcasts', 'books', 'saved', 'other'].includes(own) ? 'other' : own;
 }
 
 /** Whether a slot whose `by.kinds` is `kinds` (undefined: every kind) takes a data write at

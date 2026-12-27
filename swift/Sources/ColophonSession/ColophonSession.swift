@@ -38,8 +38,16 @@ import Observation
         let spaces = worker.configuration.namespaces.filter { $0 != Self.deviceNamespace }
         return !spaces.isEmpty && Set(spaces).isSubset(of: everydayNamespaces)
     }
+    /// What each device, app and agent may sign for, by member (`SessionWorker.memberServices`).
+    private(set) var memberServices: [String: [ServiceTerms]] = [:]
     private(set) var libraryKeys: [Controller] = []
     private(set) var libraryOwnerSlots: [Set<String>] = []
+    /// Who follows the library, as its homes noted; empty until one has said.
+    private(set) var followers: [LibraryFollower] = []
+    /// Since when this app has got no further though a home has more of the library. It may pass by itself.
+    private(set) var cannotFollowSince: Date?
+    /// Set while this app can't use its own collections though the device is in the library.
+    private(set) var ownAccess: OwnAccess?
     public private(set) var requests: [AccessRequest] = []
     public private(set) var lastError: String?
     public private(set) var context = UUID()
@@ -89,6 +97,11 @@ import Observation
     @ObservationIgnored private var syncFailures = 0
     /// The soonest time a home asked to be contacted again, from the last exchange (the engine's time for a busy home).
     @ObservationIgnored private var homeRetryAt: Date?
+    /// Whether the scheduler's exchange in progress brought something, and how many in a row did.
+    @ObservationIgnored private var syncBrought = false
+    @ObservationIgnored private(set) var syncsThatBrought = 0
+    /// The shortest wait before the exchange that follows one that brought something. Tests change it.
+    @ObservationIgnored var followingSync: Duration = .seconds(1)
     @ObservationIgnored private var plannedDue: Int64?
     /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
     @ObservationIgnored private var schedulerChain: Task<Void, Never>?
@@ -145,7 +158,8 @@ import Observation
             OpenTiming.note("library.load.after", since: finished)
             return .idle
         }
-        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(); return .idle }
+        let screen: SessionWorker.OpeningScreenSource = { [weak self] in await self?.openingScreen?() }
+        let reseal: @Sendable () async -> JobNext = { await worker.saveForNextOpen(screen: screen); return .idle }
         schedule { scheduler in
             await scheduler.register(syncJob, on: [.foreground, .homeEvent, .networkChange], paused: true, run: sync)
             await scheduler.register(dueJob, on: [.foreground], paused: true, run: due)
@@ -178,7 +192,7 @@ import Observation
 
     private func checkpoint() async throws {
         let lease = context, generation = lockGeneration
-        do { try await worker.saveCheckpoint() }
+        do { try await worker.saveCheckpoint(screen: { [weak self] in await self?.openingScreen?() }) }
         catch {
             if canPublish(lease, generation) {
                 // Cancellation cannot restore an engine the audit already discarded.
@@ -227,7 +241,8 @@ import Observation
     /// `coalescing`: a refresh for a hint (the folder watcher, the end of an exchange) while the session is ready lists
     /// the folder once and reconciles only when it holds something the engine has not read, or the engine holds
     /// something not yet shown (`SessionWorker.refreshIfStale`). Any other phase takes the full refresh.
-    private func refresh(coalescing: Bool) async {
+    /// `asking`: why the exchange that sends what this shows runs, as in `apply`.
+    private func refresh(coalescing: Bool, asking: JobTrigger? = .write) async {
         guard !suspended, !Task.isCancelled else { return }
         let id = UUID(), lease = context, lockEpoch = lockGeneration
         refreshWaiters[id] = []
@@ -263,7 +278,7 @@ import Observation
             // Nothing new: what is shown is current.
             guard let snapshot = fresh else { return }
             if snapshot.phase == .ready, failureHoldsPhase { return }
-            apply(snapshot)
+            apply(snapshot, asking: asking)
             suggestionUpdates &+= 1
             await startWatching()
         } catch { if current, !Task.isCancelled, !failureHoldsPhase { fail(error) } }
@@ -276,9 +291,13 @@ import Observation
         await create(expires: nil)
     }
 
+    /// Why the last `create` stopped before it made anything.
+    @ObservationIgnored private(set) var refusedCreate: SessionError?
+
     func create(expires: LibraryExpirySpec?) async {
         await restore()
         guard phase == .noLibrary else { return }
+        refusedCreate = nil
         retryCreate = true
         retryExpiry = expires
         phase = .creating
@@ -290,8 +309,13 @@ import Observation
             if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         } catch {
             if lease == context {
-                if case SessionError.noHome = error { retryCreate = false; lastError = error.localizedDescription; phase = .noLibrary }
-                else { fail(error) }
+                switch error {
+                case SessionError.noHome, SessionError.homeNeedsUpdate:
+                    // Nothing was made: this device has no library yet, as before.
+                    retryCreate = false; lastError = error.localizedDescription; phase = .noLibrary
+                    refusedCreate = error as? SessionError
+                default: fail(error)
+                }
             }
         }
     }
@@ -305,16 +329,26 @@ import Observation
     /// `claimed`, when given, is the operation's signed `created` instead of now: an app importing old data (a
     /// note written years ago) keeps each item's original date, which rows such as a note's `created` show.
     /// Order stays logical; only that date changes. A claimed date later than now is `SessionError.invalidCommand`.
-    @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil) async throws -> WriteReceipt {
+    ///
+    /// The first write of which apps open a library may change the library's rules, to mark this device as its owner's.
+    /// `SessionError.leavesBehind` then names the devices that couldn't follow the library after it: once the person agreed
+    /// to leave them, call it again with those as `leaveBehind`.
+    @discardableResult public func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil,
+                                           leaveBehind: [LibraryLeftBehind] = []) async throws -> WriteReceipt {
+        try await LeavingBehindWord.given(leaveBehind) {
+            try await perform(command, observed: observed, claimed: claimed, queued: nil)
+        }
+    }
+    /// `queued`: the ID of a change that waits in the outbox, so a later attempt finds it stored (`storedChanges`).
+    func perform(_ command: DomainCommand, observed: ObservedRevision, claimed: Date? = nil, queued: UUID?) async throws -> WriteReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
-            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, namespaces: observed.namespaces, claimed: claimed)
-            guard observed.context == context else { throw SessionError.destinationChanged }
-            apply(snapshot)
-            if homesConfigured { requestSync() }
+            let (receipt, snapshot) = try await worker.write(command, observed: observed.revision, namespaces: observed.namespaces, queued: queued, claimed: claimed)
+            publishAfterWrite(snapshot, lease: observed.context)
             return receipt
         } catch let refusal as SessionRefusal {
+            if case .notReady = refusal.error { DeviceLibraryFlow.trace("write: not ready, phase \(refusal.snapshot.phase)") }
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
             throw refusal.error
         } catch {
@@ -334,27 +368,30 @@ import Observation
     /// the engine's clock advances before each command, as between separate writes), a failure of the keys, or a store
     /// that refuses its records. The error is then a `BatchInterruption`: `index` names that command, `error` is what the
     /// single write would have thrown for it, and `receipts` are those of the commands before it, which are durable and
-    /// visible. That command and every one after it are not written, except when the store failed in a way that cannot
-    /// be read back: then `error` is `StorageError.unavailable` saying the command may have been recorded, and the next
-    /// refresh shows whether it was. Once a command is durable its receipt is returned, or carried by the
+    /// visible. That command and every one after it are not written. Once a command is durable its receipt is returned, or carried by the
     /// `BatchInterruption`, whatever happens next: a snapshot that cannot be built afterwards is reported in `lastError`
     /// and followed by a refresh, and a session that moved to another library meanwhile still returns the receipts of the
     /// one it wrote to. An empty batch writes nothing and returns no receipts. Claimed dates are not taken here; write
     /// those with `perform(_:observed:claimed:)`.
     @discardableResult public func perform(_ commands: [DomainCommand], observed: ObservedRevision) async throws -> [WriteReceipt] {
+        try await perform(commands, observed: observed, queued: nil)
+    }
+    /// The operations of those queued changes that are stored already.
+    func storedChanges(_ changes: [UUID]) async throws -> [UUID: String] { try await worker.storedChanges(changes) }
+    func perform(_ commands: [DomainCommand], observed: ObservedRevision, queued: [UUID]?) async throws -> [WriteReceipt] {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         guard commands.count <= Self.maximumBatchCount else { throw SessionError.invalidCommand }
         guard !commands.isEmpty else { return [] }
         do {
-            let written = try await worker.write(commands, observed: observed.revision, namespaces: observed.namespaces)
-            publishAfterBatch(written.snapshot, lease: observed.context)
+            let written = try await worker.write(commands, observed: observed.revision, namespaces: observed.namespaces, queued: queued)
+            publishAfterWrite(written.snapshot, lease: observed.context)
             return written.receipts
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
             throw refusal.error
         } catch let stop as BatchStop {
-            if let snapshot = stop.snapshot { publishAfterBatch(snapshot, lease: observed.context) }
+            if let snapshot = stop.snapshot { publishAfterWrite(snapshot, lease: observed.context) }
             if observed.context == context { handleCommandError(stop.error) }
             throw BatchInterruption(receipts: stop.receipts, index: stop.index, error: stop.error)
         } catch {
@@ -362,13 +399,13 @@ import Observation
             throw error
         }
     }
-    /// After a durable batch: publishes its snapshot and asks for a sync. A snapshot that could not be built is reported
-    /// in `lastError` and a refresh publishes the next one; it never turns the durable batch into a failure. A session that
+    /// After a durable write: publishes its snapshot and asks for a sync. A snapshot that could not be built is reported
+    /// in `lastError` and a refresh publishes the next one; it never turns the durable write into a failure. A session that
     /// moved to another library meanwhile publishes nothing.
-    private func publishAfterBatch(_ snapshot: Result<SessionSnapshot, any Error>, lease: UUID) {
+    private func publishAfterWrite(_ snapshot: Result<SessionSnapshot, any Error>, lease: UUID) {
         guard lease == context else { return }
         switch snapshot {
-        case .success(let snapshot): apply(snapshot)
+        case .success(let snapshot): apply(snapshot, own: true)
         case .failure(let error):
             lastError = error.localizedDescription
             let generation = lockGeneration
@@ -376,29 +413,35 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+            if homesConfigured { requestSync() }
         }
-        if homesConfigured { requestSync() }
     }
     /// Approves a member's request with the owner controller (a passkey owner is asked to confirm), spending
     /// `pairing`: confirmed on this device for exactly this request's key (spec §9.1), by the six-digit code
     /// (`beginApproval`, `approvalCode`, then `pairing.confirm()` once the person saw the same digits on both
-    /// devices) or by `scanRequest`. Any other pairing is refused; a pairing is spent whatever the answer.
+    /// devices), by `scanRequest`, or by `relayedRequest` and `confirmPairing`. Any other pairing is refused; a pairing is spent whatever the answer.
     /// This overload omits services. In `grant`, a field left nil inherits the request; a field given must narrow it: an expiry later than a requested
-    /// one or a write budget larger than a requested one is `SessionError.invalidCommand`, and the pairing is not spent.
+    /// one, a write budget larger than a requested one or a namespace the request doesn't name is `SessionError.invalidCommand`, and the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, grant: RecordGrantOptions? = nil) async throws {
-        try await approve(request, pairing: pairing, services: ServiceGrant(services: []), grant: grant)
+        try await approve(request, pairing: pairing, services: ServiceGrant(), grant: grant)
     }
-    /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services granted, an expiry,
-    /// conditions) and, for its records, by `grant`. A grant wider than the request is `SessionError.invalidCommand`, and
+    /// Approves a request that asks for services (spec §10.1), narrowed by `services` (the services it names, an expiry,
+    /// conditions) and, for its records, by `grant`. Once a service is named, records are given only when `grant` names
+    /// `namespaces` or an `access`. A grant wider than the request is `SessionError.invalidCommand`, and
     /// the pairing is not spent.
     public func approve(_ request: AccessRequest, pairing: AccountPairing, services: ServiceGrant, grant: RecordGrantOptions? = nil) async throws {
         try await approve(request, pairing: pairing, terms: {
             // Both are judged against the request as signed, read from the signed bytes and never from the caller's view of
             // them: a substituted request then reaches the core, which refuses it and spends the pairing (§9.1).
             let signed = try accountRequestInfo(raw: request.record).termsJson
-            if let grant { try SessionWorker.checkBounds(requestTerms: signed, options: grant) }
-            let records = grant.map { SessionWorker.narrowed(requestTerms: signed, options: $0) } ?? signed
-            return try SessionWorker.narrowed(requestTerms: records, grant: services)
+            return try SessionWorker.approvalTerms(requestTerms: signed, services: services, grant: grant)
+        })
+    }
+    /// Approves what Let a Device In gives of a request (`SessionWorker.letInTerms`): its records and, of its services,
+    /// exactly `services`.
+    func letIn(_ request: AccessRequest, pairing: AccountPairing, services: [ServiceTerms], grant: RecordGrantOptions?) async throws {
+        try await approve(request, pairing: pairing, terms: {
+            try SessionWorker.letInTerms(requestTerms: try accountRequestInfo(raw: request.record).termsJson, services: services, grant: grant)
         })
     }
     private func approve(_ request: AccessRequest, pairing: AccountPairing, terms: () throws -> String) async throws {
@@ -406,7 +449,7 @@ import Observation
         let lease = context
         do {
             let snapshot = try await worker.approve(request, pairing: pairing, terms: try terms())
-            if lease == context { apply(snapshot) }
+            if lease == context { apply(snapshot, own: true) }
         } catch { if lease == context { handleCommandError(error) }; throw error }
     }
 
@@ -499,6 +542,15 @@ import Observation
     public func scanRequest(_ data: Data) async throws -> ScannedRequest {
         await restore(); return try await worker.scanRequest(data)
     }
+    /// The approving device got a request some other way than its camera: a home's list or meeting place, a link, a
+    /// message, a paste. The person compares the result's `check` with the one the asking device shows; the same:
+    /// `confirmPairing(_:)`, then `approve`; different: `rejectPairing(_:)`. It is this device's one live ceremony until
+    /// then, and counts toward five an hour until it is confirmed (§7.3).
+    public func relayedRequest(_ data: Data) async throws -> RelayedRequest {
+        await restore(); return try await worker.relayedRequest(data)
+    }
+    /// The person saw the same code on both devices: `pairing` can now approve the request it was made for.
+    public func confirmPairing(_ pairing: AccountPairing) async throws { try await worker.confirmPairing(pairing) }
     /// Suggests `command` in a namespace this member may propose in (`SessionConfiguration.proposeNamespaces`): nothing
     /// changes until a person with write access accepts it (`suggestions(in:)`, `resolve`). Refused like `perform` before
     /// it signs (`destinationChanged`, `notReady`, `staleRevision`, `invalidCommand` for a namespace it may not propose in).
@@ -517,15 +569,31 @@ import Observation
         return try await worker.declaredNamespaces()
     }
 
+    func beginTools(_ body: Data, tools: String, mayPropose: Bool) async throws -> ToolsStep {
+        try await worker.beginTools(body, tools: tools, mayPropose: mayPropose)
+    }
+
+    func suggestList(_ step: ToolsStep, chat: ChatProposal, observed: ObservedRevision, until end: ContinuousClock.Instant) async throws -> String {
+        await restore()
+        guard observed.context == context else { throw SessionError.destinationChanged }
+        do {
+            let (answer, snapshot) = try await worker.suggestList(step, chat: chat, observed: observed.revision, namespaces: observed.namespaces, until: end)
+            publishAfterWrite(snapshot, lease: observed.context)
+            suggestionUpdates &+= 1
+            return answer
+        } catch let refusal as SessionRefusal {
+            if observed.context == context { apply(refusal.snapshot) }
+            throw refusal.error
+        }
+    }
+
     func propose(_ command: DomainCommand, observed: ObservedRevision, chat: ChatProposal?) async throws -> ProposalReceipt {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         do {
             let (receipt, snapshot) = try await worker.propose(command, observed: observed.revision, namespaces: observed.namespaces, chat: chat)
-            guard observed.context == context else { throw SessionError.destinationChanged }
-            apply(snapshot)
+            publishAfterWrite(snapshot, lease: observed.context)
             suggestionUpdates &+= 1
-            if homesConfigured { requestSync() }
             return receipt
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
@@ -539,21 +607,32 @@ import Observation
     public func suggestions(in namespace: String) async throws -> [Suggestion] {
         await restore(); return try await worker.suggestions(namespace: namespace)
     }
+    /// What accepting a suggestion of several records (its kind is `colophon.suggest`) would do now, as a JSON array: a
+    /// row for each record in order, with `id`, `kind`, `payload`, `before` (the record as it is, for an undo) and
+    /// `skipped`. If one can't be, its row is the last and says why in `refused`, and accepting is refused too.
+    public func review(_ suggestion: Suggestion) async throws -> Data {
+        await restore(); return try await worker.review(suggestion)
+    }
     /// Accepts or declines `suggestions` (all in one namespace) with this member's write access. Accepting folds each as the
     /// suggester's own change; declining leaves it unfolded. Either way it no longer waits.
-    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision) async throws {
+    ///
+    /// `SessionError.leavesBehind` names who couldn't follow the library after the answer (`perform(_:observed:claimed:leaveBehind:)`),
+    /// or who has a version that wouldn't show what it wrote: the first yes to a suggestion of several records in a section.
+    /// Once the person agreed to leave them, call it again with those as `leaveBehind`.
+    public func resolve(_ suggestions: [Suggestion], accept: Bool, observed: ObservedRevision,
+                        leaveBehind: [LibraryLeftBehind] = []) async throws {
         await restore()
         guard observed.context == context else { throw SessionError.destinationChanged }
         guard let namespace = suggestions.first?.namespace, suggestions.allSatisfy({ $0.namespace == namespace }) else {
             throw SessionError.invalidCommand
         }
         do {
-            let snapshot = try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
-                                                    observed: observed.revision, namespaces: observed.namespaces)
-            guard observed.context == context else { throw SessionError.destinationChanged }
-            apply(snapshot)
+            let snapshot = try await LeavingBehindWord.given(leaveBehind) {
+                try await worker.resolve(namespace: namespace, proposals: suggestions.map(\.id), accept: accept,
+                                         observed: observed.revision, namespaces: observed.namespaces)
+            }
+            publishAfterWrite(snapshot, lease: observed.context)
             suggestionUpdates &+= 1
-            if homesConfigured { requestSync() }
         } catch let refusal as SessionRefusal {
             if observed.context == context { apply(refusal.snapshot); lastError = refusal.error.localizedDescription }
             throw refusal.error
@@ -590,7 +669,7 @@ import Observation
         do {
             let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded()),
                                                   reviewed: reviewed, extendingActive: extendingActive)
-            if canPublish(lease, generation) { apply(snapshot) }
+            if canPublish(lease, generation) { apply(snapshot, own: true) }
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }
             throw error
@@ -617,7 +696,7 @@ import Observation
         do {
             let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode, reviewed: reviewed,
                                                        confirmFinalSync: confirmFinalSync)
-            if canPublish(lease, generation) { apply(snapshot) }
+            if canPublish(lease, generation) { apply(snapshot, own: true) }
         } catch SessionError.finalSyncDeclined {
             throw SessionError.finalSyncDeclined
         } catch is CancellationError {
@@ -645,18 +724,19 @@ import Observation
         let lease = context
         // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
         guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
-        if lease == context { apply(snapshot) }
+        if lease == context { apply(snapshot, own: true) }
     }
     func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
         await restore()
         let lease = context
         let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
         guard lease == context else { throw SessionError.destinationChanged }
-        apply(snapshot)
+        apply(snapshot, own: true)
     }
     /// Leaves locally; does not revoke the member or delete the person's records.
     public func leave() async throws {
         await restore()
+        await forgetPush()
         try await worker.leave()
         stopSync()
         invalidateContext(); phase = .noLibrary
@@ -710,18 +790,31 @@ import Observation
 
     /// Reads a bounded core query. Results are fenced against namespace and identity changes.
     public func query(namespace: String, name: String, arguments: Data) async throws -> Data {
+        try await query(namespace: namespace, name: name, arguments: arguments) { $0 }
+    }
+    /// `query`, with the answer read by `reading` off the main actor before it comes back: a large answer doesn't wait
+    /// for the main actor twice. Fenced the same way: what `reading` made of an answer that went stale is dropped.
+    public func query<Value: Sendable>(namespace: String, name: String, arguments: Data,
+                                       reading: @escaping @Sendable (Data) async throws -> Value) async throws -> Value {
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
+        let read: Result<Value, any Error>
         do {
-            let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
-            return bytes
+            read = try await Self.answer(worker, namespace: namespace, name: name, arguments: arguments, reading: reading)
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
         } catch {
             if context == lease { handleReadError(error) }
             throw error
         }
+        // What `reading` threw is the caller's: the session read what it was asked for.
+        return try read.get()
+    }
+    @concurrent private nonisolated static func answer<Value: Sendable>(_ worker: SessionWorker, namespace: String, name: String, arguments: Data,
+                                                                        reading: @Sendable (Data) async throws -> Value) async throws -> Result<Value, any Error> {
+        let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
+        do { return .success(try await reading(bytes)) } catch { return .failure(error) }
     }
     /// Reads a bounded core query and returns it with what it read: the `ObservedRevision` taken before the read. A
     /// namespace that moves while the query runs does not fail it (the result is a valid read of the earlier state);
@@ -734,7 +827,9 @@ import Observation
         let observed = observedRevision
         do {
             let bytes = try await worker.query(namespace: namespace, name: name, arguments: arguments)
-            guard context == lease, hasUsableContent else { throw SessionError.staleRevision }
+            // A namespace taken away while the query ran is no earlier state to show: it is no longer this member's to read.
+            let taken = observed.namespaces[namespace] != nil && namespaceRevisions[namespace] == nil && phase == .ready
+            guard context == lease, hasUsableContent, !taken else { throw SessionError.staleRevision }
             return (bytes, observed)
         } catch {
             if context == lease { handleReadError(error) }
@@ -748,11 +843,11 @@ import Observation
         await restore()
         guard hasUsableContent else { throw SessionError.notReady }
         let lease = context
-        let observed = namespaceRevisions[namespace, default: 0]
+        let observed = namespaceRevisions[namespace]
         do {
             let bytes = try await worker.view(namespace: namespace)
             if let afterViewForTests { await afterViewForTests() }
-            guard context == lease, hasUsableContent, namespaceRevisions[namespace, default: 0] == observed else { throw SessionError.staleRevision }
+            guard context == lease, hasUsableContent, namespaceRevisions[namespace] == observed else { throw SessionError.staleRevision }
             return bytes
         } catch {
             if context == lease { handleCommandError(error) }
@@ -798,14 +893,14 @@ import Observation
         await restore()
         let descriptor = try await key.keyDescriptor()
         let spec = ControllerSpec(key: descriptor, label: label, roles: roles, verification: descriptor.form == .webauthn, holder: nil, audiences: [])
-        do { apply(try await worker.addController(spec, possession: key)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.addController(spec, possession: key), own: true) } catch { handleCommandError(error); throw error }
     }
     /// Lets in `homes`, and with `adding` adds that key (a passkey, say, with roles `[.approve, .control]`), in ONE change of
     /// law the owner signs with the new key's own proof. It takes effect at once: the new key then builds its own slot, so
     /// it unlocks alone, and this session starts syncing with the homes (no relaunch; pass the same homes in
     /// `SessionConfiguration.homes` on the next launch). Where the library's law makes changes wait it answers
-    /// `.pending(changes:)`; this session then keeps the request in memory (never the key's secrets, which stay with its
-    /// provider) and finishes it after a sync pass once the change is due. A key whose change was called off drops it.
+    /// `.pending(changes:)`. A device key then gets its slot with the change, when that takes effect. A passkey is asked only
+    /// when the person is there: call this again once the change is due.
     ///
     /// Idempotent: called again after a crash or a `.pending`, it finishes what the account shows is not done, and never
     /// adds the key or lets in a home twice. A home's `request` is called only while no current or waiting home names its
@@ -821,38 +916,12 @@ import Observation
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
         let outcome: HomesAppointment
-        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
+        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot, own: true) }
         catch { handleCommandError(error); throw error }
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
-        if let added, let id = try? KeyCustody.keyID(of: added.spec) {
-            if case .pending = outcome { waitingSlots[id] = WaitingSlot(key: added.key, spec: added.spec) }
-            else { waitingSlots[id] = nil }
-        }
         if homesConfigured, let registered = try? await worker.registerRoutes() { apply(registered) }
         return outcome
-    }
-    /// A key `appointHomes` added whose own slot waits for the key to be current. In memory only: a relaunch drops it.
-    private struct WaitingSlot { let key: any AsyncKeyProvider; let spec: ControllerSpec }
-    @ObservationIgnored private var waitingSlots: [String: WaitingSlot] = [:]
-    /// After a sync pass: one attempt for each waiting key that is now current with no slot of its own (step 3 of
-    /// `appointHomes`, which signs nothing twice). A failure keeps the request for the next pass, with the error shown.
-    private func finishWaitingSlots() async {
-        guard !waitingSlots.isEmpty, phase == .ready else { return }
-        for (id, waiting) in waitingSlots {
-            do {
-                switch try await worker.addedKey(id) {
-                case .waiting: continue
-                case .slotted, .gone: waitingSlots[id] = nil
-                case .current:
-                    let (outcome, snapshot) = try await worker.appointHomes([], adding: (waiting.spec, waiting.key))
-                    apply(snapshot)
-                    if outcome == .done { waitingSlots[id] = nil }
-                }
-            } catch {
-                lastError = error.localizedDescription
-            }
-        }
     }
     /// The existing device's half of "add a device": after both screens showed the same digits, seals the
     /// vault seed to the new device. See `AccountPairing`.
@@ -860,19 +929,19 @@ import Observation
     /// The new device's half: takes the sealed seed and builds this controller's own slot.
     public func acceptSeedTransfer(key: PairingTransferKey, pairing: AccountPairing, sealed: SealedSeed, label: String) async throws {
         await restore()
-        do { apply(try await worker.acceptSeedTransfer(key: key, pairing: pairing, sealed: sealed, label: label)) }
+        do { apply(try await worker.acceptSeedTransfer(key: key, pairing: pairing, sealed: sealed, label: label), own: true) }
         catch { handleCommandError(error); throw error }
     }
     /// The removal follow-up (§17.5, `duties.removals`): in one action, revokes the members and removes the controllers a
     /// removed key admitted since its removal's anchor.
     public func removeFollowUp(seq: UInt64) async throws {
         await restore()
-        do { apply(try await worker.removeFollowUp(seq: seq)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.removeFollowUp(seq: seq), own: true) } catch { handleCommandError(error); throw error }
     }
     /// The person keeps what a removed key admitted; the follow-up is not shown again.
     public func keepFollowUp(seq: UInt64) async throws {
         await restore()
-        do { apply(try await worker.keepFollowUp(seq: seq)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.keepFollowUp(seq: seq), own: true) } catch { handleCommandError(error); throw error }
     }
     /// One call to veto a pending transition (§17.5): signs with the keys this device holds, stores the
     /// veto, and submits it to every home until all acknowledge it, the change settles or 300 s pass.
@@ -883,7 +952,7 @@ import Observation
         do {
             let (id, snapshot) = try await worker.veto(transition)
             guard canPublish(lease, generation) else { throw SessionError.staleRevision }
-            apply(snapshot)
+            apply(snapshot, own: true)
             digest = id
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }
@@ -891,22 +960,110 @@ import Observation
         }
         await submitUntilReceipted(digest, kind: .veto, vetoOf: transition)
     }
-    /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself.
-    public func enactChange(_ id: String) async throws {
+    /// Puts a waiting change of law in force once it is due (`notices.waiting`). The device that signed it does this by itself,
+    /// unless the change removes a key and `keeping`, the library's other passkeys, must confirm their new lock.
+    /// It syncs with every home first, and is refused if it would take back what someone wrote while it waited, or access given to someone since.
+    /// Call it off and make it again to keep that, or pass `asSigned` to leave it out, or when a home is gone for good.
+    /// `SessionError.leavesBehind` names the devices that couldn't follow the library after it: once the person agreed to
+    /// leave them, call it again with those as `leaveBehind`. It asks again when another one turned up meanwhile.
+    public func enactChange(_ id: String, keeping keys: [any AsyncKeyProvider] = [], asSigned: Bool = false,
+                            leaveBehind: [LibraryLeftBehind] = []) async throws {
         await restore()
-        do { apply(try await worker.enactChange(id)) } catch { handleCommandError(error); throw error }
+        do {
+            apply(try await LeavingBehindWord.given(leaveBehind) {
+                try await worker.enactChange(id, keeping: keys, asSigned: asSigned)
+            }, own: true)
+        } catch { handleCommandError(error); throw error }
         await syncNow()
     }
-    /// Calls off every waiting change of law.
-    public func cancelChanges() async throws {
+    /// Calls off the waiting changes of law, all of them at once: `only` are the IDs of those the person read
+    /// (`notices.waiting`). When another one waits by then, or none does, it throws `SessionError.waitingChanged`: nothing
+    /// is called off and `notices.waiting` has what waits now. This app's own permission to bring items in, which
+    /// `notices.waiting` leaves out, is called off with the rest (`notices.stopsBringIn`).
+    ///
+    /// The stop goes on from the changes this device has. When another device recorded one that hasn't reached this one, the
+    /// homes refuse the stop (`changeRefused("fork")`). When no home answers, the stop is kept here, and the result says so.
+    public func cancelChanges(only: [String]) async throws -> StoppedChanges { try await cancel(only) }
+    /// Calls off whatever waits, read or not, also what this device learns of only now; nothing when nothing waits. For a
+    /// tool, or for a person who was told that something else waits and wants none of it: it signs again, a few times, when
+    /// another device's change came first. A screen that lists the changes uses `cancelChanges(only:)` first.
+    public func cancelAllChanges() async throws -> StoppedChanges { try await cancel(nil) }
+    /// How often one stop of everything is signed. Whoever keeps making changes is quicker than the homes only so often.
+    private static let stopTries = 4
+    private func cancel(_ only: [String]?) async throws -> StoppedChanges {
         await restore()
-        do { apply(try await worker.cancelChanges()) } catch { handleCommandError(error); throw error }
-        await syncNow()
+        var tries = 0
+        while true {
+            tries += 1
+            let made: (snapshot: SessionSnapshot, gone: [String], stopped: Set<String>)
+            do {
+                made = try await worker.cancelChanges(only: only)
+                apply(made.snapshot, own: true)
+            } catch SessionError.waitingChanged {
+                // So the person reads what waits now, and can stop that.
+                await refresh()
+                throw SessionError.waitingChanged
+            } catch SessionError.changeRefused("fork") where only == nil && tries < Self.stopTries {
+                await syncNow()
+                continue
+            } catch { handleCommandError(error); throw error }
+            await syncNow()
+            // Locked meanwhile, for one: the stop is kept, and nothing is known of the homes.
+            let after = (try? await worker.afterSync()) ?? (waiting: [], homesHoldAll: false)
+            if only == nil, !after.waiting.isEmpty, tries < Self.stopTries { continue }
+            // Another device's change came first after all, and what this stop called off waits again.
+            if !after.waiting.isDisjoint(with: made.stopped) { throw SessionError.waitingChanged }
+            return StoppedChanges(gone: made.gone, isAtHome: after.homesHoldAll, moreWaits: !after.waiting.isEmpty)
+        }
     }
+    /// Whether every home is known to have the library's changes up to the last one here. True with no home.
+    func homesHaveAll() async -> Bool { (try? await worker.afterSync())?.homesHoldAll ?? false }
     /// Records that the person has seen one activation (`notices.unseenActivations`). It marks that activation only:
     /// a waiting change stays in `notices.waiting` until it is cancelled or takes effect.
     public func acknowledgeActivation(seq: UInt64) async {
         do { apply(try await worker.acknowledgeActivation(seq: seq)) } catch { lastError = error.localizedDescription }
+    }
+    /// Records that the person was told of these changes that came second (`notices.cameSecond` and `madeAfterAll`, by ID). Who they would
+    /// have ended may stay, so what was held back for that goes out.
+    public func answerCameSecond(_ changes: [String]) async {
+        do { apply(try await worker.answerCameSecond(changes), own: true) } catch { lastError = error.localizedDescription }
+    }
+    /// Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who
+    /// doesn't want to wait.
+    public func retryHeldOff() async {
+        do {
+            guard let snapshot = try await worker.retryHeldOff() else { return }
+            apply(snapshot, own: true)
+        } catch { lastError = error.localizedDescription; return }
+        let job = dueJob
+        schedule { await $0.fire(job, .foreground) }
+    }
+    /// Writes again, with its date, what this device wrote after a change that came second and the library can't take
+    /// (`cameSecond.again`). Only when the person asks. Files stay.
+    public func writeAgain() async throws {
+        do { let again = try await worker.writeAgain(); apply(again.snapshot, own: again.made) } catch { handleCommandError(error); throw error }
+    }
+    /// What this device wrote before its library removed it, and that never got there, once it is let in again. It syncs
+    /// first and needs every home's whole answer, because a change that only didn't arrive yet looks the same. Show the
+    /// person each one, and what it would go over (`UnsentChange.newer`), before `writeUnsent`.
+    public func unsentChanges() async throws -> UnsentChanges {
+        try await wholeSync()
+        return try await worker.unsentChanges()
+    }
+    /// Writes the `picked` changes again as this device's own, in their old order and with today's date. Only when the
+    /// person asks, with the changes as they were shown: one that would go over something newer than that is left. Returns
+    /// what is left, with the reasons. When it was cut short, call it again: nothing is written twice.
+    /// `StorageError.busy` when another app here keeps writing its own again meanwhile: try again then.
+    @discardableResult public func writeUnsent(_ picked: [UnsentChange]) async throws -> UnsentChanges {
+        try await wholeSync()
+        do {
+            let again = try await worker.writeUnsent(picked)
+            apply(again.snapshot, own: again.made)
+            return try await worker.unsentChanges().refused(again.refused)
+        } catch { handleCommandError(error); throw error }
+    }
+    private func wholeSync() async throws {
+        guard await syncNow(), homeFaults.isEmpty, homeIssues.isEmpty else { throw SessionError.notReady }
     }
     /// How many homes hold a verified receipt for a transition, out of how many the account names.
     public func receipts(for object: String) async throws -> (receipted: Int, homes: Int) { let c = try await worker.receipts(for: object); return (c.receipted, c.homes) }
@@ -983,7 +1140,9 @@ import Observation
     }
 
     /// Seals the saved state so the next open shows its first rows from it: when the app leaves the foreground.
-    public func saveForNextOpen() async { await worker.saveForNextOpen() }
+    public func saveForNextOpen() async { await worker.saveForNextOpen(screen: { [weak self] in await self?.openingScreen?() }) }
+    /// The app's first rows as it shows them now (`LibraryFlowSettings.openingScreen`), or nil when it has none to keep.
+    @ObservationIgnored var openingScreen: (@MainActor @Sendable () -> OpeningScreen?)?
 
     /// Hides the content and drops every secret the engine holds: call it when the app enters the background.
     /// `unlock()` opens it again (`LibraryGate` calls it on foreground entry); `restore()` and `refresh()` leave a locked session locked.
@@ -1034,8 +1193,66 @@ import Observation
         }
     }
 
+    /// Whether the exchange was already paused when the hold began; nil when writes aren't held.
+    private var pausedBeforeHold: Bool?
+    /// Writes wait for now (`holdWrites`). Observed, so the outbox tries again when the hold ends.
+    package var holdsWrites: Bool { pausedBeforeHold != nil }
+
+    /// Keeps this library readable and on screen while nothing changes it: its last records are being copied into the
+    /// library the app opens next. A write under way lands first; later ones are refused as not ready, which the outbox
+    /// waits out, and no exchange brings anything in. Ended by `releaseWrites()`.
+    func holdWrites() async throws {
+        guard pausedBeforeHold == nil else { return }
+        pausedBeforeHold = syncPaused
+        stopSync()
+        syncChain?.cancel()
+        await drainSync()
+        do { try await worker.holdWrites() } catch { await releaseWrites(); throw error }
+    }
+
+    func releaseWrites() async {
+        guard let paused = pausedBeforeHold else { return }
+        await worker.releaseWrites()
+        pausedBeforeHold = nil
+        guard !paused else { return }
+        // Also when the app was locked meanwhile: its unlock starts the exchange again.
+        syncPaused = false
+        startSync()
+    }
+
     private func canPublish(_ lease: UUID, _ generation: UInt64) -> Bool {
         lease == context && generation == lockGeneration && !suspended
+    }
+
+    // MARK: Push
+
+    /// The app asked for pushes of waiting changes, or turned them off, at this launch (`Library.registerForPush`,
+    /// `turnOffPush`). Returns whether every home did it; one that couldn't be asked is asked after the next sync.
+    package func setPush(_ push: PushRoute) async -> Bool {
+        await restore()
+        let lease = context, generation = lockGeneration
+        let (done, snapshot) = await worker.setPush(push)
+        if let snapshot, canPublish(lease, generation) { apply(snapshot) }
+        return done
+    }
+    /// Beside the sync, which never waits for it.
+    private func registerOwedPush() {
+        let lease = context, generation = lockGeneration
+        Task { [weak self, worker] in
+            guard let snapshot = await worker.registerPush(), let self, canPublish(lease, generation) else { return }
+            apply(snapshot)
+        }
+    }
+    /// The person leaves this library: its homes are asked to delete this app's push address, for at most `limit`, so a
+    /// home that doesn't answer never keeps anyone in. Returns what was registered, for a leave that then fails.
+    @discardableResult
+    func forgetPush(within limit: Duration = .seconds(5)) async -> PushRoute? {
+        guard let registered = await worker.registeredPush else { return nil }
+        let asking = Task { await worker.setPush(PushRoute(app: registered.app, token: nil)) }
+        let clock = Task { try? await Task.sleep(for: limit); asking.cancel() }
+        _ = await asking.value
+        clock.cancel()
+        return registered
     }
 
     // MARK: Exchange with the homes
@@ -1046,6 +1263,14 @@ import Observation
     @ObservationIgnored package var onPass: (@MainActor () -> Void)?
     /// A pass finished with every home (it sets `lastSynced`). The device flow keeps the time for the next launch.
     @ObservationIgnored package var onSynced: (@MainActor () -> Void)?
+    /// Called after an exchange in which a home showed all its history, before the next one starts, with the notices it left.
+    @ObservationIgnored package var onNoticesSynced: (@MainActor (SessionNotices) async -> Void)?
+    /// The notices of the last exchange that ended before anyone listened: the launch syncs before its session is handed out.
+    @ObservationIgnored private var unheardNotices: SessionNotices?
+    package func takeUnheardNotices() -> SessionNotices? {
+        defer { unheardNotices = nil }
+        return unheardNotices
+    }
 
     /// Shortens the successful-pass interval while a home has no live stream.
     package var livePollCeiling: Duration? = nil {
@@ -1062,38 +1287,67 @@ import Observation
         homesConfigured = true
         if syncState == .disabled, !phase.isStopped { syncState = .idle }
         if !suspended, !syncPaused, !phase.isStopped {
-            startSyncLoop()
-            requestSync()
+            // Starting it runs one.
+            if syncOn { requestSync() } else { startSyncLoop() }
         }
     }
 
-    /// Runs one exchange pass with every home now and refreshes when something arrived. Returns false when it failed.
-    @discardableResult public func syncNow() async -> Bool {
-        guard homesConfigured, !suspended else { return false }
+    /// How an exchange with the homes ended.
+    enum SyncOutcome: Equatable, Sendable {
+        /// Every home was read and took what this device sent.
+        case synced
+        /// Nothing went wrong, and it is no sync: a home said no to something, which asking again won't change, or something
+        /// is left for the next one, or the library is stopped and exchanges nothing. `read`: all the homes have was read all the same.
+        case refused(read: Bool)
+        case failed
+    }
+    /// Runs one exchange pass with every home now and refreshes when something arrived. Returns true when it read all the
+    /// homes have, also when a home did not take what this device sent (`homeFaults`, `homeIssues`): read, not sent.
+    /// `lastSynced` moves only when every home took it all.
+    @discardableResult public func syncNow() async -> Bool { await syncNow(checking: nil) }
+    @discardableResult func syncNow(checking check: UnusedCheck?) async -> Bool {
+        switch await sync(checking: check) {
+        case .synced: true
+        case .refused(let read): read
+        case .failed: false
+        }
+    }
+    /// `asking`: why another exchange runs for what this one brought (there may be something to send for it). Nil for the
+    /// scheduler's own exchange: it only notes that one should follow, and `syncPass` names the time.
+    @discardableResult func sync(checking check: UnusedCheck? = nil, asking: JobTrigger? = .write) async -> SyncOutcome {
+        guard homesConfigured, !suspended, pausedBeforeHold == nil else { return .failed }
         // Passes never overlap: a caller waits for the pass in flight, then runs its own.
         let previous = syncChain
-        let task = Task { [weak self] () -> Bool in
+        let task = Task { [weak self] () -> SyncOutcome in
             // Cancelling the newest pass (lock() does) cancels the one it waits behind, so the chain ends together.
             _ = await withTaskCancellationHandler { await previous?.value } onCancel: { previous?.cancel() }
-            guard let self, !Task.isCancelled else { return false }
-            let ok = await self.runSync()
+            guard let self, !Task.isCancelled else { return .failed }
+            let lease = self.context, generation = self.lockGeneration
+            await self.worker.startsReadingHomes()
+            let outcome = await self.runSync(checking: check, asking: asking)
+            await self.tellWhatHomesShowed(lease, generation)
             await self.packAfterSync()
-            await self.finishWaitingSlots()
-            return ok
+            self.registerOwedPush()
+            return outcome
         }
         syncChain = task
         return await task.value
     }
-    @ObservationIgnored private var syncChain: Task<Bool, Never>?
-    private func runSync() async -> Bool {
+    @ObservationIgnored private var syncChain: Task<SyncOutcome, Never>?
+    /// What one home has just shown is told of, however the rest of the sync ended.
+    private func tellWhatHomesShowed(_ lease: UUID, _ generation: UInt64) async {
+        guard let read = await worker.noticesReadFromHome(), canPublish(lease, generation) else { return }
+        if let onNoticesSynced { await onNoticesSynced(read) } else { unheardNotices = read }
+    }
+    private func runSync(checking check: UnusedCheck?, asking: JobTrigger?) async -> SyncOutcome {
         let lease = context, generation = lockGeneration
         await restore()
-        guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return false }
+        guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return .failed }
         // With no library there is nothing to exchange. A pass here would refresh to `noLibrary` and erase what a failed
         // `create()` just published (its `failed` phase and error), which an app would see as a missing error.
-        guard libraryID != nil, phase != .locked else { return false }
+        guard libraryID != nil, phase != .locked else { return .failed }
         // A stopped account runs no exchange (spec §1 "A stop"): not a failure, and nothing to retry.
-        if phase.isStopped { syncState = .disabled; return true }
+        if phase.isStopped { syncState = .disabled; return .refused(read: true) }
         defer {
             if canPublish(lease, generation) { onPass?() }
         }
@@ -1102,58 +1356,84 @@ import Observation
             syncState = .syncing
         }
         do {
-            let result = try await worker.exchange()
+            let result: SessionWorker.ExchangeResult
+            do { result = try await worker.exchange(checkingUnused: check != nil) } catch {
+                await worker.keepKnownHistory()
+                throw error
+            }
+            check?.freed = result.freed
+            // However it ended: what a home acknowledged stands.
+            await worker.keepKnownHistory()
+            guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return .failed }
             homeRetryAt = result.retryAt
-            guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return false }
-            let offline = result.deferred || result.issues.contains { $0.problem.isUnavailable }
+            let offline = result.offline
             if result.unauthorized || result.failed || offline {
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
             }
             homeFaults = result.faults; homeIssues = result.issues
-            if result.stopped { syncState = .disabled; await refresh(); return true }
+            if result.stopped { syncState = .disabled; await refresh(coalescing: false, asking: asking); return .refused(read: true) }
+            var outcome = SyncOutcome.failed
             // A reachable home can supply new records even when the whole sync must retry.
             if result.unauthorized { syncState = .unauthorized }
-            else if result.failed { syncState = .error(reason: "A home exchange could not finish.") }
+            else if result.failed {
+                syncState = .error(reason: result.faults.contains(where: \.cannotReadHistory) ? HomeWords.cannotRead : "A home exchange could not finish.")
+            }
             else if offline { syncState = .offline(reason: HomeWords.unavailable) }
             else {
                 syncState = .idle
-                // A home that refused this device's changes did not sync them: the last sync stays when it was.
-                let refused = result.issues.contains { if case .remoteCallRefused(_, nil) = $0.problem { true } else { false } }
-                if !refused { lastSynced = .now; onSynced?() }
+                // A home that refused something did not sync it: the last sync stays when it was. It is the library's last
+                // sync, so with two homes it is the last one in which neither did that.
+                let refused = result.refused
+                let open = result.leftOpen
+                if !refused, open == nil { lastSynced = .now; onSynced?() }
+                outcome = refused || open != nil ? .refused(read: !result.readRefused && open ?? true) : .synced
             }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
-            if phase != .ready { await refresh() }
-            else if result.changed || result.owesRefresh { await refresh(coalescing: true) }
-            else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot) }
-            return !result.unauthorized && !result.failed && !offline
+            if phase != .ready { await refresh(coalescing: false, asking: asking) }
+            else if result.changed || result.owesRefresh { await refresh(coalescing: true, asking: asking) }
+            else if let snapshot = try? await worker.currentSnapshot(), canPublish(lease, generation) { apply(snapshot, asking: asking) }
+            if outcome != .failed, result.faults.isEmpty, result.issues.isEmpty { await keepUp(lease, generation, asking: asking) }
+            return outcome
         } catch SessionError.notReady {
             if canPublish(lease, generation) { syncState = stateBeforeExchange }
-            return false
+            return .failed
         } catch is CancellationError {
-            return false
+            return .failed
         } catch let error as HomeTransportError {
             DeviceLibraryFlow.trace(error)
-            guard canPublish(lease, generation) else { return false }
+            guard canPublish(lease, generation) else { return .failed }
             if case .offline(let reason) = error { syncState = .offline(reason: reason) } else { syncState = .error(reason: error.localizedDescription) }
-            await refreshOwed()
-            return false
+            await refreshOwed(asking: asking)
+            return .failed
         } catch let error as ColophonError {
             DeviceLibraryFlow.trace(error)
-            guard canPublish(lease, generation) else { return false }
+            guard canPublish(lease, generation) else { return .failed }
             syncState = .error(reason: error.localizedDescription)
-            if error.isNewerFormat { fail(error) } else { await refreshOwed() }
-            return false
+            if error.isNewerFormat { fail(error) } else { await refreshOwed(asking: asking) }
+            return .failed
         } catch {
             DeviceLibraryFlow.trace(error)
-            guard canPublish(lease, generation) else { return false }
+            guard canPublish(lease, generation) else { return .failed }
             syncState = .error(reason: error.localizedDescription)
-            await refreshOwed()
-            return false
+            await refreshOwed(asking: asking)
+            return .failed
+        }
+    }
+    /// The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a
+    /// failure doesn't fail it.
+    private func keepUp(_ lease: UUID, _ generation: UInt64, asking: JobTrigger?) async {
+        guard phase == .ready, canPublish(lease, generation) else { return }
+        do {
+            guard try await worker.keepUp() else { return }
+            await refresh(coalescing: false, asking: asking)
+            askForSync(asking)
+        } catch {
+            if canPublish(lease, generation) { lastError = error.localizedDescription }
         }
     }
     /// An exchange that failed after a folder hint was answered during it: the refresh that hint skipped runs now.
-    private func refreshOwed() async {
-        if await worker.owesRefresh { await refresh(coalescing: true) }
+    private func refreshOwed(asking: JobTrigger?) async {
+        if await worker.owesRefresh { await refresh(coalescing: true, asking: asking) }
     }
 
     /// Asks for an exchange: after a change on this device by default, or for another reason a host learned (the network
@@ -1162,6 +1442,9 @@ import Observation
         guard syncOn else { return }
         let job = syncJob
         schedule { await $0.fire(job, reason) }
+    }
+    private func askForSync(_ reason: JobTrigger?) {
+        if let reason { requestSync(reason) } else { syncBrought = true }
     }
     /// Stops the background exchange. Local storage and the session keep working.
     public func stopSync() {
@@ -1212,26 +1495,38 @@ import Observation
     }
 
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
-    /// home says when something changed. Without one, the fallback poll, in the foreground only. A failure backs off
+    /// home says when something changed. Without one, the fallback poll, in the foreground only. One that brought something
+    /// is followed by another soon (`nextSync`), since there may be something to send for it. A failure backs off
     /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again. A home
-    /// that asked for time (`Retry-After`; the engine caps and jitters a busy home's) is tried again at that time instead.
+    /// that asked for time (`Retry-After`; the engine caps and jitters a busy home's) is not tried sooner, and a lasting
+    /// refusal still slows down. With several homes the busy one stays paused in the engine, so its wait holds back no other.
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
+        syncBrought = false
         homeRetryAt = nil
-        let ok = await syncNow()
+        let ok = await sync(asking: nil) != .failed
         guard syncOn else { return .idle }
         if phase.isStopped { syncFailures = 0; return .idle }
         syncFailures = ok ? 0 : syncFailures + 1
         if ok {
+            syncsThatBrought = syncBrought ? syncsThatBrought + 1 : 0
+            let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
+            if syncBrought {
+                let next = Self.nextSync(after: syncsThatBrought, shortest: followingSync)
+                return .after(homesLive ? next : min(poll, next), inBackground: true)
+            }
             if homesLive { return .idle }
-            let poll = duties.pollInterval
-            return .after(min(poll, livePollCeiling ?? poll), inBackground: false)
+            return .after(poll, inBackground: false)
         }
-        if let at = homeRetryAt {
-            return .after(.milliseconds(Int64(max(0, at.timeIntervalSince(worker.configuration.now())) * 1_000)), inBackground: false)
-        }
-        let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
+        var backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
+        if let at = homeRetryAt, homes.count <= 1 { backoff = max(backoff, at.timeIntervalSince(worker.configuration.now())) }
         return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)
+    }
+
+    /// The wait before the exchange that follows the `count`th in a row that brought something: twice as long each time, up
+    /// to 64 times the shortest. A home that always has something new, or keys that never settle, ask about once a minute.
+    nonisolated static func nextSync(after count: Int, shortest: Duration) -> Duration {
+        shortest * (1 << min(6, max(0, count - 1)))
     }
 
     /// `record_due` when a transition comes due: the scheduler wakes the session at the soonest due time the notices
@@ -1248,7 +1543,13 @@ import Observation
         guard dueOn, !suspended else { return .idle }
         if phase == .ready {
             let lease = context, generation = lockGeneration
-            if let snapshot = try? await worker.recordDue(), canPublish(lease, generation) { apply(snapshot) }
+            do {
+                let snapshot = try await worker.recordDue()
+                if canPublish(lease, generation) { apply(snapshot) }
+            } catch {
+                // It is tried again; the person can see why it has not happened yet.
+                if canPublish(lease, generation) { lastError = error.localizedDescription }
+            }
         }
         return nextDue()
     }
@@ -1275,7 +1576,7 @@ import Observation
             do {
                 let (receipt, snapshot) = try await worker.write(envelope.command, observed: revision, ingress: envelope)
                 guard lease == context else { throw SessionError.destinationChanged }
-                apply(snapshot)
+                publishAfterWrite(snapshot, lease: lease)
                 if case .saved = receipt { try await inbox.acknowledge(envelope) }
                 results[envelope.id] = receipt
             } catch let refusal as SessionRefusal {
@@ -1335,9 +1636,12 @@ import Observation
         !suspended && usable && ([.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped)
     }
 
-    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false) {
+    /// `own`: a change made on this device, which asks for an exchange as a write even when a sync that ran meanwhile showed
+    /// it first: what that sync asks for waits its turn.
+    func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false, asking: JobTrigger? = .write, own: Bool = false) {
+        if own, homesConfigured { requestSync() }
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
-        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync() }
+        if !own, homesConfigured, snapshot.revision != revision || snapshot.phase != phase { askForSync(asking) }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
         let revisionBefore = revision
@@ -1351,7 +1655,12 @@ import Observation
         if hasItems != snapshot.hasItems { hasItems = snapshot.hasItems }
         if snapshot.usable { everydayNamespaces = snapshot.everyday }
         libraryKeys = snapshot.controllers; libraryOwnerSlots = snapshot.ownerSlots
+        memberServices = snapshot.memberServices
         members = snapshot.members; requests = snapshot.requests; notices = snapshot.notices; homes = snapshot.homes
+        if followers != snapshot.followers { followers = snapshot.followers }
+        let cannotFollow = snapshot.cannotFollowSinceMs.map(DeviceLibraryFlow.date)
+        if cannotFollowSince != cannotFollow { cannotFollowSince = cannotFollow }
+        if ownAccess != snapshot.ownAccess { ownAccess = snapshot.ownAccess }
         var duties = snapshot.duties; duties.submissions = submissions.values.sorted { $0.object < $1.object }; self.duties = duties
         usable = !lost
         if !lost { scheduleCheckpoint() }
@@ -1373,7 +1682,7 @@ import Observation
         }
     }
     private func invalidateContext() {
-        context = UUID(); usable = false; members = []; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; requests = []; libraryID = nil; memberID = nil; notices = .empty
+        context = UUID(); usable = false; members = []; memberServices = [:]; combinedInto = nil; libraryKeys = []; libraryOwnerSlots = []; followers = []; cannotFollowSince = nil; ownAccess = nil; requests = []; libraryID = nil; memberID = nil; notices = .empty
         for invalidate in caches.values { invalidate([], true) }
     }
     /// A read the engine refused as malformed is the caller's mistake (an argument outside the query's
@@ -1394,12 +1703,25 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+        // Nothing failed: the change waits for the person's word.
+        case SessionError.leavesBehind: break
+        // Nothing was made, and the library is as it was: only that home has to be updated.
+        case SessionError.homeNeedsUpdate: lastError = error.localizedDescription
+        case ColophonError.refused(_, "rule", _), ColophonError.refused(_, "outdated", _):
+            // The kind's rules don't take this change. Nothing was signed, and nothing is wrong with the library.
+            lastError = error.localizedDescription
         case is ColophonError, is StorageError, is SessionKeyFailure, is KeyCustodyError:
             commandFailureRevision &+= 1
             fail(error)
+        case SessionError.changeRefused:
+            // The homes have something this device doesn't, so it catches up before the person makes the change again.
+            lastError = error.localizedDescription
+            requestSync()
         default: lastError = error.localizedDescription
         }
     }
+    /// What last failed the session, for a caller that opened it only to read: the phase alone hides the cause.
+    private(set) var lastFailure: (any Error)?
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
         // The app is being suspended and refused the lock: nothing failed. The content stays, and the next foreground
@@ -1409,6 +1731,7 @@ import Observation
         // the person already sees, not a new fault, so the phase and the readable content stay.
         if phase.isStopped, let colophon = error as? ColophonError, colophon.isNewerFormat || colophon.code.hasPrefix("unavailable") { return }
         lastError = error.localizedDescription
+        lastFailure = error
         switch error {
         case let colophon as ColophonError:
             switch colophon {

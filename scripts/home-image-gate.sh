@@ -7,7 +7,7 @@
 set -euo pipefail
 
 : "${GITHUB_REPOSITORY:?}" "${GITHUB_SHA:?}"
-required=(rust-core wasm-and-js home-and-relay)
+required=(rust-core wasm-and-js home-and-relay workspace-with-home)
 actions="repos/$GITHUB_REPOSITORY/actions"
 # How often to look, once a minute: 90 minutes, longer than Colophon CI takes. The jobs that call this allow for it.
 polls="${HOME_IMAGE_GATE_POLLS:-90}"

@@ -1,9 +1,10 @@
 //! Deterministic domain reducers and generated operation/query specifications.
 use crate::model::OperationView;
 use crate::v05::kinds::{KindState, Kinds};
+use crate::v05::suggest;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{borrow::Cow, collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// A portable tool/operation/query description using JSON Schema.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -72,8 +73,9 @@ pub trait DomainModule: Send + Sync {
     /// Start an empty projection for this module.
     fn new_state(&self) -> Box<dyn ModuleState>;
 
-    /// Restore a projection from a device-local checkpoint.
-    fn restore_state(&self, checkpoint: Value) -> crate::Result<Box<dyn ModuleState>>;
+    /// Restore a projection from a device-local checkpoint, the JSON text its `checkpoint` wrote: read straight into the
+    /// state, never through a tree of values first.
+    fn restore_state(&self, checkpoint: &str) -> crate::Result<Box<dyn ModuleState>>;
 
     /// Validate the input against a published operation or query schema.
     fn validate_input(&self, schema: &Value, input: &Value) -> bool {
@@ -96,6 +98,12 @@ pub trait DomainModule: Send + Sync {
         false
     }
 
+    /// The least [`READS`](crate::v05::readers::READS) of a version that shows what a record of `kind` says; 0 for a
+    /// kind every version has. The engine writes such a record only where every app on the library is known to read it.
+    fn read_since(&self, _kind: &str) -> u32 {
+        0
+    }
+
     /// Category for the identity reservation index within the namespace.
     fn identity_category(&self, _kind: &str) -> &'static str {
         "object"
@@ -106,11 +114,31 @@ pub trait DomainModule: Send + Sync {
         Ok(())
     }
 
-    /// Point an imported payload's references to earlier operations at their imports. An
-    /// operation ID is a random 128-bit value, so a string that equals one names it, whatever
-    /// field holds it; a module overrides this only to keep a field as it was signed.
-    fn translate_import_revisions(&self, payload: &mut Value, revisions: &BTreeMap<String, String>) {
-        crate::imports::translate_revisions(payload, &[], revisions);
+    /// The payload fields that name an operation by its ID, which a move to another library
+    /// changes: paths such as `events.expect`, where a list stands for each of its entries and `*`
+    /// for every field. What is not named here moves as it was signed.
+    fn revision_fields(&self) -> &'static [&'static str] {
+        &["expect", "resolves"]
+    }
+
+    /// Like [`Self::revision_fields`], for fields that name either a record by its own `id`, which
+    /// a move keeps, or the operation that wrote it. The record comes first, as it does in a read.
+    /// Beside each, the kind of operation that makes such a record; empty is the operation's own.
+    fn record_or_revision_fields(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// The payload fields that point at a record of any library, as `{library, namespace, artifact,
+    /// revision}`. One that points at the library a move reads follows the record.
+    fn library_references(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The payload fields that hold a `ref` `{namespace, kind, id}` to a record of the same library, as paths. A record
+    /// named by the operation that made it (an item of an append kind) has another ID where a move brings it, and the
+    /// `ref` follows it there. One named by its own `id` keeps it.
+    fn record_references(&self) -> &'static [&'static str] {
+        &[]
     }
 
     /// The slot for an operation whose payload qualifies for replaceable live state.
@@ -143,6 +171,12 @@ pub trait DomainModule: Send + Sync {
             .iter()
             .find(|(k, _)| *k == kind)
             .map_or(AgentPolicy::Withheld, |(_, p)| *p)
+    }
+    /// Whether a record of `kind` by an agent or a server counts only as a suggestion somebody said yes to, whatever its
+    /// grant. One it wrote as a fact is refused before it is signed, and every reader leaves it out of the fold. Only for a
+    /// kind that is new to every version: changing it for an older one changes what a library shows.
+    fn suggested_only(&self, _kind: &str) -> bool {
+        false
     }
     /// Kinds only an app or device may sign or have folded through the role fence
     /// ([`ModuleRegistry::role_allows`]). Changing this changes which histories are admitted.
@@ -355,6 +389,12 @@ impl ModuleRegistry {
             .collect()
     }
 
+    /// Whether this member's records of `kind` count only as accepted suggestions ([`DomainModule::suggested_only`]).
+    pub(crate) fn only_suggests(&self, namespace: &str, kind: &str, member: crate::model::MemberKind) -> bool {
+        use crate::model::MemberKind::{App, Device};
+        !matches!(member, App | Device) && self.module(namespace).is_some_and(|m| m.suggested_only(kind))
+    }
+
     /// How a module offers a kind to this member on the tool surface.
     pub fn agent_policy(
         &self,
@@ -397,6 +437,15 @@ pub trait ModuleState: Send + Sync {
         )
     }
 
+    /// The operations that have no effect here: invalid beside what this state holds, or waiting for
+    /// something it lacks. Takes the `read` query's `invalid` unless the module knows more.
+    fn without_effect(&self) -> std::collections::BTreeSet<String> {
+        let read = self.query("read", &Value::Object(Default::default())).unwrap_or(Value::Null);
+        read["invalid"].as_array().into_iter().flatten()
+            .filter_map(|row| Some(row.as_str().or_else(|| row["operation"].as_str())?.to_owned()))
+            .collect()
+    }
+
     /// Encode the projection for a device-local checkpoint, as JSON text written straight from the state.
     fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>>;
 
@@ -434,24 +483,21 @@ pub(crate) enum ProjectionState {
 }
 
 #[derive(Deserialize)]
-enum ProjectionCheckpoint<'a> {
-    Module {
-        namespace: String,
-        state: Value,
-    },
+enum ProjectionCheckpoint {
+    /// The module's own state follows on the checkpoint's second line.
+    Module { namespace: String },
     Kinds {
-        state: Cow<'a, KindState>,
-        invalid_operations: Cow<'a, [Value]>,
+        state: Box<KindState>,
+        invalid_operations: Vec<Value>,
     },
     Unknown,
 }
 
-/// [`ProjectionCheckpoint`] as a checkpoint writes it: a module's state is its own JSON text.
+/// [`ProjectionCheckpoint`] as a checkpoint writes it.
 #[derive(Serialize)]
 enum ProjectionOut<'a> {
     Module {
         namespace: &'a str,
-        state: Box<serde_json::value::RawValue>,
     },
     Kinds {
         state: &'a KindState,
@@ -555,9 +601,9 @@ pub(crate) fn role_allows(
 }
 
 #[derive(Deserialize)]
-struct StateCheckpoint<'a> {
-    projection: ProjectionCheckpoint<'a>,
-    sidecar: Cow<'a, crate::imports::ImportState>,
+struct StateCheckpoint {
+    projection: ProjectionCheckpoint,
+    sidecar: crate::imports::ImportState,
 }
 
 /// [`StateCheckpoint`] as a checkpoint writes it.
@@ -575,6 +621,10 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub(crate) fn publications(&self) -> impl Iterator<Item = &String> {
+        self.sidecar.publications()
+    }
+
     pub(crate) fn publication_digest(&self, key: &str) -> Option<&str> {
         self.sidecar.publication_digest(key)
     }
@@ -586,8 +636,45 @@ impl State {
         }
         out
     }
+
+    /// The operations a module holds without an effect (see [`ModuleState::without_effect`]).
+    pub(crate) fn without_effect(&self) -> std::collections::BTreeSet<String> {
+        match &self.projection {
+            ProjectionState::Module(state) => state.without_effect(),
+            _ => Default::default(),
+        }
+    }
+
     pub(crate) fn blob_descriptor(&self, digest: &str) -> Option<&crate::blobs::BlobDescriptor> {
         self.sidecar.blob_descriptor(digest)
+    }
+
+    /// The published files' manifests, by the digest of the content.
+    pub(crate) fn blobs(&self) -> &std::collections::BTreeMap<String, crate::blobs::BlobManifest> {
+        self.sidecar.blobs()
+    }
+
+    pub(crate) fn blob_references(&self, digest: &str) -> usize {
+        self.sidecar.blob_references(digest)
+    }
+
+    /// The records as text laid out as [`Self::checkpoint`], with the historical alternatives nobody resolved. Not the
+    /// manifests, nor the evidence of an import: those say what a file is and where it came
+    /// from, not that something uses it.
+    pub(crate) fn records_text(&self) -> crate::Result<String> {
+        #[derive(Serialize)]
+        struct Shown<'a> {
+            projection: ProjectionOut<'a>,
+            alternatives: &'a std::collections::BTreeMap<String, Value>,
+        }
+        let (projection, own) = self.projection_out()?;
+        Self::lines(
+            &Shown {
+                projection,
+                alternatives: self.sidecar.alternatives(),
+            },
+            own,
+        )
     }
 
     pub(crate) fn import_evidence(&self, key: &str) -> Option<&Value> {
@@ -626,71 +713,117 @@ impl State {
         }
     }
 
-    /// The state as JSON text, written straight from it: no value tree is built (what saves and rewind points keep).
-    pub fn checkpoint(&self) -> crate::Result<Box<serde_json::value::RawValue>> {
-        Ok(serde_json::value::to_raw_value(&self.checkpoint_view()?)?)
+    /// The state as text, written straight from it: no value tree is built (what saves and rewind points keep).
+    /// The first line is JSON for all but a module's own state, which is the second line. Compact JSON holds no line
+    /// break, so each line is read once, where JSON inside JSON is read once more for every level around it.
+    pub fn checkpoint(&self) -> crate::Result<String> {
+        let (projection, own) = self.projection_out()?;
+        Self::lines(
+            &StateOut {
+                projection,
+                sidecar: &self.sidecar,
+            },
+            own,
+        )
     }
 
-    fn checkpoint_view(&self) -> crate::Result<StateOut<'_>> {
-        let projection = match &self.projection {
-            ProjectionState::Module(state) => ProjectionOut::Module {
-                namespace: self
-                    .module
-                    .expect("module projection has a module")
-                    .namespace(),
-                state: state.checkpoint()?,
-            },
+    /// The projection as a checkpoint's first line has it, and a module's own state for the second.
+    #[allow(clippy::type_complexity)]
+    fn projection_out(
+        &self,
+    ) -> crate::Result<(ProjectionOut<'_>, Option<Box<serde_json::value::RawValue>>)> {
+        Ok(match &self.projection {
+            ProjectionState::Module(state) => (
+                ProjectionOut::Module {
+                    namespace: self
+                        .module
+                        .expect("module projection has a module")
+                        .namespace(),
+                },
+                Some(state.checkpoint()?),
+            ),
             ProjectionState::Kinds {
                 state,
                 invalid_operations,
-            } => ProjectionOut::Kinds {
-                state,
-                invalid_operations,
-            },
-            ProjectionState::Unknown => ProjectionOut::Unknown,
-        };
-        Ok(StateOut {
-            projection,
-            sidecar: &self.sidecar,
+            } => (
+                ProjectionOut::Kinds {
+                    state,
+                    invalid_operations,
+                },
+                None,
+            ),
+            ProjectionState::Unknown => (ProjectionOut::Unknown, None),
         })
+    }
+
+    fn lines(
+        head: &impl Serialize,
+        own: Option<Box<serde_json::value::RawValue>>,
+    ) -> crate::Result<String> {
+        let mut text = serde_json::to_string(head)?;
+        if let Some(own) = own {
+            // A module's text comes from its own writer, so the one line is made sure of here.
+            if own.get().contains('\n') {
+                return Err(crate::Error("a module's checkpoint holds a line break".into()));
+            }
+            text.reserve_exact(1 + own.get().len());
+            text.push('\n');
+            text.push_str(own.get());
+        }
+        Ok(text)
+    }
+
+    /// The checkpoint as one JSON value, to compare two states: a module's own state is at `projection.Module.state`.
+    /// It builds the whole tree, so nothing that opens or saves a library uses it.
+    pub fn checkpoint_value(&self) -> crate::Result<Value> {
+        let text = self.checkpoint()?;
+        let (head, own) = match text.split_once('\n') {
+            Some((head, own)) => (head, Some(own)),
+            None => (text.as_str(), None),
+        };
+        let mut value: Value = serde_json::from_str(head)?;
+        if let Some(own) = own {
+            value["projection"]["Module"]["state"] = serde_json::from_str(own)?;
+        }
+        Ok(value)
     }
 
     pub fn restore(
         namespace: &str,
         kinds: Option<&Arc<Kinds>>,
         modules: &ModuleRegistry,
-        checkpoint: Value,
+        checkpoint: &str,
     ) -> crate::Result<Self> {
+        let (head, own) = match checkpoint.split_once('\n') {
+            Some((head, own)) => (head, Some(own)),
+            None => (checkpoint, None),
+        };
         let StateCheckpoint {
             projection,
             sidecar,
-        } = serde_json::from_value(checkpoint)?;
+        } = serde_json::from_str(head)?;
         let module = if kinds.is_none() {
             modules.module(namespace)
         } else {
             None
         };
-        let projection = match (projection, kinds, module) {
-            (
-                ProjectionCheckpoint::Module {
-                    namespace: tag,
-                    state,
-                },
-                None,
-                Some(module),
-            ) if tag == namespace => ProjectionState::Module(module.restore_state(state)?),
+        let projection = match (projection, own, kinds, module) {
+            (ProjectionCheckpoint::Module { namespace: tag }, Some(own), None, Some(module)) if tag == namespace => {
+                ProjectionState::Module(module.restore_state(own)?)
+            }
             (
                 ProjectionCheckpoint::Kinds {
                     state,
                     invalid_operations,
                 },
+                None,
                 Some(_),
                 None,
             ) => ProjectionState::Kinds {
-                state: Box::new(state.into_owned()),
-                invalid_operations: invalid_operations.into_owned(),
+                state,
+                invalid_operations,
             },
-            (ProjectionCheckpoint::Unknown, None, None) => ProjectionState::Unknown,
+            (ProjectionCheckpoint::Unknown, None, None, None) => ProjectionState::Unknown,
             _ => {
                 return Err(crate::Error(
                     "checkpoint projection does not match the namespace".into(),
@@ -700,7 +833,7 @@ impl State {
         Ok(Self {
             projection,
             module,
-            sidecar: sidecar.into_owned(),
+            sidecar,
         })
     }
 
@@ -711,6 +844,19 @@ impl State {
         kind: crate::v05::kinds::FoldContext<'_>,
     ) {
         let Some(context) = context else { return };
+        if op.kind == suggest::KIND && kind.group.is_some() {
+            if let ProjectionState::Kinds { state, invalid_operations } = &mut self.projection {
+                let rows = state.apply_group(op, kind, false);
+                let refused = rows.iter().position(|row| !row["refused"].is_null());
+                invalid_operations.extend(refused.map(|at| suggest::refusal(op, at, &rows[at])));
+            } else {
+                for (at, child) in suggest::children(&op.payload).into_iter().enumerate() {
+                    let view = suggest::view(op, &child, at);
+                    self.apply_with_context(&view, Some(context), Default::default());
+                }
+            }
+            return;
+        }
         // Blobs are the core's own operations in every namespace: their manifests are indexed
         // by the sidecar, which answers `blob` and `blobs`, also where kinds are declared.
         if matches!(
@@ -782,7 +928,7 @@ mod checkpoint_tests {
         fn new_state(&self) -> Box<dyn ModuleState> {
             Box::new(ExampleState)
         }
-        fn restore_state(&self, _: Value) -> crate::Result<Box<dyn ModuleState>> {
+        fn restore_state(&self, _: &str) -> crate::Result<Box<dyn ModuleState>> {
             Ok(self.new_state())
         }
     }
@@ -814,13 +960,17 @@ mod checkpoint_tests {
             .with(&Example("example.second"));
         let empty = ModuleRegistry::default();
         let checkpoint = State::new(ns, None, &modules).checkpoint()?;
-        let checkpoint: Value = serde_json::from_str(checkpoint.get())?;
-        assert!(State::restore(ns, None, &modules, checkpoint.clone()).is_ok());
-        assert!(State::restore(other, None, &modules, checkpoint.clone()).is_err());
-        assert!(State::restore(ns, None, &empty, checkpoint).is_err());
-        let unknown: Value =
-            serde_json::from_str(State::new(ns, None, &empty).checkpoint()?.get())?;
-        assert!(State::restore(ns, None, &modules, unknown).is_err());
+        assert!(State::restore(ns, None, &modules, &checkpoint).is_ok());
+        assert!(State::restore(other, None, &modules, &checkpoint).is_err());
+        assert!(State::restore(ns, None, &empty, &checkpoint).is_err());
+        let unknown = State::new(ns, None, &empty).checkpoint()?;
+        assert!(State::restore(ns, None, &modules, &unknown).is_err());
+        // As one value, a module's own state is where it was before it had a line of its own.
+        let value = State::new(ns, None, &modules).checkpoint_value()?;
+        assert_eq!(value["projection"]["Module"]["namespace"], ns);
+        assert!(value["projection"]["Module"].get("state").is_some());
+        assert!(value.get("sidecar").is_some());
+        assert_eq!(State::new(ns, None, &empty).checkpoint_value()?["projection"], "Unknown");
         Ok(())
     }
 }
@@ -957,7 +1107,7 @@ mod operation_cache_tests {
                 fn queries(&self) -> Vec<Spec> { Vec::new() }
                 fn fold(&self, _: &[OperationView]) -> Value { Value::Null }
                 fn new_state(&self) -> Box<dyn ModuleState> { unimplemented!() }
-                fn restore_state(&self, _: Value) -> crate::Result<Box<dyn ModuleState>> { unimplemented!() }
+                fn restore_state(&self, _: &str) -> crate::Result<Box<dyn ModuleState>> { unimplemented!() }
             }
         };
     }

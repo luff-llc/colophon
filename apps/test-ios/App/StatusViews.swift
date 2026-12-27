@@ -8,6 +8,7 @@ struct DevicesView: View {
     @Environment(AppModel.self) private var model
     @State private var invite: String?
     @State private var scanning = false
+    @State private var pasted = ""
 
     var body: some View {
         List {
@@ -25,23 +26,35 @@ struct DevicesView: View {
                     if ScannerView.isAvailable {
                         Button("Scan its request") { scanning = true }.accessibilityIdentifier("scanRequest")
                     } else {
-                        Text("This device has no camera: approve from a device that can scan the request.").font(.footnote)
+                        Text("This device has no camera: paste the request instead.").font(.footnote)
                     }
-                    Text("Point the camera at the new device's screen. Only a request read from that screen can be approved.").font(.footnote)
+                    Text("Point the camera at the new device's screen. A pasted request can be approved once you have compared what both devices show.").font(.footnote)
+                    TextField("Paste a request (CTR1.…)", text: $pasted, axis: .vertical).lineLimit(2...4).accessibilityIdentifier("requestField")
+                    Button("Read the pasted request") { let text = pasted; pasted = ""; Task { await model.readRequest(text) } }
+                        .disabled(pasted.isEmpty).accessibilityIdentifier("readRequest")
                 } header: { Text("2. Then scan its request") }
                 if let scanned = model.scanned {
                     Section {
-                        Text(TrustWords.approve).font(.footnote).foregroundStyle(.secondary)
+                        Text(scanned.comparesCheck ? TrustWords.compare : TrustWords.approve).font(.footnote).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(scanned.request.label).font(.headline).accessibilityIdentifier("scannedRequest")
+                            CheckText(check: scanned.check)
+                            Text(accountShownName(name: scanned.request.label)).font(.headline).accessibilityIdentifier("scannedRequest")
                             Text("\(scanned.request.kind) · \(scanned.request.id)").font(.caption)
+                            ForEach(scanned.grants, id: \.self) { Text($0).font(.footnote) }
                             HStack {
-                                Button("Approve") { Task { await model.approveScanned() } }.accessibilityIdentifier("approve")
-                                Spacer()
-                                Button("Reject", role: .destructive) { model.rejectScanned() }.accessibilityIdentifier("reject")
+                                if scanned.comparesCheck {
+                                    Button(LibraryFlowWords.Check.match) { Task { await model.confirmCheck(of: scanned.id) } }.accessibilityIdentifier("checkMatches")
+                                    Spacer()
+                                    Button(LibraryFlowWords.Check.differ, role: .destructive) { Task { await model.checkDoesNotMatch(of: scanned.id) } }
+                                        .accessibilityIdentifier("checkDiffers")
+                                } else {
+                                    Button("Approve") { Task { await model.approveScanned() } }.accessibilityIdentifier("approve")
+                                    Spacer()
+                                    Button("Reject", role: .destructive) { Task { await model.rejectScanned() } }.accessibilityIdentifier("reject")
+                                }
                             }.buttonStyle(.borderless)
                         }
-                    } header: { Text("3. Approve the device you scanned") }
+                    } header: { Text("3. Approve the new device") }
                 }
             } else {
                 Section { Text("This device joined the account with a member key only: it cannot add, approve or revoke devices.").font(.footnote) }
@@ -73,6 +86,7 @@ struct StatusView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmReset = false
     @State private var confirmSignOut = false
+    @State private var asksStopAll = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { _ in
@@ -134,6 +148,9 @@ struct StatusView: View {
             row("Home issues", session.homeIssues.map { "\($0.home.prefix(8)): \(AppModel.describe($0.problem))" }.joined(separator: "\n").ifEmpty("none"))
             row("Held / refused notes", "\(model.heldAndRefused.held) / \(model.heldAndRefused.refused)")
             if session.notices.noHome { Text("This account has no home.").foregroundStyle(.red) }
+            if let second = session.notices.cameSecond {
+                Text("Changes made here that came second: \(second.changes.count). Records waiting: \(second.held + second.waiting).").foregroundStyle(.red)
+            }
             if session.duties.soleDevice { Text("This account has one control key: no other key could cancel a stolen device’s change.").font(.caption) }
         }
         Section("Pending changes") {
@@ -146,7 +163,15 @@ struct StatusView: View {
                 }
             }
             if session.notices.mayCancelWaiting, !session.notices.waiting.isEmpty {
-                Button("Cancel waiting changes", role: .destructive) { Task { await model.cancelChanges() } }
+                let shown = session.notices.waiting.map(\.id)
+                Button("Cancel waiting changes", role: .destructive) { Task { await model.cancelChanges(only: shown) } }
+                if session.notices.stopsBringIn { Text(LibraryFlowWords.StopChange.message(bringIn: true)).font(.caption) }
+                if model.offersStopAll {
+                    Button(LibraryFlowWords.StopAllChanges.button, role: .destructive) { asksStopAll = true }
+                        .confirmationDialog(LibraryFlowWords.StopAllChanges.title, isPresented: $asksStopAll, titleVisibility: .visible) {
+                            Button(LibraryFlowWords.StopAllChanges.button, role: .destructive) { Task { await model.cancelAllChanges() } }
+                        } message: { Text(LibraryFlowWords.StopAllChanges.message(bringIn: session.notices.stopsBringIn)) }
+                }
             }
         }
         Section("Homes the account names") {

@@ -8,7 +8,7 @@
 use crate::commands::{ok, Reply};
 use crate::dir::{list_members, MemberDir, Replica};
 use crate::error::{usage, CliError, CliResult};
-use crate::host::{identity_of, Env, Session};
+use crate::host::{identity_of, Env, Reading, Session};
 use crate::join::{fetch_head, parse_invite, read_history};
 use crate::owner::{make_device, DEVICE, OWNER};
 use colophon_core::v05::account::new_key_statement;
@@ -18,10 +18,14 @@ use base64::Engine as _;
 use colophon_core::v05::account::Account;
 use colophon_core::v05::encoding::encode_base64url;
 use colophon_core::v05::ids::AccountId;
+use colophon_core::v05::pairing::request_check;
 use colophon_core::v05::join::{verify_with_key, AtHead};
 use colophon_core::v05::Failure;
 use colophon_law::Grant;
 use serde_json::{json, Value};
+
+/// The state of a key the library let in that nothing here took up yet.
+pub(crate) const LET_IN: &str = "letIn";
 
 /// The grant that limits what `key` may hand out, when it is a limited approver.
 pub fn approver_grant(account: &Account, key: &str) -> Option<Grant> {
@@ -80,10 +84,20 @@ pub enum Asks {
     Approver,
 }
 
+/// The device beside a key called `label`: at most the 200 bytes a label may have.
+pub(crate) fn device_name(label: &str) -> String {
+    const OF: &str = "'s device";
+    let mut end = label.len().min(200 - OF.len());
+    while !label.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{OF}", &label[..end])
+}
+
 /// `keys request <address> --label <name> [--owner | --approver]`. Running it again prints the same line.
 pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResult<Reply> {
     let (approver, together) = (asks == Asks::Approver, asks == Asks::Owner);
-    if label.is_empty() || label.len() > 200 || label.chars().any(char::is_control) {
+    if label.is_empty() || label.len() > 200 || colophon_core::v05::names::check_label(label).is_err() {
         return Err(usage("a label is 1 to 200 bytes, without control characters"));
     }
     let invite = parse_invite(address)?;
@@ -103,7 +117,8 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
             if m.joined {
                 return Ok(ok(
                     json!({"ok": true, "account": account, "key": m.member, "joined": true}),
-                    "This computer already has a key of that library.".into(),
+                    "This computer already has a key of that library. For another one here, give it a folder of its \
+                     own: `colophon --dir <new folder> keys request …`.".into(),
                 ));
             }
             let asked: Value = serde_json::from_slice(&m.request_bytes()?).unwrap_or_default();
@@ -165,16 +180,43 @@ pub fn request(env: &mut Env, address: &str, label: &str, asks: Asks) -> CliResu
             file
         }
     };
-    let line = encode_base64url(&file.request_bytes()?);
+    let raw = file.request_bytes()?;
+    let check = request_check(&raw);
+    let line = encode_base64url(&raw);
+    env.say(&format!("Its check: {check}. Whoever adds this key should see the same one."));
     env.say(&format!(
-        "Give the line below to the person who keeps the library. {}\nThen run any command here; it \
-         picks up the answer itself.",
+        "Give the line below to the person who keeps the library. {}\nThen run `colophon sync` \
+         here: it takes the key up.",
         where_to_add(approver, "<line>")
     ));
     Ok(ok(
         json!({"ok": true, "account": file.account, "home": file.home, "key": file.member,
-               "label": file.label, "roles": roles, "request": line, "joined": false}),
+               "label": file.label, "roles": roles, "request": line, "check": check, "joined": false}),
         line,
+    ))
+}
+
+/// `keys request <address> --label <name> --security-key`: only a browser or an app can reach a
+/// security key, so this says what to do there. Nothing is made or sent.
+pub fn security_key_steps(address: &str, label: &str) -> CliResult<Reply> {
+    let account = parse_invite(address)?.account.ok_or_else(|| {
+        usage("a key is asked for with the library's address, `<library id> <home>`: `colophon address` prints it")
+    })?;
+    let steps = [
+        "On an iPhone, iPad or Mac with an app that has this library open: Library > Keys > Make This Device a Key, \
+         and Copy Request (skip this if the device is a key already)."
+            .to_owned(),
+        "On the computer that keeps the library's key: `colophon keys add <request>`.".to_owned(),
+        format!("On that device again: Library > Keys > Add a Key > Security Key, with the name \"{label}\". The key needs a PIN or a fingerprint. Touch it each time the app asks."),
+        "Here: `colophon keys` lists it.".to_owned(),
+    ];
+    let text = steps.iter().enumerate().map(|(i, s)| format!("{}. {s}", i + 1)).collect::<Vec<_>>().join("\n");
+    Ok(ok(
+        json!({"ok": true, "account": account, "label": label, "registered": false, "steps": steps}),
+        format!(
+            "Nothing is registered yet: a security key that opens the library or changes its keys is made in an app.\n{text}\n\
+             An app or page that prints a key request for the security key instead: `colophon keys add <request>`."
+        ),
     ))
 }
 
@@ -189,7 +231,7 @@ pub fn awaiting_text(m: &MemberFile) -> String {
     let approver = !m.terms["roles"].as_array().is_some_and(|r| r.iter().any(|x| x == "control"));
     format!(
         "Waiting since {} for \"{}\" to become a key of the library.\n{}\n\nOnce it is added, run \
-         this again. To stop asking: `colophon --as owner leave`.",
+         `colophon sync` here. To stop asking: `colophon --as owner leave`.",
         crate::words::when(m.created_ms),
         m.label,
         where_to_add(approver, &line)
@@ -233,6 +275,18 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
             Err(e) => return Err(e.into()),
         }
     };
+    // Taking the key up makes this computer a device of the library, which a command that only
+    // reads never does.
+    if Reading::active() {
+        return Err(CliError::standing(
+            LET_IN,
+            &format!(
+                "\"{}\" is a key of the library now. Run `colophon sync` here to start using it: that opens \
+                 the library on this computer and gives this computer a device of its own.",
+                file.label
+            ),
+        ));
+    }
     Replica::open(dir)?.store(&files)?;
     file.joined = true;
     file.store(dir)?;
@@ -275,13 +329,20 @@ pub fn admit(env: &mut Env, dir: &MemberDir) -> CliResult<Option<Session>> {
         );
     } else if !device.exists() {
         let now = env.now();
+        // Nobody asked for this device just now: it is left out rather than leave someone behind.
+        let _unasked = crate::behind::Consent::never();
         let made = make_device(
-            &env.root, &mut owner, &file.account, &file.home,
-            &format!("{}'s device", file.label), &spaces, DEVICE, None, now,
+            env, &mut owner, &file.account, &file.home,
+            &device_name(&file.label), &spaces, DEVICE, None, now,
         );
         match made {
             // This computer's device comes in as anyone does where owners decide together.
             Err(CliError::NeedsOwner { detail, .. }) => env.say(&detail),
+            Err(CliError::LeavesBehind { left, .. }) => env.say(&format!(
+                "This computer has its key but no device of its own yet. {}\nTo have one anyway: `colophon request \
+                 --role device`, then `colophon approve` with --leave-behind.",
+                crate::behind::text(&left)
+            )),
             made => {
                 made?;
                 owner.sync(env)?;

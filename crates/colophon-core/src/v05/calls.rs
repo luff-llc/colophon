@@ -20,6 +20,7 @@ use super::encoding::{
 };
 use super::heads::{verify_head, verify_head_ahead, HeadContext};
 use super::history::{Claim, NotCurrent, State};
+use colophon_law::rules::Answer;
 use super::ids::{key_id, AccountId};
 use super::members::MemberKind;
 use super::replay::{ReplayKey, ReplayStore, Reservation, MAX_WINDOW_MS};
@@ -982,6 +983,13 @@ impl Call {
             unknown,
         })
     }
+    /// Whether a passkey or security key made this call, and if so whether it also checked who
+    /// touched it (a fingerprint, a face or a PIN) and not only that someone did. A call
+    /// whose authenticator says that nobody touched it has none, and is refused anyway (§4.3).
+    pub fn user_verified(&self) -> Option<bool> {
+        let flags = *self.assertion.as_ref()?.0.get(32)?;
+        (flags & 0x01 != 0).then_some(flags & 0x04 != 0)
+    }
     fn assertion_bytes(&self) -> Option<AssertionBytes<'_>> {
         self.assertion.as_ref().map(|(d, c)| AssertionBytes {
             authenticator_data: d,
@@ -1444,9 +1452,10 @@ pub fn home_call_purpose(method: &str) -> &'static str {
 pub fn home_purposes(method: &str, path: &str) -> &'static [&'static str] {
     if method == "POST" && path == "/records/batch" {
         &[HOME_READ]
-    } else if is_inbox_path(path) {
-        // The inbox of join requests (`super::inbox`) is beside the library, not in it: listing
-        // it and declining a request write nothing a member's terms govern.
+    } else if is_inbox_path(path) || path == "/readers" {
+        // Who follows the library (`super::readers`) and the inbox of join requests
+        // (`super::inbox`) are beside the library, not in it: listing them and declining a
+        // request write nothing a member's terms govern.
         &[HOME_READ]
     } else if method == "POST" && path == "/stream/ticket" {
         &[HOME_STREAM]
@@ -1621,9 +1630,10 @@ pub fn verify_home_request_parsed(
 /// [`verify_home_request`] with a fresh replay store, except where the signer cannot know what
 /// the home knows because it is behind the home's fresh head (it has not fetched the history the
 /// call is for): S is then judged at the signer's held history, and a signer that does not find
-/// itself there may still read with its own key (an approval it has not fetched yet). Everything
+/// itself there may still read with its own key (an approval it has not fetched yet), and one past
+/// its end may still ask for the history (a renewal it has not fetched yet). Everything
 /// the signer does know is judged by the verifier's own code: a signer that holds its own
-/// revocation, expiry or ended session, or a call for another request, is refused.
+/// revocation or ended session, or a call for another request, is refused.
 pub fn check_home_call_as_signer(
     envelope: &[u8],
     view: &AccountView,
@@ -1734,7 +1744,7 @@ fn home_request_with(
                     .path
                     .strip_prefix("/release?generation=")
                     .is_some_and(|generation| super::encoding::is_lower_hex(generation, 32)),
-            combined_history: req.method == "GET"
+            history_read: req.method == "GET"
                 && req.path.split('?').next() == Some("/authority"),
             membership: false,
         },
@@ -1753,21 +1763,28 @@ pub fn is_route_upkeep(method: &str, path: &str) -> bool {
     }
 }
 
-/// Whether a member's grants cover a home write, before checking links and conditions.
+/// Whether a member's grants cover a home write, before checking links and conditions. `law` says
+/// what the library's law lets the member write, which may be less than its terms.
 pub(crate) fn member_allows_home_write(
     id: &str,
     terms: &Terms,
     endpoint: &str,
     writes: &[HomeWrite],
+    law: impl Fn(&str, super::terms::Access) -> bool,
 ) -> bool {
     if terms.allows(endpoint, HOME_WRITE) {
         return true;
     }
     use super::terms::Access;
+    // A path does not say the level a record was written at, and a law may let a member write
+    // without letting it propose. The record itself is judged at its own level.
     let grants = |ns: &str, needed: Access| {
-        terms
-            .records()
-            .is_some_and(|rs| rs.iter().any(|e| e.namespace == ns && e.access >= needed))
+        let held = terms.records().unwrap_or_default();
+        [Access::Propose, Access::Write].into_iter().any(|level| {
+            level >= needed
+                && held.iter().any(|e| e.namespace == ns && e.access >= level)
+                && law(ns, level)
+        })
     };
     !writes.is_empty()
         && writes.iter().all(|w| match w {
@@ -1779,7 +1796,7 @@ pub(crate) fn member_allows_home_write(
             }
             HomeWrite::Blob => terms
                 .records()
-                .is_some_and(|rs| rs.iter().any(|e| e.access >= Access::Propose)),
+                .is_some_and(|rs| rs.iter().any(|e| grants(&e.namespace, Access::Propose))),
         })
 }
 
@@ -1816,7 +1833,8 @@ struct Mode<'a> {
     /// The record paths a batch read serves ([`verify_home_batch`]): the conditions of the
     /// member's and every link's terms must also hold for the `args` a single `GET` of each.
     batch_paths: &'a [String],
-    combined_history: bool,
+    /// A `GET` of the library's history (`/authority`).
+    history_read: bool,
     release_copy: bool,
     /// A membership proof ([`verify_membership_call_parsed`]).
     membership: bool,
@@ -1903,7 +1921,7 @@ fn verify_parsed(
     let combined = view
         .state
         .as_deref()
-        .filter(|state| mode.combined_history && state.combined_frozen());
+        .filter(|state| mode.history_read && state.combined_frozen());
     let closed_release = view
         .state
         .as_deref()
@@ -1938,7 +1956,21 @@ fn verify_parsed(
             false,
         )
     } else {
-        evaluate(view, cfg.now_ms, mode.signer)?
+        match evaluate(view, cfg.now_ms, mode.signer) {
+            // The home's head stands on another entry than ours. Only its history says which of
+            // the two stands (§8.6), so the signer may still ask that home for it.
+            Err(Failure::Refused(Reason::Fork))
+                if mode.signer
+                    && !v.vouched_fork
+                    && mode.history_read
+                    && call.links.is_empty()
+                    && cfg.home_endpoints.iter().any(|e| e == &call.audience) =>
+            {
+                let policy = view.policy_at(held).cloned().ok_or_else(|| malformed("missing policy"))?;
+                (held, policy, false)
+            }
+            judged => judged?,
+        }
     };
     require_refused(
         within(call.created_ms, cfg.now_ms, secs(policy.call_window())),
@@ -1949,12 +1981,19 @@ fn verify_parsed(
     if v.vouched_fork {
         return Err(refused(Reason::Fork));
     }
+    // A library that is closing takes no more records, so what its last reader finds is all there is.
+    // The home decides: a writer may not have read the entry yet.
+    require_refused(
+        mode.signer || writes.is_empty() || view.state.as_deref().is_none_or(|state| !state.closing()),
+        Reason::NotGranted,
+    )?;
     // 5. Signer at S, with removals beyond S applied.
     let mut undecidable = false;
+    let mut law_unknown = false;
     let mut member: Option<&ViewMember> = None;
-    // A signer behind a home that does not find itself in what it holds cannot know its own
-    // standing (an approval it has not fetched yet): it may still ask a home it is behind to read
-    // with its own key, and the home, which holds the history, decides (§12.3 step 5 there).
+    // A signer behind a home that does not find itself in what it holds, or whose time ran out there, cannot
+    // know its own standing (an approval or a renewal it has not fetched yet): it may still ask that home, with
+    // its own key, and the home, which holds the history, decides (§12.3 step 5 there).
     let mut standing_unknown = false;
     // A controller acts with its own key, so a call whose controller ID is not its key's ID can
     // never pass. It is refused as an absent controller is, before the ID is looked up: a caller
@@ -2011,7 +2050,10 @@ fn verify_parsed(
                 // Route upkeep is open to any controller at its own home (see `Mode::route_write`).
                 let role_ok = match view.state.as_deref().filter(|st| st.adopted()) {
                     Some(st) => {
-                        st.controller_allows_call(latest, &call.audience, &call.purpose, cfg.now_ms)
+                        let answer =
+                            st.controller_answers_call(latest, &call.audience, &call.purpose, cfg.now_ms);
+                        law_unknown = answer == Answer::Unknown;
+                        answer != Answer::No
                     }
                     None => {
                         (at_home && mode.route_write)
@@ -2081,7 +2123,7 @@ fn verify_parsed(
             let state = combined.ok_or_else(revoked)?;
             state
                 .combined_history_reader(id, cfg.now_ms)
-                .ok_or_else(revoked)?;
+                .map_err(not_current)?;
             member = Some(v.members.iter().find(|m| &m.id == id).ok_or_else(revoked)?);
         }
         CallSigner::Member(id) => match member_at_s(view, id, s, cfg.now_ms) {
@@ -2094,6 +2136,19 @@ fn verify_parsed(
                     && call.purpose != HOME_WRITE
                     && !v.members.iter().any(|m| &m.id == id) =>
             {
+                standing_unknown = true;
+            }
+            Err(e) if mode.signer => {
+                // Its time ran out in the history it holds, by its terms or by the law. Behind the home it may have
+                // been given a later end, so it may ask for the history, and only that.
+                let ran_out = matches!(e, Failure::Refused(Reason::Expired));
+                let own_key = v.members.iter().any(|m| &m.id == id && m.signing == call.key);
+                if !ran_out {
+                    return Err(e);
+                }
+                if !(behind && at_home && mode.history_read && call.links.is_empty() && own_key) {
+                    return Err(refused(Reason::Expired));
+                }
                 standing_unknown = true;
             }
             Err(e) => return Err(e),
@@ -2128,7 +2183,12 @@ fn verify_parsed(
         Some(m) => {
             let home_read = at_home && call.links.is_empty() && call.purpose != HOME_WRITE;
             let grant_allows = if at_home && call.purpose == HOME_WRITE {
-                member_allows_home_write(&m.id, &m.terms, &call.audience, writes)
+                let law = |ns: &str, need| {
+                    view.state
+                        .as_deref()
+                        .is_none_or(|state| state.may_store(&m.id, ns, need, cfg.now_ms))
+                };
+                member_allows_home_write(&m.id, &m.terms, &call.audience, writes, law)
                     || (mode.route_write && call.links.is_empty())
             } else {
                 m.terms.allows(&call.audience, &call.purpose)
@@ -2178,6 +2238,9 @@ fn verify_parsed(
         return Err(Failure::NewerFormat(
             "the controller's key has an unknown form".into(),
         ));
+    }
+    if law_unknown {
+        return Err(crate::v05::history::law::cannot_tell());
     }
     // A home's binding of the call to the request it arrived on (§14 as the home checks it): a
     // call made for another request is out of its scope, and nothing is reserved for it.

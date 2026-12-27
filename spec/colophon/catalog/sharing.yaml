@@ -56,16 +56,25 @@
         "tests": []
       },
       "kotlin": {
-        "status": "partial",
+        "status": "implemented",
         "source": [
-          "sdk/kotlin/src/main/kotlin/com/luff/colophon/colophon_ffi.kt"
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#changeAccess",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/SessionWorker.kt#editAccess"
         ],
-        "tests": []
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/AccessTest.kt#moreAccessReachesWhatWasThereBefore"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-access.ts#change",
+          "js/src/session/worker.ts#changeAccess",
+          "js/src/session/worker.ts#ensureCatalog"
+        ],
+        "tests": [
+          "js/test05/library-access.test.ts#a device is given another part: it reads what was there and writes, never more than was asked, and loses it when removed"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -81,8 +90,104 @@
       }
     ],
     "notes": [
-      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses it only for the shared catalog so far; Kotlin has the generated binding only. The approve card row and `colophon widen` are planned in the 0.6.0 train.",
+      "Spec: spec/colophon-0.5.md section 9.4a. Swift uses `prepare_widen` only for the shared catalog so far; Kotlin has its generated binding only. In both, `DeviceLibraryFlow.changeAccess` widens a member by a change of law (`member.access`). The approve card row and `colophon widen` are planned in the 0.6.0 train.",
       "A home must run a widen-aware build before a library uses widen."
+    ]
+  },
+  {
+    "id": "sharing.add-elsewhere",
+    "title": "Add one record to a collection the app doesn't open",
+    "summary": "An app opens only the collections it shows. To add something to another one, such as a book an episode suggested, it opens that collection for the one change, in a folder of its own, and closes it again. The device's access widens only when the person says yes to a question the SDK shows itself, and only when the device holds a key of the library that can give it at once. That access stays: the device's key may read and change the whole collection from then on, in every app on the device that uses it.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "An app adds a record to a collection it doesn't open",
+        "result": "The record is in the open library; the app's own session is unchanged"
+      },
+      {
+        "trigger": "The device may not change that collection",
+        "result": "Nothing changes, and the app is told whether the person can allow it on this device"
+      },
+      {
+        "trigger": "The app asks for access with the change",
+        "result": "The SDK's own question names the collection and says the access stays; without the person's yes nothing changes"
+      },
+      {
+        "trigger": "The app names a collection it didn't declare, or one of the library's own (`library`, `library.*`)",
+        "result": "It is refused, and the person isn't asked"
+      }
+    ],
+    "states": [
+      "added",
+      "needs access",
+      "unavailable",
+      "failed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "the collection being added to"
+      ],
+      "writes": [
+        "one operation",
+        "member.access when the person agrees"
+      ]
+    },
+    "copy": [],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.widen-access"
+    ],
+    "impact": "medium",
+    "platforms": {
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Adding.swift",
+          "swift/Sources/ColophonKeys/PersonQuestion.swift"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#anAppAddsToACollectionItDoesNotOpen",
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#onlyThePersonLetsAnAppAddWhereItHasNoAccess"
+        ]
+      },
+      "kotlin": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "js": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "An open library whose device key may change books",
+        "when": "Taupe adds a book it doesn't open books for",
+        "then": "The book is in the library and Taupe's own session, context and collections are the same"
+      }
+    ],
+    "notes": [
+      "The collection is read before the write: the same device key writes there from its other apps, and a change is signed after the last one it made."
     ]
   },
   {
@@ -136,14 +241,24 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/RecordRef.kt#RecordRef"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/sharing.ts#recordRef",
+          "js/src/session/sharing.ts#recordLink",
+          "crates/colophon-wasm/src/shared_data.rs#valid_record_ref"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
       },
       "cli": {
         "status": "not-applicable",
@@ -159,7 +274,7 @@
       }
     ],
     "notes": [
-      "SDKs write refs as plain JSON through the generic record command; no typed helper yet."
+      "Swift writes refs as plain JSON through the generic record command. JavaScript (`recordRef`) and Kotlin (`RecordRef`) have a typed helper, checked by the core."
     ]
   },
   {
@@ -221,14 +336,22 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/RecordRef.kt#marks"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/sharing.ts#marks"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -310,14 +433,29 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryCatalog.kt",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/SessionWorker.kt#ensureCatalog",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#perform"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#aPasskeyOwnerIsNeverAsked",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#openingALibraryDeclaresTheSharedKinds"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-catalog.ts#LibraryCatalog",
+          "js/src/session/session.ts#ensureCatalog",
+          "js/src/session/worker.ts#ensureCatalog"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app",
+          "js/test05/shared-data.test.ts#a new library declares the catalog with its kinds, and a passkey owner is not asked for it"
+        ]
       },
       "cli": {
         "status": "partial",
@@ -336,7 +474,8 @@
     ],
     "notes": [
       "Swift: written, first compiled in the 0.6.0 train build.",
-      "An app reads library or connections only if it lists them in its session namespaces."
+      "An app reads library or connections only if it lists them in its session namespaces.",
+      "JavaScript: a session that lists a catalog namespace declares the catalog itself when it opens (with a home, after its first exchange); any other session calls `ensureCatalog`."
     ]
   },
   {
@@ -397,14 +536,22 @@
         ]
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryDefaults.kt"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/library-defaults.ts"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
       },
       "cli": {
         "status": "missing",
@@ -480,9 +627,122 @@
         "tests": []
       },
       "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/RecordRef.kt#Connection"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryCatalogTest.kt#theOwnersDeviceDeclaresTheSharedKindsOnceAndAppsMeetThroughThem"
+        ]
+      },
+      "js": {
+        "status": "implemented",
+        "source": [
+          "js/src/session/sharing.ts#connectionCommand",
+          "js/src/session/sharing.ts#connections",
+          "js/src/session/library-defaults.ts#openLink"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an older library gets the shared kinds once, then two records are connected and open in the default app"
+        ]
+      },
+      "cli": {
         "status": "missing",
         "source": [],
         "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "Two records the person can read",
+        "when": "The person connects a highlight in one app to a book note in another",
+        "then": "The connection is stored and both ends open where they live"
+      }
+    ],
+    "notes": []
+  },
+  {
+    "id": "sharing.suggestions",
+    "title": "See and answer what apps and agents suggest",
+    "summary": "The library page lists what apps and agents with propose access suggested: who, in which part, and what would change in plain lines; an app and its place as the default are one choice. Each is read again before an answer is signed, so only what was shown is accepted, and what can’t be shown whole can only be declined. After one sync the person hears when another device had decided otherwise, or the decision couldn’t be confirmed.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "Library > Waiting for you > Accept or Don’t Accept",
+        "result": "The answer is signed, synced once, and the row goes; a notice says when the library holds another answer"
+      }
+    ],
+    "states": [
+      "waiting",
+      "can only be declined",
+      "incomplete",
+      "settled",
+      "differs",
+      "split",
+      "unconfirmed"
+    ],
+    "settings": [],
+    "data": {
+      "reads": [
+        "suggestions",
+        "library.app",
+        "library.default",
+        "reading.books"
+      ],
+      "writes": [
+        "suggestion answers"
+      ]
+    },
+    "copy": [
+      "Waiting for you",
+      "Apps and agents that can only suggest changes leave them here. Nothing changes until you accept.",
+      "Your choice was saved here. The library’s decision couldn’t be confirmed."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": []
+    },
+    "design": [],
+    "depends_on": [
+      "sharing.default-app"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#suggestions",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#accept",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#decline",
+          "swift/Sources/ColophonSession/DeviceLibraryFlow+Suggestions.swift#answer"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#DeviceLibraryFlowTests"
+        ]
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#suggestions",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#accept",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#decline",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#answer",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlowSuggestions.kt#DeviceLibrarySuggestions",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/BookReview.kt#BookReview"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#aBookChangeIsShownWholeAndOnlyWhatWasShownIsSigned",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#anAnswerSaysWhatTheLibraryDecided",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/SuggestionsTest.kt#anAppAndItsPlaceAsTheDefaultAreOneChoice"
+        ]
       },
       "js": {
         "status": "missing",
@@ -497,9 +757,19 @@
     },
     "acceptance": [
       {
-        "given": "Two records the person can read",
-        "when": "The person connects a highlight in one app to a book note in another",
-        "then": "The connection is stored and both ends open where they live"
+        "given": "A suggested change whose record changed after it was shown",
+        "when": "The person accepts it",
+        "then": "Nothing is signed, and the suggestion shows again as it is now"
+      },
+      {
+        "given": "Another device declined a suggestion first",
+        "when": "The person accepts it",
+        "then": "After the sync a notice says it shows as declined"
+      },
+      {
+        "given": "The home can’t be reached",
+        "when": "The person answers",
+        "then": "The answer is kept, and a notice says the decision couldn’t be confirmed"
       }
     ],
     "notes": []

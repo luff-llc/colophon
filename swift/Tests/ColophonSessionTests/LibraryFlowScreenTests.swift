@@ -46,9 +46,12 @@ import Testing
         #expect(LibraryFlowScreen.decide(.otherLibrary(OtherLibrary(unsentItems: 12)), words: words) == .journey)
 
         let day = try #require(Calendar.current.date(from: DateComponents(year: 2025, month: 12, day: 3)))
-        let removed = try message(.removed(RemovedDevice(since: day, canStillRead: true)))
+        var away = RemovedDevice(since: day, canStillRead: true)
+        #expect(try message(.removed(away)).controls.map(\.action) == [.leave], "a library without a home can’t be asked")
+        away.canAskAgain = true
+        let removed = try message(.removed(away))
         #expect(removed.title.hasPrefix("This iPhone was removed from your library on "))
-        #expect(removed.primary?.action == .askAnotherDevice && removed.secondary?.action == .leave)
+        #expect(removed.primary?.action == .askToBeLetInAgain && removed.secondary?.action == .leave)
         #expect(removed.secondary?.title == "Start a New Library Here", "leaving opens a new, empty library: the button says so")
         // A library with a passkey lets the removed device come back with a fresh key of its own.
         let comeBack = try message(.removed(RemovedDevice(since: day, canStillRead: true, canUsePasskey: true)))
@@ -67,11 +70,17 @@ import Testing
 
     /// Each full screen is a title, one or two sentences and a primary button: never an error with Retry.
     @Test func everyFullScreenIsAFewSentencesAndAButton() throws {
+        let unread = PreviewLibraryFlow.unreadChoice
+        // A copy that can't be read has a way on that changes nothing, and never offers to leave.
+        let stopped = try message(.cannotOpen(.choiceUnread(unread)))
+        #expect(stopped.primary?.action == .tryAgain && stopped.secondary?.action == .openWithoutUnread)
+        #expect(!stopped.controls.contains { $0.action == .leave })
         let states: [LibraryState] = [.foundRecords(FoundLibrary(canUsePasskey: false, unsentItems: 0)),
                                       .foundRecords(FoundLibrary(canUsePasskey: true, unsentItems: 5)),
                                       .removed(RemovedDevice(since: nil, canStillRead: false)), .unreachable,
                                       .cannotOpen(.updateRequired), .cannotOpen(.keysUnavailable), .cannotOpen(.deviceFull),
-                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other)]
+                                      .cannotOpen(.homeGone), .cannotOpen(.testLibraryEnded(nil)), .cannotOpen(.other),
+                                      .cannotOpen(.choiceUnread(unread))]
         for state in states {
             let screen = try message(state)
             #expect(!screen.title.isEmpty && (1...2).contains(screen.lines.count), "\(state)")
@@ -123,11 +132,17 @@ import Testing
         await flow.askAnotherDevice()
         guard case .waiting(let waiting) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
         #expect(waiting.approvers == ["Sam’s iPad"] && waiting.link != nil)
-        #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code."])
+        #expect(words.waiting(waiting).lines == ["Open Tawny on Sam’s iPad, choose Let a Device In in Library, and point it at this code.",
+                                                 "Your other device should show K7QF 9M2T XC4D before it lets this iPhone in. Choose They Match here when it does, and They Don’t Match when it shows anything else."])
         await flow.checkAgain()
         #expect(screen(flow) == .waiting(waiting), "still waiting until the other device allows")
         flow.approveFromOtherDevice()
         await flow.checkAgain()
+        guard case .waiting(let letIn) = screen(flow) else { Issue.record("not waiting: \(flow.state)"); return }
+        #expect(letIn.wasLetIn && words.waiting(letIn).title == LibraryFlowWords.Check.title)
+        #expect(words.waiting(letIn).lines == ["K7QF 9M2T XC4D", "A library answered and says it let this iPhone in. It opens here once you say that your other device shows the same.",
+                                              "If your other device shows anything else, or shows nothing like this, choose They Don’t Match."])
+        await flow.joiningCheckMatches(letIn)
         #expect(screen(flow) == .content(.welcomedBack(itemsOnTheirWay: 743)))
         #expect(flow.checks == 2)
     }
@@ -149,15 +164,121 @@ import Testing
         #expect(only.isLastOwner)
         await flow.removeKey(only.id)
         #expect(flow.keys.count == 1 && flow.notice?.kind == .couldNotFinish)
-        #expect(await flow.read(code: "something else") == nil)
-        let asking = try #require(await flow.read(code: "https://id.example/join#preview-request-1"))
-        #expect(words.letIn(asking).title == "Let “Sam’s iPad” in?")
-        #expect(words.letIn(asking).lines == ["It calls itself “Sam’s iPad”.", "It will read books and notes.", "It will change books."])
+        #expect(await flow.read(code: "something else", from: .camera) == nil)
+        let read = try #require(await flow.read(code: "https://id.example/join#preview-request-1", from: .relayed))
+        #expect(words.letIn(read).title == "Let this device in?")
+        #expect(words.letIn(read).lines == ["The device that is asking must show K7QF 9M2T XC4D. Look at it there, and let it in only if it shows the same.",
+                                            "It calls itself “Sam’s iPad”.", "It will read books and notes.", "It will change books."])
+        await flow.allow(read)
+        #expect(!flow.devices.contains { $0.name == "Sam’s iPad" } && flow.notice?.kind == .checkNotCompared(name: "Sam’s iPad"))
+        let asking = try #require(await flow.confirmCheck(of: read))
+        #expect(words.letIn(asking).lines.last == "It will change books.")
         await flow.allow(asking)
         #expect(flow.devices.contains { $0.name == "Sam’s iPad" && !$0.isThisDevice })
     }
 
+    /// A waiting change is finished only as the person read it, and only here once its wait is over.
+    @Test func aWaitingChangeIsFinishedAsItWasRead() async throws {
+        let flow = PreviewLibraryFlow()
+        let change = PreviewLibraryFlow.sampleWaitingChange()
+        var later = change
+        later.finish = .later
+        flow.waitingChanges = [later]
+        await flow.finishChange(later)
+        #expect(flow.notice?.kind == .changeWaiting(until: later.due) && flow.waitingChanges == [later])
+        flow.waitingChanges = [change]
+        var other = change
+        other.does.putsOut = [.init(name: "Sam’s iPod")]
+        await flow.finishChange(other)
+        #expect(flow.notice?.kind == .changeReadsDifferently && flow.waitingChanges == [change])
+        flow.dismissNotice()
+        await flow.finishChange(change)
+        #expect(flow.waitingChanges.isEmpty && flow.notice == nil)
+        await flow.finishChange(change)
+        #expect(flow.notice?.kind == .changeNoLongerWaits)
+        flow.waitingChanges = [later]
+        await flow.stopChanges([other])
+        #expect(flow.notice?.kind == .waitingChanged && flow.waitingChanges == [later])
+        flow.dismissNotice()
+        await flow.stopChanges([later])
+        #expect(flow.waitingChanges.isEmpty && flow.notice == nil)
+        var gone = later
+        gone.id = "gone"
+        flow.waitingChanges = [later]
+        await flow.stopChanges([later, gone])
+        #expect(flow.waitingChanges.isEmpty && flow.notice?.kind == .changesStopped(StoppedChanges(gone: ["gone"])))
+        flow.waitingChanges = [later]
+        await flow.stopAllChanges()
+        #expect(flow.waitingChanges.isEmpty)
+    }
+
+    /// A yes to a record of `library` that the row can't tell of is not offered.
+    @Test(arguments: ["app", "default", "connection", "aLaterKind"]) func aRecordOfTheLibraryItselfIsShownBeforeAYes(kind: String) {
+        #expect(!LibrarySuggestion(id: "s", namespace: "library", from: "Helper", kind: kind, line: "A title").canAccept)
+        #expect(LibrarySuggestion(id: "s", namespace: "notes", from: "Helper", kind: kind, line: "A title").canAccept)
+        var named = LibrarySuggestion(id: "s", namespace: "library", from: "Helper", kind: kind, line: "A title")
+        named.destination = LibraryApp(id: "helper", name: "Helper", publisher: "Someone", link: "helper://open")
+        #expect(named.canAccept == ["app", "default"].contains(kind))
+    }
+
+    /// A yes to stop what waits covers what the person read.
+    @Test func whatWaitsWasReadOrNot() {
+        let one = PreviewLibraryFlow.sampleWaitingChange()
+        var two = one, reads = one, ripe = one
+        two = LibraryWaitingChange(id: "another", madeBy: one.madeBy, does: one.does, isRecorded: one.isRecorded, due: one.due, finish: one.finish)
+        reads.does.putsOut = [.init(name: "Sam’s iPod")]
+        ripe.finish = .later
+        #expect(LibraryWaitingChange.same([one, two], [two, one]))
+        #expect(LibraryWaitingChange.same([one], [ripe]), "only its wait is different")
+        #expect(LibraryWaitingChange.same([one, two], [one]), "one of them waits no more")
+        #expect(!LibraryWaitingChange.same([one], [one, two]))
+        #expect(!LibraryWaitingChange.same([one], [reads]))
+    }
+
     // MARK: Words
+
+    /// A change that does everything a change can.
+    private static var everything: LibraryWaitingChange {
+        var does = LibraryWaitingChange.Effects()
+        does.addsKeys = [.init(key: .init(name: "Tablet"), changesRules: true), .init(key: .init(name: "Desk"), changesRules: false, hasLimits: true)]
+        does.removesKeys = [.init(name: "Laptop")]
+        does.letsIn = [.init(name: "Phone")]
+        does.putsOut = [.init(name: "Old phone"), .init(name: nil)]
+        does.takesWriting = true
+        does.givesMore = [.init(name: "Agent")]
+        does.changesHomes = true
+        does.newHomes = ["home.example"]
+        return LibraryWaitingChange(id: "c", madeBy: .init(name: "Laptop"), does: does, isRecorded: true, due: Date(timeIntervalSince1970: 1), finish: .now)
+    }
+
+    /// Everything a change does is said, by name where there is one, and what can't be told is said too.
+    @Test func aWaitingChangeIsSaidWhole() {
+        #expect(words.effects(Self.everything.does) == [
+            "Adds “Tablet” as a key that can change your library’s keys and rules.",
+            "Adds “Desk” as a key.",
+            "“Desk” can only let others in, within limits.",
+            "Removes “Laptop” as a key.",
+            "Lets in “Phone”.",
+            "Ends access for “Old phone” and a device, app or agent without a name.",
+            "Gives more access to “Agent”.",
+            "Changes the homes that keep your library.",
+            "Adds a home at home.example.",
+            "It may change other rules of your library too, such as who may read or change each part and how long changes wait. That can’t be shown here."])
+        var only = Self.everything
+        only.does = .init()
+        only.does.removesKeys = [.init(name: "Tablet")]
+        only.does.mayDoMore = false
+        #expect(words.waitingChange(only).lines == ["Removes “Tablet” as a key.", "Made by “Laptop”.", "Its wait is over."])
+        only.madeBy.isThisDevice = true
+        #expect(words.waitingChange(only).lines.contains("You made this change on this iPhone."))
+        only.isRecorded = false
+        #expect(words.waitingChange(only).lines.last?.hasPrefix("Your library’s home hasn’t recorded it yet") == true)
+        var key = LibraryKey(id: "k", kind: .otherDevice, name: "Tablet", made: nil, lastUsed: nil, changesKeys: true, isLastOwner: false)
+        key.isBeingRemoved = true
+        key.isRemovedWithMore = true
+        key.removingAt = Date(timeIntervalSince1970: 1)
+        #expect(words.keyLine(key) == "Being removed with other changes: finish them in Waiting Changes")
+    }
 
     @Test func noticesSayWhenAndDeviceNounsFollowThePlatform() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -167,7 +288,7 @@ import Testing
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
         #expect(mac.rowStatus(.deviceOnly, home: nil) == "On this Mac only")
-        #expect(mac.removeDeviceConfirmation("Sam’s iPhone").message
+        #expect(mac.removeDeviceConfirmation(LibraryDevice(id: "a", name: "Sam’s iPhone", isThisDevice: false, added: nil, lastSeen: nil)).message
                 == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
 
@@ -183,20 +304,29 @@ import Testing
             }
         }
         let key = LibraryKey(id: "k", kind: .passkey, name: "Passkey", made: Date(), lastUsed: Date(), changesKeys: true, isLastOwner: false)
-        let access = LibraryAccess(id: "a", name: "Agent", reads: ["books"], changes: ["notes"], ends: Date(timeIntervalSinceNow: 86_400))
-        let device = LibraryDevice(id: "d", name: "Mac", isThisDevice: false, added: Date(), lastSeen: Date())
-        let waiting = WaitingForDevice(code: "c", link: nil, approvers: ["iPad"], canUsePasskey: true)
-        let asking = DeviceAsking(id: "x", name: "iPad", reads: ["books"], changes: [])
+        var access = LibraryAccess(id: "a", name: "Agent", reads: ["books"], changes: ["notes"], ends: Date(timeIntervalSinceNow: 86_400))
+        access.services = nil
+        var device = LibraryDevice(id: "d", name: "Mac", isThisDevice: false, added: Date(), lastSeen: Date())
+        device.services = nil
+        var waiting = WaitingForDevice(code: "c", link: nil, approvers: ["iPad"], canUsePasskey: true)
+        waiting.check = PreviewLibraryFlow.sampleCheck
+        var asking = DeviceAsking(id: "x", name: "iPad", kind: .agent, reads: ["books"], changes: [],
+                                  services: [ServiceTerms(audience: "urn:a", purposes: ["x", "y"])])
+        asking.allowedServices = [ServiceTerms(audience: "urn:a", purposes: ["x"])]
+        asking.asksForMore = true
+        asking.check = PreviewLibraryFlow.sampleCheck
+        asking.comparesCheck = true
         var sentences = words.arrivalLines(otherApps: ["Sepia"]) + words.arrivalLines(otherApps: []) + words.arrivalLines(otherApps: ["A", "B"])
         sentences += [words.welcomeBack(itemsOnTheirWay: 2).title, words.welcomeBack(itemsOnTheirWay: 2).line, words.nudgeTitle, words.nudgeLine,
                       words.noPasskeyHere, words.codeLabel, words.waitingFor([]), words.waitingFor(["iPad"]), words.stopped, words.homeNone,
-                      words.keyLine(key), words.deviceLine(device), words.letInDone("iPad"),
+                      words.keyLine(key), words.deviceLine(device), words.letInDone("iPad"), words.letInDone(DeviceAsking(id: "x", name: "iPad", reads: [], changes: [])),
                       words.rowStatus(.synced(at: nil), home: LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true))]
         for found in [FoundLibrary(canUsePasskey: true, unsentItems: 2), FoundLibrary(canUsePasskey: false, unsentItems: 0)] {
             sentences += [words.foundRecords(found).title] + words.foundRecords(found).lines
         }
         sentences += [words.removed(RemovedDevice(since: Date(), canStillRead: true)).title] + words.removed(RemovedDevice(since: nil, canStillRead: false)).lines
         sentences += [words.unreachable.title] + words.unreachable.lines + [words.waiting(waiting).title] + words.waiting(waiting).lines
+        sentences += [LetInProblem.comparingAnother, .tooManyTries, .notPlain].map { words.letInProblem($0) }
         sentences += words.accessLines(access) + [words.letIn(asking).title] + words.letIn(asking).lines
         sentences += words.howItWorks.flatMap { [$0.title, $0.line] }
         sentences += [words.setAsideConfirmation(unsent: 2).title, words.setAsideConfirmation(unsent: 2).message,
@@ -210,14 +340,27 @@ import Testing
                                          .homeFull, .notALibraryAddress,
                                          .joinFailed(.offline, restored: true), .joinFailed(.homeUnreachable, restored: false),
                                          .joinStopped(restored: true), .joinStopped(restored: false),
-                                         .letInNotSent(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
+                                         .joiningCheckDiffered(restored: true), .joiningCheckDiffered(restored: false),
+                                         .checkNotCompared(name: "iPad"), .checkTooLate(name: "iPad"), .checkDiffered(name: "iPad", kind: .device), .checkDiffered(name: "Sepia", kind: .agent),
+                                         .letInNotSent(name: "iPad"), .letInWithLess(name: "iPad", sent: false), .noServiceAllowed(name: "iPad"), .cannotLetIn, .hostedLookup(.unreachable),
                                          .hostedLookup(.noPurchase), .hostedLookup(.codeUsed), .hostedLookup(.notFound),
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
-                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey] {
+                                         .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
+                                         .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"), .changeWaiting(until: nil), .changeStaysWaiting,
+                                         .changeReadsDifferently, .waitingChanged, .changesStopped(StoppedChanges(gone: ["a"], isAtHome: false, moreWaits: true)),
+                                         .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere,
+                                         .homeNeedsUpdate(name: "LUFF"), .homeNeedsUpdate(name: "")] {
             sentences.append(words.notice(kind))
         }
-        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other] {
+        for finish: LibraryWaitingChange.Finish in [.now, .later, .elsewhere] {
+            var change = Self.everything
+            change.finish = finish
+            sentences += [words.waitingChange(change).title] + words.waitingChange(change).lines + words.finishConfirmation(change).lines
+        }
+        for problem: LibraryProblem in [.updateRequired, .keysUnavailable, .deviceFull, .homeGone, .testLibraryEnded(Date()), .other,
+                                        .choiceUnread(UnreadChoice(pair: LibraryPair(source: "a", kept: "b"), unread: .kept, unreadName: "your library",
+                                                                   otherName: "Reader’s library", needsUpdate: true, choiceKnown: true))] {
             sentences += [words.cannotOpen(problem).title] + words.cannotOpen(problem).lines
         }
         for phase: SessionPhase in [.updateRequired, .failed(error: .keysUnavailable(detail: "x")), .unavailable(reason: "namespace x"),
@@ -225,10 +368,22 @@ import Testing
             sentences += [words.phaseLine(phase)].compactMap { $0 }
         }
         let status: [LibrarySyncStatus] = [.synced(at: Date()), .offline(lastSynced: Date()), .refused(.homeFull, lastSynced: nil),
-                                           .notAccepted(lastSynced: Date())]
+                                           .notAccepted(lastSynced: Date()), .updateNeeded(lastSynced: Date()), .removed(lastSynced: Date())]
         sentences += status.compactMap { words.syncLine($0) } + [words.testLibraryEnds(Date()), words.waitingChecked(Date()) ?? ""]
         sentences += [LibraryFlowWords.homeNeedsUpdate(LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)),
                       LibraryFlowWords.homeUnreachable(lastSynced: Date())]
+        let left = words.leavingBehind(LibraryLeavingBehind(who: [LibraryLeftBehind(id: "a", name: "iPad", app: "Sepia", version: "1.0", lastSeen: Date())]))
+        let following = [LibraryFollowing.stopped(since: Date()), .needsUpdate(since: nil)].compactMap { words.followingLine($0, app: "Sepia") }
+        sentences += [left.title, left.message, words.cannotFollow(since: Date()).title, NoticeWords.leavesBehind] + following
+        for age in [LibraryAppAge.tooOld, .unknown] {
+            var aged = asking
+            aged.appAge = age
+            sentences.append(words.appAge(aged) ?? "")
+        }
+        for canGiveBack in [true, false] {
+            let ended = words.ownAccessEnded(LibraryOwnAccessEnded(removed: canGiveBack, since: Date(), canGiveBack: canGiveBack))
+            sentences += [ended.title, ended.message] + [ended.action].compactMap { $0 }
+        }
         for sentence in sentences { #expect(offending(sentence).isEmpty, "\(sentence)") }
     }
 }

@@ -930,6 +930,12 @@ fn prepare_refuses_a_transition_lacking_consent_escalation_or_the_right_rule() {
 
 /// An account with A and B and a home H appointed by an activated transition.
 fn account_with_home(f: &Fixture) -> (Chain, Key, Host) {
+    let (chain, host) = account_with_homes(f, &[(key(40), key(41))]);
+    (chain, key(40), host)
+}
+
+/// [`account_with_home`] with each of `homes` (a signing and an agreement key) appointed.
+fn account_with_homes(f: &Fixture, homes: &[(Key, Key)]) -> (Chain, Host) {
     let mut chain = Chain::new(T0 + 10 * 86_400 * SEC);
     chain.genesis(
         &f.host,
@@ -939,14 +945,15 @@ fn account_with_home(f: &Fixture) -> (Chain, Key, Host) {
         std::slice::from_ref(&f.a.id),
     );
     let account = chain.account();
-    let h = key(40);
-    let hagree = key(41);
     let mut host = Host::default();
     host.keys = f.host.keys.clone();
-    host.add(&h);
-    let req = request(&account, &h, &hagree, "Home", "server", home_terms());
-    let change = json!({"homes": {"appoint": [{
-        "request": b64(&req), "terms": home_terms()}]}});
+    let mut appoint = Vec::new();
+    for (h, hagree) in homes {
+        host.add(h);
+        let req = request(&account, h, hagree, "Home", "server", home_terms());
+        appoint.push(json!({"request": b64(&req), "terms": home_terms()}));
+    }
+    let change = json!({"homes": {"appoint": appoint}});
     let batch = prepare_transition(
         &chain.objects,
         chain.now,
@@ -957,8 +964,8 @@ fn account_with_home(f: &Fixture) -> (Chain, Key, Host) {
     let t = body_digest_of_env(&r.pending[0]);
     let act = prepare_activate(&chain.objects, chain.now, &t).unwrap();
     chain.run(&host, act);
-    assert_eq!(chain.state().current_homes().len(), 1);
-    (chain, h, host)
+    assert_eq!(chain.state().current_homes().len(), homes.len());
+    (chain, host)
 }
 
 #[test]
@@ -1098,6 +1105,12 @@ impl Chain {
 /// (none) as it is.
 #[test]
 fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew() {
+    for ends in [None, Some(T0 + 30 * 86_400 * SEC)] {
+        catches_up_by_a_shares_only_renew(ends);
+    }
+}
+
+fn catches_up_by_a_shares_only_renew(ends: Option<i64>) {
     let f = fixture();
     let a = [f.a.id.clone()];
     let mut chain = Chain::new(T0 + 10 * 86_400 * SEC);
@@ -1142,7 +1155,11 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     chain.run(&f.host, act);
     // A transition admits a member with records on `notes`: provisional, witnessed by the home.
     let (m, magree) = (key(50), key(51));
-    let mterms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    let mut mterms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    if let Some(end) = ends {
+        mterms["expires"] = json!(colophon_core::v05::write::format_date(end));
+    }
+    let after = ends.unwrap_or(T0 + 365 * 86_400 * SEC) + 1;
     let req = request(&account, &m, &magree, "Dev", "device", mterms.clone());
     let change = json!({"grant": {"request": b64(&req), "terms": mterms}});
     let t_issued = T0 + 200 * SEC;
@@ -1172,6 +1189,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
             .clone()
     };
     assert!(member(&chain).provisional.is_some());
+    assert!(!chain.state().member_ran_out(&m.id, after), "it was never quite in");
     let act_info = st.activations().last().unwrap().clone();
     assert!(!act_info.final_);
     // An epoch made now is not sealed to the provisional member.
@@ -1220,6 +1238,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     let fin = prepare_final(&chain.objects, chain.now, act_info.seq).unwrap();
     chain.run(&f.host, fin);
     assert!(member(&chain).provisional.is_none());
+    assert_eq!(chain.state().member_ran_out(&m.id, after), ends.is_some());
     // Shares-only renew: epochs 1 and 2, no `expires`.
     let batch = prepare_renew_shares(
         &chain.objects,
@@ -1233,7 +1252,7 @@ fn a_member_provisional_when_an_epoch_was_made_catches_up_by_a_shares_only_renew
     .unwrap();
     chain.run(&f.host, batch);
     let after = member(&chain);
-    assert_eq!(after.expires_ms, None, "the expiry is left as it was: none");
+    assert_eq!(after.expires_ms, ends, "the expiry is left as it was");
     assert!(after.renewals.is_empty());
     let auth = RecordAuthority::from_objects(&chain.objects, chain.now).unwrap();
     assert!(auth.owed_shares(chain.now).is_empty());
@@ -1400,6 +1419,7 @@ fn activate_on(seq: u64, previous: &str, transition: &[u8], issued_ms: i64, by: 
         protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
+        recorded: None,
         issued: format_date(issued_ms),
         by: by.to_string(),
     };
@@ -2639,6 +2659,7 @@ fn veto_evidence_convicts_only_a_home_that_receipted_in_time_and_witnessed_the_f
         protocol: fin_body["protocol"].as_str().unwrap().into(),
         seq: fin_body["seq"].as_u64().unwrap(),
         previous: fin_body["previous"].as_str().map(str::to_string),
+        recorded: None,
         issued: fin_body["issued"].as_str().unwrap().to_string(),
         by: fin_body["by"].as_str().unwrap().to_string(),
     };
@@ -2856,6 +2877,7 @@ fn prepare_refuses_what_only_finish_would_refuse() {
         protocol: MARKER.into(),
         seq: 2,
         previous: Some("0".repeat(64)),
+        recorded: None,
         issued: "2026-11-11T08:00:00Z".into(),
         by: f.a.id.clone(),
     };
@@ -3224,6 +3246,7 @@ fn kind_body_round_trips_the_candidate_vectors_field_names_and_encoding() {
             protocol: bv["protocol"].as_str().unwrap().into(),
             seq: bv["seq"].as_u64().unwrap(),
             previous: bv["previous"].as_str().map(str::to_string),
+            recorded: None,
             issued: bv["issued"].as_str().unwrap().to_string(),
             by: bv["by"].as_str().unwrap().to_string(),
         };
@@ -3969,6 +3992,7 @@ fn activate_with(
         protocol: MARKER.into(),
         seq,
         previous: Some(previous.to_string()),
+        recorded: None,
         issued: format_date(issued_ms),
         by: by.to_string(),
     };

@@ -1,0 +1,115 @@
+- id: agent.kinds
+  title: Show the agent’s kinds
+  summary: List the kinds of record an app adds to its own so that an agent can answer in it.
+  surfaces: [library]
+  interactions: [{trigger: Show the agent’s kinds, result: Give the kinds of requests and answers and of agents and permissions}]
+  control:
+    argv: [--json, agent, kinds]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [], writes: []}
+  copy: []
+  accessibility: {label: Show the agent’s kinds, identifier: agent.kinds, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/agent.rs#cli]}
+  acceptance:
+    - {given: No library, when: Show the agent’s kinds, then: Give the kinds of requests and answers and of agents and permissions}
+
+- id: agent.ask
+  title: Ask in your own words
+  summary: A person writes what they want.
+  surfaces: [library]
+  interactions: [{trigger: Ask in your own words, result: Keep the request until an agent answers}]
+  control:
+    inputs:
+      - {name: text, label: What you want, type: string}
+    argv: [--json, --dir, owner, agent, ask, --brief, brief.json, {input: text}]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: []
+  accessibility: {label: Ask in your own words, identifier: agent.ask, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/agent.rs#cli]}
+  acceptance:
+    - {given: An app with the agent’s kinds, when: Ask in your own words, then: Keep the request until an agent answers}
+
+- id: agent.run
+  title: Answer what waits
+  summary: The agent answers waiting requests once and stops. Its program is a stand-in that always says the same.
+  surfaces: [library]
+  interactions: [{trigger: Answer what waits, result: Do what was asked and offer the rest}]
+  control:
+    argv: [--json, --dir, helper, agent, run, --brief, brief.json, --once, --command, 'bun "$COLOPHON_TEST_AGENT"']
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: []
+  accessibility: {label: Answer what waits, identifier: agent.run, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/agent.rs#run]}
+  acceptance:
+    - {given: A request that waits, when: Answer what waits, then: Do what was asked and offer the rest}
+
+- id: agent.show
+  title: See what became of it
+  summary: Show requests with what was done and what is offered.
+  surfaces: [library]
+  interactions: [{trigger: See what became of it, result: Tell done from offered}]
+  control:
+    argv: [--json, --dir, owner, agent, show, --brief, brief.json]
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: []}
+  copy: []
+  accessibility: {label: See what became of it, identifier: agent.show, notes: []}
+  design: []
+  depends_on: []
+  impact: medium
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/agent.rs#show]}
+  acceptance:
+    - {given: An answered request, when: See what became of it, then: Tell done from offered}
+
+- id: agent.respond
+  title: Answer a change
+  summary: The person takes an offer or declines it or undoes what was done.
+  surfaces: [library]
+  interactions: [{trigger: Answer a change, result: Change the record and keep the answer}]
+  control:
+    inputs:
+      - {name: verb, label: Answer, type: string, choices: [take, decline, undo]}
+      - {name: change, label: Change, type: string}
+    argv: [--json, --dir, owner, agent, {input: verb}, --brief, brief.json, {input: change}]
+    refusal: {exit: [2]}
+  states: [ready, completed, refused]
+  settings: []
+  data: {reads: [records], writes: [records]}
+  copy: []
+  accessibility: {label: Answer a change, identifier: agent.respond, notes: []}
+  design: []
+  depends_on: []
+  impact: high
+  applies_to: [cli]
+  verify_requires: [journey]
+  platforms:
+    cli: {status: implemented, source: [crates/colophon-cli/src/agent.rs#respond]}
+  acceptance:
+    - {given: A change that was done or offered, when: Answer a change, then: Change the record and keep the answer}

@@ -36,6 +36,7 @@ class SteppedStorage {
       read: name => step(() => this.files.get(name)?.slice()),
       write: async (name, bytes) => step(() => { this.files.set(name, bytes.slice()); }),
       remove: async name => step(() => { this.files.delete(name); }),
+      list: async prefix => step(() => [...this.files.keys()].filter(name => name.startsWith(prefix)).sort()),
       update: (name, decide) => step(() => { const next = decide(this.files.get(name)?.slice()); if (next === undefined) return false; this.files.set(name, next.slice()); return true; }),
     };
   }

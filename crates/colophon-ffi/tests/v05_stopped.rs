@@ -37,8 +37,8 @@ fn open(src: &MemSource, identity: &str, account: &str, saved: SavedState) -> Ar
 }
 fn empty() -> SavedState {
     SavedState {
-        verifier: vec![],
-        checkpoint: vec![],
+        verifier: vec![].into(),
+        checkpoint: vec![].into(),
         parts: vec![],
         kept: vec![],
     }
@@ -66,8 +66,6 @@ fn found(host: &mut Host, d: &str) -> Account {
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy: None,
         signers: vec![d.into()],
         rekey_signers: vec![d.into()],

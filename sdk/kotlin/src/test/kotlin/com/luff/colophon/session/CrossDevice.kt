@@ -204,7 +204,7 @@ private class CrossDriver {
                 val request = AccessRequest(info.member, info.label, info.kind, info.termsJson, info.raw)
                 // With `grant` ({expires, conditions}): the request's services, narrowed by an expiry and conditions.
                 val grant = c["grant"] as? Map<String, Any?>
-                if (grant != null) s.approve(request, pairing, ServiceGrant(expires = grant["expires"] as? String, conditionsJson = grant["conditions"] as? String))
+                if (grant != null) s.approve(request, pairing, ServiceGrant(request.services, expires = grant["expires"] as? String, conditionsJson = grant["conditions"] as? String))
                 else s.approve(request, pairing)
                 approval = null; approvalRequest = null
             }

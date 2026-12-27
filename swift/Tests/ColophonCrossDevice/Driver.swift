@@ -225,7 +225,7 @@ private struct Transport: HomeTransport {
             let request = AccessRequest(id: info.member, label: info.label, kind: info.kind, termsJSON: info.termsJson, record: info.raw)
             // With `grant` ({expires, conditions}): the request's services, narrowed by an expiry and conditions.
             if let grant = c["grant"] as? [String: Any] {
-                try await s.approve(request, pairing: pairing, services: ServiceGrant(expires: grant["expires"] as? String, conditionsJSON: grant["conditions"] as? String))
+                try await s.approve(request, pairing: pairing, services: ServiceGrant(services: request.services, expires: grant["expires"] as? String, conditionsJSON: grant["conditions"] as? String))
             } else {
                 try await s.approve(request, pairing: pairing)
             }
@@ -246,7 +246,7 @@ private struct Transport: HomeTransport {
         case "blob": return try await s.blobData(namespace: "reading.saved", digest: text("digest")).base64EncodedString()
         case "prefetch": try await s.prefetchBlob(namespace: "reading.saved", digest: text("digest"))
         case "act": try await s.performAct(text("act"), arguments: Data(text("args").utf8))
-        case "cancel": try await s.cancelChanges()
+        case "cancel": _ = try await s.cancelAllChanges()
         case "transfer":
             let sealed = try await s.transferSeed(pairing: pairing!)
             return ["enc": sealed.enc.base64EncodedString(), "ciphertext": sealed.ciphertext.base64EncodedString()]

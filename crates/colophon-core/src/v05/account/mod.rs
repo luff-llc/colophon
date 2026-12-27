@@ -138,34 +138,46 @@ pub(crate) mod take_back;
 pub use combine::{CloseAsideHost, CloseAsideKeys, CloseAsideReason};
 #[path = "../../imports.rs"]
 pub mod imports;
-pub use imports::{CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
+pub use imports::{BringIn, CombineHost, CombinePlan, CopyPlan, ImportIssue, ImportReport};
 mod upgrade;
-pub use upgrade::{NamespaceCheck, UpgradeCheck};
+pub use upgrade::{LeftBehind, MergeCheck, NamespaceBefore, NamespaceCheck, UpgradeCheck};
 mod law_view;
+mod lost;
+pub(crate) use lost::HeldRecords;
+pub use lost::{CameSecond, LostChange};
+pub(crate) use unsent::refusal;
+pub use unsent::{NewerWrite, Unsent, UnsentChange, UnsentChanges, UnsentRefusal, UnsentStep};
 pub use law_view::LawView;
+mod modules;
 mod create;
 mod derived;
+mod files;
 #[doc(hidden)]
 pub use derived::set_fold_snapshot_interval;
-pub(crate) use derived::wipe_value;
+pub(crate) use derived::{carries, model_kind, wipe_value};
 mod read;
 mod stored;
+mod suggest_list;
+pub(crate) use tool_call::operation_of;
+pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
 mod unlock;
+mod unsent;
 
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
 
 pub use action::{
-    new_key_statement, proven_key, read_offered_key, ActionInfo, CallTarget, Finished, HomeCall,
-    LawChange, LawEvidence, PendingAction, SignerChoice, UnprovenKey,
+    admitted_request, check_added_roles, new_key_statement, proven_key, read_offered_key, ActionInfo,
+    Admission, CallTarget, Finished, HomeCall, HomeRequestFetched, LawChange, LawEvidence,
+    LawStatement, PendingAction, SignerChoice, UnprovenKey,
 };
 #[cfg(feature = "v5-writers")]
 pub use action::{AddController, AddMode, Change, KeyringEdit, RevokeKeep};
 pub use create::{
     check_expiring_home, default_policy, CreateParams, CreateProgress, Creation, LibraryExpiry,
 };
-pub use read::Standing;
+pub use read::{Standing, UPKEEP_TURN_MS};
 pub use read::{
     ControllerInfo, HomeInfo, LedgerLine, MemberInfo, Notices, OwedInfo, PendingTransition, Policy,
     ProposalInfo, RemovalFollowUp, SeenActivation, WaitingLaw,
@@ -345,15 +357,37 @@ pub struct Work {
     pub fold_applied: u64,
 }
 
-/// A [`FoldSnapshot`] as a save writes it: the state as JSON text written straight from the fold, the order borrowed.
+/// A [`FoldSnapshot`] as a save writes it, the order borrowed. The state's text is written after it, not inside it.
 #[derive(Serialize)]
 pub(crate) struct FoldOut<'a> {
     pub namespace: &'a str,
     pub print: String,
-    pub state: Box<serde_json::value::RawValue>,
+    #[serde(skip)]
+    pub state: String,
     pub order: &'a [String],
     pub clock: u64,
     pub applied: u64,
+}
+
+/// A saved fold read back, without the history it is checked against ([`Account::import_folds`]).
+pub(crate) struct FoldBack {
+    snap: FoldSnapshot,
+    saved: std::sync::Arc<[u8]>,
+    /// As a module's fold.
+    state: crate::Result<crate::domain::State>,
+    hashes: Vec<[u8; 32]>,
+}
+impl FoldBack {
+    pub(crate) fn new(snap: FoldSnapshot, saved: std::sync::Arc<[u8]>, modules: &crate::domain::ModuleRegistry) -> Self {
+        let (hashes, state) = crate::v05::engine::both(
+            || crate::engine::prefix_hashes(&snap.order),
+            || crate::domain::State::restore(&snap.namespace, None, modules, text(&saved)),
+        );
+        Self { snap, saved, state, hashes }
+    }
+}
+fn text(saved: &[u8]) -> &str {
+    std::str::from_utf8(saved).unwrap_or_default()
 }
 
 /// One namespace's fold, as a sealed checkpoint carries it.
@@ -363,8 +397,6 @@ pub struct FoldSnapshot {
     pub namespace: String,
     /// The hash of the verified standing it was made under, hex.
     pub print: String,
-    /// The domain state.
-    pub state: serde_json::Value,
     /// The digests folded, in fold order.
     pub order: Vec<String>,
     /// The highest clock folded.
@@ -479,6 +511,20 @@ pub struct Account {
     /// The member-local request ledger of tool calls, by request ID: reservations of calls in
     /// flight and receipts of finished ones (`tool_call.rs`). Never an input to a verdict.
     tool_ledger: BTreeMap<String, ToolLedgerEntry>,
+    /// The seals to this member that do not hold their epoch's key, by epoch: not tried again.
+    bad_shares: BTreeSet<(String, u64, Vec<u8>)>,
+    lost: lost::LostCache,
+    /// The changes that came second the person has answered ([`Account::answer_came_second`]).
+    answered: BTreeSet<String>,
+    /// Keys of changes that came second, to open what this member wrote with them (`lost.rs`), each with the share it came in.
+    lost_keys: Vec<(unlock::EpochAgreement, crate::v05::records::EpochKeys)>,
+}
+
+impl Account {
+    /// The home that records an entry made now, which some entries need to count.
+    pub(crate) fn recording_home(&self) -> Option<String> {
+        self.d.auth.state().recording_home(self.now_ms)
+    }
 }
 
 impl std::fmt::Debug for Account {
@@ -565,7 +611,9 @@ fn union(into: &mut Objects, from: &Objects) -> bool {
         }
         dst.sort();
     }
-    grew
+    let before = into.libraries.clone();
+    into.libraries.extend(&from.libraries);
+    grew || into.libraries != before
 }
 /// Held heads above which the account prunes them ([`prune_heads`]): half of what a view takes
 /// ([`crate::v05::calls::MAX_VIEW_HEADS`]), so pruning, and the replay it costs, is rare.
@@ -943,6 +991,10 @@ impl Account {
             d,
             first_seen: BTreeMap::new(),
             tool_ledger: BTreeMap::new(),
+            bad_shares: BTreeSet::new(),
+            lost: lost::LostCache::default(),
+            lost_keys: Vec::new(),
+            answered: BTreeSet::new(),
         };
         a.note_pending();
         Ok(a)
@@ -1358,6 +1410,10 @@ impl Account {
             .stopped
             .or_else(|| self.persisted.stop_floor().map(|(s, _)| s))
     }
+    /// Whether a home serves, as the next entry, one that keys of this library signed and this version refused.
+    pub(crate) fn serves_unreadable(&self, entries: &[Vec<u8>]) -> bool {
+        crate::v05::history::serves_unreadable(&self.d.verdict, entries)
+    }
     /// §1 "A stop": a stopped reader's host builds no entry, transition, veto, record or move
     /// step and asks to be updated: `newerFormat`.
     pub(crate) fn refuse_if_stopped(&self) -> Result<()> {
@@ -1485,8 +1541,7 @@ impl Account {
                 .checkpoint()
                 .map_err(|e| crate::v05::malformed(e.0))?;
             require(
-                state.get() == overlay_state.get()
-                    && admitted == serde_json::to_string(&all).unwrap_or_default(),
+                state == overlay_state && admitted == serde_json::to_string(&all).unwrap_or_default(),
                 "the live overlay differs from a fold of the merged order",
             )?;
         }
@@ -2087,19 +2142,22 @@ impl Account {
     /// Take namespace folds back from a checkpoint whose seal verified. They are used only
     /// when the verified standing they were made under (the print) and the operations folded
     /// are exactly those the judgement now yields, as a prefix.
-    /// Takes back the folds of a saved state. `saved` is the state's JSON as the part held it: kept as the fold's
+    /// Takes back the folds of a saved state. `saved` is the state's text as the part held it: kept as the fold's
     /// snapshot at its length, so a late record rewinds there and resuming serializes nothing.
-    pub(crate) fn import_folds(&mut self, snaps: Vec<(FoldSnapshot, std::sync::Arc<[u8]>)>) {
-        for (s, saved) in snaps {
-            let Ok(state) = crate::domain::State::restore(
-                &s.namespace,
-                self.d.auth.kinds(&s.namespace),
-                self.modules(),
-                s.state,
-            ) else {
+    /// Returns the namespaces whose state is not taken, as one its module has outgrown: they fold from their records.
+    pub(crate) fn import_folds(&mut self, folds: Vec<FoldBack>) -> Vec<String> {
+        let mut refused = Vec::new();
+        for FoldBack { snap: s, saved, state, hashes } in folds {
+            // Read back as a module's, before the history was known; a namespace whose kinds the history declares
+            // folds by those instead.
+            let state = match self.d.auth.kinds(&s.namespace) {
+                None => state,
+                kinds => crate::domain::State::restore(&s.namespace, kinds, self.modules(), text(&saved)),
+            };
+            let Ok(state) = state else {
+                refused.push(s.namespace);
                 continue;
             };
-            let hashes = crate::engine::prefix_hashes(&s.order);
             let at = crate::engine::Snapshot {
                 position: s.order.len(),
                 digest: hashes.last().copied().unwrap_or([0; 32]),
@@ -2126,6 +2184,7 @@ impl Account {
                 ),
             );
         }
+        refused
     }
     /// The record-layer view of the verified history, for the engine (crate-private: it holds
     /// no secret, but the engine must not take verified state from a caller, so it reads this).
@@ -2150,7 +2209,7 @@ impl Account {
 
     /// Refusal handling compares law standing against the prefix the home acknowledged.
     pub(crate) fn authority_prefix(&self, seq: u64) -> Option<crate::v05::history::State> {
-        let anchor = self.branch_digests().get(seq.checked_sub(1)? as usize)?;
+        let anchor = crate::v05::encoding::nth(self.branch_digests(), seq)?;
         crate::v05::history::home::verify_branch(
             &self.objects,
             &self.persisted,
@@ -2546,7 +2605,7 @@ pub fn request_info(raw: &[u8]) -> Result<AccessRequest> {
     Ok(AccessRequest {
         raw: raw.to_vec(),
         member: req.member_id(),
-        label: req.label.clone(),
+        label: crate::v05::names::shown(&req.label),
         kind: body
             .get("kind")
             .and_then(serde_json::Value::as_str)

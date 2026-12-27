@@ -13,7 +13,7 @@ use crate::model::Denial;
 use crate::v05::account::Changes;
 use crate::v05::encoding::{canonical, encode_base64};
 use crate::v05::live::{live_path, LiveVerdict};
-use crate::v05::records::{operation_id, HeldRecord, OperationHeader};
+use crate::v05::records::{operation_id, plaintext_bytes, HeldRecord, OperationHeader};
 use crate::v05::write::{format_date, SignatureResult, SigningStep};
 use crate::v05::{malformed, require, Failure, Reason, Result};
 use serde_json::{json, Value};
@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 pub struct PendingLive {
     step: SigningStep,
     body: Vec<u8>,
+    /// The entry it was prepared on.
+    on: Option<String>,
     state_path: String,
     history_path: String,
     /// The predecessor's retained copy, `(ops path, exact bytes)`, when this write continues a
@@ -252,7 +254,7 @@ impl<S: RecordSource> Engine<S> {
             "id": "", "kind": kind, "v": 1, "clock": generation,
             "authority": authority, "created": created, "payload": payload,
         });
-        let id = operation_id(namespace, &author, epoch, &nonce, &plain)?;
+        let id = operation_id(auth.state().is_v1(), namespace, &author, epoch, &nonce, &plain)?;
         plain["id"] = json!(id);
         let sketch = OperationHeader {
             body: Vec::new(),
@@ -272,7 +274,7 @@ impl<S: RecordSource> Engine<S> {
             unknown: Default::default(),
         };
         let ciphertext =
-            crate::crypto::seal(key.expose(), &nonce, &canonical(&plain)?, &sketch.aad()?)
+            crate::crypto::seal(key.expose(), &nonce, &plaintext_bytes(auth.state().is_v1(), &plain)?, &sketch.aad()?)
                 .map_err(|e| malformed(e.to_string()))?;
         let body = canonical(&json!({
             "protocol": "colophon/operation/5",
@@ -353,6 +355,7 @@ impl<S: RecordSource> Engine<S> {
         Ok(Ok(PendingLive {
             step,
             body,
+            on: self.account.branch_digests().last().cloned(),
             history_path: format!("history/{author}/{namespace}/{generation:012}-{id}.json"),
             state_path,
             retain,
@@ -369,8 +372,12 @@ impl<S: RecordSource> Engine<S> {
         signature: SignatureResult,
     ) -> Result<LiveWritten> {
         self.check_ready()?;
-        // A live write prepared before the stop is not finished (§1 "A stop").
+        // A live write prepared before the stop is not finished (§1 "A stop"), nor one before the close.
         self.account.refuse_if_stopped()?;
+        if self.account.is_closing() {
+            return Err(crate::v05::Failure::Refused(crate::v05::Reason::NotGranted));
+        }
+        self.account.refuse_if_replaced(pending.on.as_ref())?;
         require(
             signature.assertion.is_none() && signature.signature.len() == 64,
             "a live header is signed raw",

@@ -34,6 +34,7 @@ mod engine;
 mod fault;
 mod gateway;
 mod join;
+mod offer;
 mod pairing;
 mod session;
 #[macro_use]
@@ -50,13 +51,17 @@ pub use create::{
     account_new_key_statement, account_proven_key_json, AccountCreation,
 };
 pub use device::{
-    device_decisions, device_home_refusal, device_pair_write, device_reason_info, device_step,
+    device_decisions, device_home_refusal, device_journey_step, device_pair_write,
+    device_reason_info, device_reason_words, device_step,
 };
 pub use engine::{AccountBlobWriter, AccountEngine, AccountLiveWrite};
+#[cfg(feature = "native05")]
+pub use engine::{CloseAsideSessionHost, CombineSessionHost};
 pub use fault::{AccountError, REFUSAL_REASONS};
 pub use gateway::*;
 pub use join::*;
 pub use now_playing::*;
+pub use offer::ChangeOffer;
 pub use pairing::{AccountPairing, PairingFailureLimiter, PairingTransferKey};
 pub use sessions::{
     session_clock_sample, session_default_policy, session_validate_policy, SessionAccountView,
@@ -177,6 +182,7 @@ impl colophon_core::engine::RecordSource for Source {
             colophon_core::Error(e.detail_text())
         })
     }
+    #[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
     fn read_many(&self, paths: &[String]) -> Vec<colophon_core::Result<Vec<u8>>> {
         let _in = InHost::enter(&self.busy);
         let failed = |e: &AccountError| colophon_core::Error(e.detail_text());
@@ -184,7 +190,7 @@ impl colophon_core::engine::RecordSource for Source {
             Ok(answers) => answers
                 .into_iter()
                 .map(|a| match a.error {
-                    None => Ok(a.bytes),
+                    None => Ok(a.bytes.into()),
                     Some(detail) => {
                         let e = AccountError::host(detail);
                         self.note(&e);

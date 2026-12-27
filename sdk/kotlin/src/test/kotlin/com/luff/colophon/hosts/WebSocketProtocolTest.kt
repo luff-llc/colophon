@@ -26,9 +26,10 @@ class WebSocketProtocolTest {
         ScriptedPeer { c ->
             c.readRequest(); c.accept()
             c.write(text("ab", fin = false) + frame(9, "p1".toByteArray()) + frame(0, "c€".toByteArray()))
-            val pong = c.readFrame()
-            check(pong.opcode == 0xA && pong.text == "p1") { "the ping was answered with its payload" }
-            repeat(3) { check(c.readFrame().opcode == 1) }
+            // The messages are sent from another thread than the pong, so it may come before, between or after them.
+            val sent = List(4) { c.readFrame() }
+            check(sent.single { it.opcode == 0xA }.text == "p1") { "the ping was answered with its payload" }
+            check(sent.count { it.opcode == 1 } == 3)
             c.write(close(4008))
             c.readUntilClose()
         }.use { peer ->

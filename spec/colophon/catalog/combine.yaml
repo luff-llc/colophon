@@ -33,8 +33,14 @@
       source: [crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/mcp.rs]
       tests: [crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close]
     swift: {status: partial, source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#previewCombineAside, crates/colophon-ffi/src/v05/api/engine.rs#bring_in_plan_json], tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary]}
-    kotlin: {status: partial, source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeImported], tests: []}
-    js: {status: partial, source: [crates/colophon-wasm/src/v05/mod.rs], tests: []}
+    kotlin:
+      status: partial
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/CombineWorker.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/CombinePlan.kt]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#theEarlierLibraryClosesIntoTheOneItsRecordsAreIn]
+    js:
+      status: partial
+      source: [crates/colophon-wasm/src/v05/mod.rs, js/src/session/journey.ts]
+      tests: ["js/test05/foundation.test.ts#another library comes in as one journey, and can be taken out again"]
   acceptance:
     - given: Two libraries contain the same book with different ratings.
       when: A device previews a combine.
@@ -71,10 +77,13 @@
       source: [crates/colophon-cli/src/owner.rs, crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/copy.rs]
       tests: [crates/colophon-cli/tests/rehearsal.rs#create_and_combine_refuse_expiry_on_an_ordinary_home, crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close]
     kotlin:
-      status: partial
-      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start]
+      status: implemented
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#enableTestLibraryExpiry]
       tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceAppsTest.kt#aTestLibrarySyncsAtItsProvisionedAddress]
-    js: {status: missing, source: [], tests: []}
+    js:
+      status: implemented
+      source: [js/src/session/session.ts#create, js/src/session/worker.ts#checkTestLibrary]
+      tests: ["js/test05/foundation.test.ts#a test library ends on its signed day, and only a loopback or staging home may keep one"]
     swift:
       status: implemented
       source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#start]
@@ -106,6 +115,8 @@
       result: The app keeps using the earlier library and shows how to finish approval on the other device.
     - trigger: The owner runs colophon approve CODE again for the same request and confirms it.
       result: Once the permission syncs, the app brings in the records, catches up with edits made during the wait and switches to the kept library.
+    - trigger: A bring-in that waited finishes while the person uses the app, such as soon after a launch.
+      result: What is on screen stays. The kept library takes the earlier one's place in one step, and changes made during it go into the kept library.
     - trigger: Choose Take Them Out Again and confirm the reviewed removal.
       result: The app stays on the kept library until the removal syncs. If interrupted, it checks what remains before returning to the earlier library.
     - trigger: Relaunch at any step.
@@ -114,7 +125,7 @@
   settings: []
   data:
     reads: [kept library history, earlier library records, pending import permission]
-    writes: [import publications, this app's journey choice (device only)]
+    writes: [import publications, this app's journey choice (library.devices records)]
   copy: []
   accessibility: {label: Bring another library in, identifier: library.journey, notes: []}
   design: []
@@ -123,21 +134,24 @@
   platforms:
     core:
       status: partial
-      source: [crates/colophon-core/src/imports.rs#bring_in_plan]
-      tests: []
+      source: [crates/colophon-core/src/imports.rs#bring_in_plan, crates/colophon-core/src/device/journey.rs#journey_step]
+      tests: [crates/colophon-core/tests/device.rs#the_journey_steps_from_the_engines_plan]
     cli:
       status: partial
       source: [crates/colophon-cli/src/owner.rs#approve_bring_in]
       tests: [crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close, crates/colophon-cli/tests/rehearsal.rs#a_phones_bring_in_code_is_approved_in_one_command]
     kotlin:
       status: partial
-      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#start, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#removeImported]
-      tests: []
-    js: {status: missing, source: [], tests: []}
+      source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryJourney.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryJourneyFlow.kt, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/DeviceLibraryFlow.kt#reviewBringIn]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#theAppsOwnLibraryWorksUntilItsRecordsAreInTheOtherOneAndTheyCanComeBack, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#theEarlierLibraryClosesIntoTheOneItsRecordsAreIn]
+    js:
+      status: partial
+      source: [js/src/session/journey.ts, js/src/session/decisions.ts]
+      tests: ["js/test05/foundation.test.ts#another library comes in as one journey, and can be taken out again"]
     swift:
       status: partial
       source: [swift/Sources/ColophonSession/LibraryJourney.swift, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#refreshJourney]
-      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive]
+      tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#theJourneyKeepsTheEarlierLibraryWorkingUntilTheRecordsArrive, swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary, swift/Tests/ColophonSessionTests/LibraryContinuationTests.swift#aChangeLeftForTheEarlierLibraryGoesIntoTheOneThatTookItsPlace]
   acceptance:
     - given: Two libraries on one device and the kept library's only key on another device.
       when: The person chooses Not Now, then Bring Them In. The owner starts approval on the key device. The person saves records before and after relaunch during the wait.
@@ -145,6 +159,9 @@
     - given: The safety period has ended and the owner has reviewed and confirmed the same request again on the key device.
       when: The app receives permission and finishes bringing in the records.
       then: The kept library opens with the original records and both edits. It stays selected after relaunch.
+    - given: The app is open on its earlier library when a waiting bring-in finishes.
+      when: The kept library takes its place, or can't open.
+      then: The app never leaves its open state. It is handed the kept library's session once, or keeps the earlier library, writable. No change is lost or made twice.
     - given: The person confirmed Take Them Out Again and the upload stopped after local removal.
       when: The person reopens the app, restores sync and checks the removal.
       then: The kept library stays selected until sync succeeds. If no records remain to remove, the person can return to the earlier library without signing a second removal.

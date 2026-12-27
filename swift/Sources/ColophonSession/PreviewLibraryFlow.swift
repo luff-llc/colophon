@@ -27,9 +27,18 @@ import Observation
     public private(set) var protection: LibraryProtection
     public var isOffline = false
     public var passkeyNudgeDue = false
+    public var followAlong: Bool? = false
+    public func setFollowAlong(_ on: Bool) { followAlong = on }
     public internal(set) var canAskAnotherDevice = true
     /// Devices waiting at the home, for a preview of Let a Device In and the Library page's notice.
     public var waitingRequests: [LibraryJoinRequest] = []
+    /// The changes that wait, for a preview of Waiting Changes.
+    public var waitingChanges: [LibraryWaitingChange] = []
+    public var stopsBringIn = false
+    /// Whether the app that asks to come in is new enough, for `read(code:)` and `letIn(shortCode:)`.
+    public var appAge = LibraryAppAge.fine
+    /// The question about devices a change would leave behind, for a preview of it.
+    public var leavingBehind: LibraryLeavingBehind?
     /// The short code From Another Device shows, for a preview of that screen.
     public var anotherDevice: AnotherDeviceCode?
     public private(set) var awaitingCodeFrom: String?
@@ -64,6 +73,7 @@ import Observation
     /// Asked to be let in, and how many times it checked.
     private(set) var checks = 0
     private var approved = false
+    private var allowed: String?
     private var setAside = 0
 
     static let device = "iPhone"
@@ -95,6 +105,11 @@ import Observation
         self.init(state: .starting, protection: .thisDeviceOnly, passkeyHere: passkey)
         self.journey = journey
     }
+
+    /// A launch that couldn't read the library with the person's decision, for a preview of that screen:
+    /// `PreviewLibraryFlow(state: .cannotOpen(.choiceUnread(PreviewLibraryFlow.unreadChoice)))`.
+    public nonisolated static let unreadChoice = UnreadChoice(pair: LibraryPair(source: "earlier", kept: "kept"), unread: .earlier,
+        unreadName: "Reader’s library", otherName: "your library", needsUpdate: false, choiceKnown: false)
 
     func put(_ state: LibraryState) { self.state = state }
     public func show(_ kind: LibraryNotice.Kind) { notice = LibraryNotice(kind: kind) }
@@ -211,11 +226,49 @@ import Observation
         }
     }
 
+    public func finishChange(_ shown: LibraryWaitingChange) async {
+        calls.append("finishChange")
+        await work {
+            guard let change = waitingChanges.first(where: { $0.id == shown.id }) else { show(.changeNoLongerWaits); return }
+            guard change.does == shown.does else { show(.changeReadsDifferently); return }
+            switch change.finish {
+            case .now: waitingChanges.removeAll { $0.id == shown.id }
+            case .later: show(.changeWaiting(until: change.isRecorded ? change.due : nil))
+            case .elsewhere: show(.changeNotFinishedHere)
+            }
+        }
+    }
+    public func stopChanges(_ shown: [LibraryWaitingChange]) async {
+        calls.append("stopChanges")
+        await work {
+            guard !waitingChanges.isEmpty else { show(.changeNoLongerWaits); return }
+            guard LibraryWaitingChange.same(shown, waitingChanges) else { show(.waitingChanged); return }
+            let gone = shown.map(\.id).filter { read in !waitingChanges.contains { $0.id == read } }
+            if !gone.isEmpty { show(.changesStopped(StoppedChanges(gone: gone))) }
+            waitingChanges = []
+        }
+    }
+    public func stopAllChanges() async {
+        calls.append("stopAllChanges")
+        await work { waitingChanges = [] }
+    }
+    /// A sample of a change whose wait is over: it removes one key and lets a tablet in.
+    public static func sampleWaitingChange(now: Date = Date()) -> LibraryWaitingChange {
+        var does = LibraryWaitingChange.Effects()
+        does.removesKeys = [.init(name: "Sam’s Mac")]
+        does.letsIn = [.init(name: "Sam’s iPad")]
+        return LibraryWaitingChange(id: "change", madeBy: .init(name: "Sam’s iPhone"), does: does, isRecorded: true,
+                                    due: now.addingTimeInterval(-3600), finish: .now)
+    }
+
     public func askAnotherDevice() async {
         calls.append("askAnotherDevice")
         let approvers: [String] = if case .newDeviceWaiting(let names) = journey { names } else { ["Sam’s iPad"] }
-        state = .waiting(WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
-                                          approvers: approvers, canUsePasskey: passkeyHere))
+        var waiting = WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
+                                       approvers: approvers, canUsePasskey: passkeyHere)
+        waiting.check = Self.sampleCheck
+        waiting.comparesCheck = true
+        state = .waiting(waiting)
     }
 
     /// The other device scanned the code and allowed this one.
@@ -224,7 +277,24 @@ import Observation
     public func checkAgain() async {
         calls.append("checkAgain")
         checks += 1
-        if approved, case .waiting = state { letIn(743) }
+        guard approved, case .waiting(var waiting) = state else { return }
+        guard waiting.comparesCheck else { return letIn(743) }
+        waiting.wasLetIn = true
+        state = .waiting(waiting)
+    }
+
+    public func joiningCheckMatches(_ shown: WaitingForDevice) async {
+        calls.append("joiningCheckMatches")
+        guard case .waiting(var waiting) = state, waiting.comparesCheck, waiting.code == shown.code else { return }
+        waiting.comparesCheck = false
+        state = .waiting(waiting)
+        if approved { letIn(743) }
+    }
+    public func joiningCheckDiffers(_ shown: WaitingForDevice) async {
+        calls.append("joiningCheckDiffers")
+        guard case .waiting(let waiting) = state, waiting.comparesCheck, waiting.code == shown.code else { return }
+        state = .open(.created)
+        notice = LibraryNotice(kind: .joiningCheckDiffered(restored: false))
     }
 
     public func stopWaiting() async {
@@ -232,16 +302,58 @@ import Observation
         if case .waiting = state { state = .open(.created) }
     }
 
-    public func read(code: String) async -> DeviceAsking? {
+    public func read(code: String, from source: CodeSource) async -> DeviceAsking? {
         calls.append("read")
         guard code.contains("preview-request") else { return nil }
-        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        return asking(from: source)
     }
+    private func asking(from source: CodeSource) -> DeviceAsking {
+        var asking = DeviceAsking(id: Self.sampleRequestID, name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        asking.appAge = appAge
+        if source == .relayed { asking.check = Self.sampleCheck }
+        asking.comparesCheck = source == .relayed
+        reviewed = asking.reviewID
+        unconfirmed = asking.comparesCheck
+        return asking
+    }
+    /// A sample of the check both devices show.
+    public static let sampleCheck = "K7QF 9M2T XC4D"
+    /// The request under review, the last one read; nil once its check differed. An older copy counts for nothing.
+    private var reviewed: UUID?
+    private var unconfirmed = false
 
-    public func allow(_ asking: DeviceAsking) async {
-        calls.append("allow")
-        await work { devices.append(LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())) }
+    public func confirmCheck(of asking: DeviceAsking) async -> DeviceAsking? {
+        calls.append("confirmCheckOf")
+        guard reviewed == asking.reviewID else { return nil }
+        unconfirmed = false
+        var asking = asking
+        asking.comparesCheck = false
+        return asking
     }
+    public func checkDoesNotMatch(of asking: DeviceAsking) async {
+        calls.append("checkDoesNotMatchOf")
+        guard reviewed == asking.reviewID else { return }
+        reviewed = nil
+        waitingRequests.removeAll { $0.id == asking.id }
+        notice = LibraryNotice(kind: .checkDiffered(name: asking.name, kind: asking.kind))
+    }
+    @discardableResult public func allow(_ asking: DeviceAsking) async -> Bool {
+        calls.append("allow")
+        guard reviewed == asking.reviewID, !unconfirmed else {
+            notice = LibraryNotice(kind: .checkNotCompared(name: asking.name))
+            return false
+        }
+        allowed = asking.id
+        await work {
+            var device = LibraryDevice(id: asking.id, name: asking.name, isThisDevice: false, added: Date(), lastSeen: Date())
+            device.services = asking.allowedServices
+            devices.append(device)
+        }
+        return devices.contains { $0.id == asking.id }
+    }
+    public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowed == asking.id }
+    public func continueLeavingBehind() async { calls.append("continueLeavingBehind"); leavingBehind = nil }
+    public func keepEveryone() { calls.append("keepEveryone"); leavingBehind = nil }
     public func refuse(_ asking: DeviceAsking) async { calls.append("refuse") }
     public func dontAllow(_ request: LibraryJoinRequest) async {
         calls.append("dontAllow")
@@ -254,31 +366,35 @@ import Observation
             return nil
         }
         letInProblem = nil
-        return DeviceAsking(id: "ipad", name: "Sam’s iPad", reads: ["books", "notes"], changes: ["books"])
+        return asking(from: .relayed)
     }
     public func stopAskingAnotherDevice() async {
         calls.append("stopAskingAnotherDevice")
         anotherDevice = nil
     }
+    private static let sampleRequestID = "0123456789abcdef0123456789abcdef"
     /// A sample of a device waiting at the home, asked an hour ago.
     public static func sampleJoinRequest(now: Date = Date()) -> LibraryJoinRequest {
-        LibraryJoinRequest(id: "0123456789abcdef0123456789abcdef", name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
+        LibraryJoinRequest(id: sampleRequestID, name: "Sam’s iPad", reads: ["reading.books", "reading.notes"],
                            changes: ["reading.books"], asked: now.addingTimeInterval(-3600), ends: now.addingTimeInterval(7 * day - 3600),
                            code: "preview-request")
     }
-    public func removeDevice(_ id: String) async {
+    public func removeDevice(_ shown: LibraryDevice) async {
         calls.append("removeDevice")
-        await work { devices.removeAll { $0.id == id && !$0.isThisDevice } }
+        await work {
+            devices.removeAll { $0.id == shown.id && !$0.isThisDevice }
+            if shown.mayHoldKey { show(.deviceMayHoldKey(name: shown.name)) }
+        }
     }
     public func removeAccess(_ id: String) async {
         calls.append("removeAccess")
         await work { access.removeAll { $0.id == id } }
     }
 
-    public func addHome(address: URL, setupCode: String?) async {
+    public func addHome(address: String, setupCode: String?) async {
         calls.append("addHome")
         guard keys.filter(\.changesKeys).count >= 2 else { notice = LibraryNotice(kind: .homeNeedsSecondKey); return }
-        guard address.scheme == "https", let host = address.host() else { notice = LibraryNotice(kind: .homeAddressInvalid); return }
+        guard let address = DeviceLibraryFlow.typedHome(address, allowingLoopbackHTTP: false), let host = address.host() else { notice = LibraryNotice(kind: .homeAddressInvalid); return }
         await work { extraHomes.append(LibraryHome(id: host, name: host, address: address, isDefault: false, isMain: false, unreachable: false)) }
     }
 
@@ -310,6 +426,15 @@ import Observation
         calls.append("leave")
         state = .open(.created)
         protection = .thisDeviceOnly
+    }
+
+    public func askToBeLetInAgain(withPasskey: Bool) async {
+        calls.append("askToBeLetInAgain")
+        if withPasskey { return letIn(743) }
+        var waiting = WaitingForDevice(code: "https://id.example/join#preview-request-0123456789abcdef", link: URL(string: "https://id.example/join#preview"),
+                                       approvers: ["Sam’s iPad"], canUsePasskey: passkeyHere)
+        waiting.check = Self.sampleCheck
+        state = .waiting(waiting)
     }
 
     /// Items moved aside by `setAsideAndContinue()`, never deleted.

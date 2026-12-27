@@ -1,9 +1,9 @@
-# Known issues in 0.6.0
+# Known issues
 
-What 0.5.0 does not do as a protocol is [spec §21.1](../spec/colophon-0.5.md#211-what-050-does-not-do),
-and the freeze conditions still open are in [§21](../spec/colophon-0.5.md#21-conformance-and-freeze).
-This page lists the implementation gaps beside them: none changes a format, and each is closed
-in 0.5.x or in a host.
+What the protocol itself does not do is in [§21.1 of the 0.5 specification](../spec/colophon-0.5.md#211-what-050-does-not-do),
+and what is open or judged by only one reader in the 1.0 format is in
+[its format list](../conformance/1.0/format.json) (`open`, `oneReader`). This page lists the gaps in the
+implementations beside them. None changes a format.
 
 ## Sessions
 
@@ -20,6 +20,13 @@ in 0.5.x or in a host.
   drops what the member wrote in the namespaces it does not hold. Revoke from an app or device
   that holds every namespace the member wrote in when keeping matters; making the revoking engine
   fetch every namespace first is a 0.5.x change (no format changes).
+- **An older choice between two libraries can come back.** When the kept library can't record a new choice (this device
+  was let in only to read it, for example), the choice is kept in the earlier library or on the device instead, and an
+  older recorded choice can win over it at the next launch. Copying items in doesn't start by itself when the places on
+  this device disagree: the app asks again.
+- **A device can get `library.devices` although its approver left it out.** When someone lets a device in through the API or
+  the CLI without that collection, and the device had asked to write it, the next catalog setup by a device with the owner
+  key gives it. It holds only the devices' own choices, no items.
 - **Fixed on `main` for 0.6** (not in any 0.5.x release):
   - a member whose grant names no namespaces (a service or identity-only member), or none of the
     app's `libraryNamespaces`, could be reported `ready` without its expiry, revocation or
@@ -47,11 +54,53 @@ in 0.5.x or in a host.
   - the JS session did not load a member's engine when there was nothing to unlock, so a revoked
     member reopening cold came out `failed` instead of `denied`.
 
+## Older builds in a library
+
+A change that some devices couldn't read now waits for a person ([session.md](session.md#devices-that-cant-follow)). What stays:
+
+- **Homes come first.** Only a home that keeps readers can say who follows. Until a library's home runs this version, every
+  other device is named as one that may not follow, and the packed storage format is not written.
+- **Builds that say nothing count as level 0**, the level of 0.7.0. Those that already read further are named too, until
+  their app is updated or they have read a change that proves it (development builds after 0.7.0 read level 1). A build
+  older than 0.7.0 may stop at a change that asks nothing of 0.7.0, and no one is told beforehand.
+- **For a week after an app is updated** its earlier version, which gave no name, still shows beside it: apps on a device
+  can share one key, so the two can't be told apart sooner.
+- **The Swift session packs nothing yet**, also when every member reads packs: an app from before that may share the folder and
+  be on no list. The next two are for a host that does pack.
+- **Packing waits 30 days** after a home starts to keep readers, and for every device that called in the last 30 days.
+- **Packing waits for every member too.** A device or agent that is still in the library but on no home's list keeps the
+  packed format off until it calls or is removed, and so does a list older than 24 hours.
+- **A listed device silent for 30 days** holds up neither packing nor what an app writes by itself. It may have to be updated
+  when it returns.
+- **Stuck is seen only from signed calls.** An older build that stops before it signs one shows as away, or as needing an
+  update when the change it stopped at asks for one.
+
+## Storage folder
+
+- **A library with a damaged pack does not open** (Swift `FolderMedium`, which keeps many settled records in one file under
+  `packs/`). Nobody can tell which records it held, so listing the folder throws an error that names the pack. The library
+  opens again once the pack is whole, for example from a backup. Otherwise it can be left, which keeps the folder aside,
+  and joined again from its home or another device. Nothing fetches only the missing records. The same goes for a pack
+  the app may not read; one that is still in iCloud is waited for.
+- **Only a pack's list is checked when it is read.** Damage inside a record of a pack is noticed when packs are merged
+  (such a pack is left as it is), not when the record is read.
+- **Leave the files in `packs/` alone, and write a record's file whole.** Programs that copy or move whole files, such as sync
+  and backup, are fine. One that empties a record's file and writes it again piece by piece while packing runs can lose
+  the pieces it writes after packing has taken the file away.
+
 ## Blobs
 
-- Nothing collects blobs. The core runs no garbage collection, the Swift session's
-  `collectBlobGarbage` removes nothing (the Kotlin and JS sessions have no such call), and homes
-  never delete blob copies. Zero live references is not permission to delete an original.
+- No app frees the space of unused files yet. The Swift session's `collectBlobGarbage` does it when
+  called ([session](session.md)) and needs homes that run this version's relay; the Kotlin and JS
+  sessions have no such call. Homes never delete blob copies.
+- A home added after devices freed a file's chunks doesn't get them: devices bring a new home what they
+  hold. Before the last home that has them is removed, open the files you want to keep.
+- Under its exclusive lock `collectBlobGarbage` lists the whole library, so in a very large one other
+  apps on the same folder can find it busy for a moment. A library of more than 262,144 files is
+  refused (`bound`) and nothing is freed.
+- After a record could not be read even once (a busy folder, a file still in iCloud), nothing is freed
+  until the library is opened again, and `collectBlobGarbage` does not say so: it returns zero.
+- The files of a deleted record stay while its module keeps the record, as `reading.saved` does.
 - A manifest holds up to 8,192 chunks of 64 KiB (512 MiB, spec §20), but the 1 MiB bound on a
   `colophon.blobPublish` operation's metadata can impose a smaller limit, about 250 MiB; larger
   media must be split into parts by the app.

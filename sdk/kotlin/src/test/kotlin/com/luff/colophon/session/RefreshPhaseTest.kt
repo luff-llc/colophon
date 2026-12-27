@@ -38,6 +38,21 @@ class RefreshPhaseTest {
         } finally { device.close() }
     }
 
+    /** A change the kind's rules don't take says nothing about the library. */
+    @Test(timeout = 60_000) fun aChangeThatBreaksARuleLeavesTheSessionOpen() = runBlocking<Unit> {
+        val device = Device()
+        try {
+            device.session.create()
+            device.session.flushExternalChanges()
+            for (reason in listOf("rule", "outdated")) {
+                device.session.handleCommandError(com.luff.colophon.AccountException.Refused("refused:$reason", reason, "transitions: status"))
+                assertEquals(SessionPhase.Ready, device.session.phase, device.describe())
+                assertNotNull(device.session.state.value.lastError)
+            }
+            note(device.session, "goes on")
+        } finally { device.close() }
+    }
+
     /** A write refusal still permits reads: its own refresh must restore Ready without another refresh. */
     @Test(timeout = 60_000) fun aRefusedCommandRefreshPutsReadyBack() = runBlocking<Unit> {
         val first = Device()

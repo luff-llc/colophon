@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
@@ -72,8 +73,29 @@ class ProvisionGrantTest {
         val services = listOf(ServiceTerms(audience, listOf(purpose)))
         val mixed = SessionWorker.terms(listOf("notes"), setOf(AccessKind.READ), null, null, services)
         assertEquals("""{"records":[{"access":"read","namespace":"notes"}]}""", SessionWorker.narrowed(mixed))
+        assertEquals("""{"records":[{"access":"read","namespace":"notes"}]}""", SessionWorker.narrowed(mixed.replaceFirst("{", "{\"depth\":1,")),
+            "without services it may not start sessions either")
         val onlyServices = SessionWorker.terms(listOf(), setOf(AccessKind.READ), null, null, services)
         assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(onlyServices) }
+    }
+
+    @Test fun namingAServiceGivesNoRecordsAndNamingRecordsGivesNoService() {
+        val a = """{"access":"write","kinds":["note.put"],"namespace":"notes"}"""
+        val b = """{"access":"read","namespace":"saved"}"""
+        val given = """{"audience":"$audience","purposes":["$purpose"]}"""
+        val end = """"expires":"2027-01-01T00:00:00Z""" + "\""
+        val asked = """{"depth":1,$end,"import":true,"records":[$a,$b],"serves":["home"],"services":[{"audience":"$audience","purposes":["$purpose","$release"]}],"writes":5}"""
+        val service = listOf(ServiceTerms(audience, listOf(purpose)))
+        fun narrowed(grant: ServiceGrant) = SessionWorker.narrowed(asked, grant)
+        assertEquals("""{"depth":1,$end,"services":[$given]}""", narrowed(ServiceGrant(service)))
+        assertEquals("""{$end,"services":[$given]}""", narrowed(ServiceGrant(service, sessions = false)))
+        assertEquals("""{"depth":1,$end,"records":[$a],"services":[$given],"writes":5}""", narrowed(ServiceGrant(service, records = listOf("notes"))))
+        assertEquals("""{$end,"records":[$b],"writes":5}""", narrowed(ServiceGrant(records = listOf("saved"))))
+        // Neither named: the records as asked, and no service.
+        assertEquals("""{"expires":"2026-12-01T00:00:00Z","records":[$a,$b],"writes":5}""", narrowed(ServiceGrant(expires = "2026-12-01T00:00:00Z")))
+        assertEquals("""{$end,"records":[$a,$b],"writes":5}""", narrowed(ServiceGrant()))
+        assertFailsWith<SessionError.InvalidCommand> { narrowed(ServiceGrant(service, records = listOf("other"))) }
+        assertFailsWith<SessionError.InvalidCommand> { narrowed(ServiceGrant(records = listOf())) }
     }
 
     @Test fun servicesInRequestTermsAndAGrantThatNarrowsThem() {
@@ -89,9 +111,12 @@ class ProvisionGrantTest {
             assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(asked, wider) }
         }
         // Finite requested bounds: an expiry later than requested is refused; the requested write budget is kept as asked.
-        val bounded = """{"expires":"2026-11-01T00:00:00Z","services":[{"audience":"urn:x","purposes":["a"]}],"writes":5}"""
+        val bounded = """{"expires":"2026-11-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}"""
         assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-12-01T00:00:00Z")) }
-        assertEquals("""{"expires":"2026-10-01T00:00:00Z","services":[{"audience":"urn:x","purposes":["a"]}],"writes":5}""",
+        // Milliseconds are later than none, and three zeros are the same moment.
+        assertFailsWith<SessionError.InvalidCommand> { SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-11-01T00:00:00.500Z")) }
+        SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-11-01T00:00:00.000Z"))
+        assertEquals("""{"expires":"2026-10-01T00:00:00Z","records":[{"access":"write","namespace":"notes"}],"writes":5}""",
             SessionWorker.narrowed(bounded, ServiceGrant(expires = "2026-10-01T00:00:00Z")))
     }
 
@@ -198,6 +223,78 @@ class ProvisionGrantTest {
         } finally {
             devices.forEach { it.close() }
             relay.stop()
+        }
+    }
+
+    /** Access given a later end comes back to a member that is past the end it knows of (spec §12.3 "The signer's own check"). */
+    @Test fun aMemberRenewedAfterItsEndOrWhileAwayWorksAgainAfterASync() = runBlocking<Unit> {
+        for (late in listOf(true, false)) {
+            now.set(t0)
+            val clock = { now.get() }
+            val relay = RelayHome("https://home.test/v1/accounts/renewed-kotlin-$late", clockSource = clock)
+            val devices = ArrayList<Device>()
+            try {
+                val owner = Device(homes = listOf(HomeConfiguration("${relay.base}/", request = { account ->
+                    relay.start(account); relay.memberRequest(account)
+                }, transport = relay.transport())), createWithoutHome = false, now = clock).also { devices.add(it) }
+                owner.session.create()
+                owner.session.stopSync()
+                settle(owner, relay)
+                val app = Device(medium = authorityOnly(owner.medium), homes = listOf(HomeConfiguration("${relay.base}/", transport = relay.transport())),
+                    createWithoutHome = false, now = clock).also { devices.add(it) }
+                app.session.restore()
+                app.session.stopSync()
+                val end = t0 + 600_000
+                val scanned = owner.session.scanRequest(app.session.exportRequest())
+                owner.session.approve(scanned.request, scanned.pairing, ServiceGrant(expires = iso(end)))
+                settle(owner, relay)
+                untilApproved(app, relay)
+
+                val member = assertNotNull(app.session.memberId)
+                if (!late) { owner.session.renewAccess(member, t0 + 90 * 86_400_000L); settle(owner, relay) }
+                now.set(end + 10_000)
+                if (late) {
+                    app.session.syncNow()
+                    assertEquals(SessionPhase.Denied, app.session.phase, app.describe())
+                    // Its home knows more than it does, but nothing of a later end: its access ended, and nobody removed it.
+                    owner.session.performAct("member.limit", """{"member":"$member","scope":{"notes":"write"},"expires":${end / 1000}}""")
+                    settle(owner, relay)
+                    app.session.syncNow()
+                    val refused = app.session.homeIssues.map { it.problem }
+                    assertEquals("refused:expired", (refused.singleOrNull() as? HomeProblem.RemoteCallRefused)?.code, app.describe())
+                    assertFalse(app.session.state.value.removedAtHome, app.describe())
+                    owner.session.performAct("member.limit", """{"member":"$member","scope":{"notes":"write"}}""")
+                    owner.session.renewAccess(member, t0 + 90 * 86_400_000L, assertNotNull(owner.session.worker.renewalReview(member)))
+                    settle(owner, relay)
+                }
+                untilApproved(app, relay)
+                note(app.session, "back")
+                settle(app, relay)
+                settle(owner, relay)
+                assertEquals(1, admitted(owner.session), "what it writes from then on arrives")
+
+                suspend fun told(): List<String?> {
+                    app.session.syncNow()
+                    return app.session.homeIssues.map { (it.problem as? HomeProblem.RemoteCallRefused)?.code }
+                }
+                if (!late) {
+                    // The library's rules end it sooner than its terms, while it is away: that is an end, by its home's word.
+                    val sooner = t0 + 30 * 86_400_000L
+                    owner.session.performAct("member.limit", """{"member":"$member","scope":{"notes":"write"},"expires":${sooner / 1000}}""")
+                    settle(owner, relay)
+                    now.set(sooner + 1001)
+                    assertEquals(listOf<String?>("refused:expired"), told(), app.describe())
+                    assertFalse(app.session.state.value.removedAtHome, app.describe())
+                }
+                // Removed while its time still ran, or after it ended: its home says that too.
+                owner.session.revoke(member)
+                settle(owner, relay)
+                assertEquals(listOf<String?>("refused:revoked"), told(), app.describe())
+                assertTrue(app.session.state.value.removedAtHome, app.describe())
+            } finally {
+                devices.forEach { it.close() }
+                relay.stop()
+            }
         }
     }
 }

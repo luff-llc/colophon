@@ -13,7 +13,7 @@ mod support;
 #[path = "../../colophon-home-wasm/tests/support_relay/mod.rs"]
 mod support_relay;
 use base64::{engine::general_purpose::STANDARD, Engine};
-use colophon_core::v05::account::{Change, Incoming};
+use colophon_core::v05::account::{Account, Change, Identity, Incoming, LawChange};
 use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::history::home::{
     admit, admit_pending_batch, admit_with, finish_receipt, HomeState, Refusal, ServingInterval,
@@ -173,6 +173,57 @@ fn fork_evidence_heads_are_kept_but_at_most_four_per_home() {
         .count();
     assert_eq!(off, 4, "the newest four of six");
     assert_eq!(heads.len(), 5, "and the head over the held entry");
+}
+
+/// The primary signed heads over both sides of a fork. The other home holds the fork, and takes the
+/// `settle` that ends it.
+#[test]
+fn a_home_at_a_fork_takes_the_settlement() {
+    let (f, mut b, ka) = setup();
+    let account = f.account.id().as_str().to_string();
+    let (host, d) = (f.host, [f.d.clone()]);
+    let now = f.account.now_ms() + 1_000;
+    let device = || {
+        let mut a = Account::open_with_modules(
+            f.account.objects().clone(), vec![], None, Identity::Controller(d[0].clone()), now, &data_modules::registry(),
+        )
+        .unwrap();
+        unlock_controller(&host, &mut a, &d[0]);
+        a
+    };
+    let signs = |a: &mut Account, change: LawChange| {
+        let evidence = a.begin_law_evidence(change, vec![], &d).unwrap();
+        let votes = host.vote(&evidence);
+        let action = a.begin_law(evidence, votes).unwrap();
+        run(a, &host, action).entries[0].1.clone()
+    };
+    let mut devices = [device(), device()];
+    let mut entries = Vec::new();
+    for (a, act) in devices.iter_mut().zip(["one", "other"]) {
+        let (me, world) = a.law_world();
+        let mut law = world.law(&me).unwrap().clone();
+        law.levels.insert(act.into(), colophon_law::Level::Use);
+        entries.push(signs(a, LawChange::Amend(law)));
+    }
+    let seq = entry_seq(&entries[0]);
+    let at = format_date(now + 5_000);
+    for (entry, ms) in entries.iter().zip([1_000, 2_000]) {
+        let covered = admit(&b, &head(&ka, &account, seq, &body_digest(entry), now + ms), &at);
+        assert_eq!(covered.result, Ok(()));
+        let held = admit(&covered.state, entry, &at);
+        assert_eq!(held.result, Ok(()));
+        b = held.state;
+    }
+    assert_eq!(b.fork_seq(now + 5_000).unwrap(), Some(seq));
+
+    let [mut a, _] = devices;
+    a.merge(Incoming { objects: Objects { entries: vec![entries[1].clone()], ..Objects::default() }, records: vec![] }, now)
+        .unwrap();
+    let settle = signs(&mut a, LawChange::Settle { seq, digest: body_digest(&entries[0]) });
+    let settled = admit(&b, &settle, &at);
+    assert_eq!(settled.result, Ok(()));
+    assert_eq!(settled.state.fork_seq(now + 5_000).unwrap(), None);
+    assert_eq!(settled.state.persisted().unwrap().high_water, Some((seq + 1, body_digest(&settle))));
 }
 
 // ---------------------------------------------------------------------------------------------

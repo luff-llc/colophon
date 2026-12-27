@@ -32,11 +32,11 @@ class ChatGatewayTest {
     @Test fun theIdentityIsKeptInTheStoreAndAStoreFromAnotherRelayIsRefused() {
         val scope = CoroutineScope(SupervisorJob())
         val file = store()
-        val first = ChatGateway("https://relay.example", "taupe", file, scope) { _, _, _ -> null }
-        val again = ChatGateway("https://relay.example", "taupe", file, scope) { _, _, _ -> null }
+        val first = ChatGateway("https://relay.example", "taupe", file, scope) { _, _ -> null }
+        val again = ChatGateway("https://relay.example", "taupe", file, scope) { _, _ -> null }
         assertEquals(first.tunnel(), again.tunnel())
         assertEquals(32, first.tunnel().length)
-        assertFailsWith<Exception> { ChatGateway("https://other.example", "taupe", file, scope) { _, _, _ -> null } }
+        assertFailsWith<Exception> { ChatGateway("https://other.example", "taupe", file, scope) { _, _ -> null } }
         assertTrue(first.pairings().isEmpty())
         assertEquals(0, first.endPairings(null))
         scope.cancel()
@@ -62,7 +62,7 @@ class ChatGatewayTest {
             val gateway = ChatGateway(
                 "http://127.0.0.1:${peer.port}", "taupe", store(), scope,
                 ColophonWebSocketFactory.allowingLoopbackForTests(connectTimeoutMs = 2_000), "LIBRARY-ID",
-            ) { _, _, _ -> null }
+            ) { _, _ -> null }
             val code = scope.async(start = CoroutineStart.UNDISPATCHED) { gateway.noticeFlow.filterIsInstance<ChatGateway.Notice.SelectionCode>().first() }
             gateway.start()
             assertEquals("ABC123", withTimeout(10_000) { code.await() }.code)

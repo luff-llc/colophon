@@ -74,8 +74,8 @@ fn open_engine(src: &MemSource, identity: &str, account: &str) -> Arc<AccountEng
         vec![],
         0,
         SavedState {
-            verifier: vec![],
-            checkpoint: vec![],
+            verifier: vec![].into(),
+            checkpoint: vec![].into(),
             parts: vec![],
             kept: vec![],
         },
@@ -1080,8 +1080,6 @@ fn create_params(host: &Host, ids: &[&str; 3], policy: Option<String>) -> Create
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: policy.unwrap_or_default(),
         signers: vec![d.to_string()],
         rekey_signers: vec![d.to_string()],
@@ -1110,8 +1108,6 @@ fn a_control_owner_publishes_a_slot_from_the_passkeys_possession_assertion() {
             }],
             threshold: None,
             recover_threshold: None,
-            add_threshold: None,
-            count_by_holders: false,
             policy_json: String::new(),
             signers: signers.clone(),
             rekey_signers: signers.clone(),
@@ -1247,7 +1243,7 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
         "Home",
         AccountMemberKind::Server,
         json!({"serves": ["home"]}),
-        vec!["https://home.example/".into()],
+        vec!["https://home.example:8443/".into()],
     );
     let args = json!({"request": colophon_core::v05::encoding::encode_base64(&home_req.raw), "terms": {"serves": ["home"]}});
     let a = act(&ctl, &mut host, "home.add", args, &[&d]).unwrap();
@@ -1430,7 +1426,7 @@ fn journey_one_create_approve_write_pair_and_sync_two_engines() {
     );
     let home_id = eb.homes().unwrap()[0].id.clone();
     assert_eq!(home_id, home);
-    let mut sim = SimHome::new(&account, &home_id, "https://home.example", &o, NOW);
+    let mut sim = SimHome::new(&account, &home_id, "https://home.example:8443", &o, NOW);
     let f1 = sync_pass(&ea, &sa, &home_id, &mut sim, &host, NOW);
     assert!(
         f1.is_empty(),
@@ -1553,8 +1549,6 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
         ],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
@@ -1587,6 +1581,28 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
     let begin = |e: &Arc<AccountEngine>, host: &mut Host, raw: &Vec<u8>| {
         approve(e, host, raw, &terms, &d, NOW)
     };
+    // The general calls of the law let nobody in, whatever they are told. A statement signs nothing.
+    let raw64 = colophon_core::v05::encoding::encode_base64(&r.raw);
+    let args = json!({"request": raw64, "terms": terms});
+    for change in [
+        json!({"operation": "do", "act": "member.add", "args": args}),
+        json!({"operation": "do", "acts": [{"act": "member.add", "args": args}]}),
+        json!({"operation": "do", "act": "home.add", "args": args}),
+        json!({"operation": "recover", "acts": [{"act": "member.add", "args": args}]}),
+    ] {
+        let plain =
+            engine.begin_law(change.to_string(), vec![], vec![d.clone()], vec![], host.fresh(32));
+        assert_eq!(plain.err().unwrap().code(), "refused:outOfScope", "{change}");
+        let homes = vec!["https://home.example".to_owned()];
+        let by_home = engine.begin_law_with_homes(
+            change.to_string(), homes, vec![], vec![d.clone()], vec![], host.fresh(32),
+        );
+        assert_eq!(by_home.err().unwrap().code(), "malformed", "{change}");
+    }
+    let change = json!({"operation": "do", "act": "member.add", "args": args}).to_string();
+    let statement = engine.law_statement(change, vec![], vec![d.clone()]).unwrap();
+    let same = engine.approve_statement(r.raw.clone(), terms.to_string(), vec![d.clone()]).unwrap();
+    assert_eq!(statement, same);
     // Wrong entropy length is a typed bound error, before anything is built.
     assert!(matches!(
         engine.begin_approve(
@@ -1671,8 +1687,8 @@ fn a_prepared_action_cannot_be_altered_replayed_or_finished_elsewhere() {
             vec![],
             0,
             SavedState {
-                verifier: vec![],
-                checkpoint: vec![],
+                verifier: vec![].into(),
+                checkpoint: vec![].into(),
                 parts: vec![],
                 kept: vec![]
             },
@@ -1711,8 +1727,6 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
@@ -1739,8 +1753,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             vec![],
             0,
             SavedState {
-                verifier: vec![],
-                checkpoint: vec![],
+                verifier: vec![].into(),
+                checkpoint: vec![].into(),
                 parts: vec![],
                 kept: vec![],
             },
@@ -1765,8 +1779,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
     }
     // Bad arguments.
     let empty = SavedState {
-        verifier: vec![],
-        checkpoint: vec![],
+        verifier: vec![].into(),
+        checkpoint: vec![].into(),
         parts: vec![],
         kept: vec![],
     };
@@ -1779,8 +1793,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             vec![],
             0,
             SavedState {
-                verifier: vec![],
-                checkpoint: vec![],
+                verifier: vec![].into(),
+                checkpoint: vec![].into(),
                 parts: vec![],
                 kept: vec![],
             },
@@ -1817,9 +1831,9 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
-                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes: bytes.into(), error: None },
                     Err(e) => colophon_ffi::v05::HostRead {
-                        bytes: Vec::new(),
+                        bytes: Vec::new().into(),
                         error: Some(format!("{e:?}")),
                     },
                 })
@@ -1846,9 +1860,9 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
             Ok(paths
                 .into_iter()
                 .map(|p| match self.read(p) {
-                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes, error: None },
+                    Ok(bytes) => colophon_ffi::v05::HostRead { bytes: bytes.into(), error: None },
                     Err(e) => colophon_ffi::v05::HostRead {
-                        bytes: Vec::new(),
+                        bytes: Vec::new().into(),
                         error: Some(format!("{e:?}")),
                     },
                 })
@@ -1874,8 +1888,8 @@ fn a_hostile_record_source_gets_typed_errors_not_panics_deadlocks_or_wrong_blame
         vec![],
         0,
         SavedState {
-            verifier: vec![],
-            checkpoint: vec![],
+            verifier: vec![].into(),
+            checkpoint: vec![].into(),
             parts: vec![],
             kept: vec![],
         },
@@ -1932,8 +1946,6 @@ fn a_record_changed_under_the_engine_is_a_typed_integrity_failure() {
         }],
         threshold: None,
         recover_threshold: None,
-        add_threshold: None,
-        count_by_holders: false,
         policy_json: String::new(),
         signers: vec![d.clone()],
         rekey_signers: vec![d.clone()],
@@ -1993,4 +2005,303 @@ fn a_record_changed_under_the_engine_is_a_typed_integrity_failure() {
     let again = me.view_json("notes".into()).err().unwrap();
     assert!(matches!(again, AccountError::Integrity { .. }), "{again:?}");
     assert_eq!(again.code(), "integrity");
+}
+
+/// A library with one device key, its home at `base`, and the members `terms` lets in.
+fn library(
+    host: &mut Host,
+    n: u8,
+    base: &str,
+    terms: &Value,
+    members: &[u8],
+) -> (MemSource, SimHome, Vec<Arc<AccountEngine>>, String) {
+    let d = host.identity(n);
+    let home = host.identity(n + 1);
+    let kit = host.kit(n + 2);
+    let slot = |id: &String, label: &str| SlotPlan {
+        controllers: vec![id.clone()],
+        label: label.into(),
+    };
+    let params = CreateParams {
+        label: "Library".into(),
+        namespaces: vec!["notes".into()],
+        controllers: vec![
+            host.raw_controller(&d, "Mac", &["approve", "control", "recover"]),
+            host.raw_controller(&kit, "Kit", &["recover"]),
+        ],
+        slots: vec![slot(&d, "Mac"), slot(&kit, "Kit")],
+        threshold: None,
+        recover_threshold: None,
+        policy_json: account_default_policy().unwrap(),
+        signers: vec![d.clone()],
+        rekey_signers: vec![d.clone()],
+        expires: None,
+    };
+    let owner = format!("controller:{d}");
+    let creation = AccountCreation::begin(params, ident(&owner), T0, host.fresh(96)).unwrap();
+    drive_creation(&creation, host);
+    let created = creation.take_result().unwrap();
+    let account = created.account.clone();
+    let src = MemSource::new();
+    src.store(&created.stores);
+    let ctl = open_engine(&src, &owner, &account);
+    unlock_slot(&ctl, host, &d);
+    let serves = json!({"serves": ["home"]});
+    let kind = AccountMemberKind::Server;
+    let req = request(host, &account, &home, "Home", kind, serves.clone(), vec![format!("{base}/")]);
+    let raw = colophon_core::v05::encoding::encode_base64(&req.raw);
+    let args = json!({"request": raw, "terms": serves});
+    let a = act(&ctl, host, "home.add", args, &[&d]).unwrap();
+    src.store(&finish(&ctl, host, a).stores);
+    let ids: Vec<String> = members.iter().map(|n| host.identity(*n)).collect();
+    for id in &ids {
+        let kind = AccountMemberKind::Device;
+        // A device can't ask for import access: whoever approves gives it.
+        let asked = json!({"records": terms["records"]});
+        let req = request(host, &account, id, "Device", kind, asked, vec![]);
+        let a = approve(&ctl, host, &req.raw, terms, &d, NOW).unwrap();
+        src.store(&finish(&ctl, host, a).stores);
+    }
+    let all: Vec<Store> = src.files.lock().unwrap().iter()
+        .map(|(path, bytes)| Store { path: path.clone(), bytes: bytes.clone() })
+        .collect();
+    let sim = SimHome::new(&account, &home, base, &objects_of(&all).0, NOW);
+    let engines = ids.iter().map(|id| {
+        let engine = open_engine(&src, &format!("member:{id}"), &account);
+        unlock_member(&engine, host, id);
+        engine
+    });
+    (src.clone(), sim, engines.collect(), d)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Lost {
+    Nothing,
+    Request,
+    Answer,
+}
+struct Closing {
+    host: Arc<std::sync::Mutex<Host>>,
+    sim: Arc<std::sync::Mutex<SimHome>>,
+    src: MemSource,
+    engine: Arc<AccountEngine>,
+    lost: Lost,
+}
+impl CloseAsideSessionHost for Closing {
+    fn sign(&self, steps: Vec<AccountSigningStep>) -> Result<Vec<Signature>, AccountError> {
+        Ok(self.host.lock().unwrap().sign(&steps))
+    }
+    fn sign_law(&self, signers: Vec<String>, body: Vec<u8>) -> Result<Vec<Signature>, AccountError> {
+        let signers: Vec<&str> = signers.iter().map(String::as_str).collect();
+        Ok(votes(&self.host.lock().unwrap(), &body, &signers))
+    }
+    fn store(&self, stores: Vec<Store>) -> Result<(), AccountError> {
+        self.src.store(&stores);
+        Ok(())
+    }
+    fn publish(&self) -> Result<(), AccountError> {
+        let (host, mut sim) = (self.host.lock().unwrap(), self.sim.lock().unwrap());
+        let id = sim.id.clone();
+        assert!(sync_pass(&self.engine, &self.src, &id, &mut sim, &host, NOW).is_empty());
+        self.engine.refresh(self.src.listing())?;
+        Ok(())
+    }
+    fn send_close(&self, request: HttpRequest) -> Result<HttpAnswer, AccountError> {
+        let offline = || AccountError::Host { code: "offline".into(), detail: "offline".into() };
+        if self.lost == Lost::Request {
+            return Err(offline());
+        }
+        let (status, body) = self.sim.lock().unwrap().call(&self.host.lock().unwrap(), &request, NOW);
+        assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+        if self.lost == Lost::Answer {
+            return Err(offline());
+        }
+        Ok(HttpAnswer { status: status.into(), headers: vec![], body })
+    }
+}
+
+/// The home has the freeze before the device keeps it. When the connection goes at that moment, the
+/// library stays open here, and the next try finds what another device sent in between.
+#[test]
+fn a_close_that_lost_its_home_does_not_close_over_a_later_record() {
+    let mut host = Host::new();
+    let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    let (src, sim, engines, owner) = library(&mut host, 100, "https://source.example", &terms, &[110, 111]);
+    let from = engines[0].clone();
+    let phone_src = src.copy_of();
+    let phone_id = host.identity(111);
+    let phone = open_engine(&phone_src, &format!("member:{phone_id}"), &from.id().unwrap());
+    unlock_member(&phone, &host, &phone_id);
+    let mut importing = terms.clone();
+    importing["import"] = json!(true);
+    importing["expires"] = json!(account_format_date(NOW + 24 * HOUR).unwrap());
+    let (kept_src, _, kept, _) = library(&mut host, 120, "https://kept.example", &importing, &[130]);
+    let kept = kept[0].clone();
+
+    let home = sim.id.clone();
+    let (host, sim) = (Arc::new(std::sync::Mutex::new(host)), Arc::new(std::sync::Mutex::new(sim)));
+    let close = |lost| {
+        let run = Closing { host: host.clone(), sim: sim.clone(), src: src.clone(), engine: from.clone(), lost };
+        from.close_aside_run(&kept, vec![owner.clone()], Box::new(run))
+    };
+    let closed = |engine: &AccountEngine| {
+        let keys: Value = serde_json::from_str(&engine.close_aside_keys_json(vec![]).unwrap()).unwrap();
+        keys["alreadyClosed"] == true
+    };
+    let authority = |files: Vec<String>| files.iter().filter(|p| p.starts_with("authority/")).count();
+    let here = || authority(src.listing().into_iter().map(|p| p.path).collect());
+    let at_home = || authority(sim.lock().unwrap().files.keys().cloned().collect());
+    let sync = |engine: &AccountEngine, src: &MemSource| {
+        let faults = sync_pass(engine, src, &home, &mut sim.lock().unwrap(), &host.lock().unwrap(), NOW);
+        assert!(faults.is_empty(), "{}", faults.len());
+    };
+
+    assert_eq!(close(Lost::Request).unwrap_err().code(), "offline");
+    assert!(!closed(&from), "nothing is kept here that the home does not have");
+    assert_eq!(here(), at_home());
+
+    // The phone has not heard of the close, and its record is at a home that still takes it.
+    let write = |id: &str| {
+        let payload = json!({"id": id, "title": "Later"}).to_string();
+        let fresh = host.lock().unwrap().fresh(32);
+        phone.begin_write("notes".into(), "createNotebook".into(), payload, fresh).unwrap()
+    };
+    let action = write("n");
+    let written = finish(&phone, &host.lock().unwrap(), action).stores;
+    phone_src.store(&written);
+    for s in &written {
+        sim.lock().unwrap().store(&s.path, s.bytes.clone());
+    }
+    sync(&phone, &phone_src);
+    // It has now: a change made here could reach neither library.
+    assert_eq!(write("o").denial().unwrap().unwrap().detail, "This library is closing and takes no more changes");
+
+    let refusal = close(Lost::Nothing).unwrap_err();
+    assert!(format!("{refusal:?}").contains("missing a source operation"), "{refusal:?}");
+    assert!(!closed(&from) && notes(&from).len() == 1);
+
+    let batches = from.bring_in_batches_json(&kept, vec!["notes".into()]).unwrap();
+    for (space, batch) in serde_json::from_str::<Vec<(String, Value)>>(&batches).unwrap() {
+        let fresh = host.lock().unwrap().fresh(32);
+        let a = kept.begin_import(space, batch.to_string(), fresh).unwrap();
+        kept_src.store(&finish(&kept, &host.lock().unwrap(), a).stores);
+    }
+    // The home took the freeze and its answer was lost: the next sync brings it in.
+    assert_eq!(close(Lost::Answer).unwrap_err().code(), "offline");
+    assert!(!closed(&from));
+    assert_eq!(at_home(), here() + 1);
+    sync(&from, &src);
+    assert!(closed(&from));
+    assert_eq!(at_home(), here());
+    close(Lost::Nothing).unwrap();
+    sync(&phone, &phone_src);
+    assert!(closed(&phone));
+}
+
+/// Every place where an app gives an address refuses one that no reader takes, before any key is asked to sign: a
+/// home's own request, letting that home in, the address the home was asked at, a service in what a member asks for
+/// and in what it is given, and the home in a member link. Each has a control: the same call with a good address, on
+/// a port too, goes through.
+#[test]
+fn an_address_no_reader_takes_is_refused_before_a_key_signs() {
+    const BAD: [&str; 12] = [
+        "https://home.example:443", "https://home.example:0", "https://home.example:08443", "https://home.example:65536",
+        "https://home.example:65979", "https://home.example:", "https://HOME.example", "https://home.example/%2e",
+        "https://home.example/a//b", "https://a:80@home.example", "https://[::1]:8443", "http://home.example",
+    ];
+    const GOOD: [&str; 3] = ["https://home.example", "https://home.example:8443", "https://home.example:4430/kept"];
+    let mut host = Host::new();
+    let terms = json!({"records": [{"namespace": "notes", "access": "write"}]});
+    let (src, sim, _, d) = library(&mut host, 100, "https://first.example", &terms, &[110]);
+    let account = sim.account.clone();
+    let ctl = open_engine(&src, &format!("controller:{d}"), &account);
+    unlock_slot(&ctl, &host, &d);
+    let (home, agent, own) = (host.identity(150), host.identity(151), host.identity(110));
+    let serves = json!({"serves": ["home"]});
+    let calls = |audience: &str| json!({"services": [{"audience": audience, "purposes": ["task.read"]}]});
+    let spec = |member: &str, kind: AccountMemberKind, terms: &Value, endpoints: Vec<String>| {
+        let p = host.keys[member].public();
+        RequestSpec {
+            account: account.clone(), signing: p.signing, agreement: p.agreement, label: "New".into(), kind,
+            terms_json: terms.to_string(), created: account_format_date(NOW - 2 * HOUR).unwrap(), custody: None, operator: None, endpoints,
+        }
+    };
+    // What another build could have signed: the same request with one part changed, under its own key.
+    let signed = |raw: &[u8], member: &str, change: &dyn Fn(&mut Value)| -> Vec<u8> {
+        use colophon_core::v05::encoding::{canonical, decode_base64, encode_base64};
+        let mut request: Value = serde_json::from_slice(raw).unwrap();
+        let body = decode_base64(request["body"].as_str().unwrap(), 1 << 20).unwrap();
+        let mut body: Value = serde_json::from_slice(&body).unwrap();
+        change(&mut body);
+        let body = canonical(&body).unwrap();
+        request["body"] = json!(encode_base64(&body));
+        request["signature"] = json!(encode_base64(&host.sign_one(&body, member, false).signature));
+        serde_json::to_vec(&request).unwrap()
+    };
+    let add = |raw: &[u8]| {
+        let raw = colophon_core::v05::encoding::encode_base64(raw);
+        json!({"operation": "do", "acts": [{"act": "home.add", "args": {"request": raw, "terms": serves}}]}).to_string()
+    };
+    let code = |refused: Option<AccountError>| refused.map(|e| e.code().to_owned());
+    let malformed = Some("malformed".to_owned());
+    let by = || vec![d.clone()];
+    let first = request(&host, &account, &home, "New", AccountMemberKind::Server, serves.clone(), vec![GOOD[0].into()]);
+    let asks = request(&host, &account, &agent, "New", AccountMemberKind::Agent, calls(GOOD[0]), vec![]);
+    let own = own.as_str();
+    // The answers of every place to one address: `None` where it goes on to ask for a signature.
+    let answers = |address: &str| -> Vec<(&str, Option<String>)> {
+        let at_home = signed(&first.raw, &home, &|body| body["service"]["endpoints"] = json!([address]));
+        let service = signed(&asks.raw, &agent, &|body| body["terms"] = calls(address));
+        let vote = |statement: &[u8]| vec![host.sign_one(statement, &d, false)];
+        let statement = ctl.law_statement(add(&at_home), vec![], by());
+        let homes = vec![address.to_owned()];
+        let begun = match &statement {
+            Ok(s) => ctl.begin_law_with_homes(add(&at_home), homes, vec![], by(), vote(s), vec![7; 32]).err(),
+            Err(_) => ctl.begin_law_with_homes(add(&at_home), homes, vec![], by(), vec![], vec![7; 32]).err(),
+        };
+        vec![
+            ("a home asks", code(AccountRequest::prepare(spec(&home, AccountMemberKind::Server, &serves, vec![address.into()])).err())),
+            ("a member asks", code(AccountRequest::prepare(spec(&agent, AccountMemberKind::Agent, &calls(address), vec![])).err())),
+            ("the home comes in: what is voted on", code(statement.err())),
+            ("the home comes in", code(begun)),
+            ("the member comes in", code(ctl.approve_statement(service, calls(address).to_string(), by()).err())),
+            ("the member is given", code(ctl.approve_statement(asks.raw.clone(), calls(address).to_string(), by()).err())),
+            ("a link", code(ctl.begin_member_link_proof("b".repeat(64), own.into(), address.into(), vec![]).err())),
+        ]
+    };
+    for address in GOOD {
+        for (place, refused) in answers(address) {
+            // What a member is given lies within what it asked for: only the one address it named.
+            let wider = place == "the member is given" && address != GOOD[0];
+            assert_eq!(refused.is_some(), wider, "{place}: {address}: {refused:?}");
+        }
+    }
+    let two = signed(&asks.raw, &agent, &|body| {
+        body["terms"] = json!({"services": [{"audience": GOOD[0], "purposes": ["task.read"]}, {"audience": GOOD[1], "purposes": ["task.read"]}]});
+    });
+    assert_eq!(code(ctl.approve_statement(two, calls(GOOD[1]).to_string(), by()).err()), None);
+    for address in BAD {
+        for (place, refused) in answers(address) {
+            assert_eq!(refused, malformed, "{place}: {address}");
+        }
+        // One service too many in what it asks, and only the good one given.
+        let both = signed(&asks.raw, &agent, &|body| {
+            body["terms"] = json!({"services": [{"audience": address, "purposes": ["task.read"]}, {"audience": GOOD[1], "purposes": ["task.read"]}]});
+        });
+        assert_eq!(code(ctl.approve_statement(both, calls(GOOD[1]).to_string(), by()).err()), malformed, "asks for {address} too");
+        // A good request, from a home that was asked at another text.
+        let homes = vec![address.to_owned()];
+        let statement = ctl.law_statement(add(&first.raw), vec![], by()).unwrap();
+        let vote = vec![host.sign_one(&statement, &d, false)];
+        let begun = ctl.begin_law_with_homes(add(&first.raw), homes, vec![], by(), vote, vec![7; 32]);
+        assert_eq!(code(begun.err()), malformed, "asked at {address}");
+    }
+    // One good address is not another: the home was asked at one port and names another, or none.
+    let on_port = signed(&first.raw, &home, &|body| body["service"]["endpoints"] = json!([GOOD[1]]));
+    for (named, asked) in [(&first.raw, GOOD[1]), (&on_port, GOOD[0]), (&on_port, "https://home.example:9000")] {
+        let statement = ctl.law_statement(add(named), vec![], by()).unwrap();
+        let vote = vec![host.sign_one(&statement, &d, false)];
+        let begun = ctl.begin_law_with_homes(add(named), vec![asked.into()], vec![], by(), vote, vec![7; 32]);
+        assert_eq!(code(begun.err()), malformed, "asked at {asked}");
+    }
 }

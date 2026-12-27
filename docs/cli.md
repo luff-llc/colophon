@@ -98,15 +98,27 @@ runs `read` in its original directory. It fetches verified admission from the ho
 
 A device asking to join (a phone's "Use a Library You Already Have", or `request --role device`)
 also posts its signed request to the library's home. `colophon requests` lists the devices
-waiting there, with what each asks for, when it asked and when its request ends (a week after it
-was made); `colophon approve <id>` lets one in, and `colophon requests decline <id>` answers
-"Don't Allow", which the device shows with its date. Listing and declining are for the
-library's key or one of its devices; the MCP server's `library_requests` tool reads the same
-list. The request line still works where the home keeps no inbox.
+waiting there: what each asks for, when it asked, when its request ends (a week after it was
+made) and its check, twelve characters the asking device shows too. `colophon approve <id>` lets
+one in once you say the two checks match; without a terminal, pass the device's own with
+`--check "XXXX XXXX XXXX"` beside `--yes`. A check that differs lets nobody in.
+`colophon requests decline <id>` answers "Don't Allow", which the device shows with its date.
+Listing and declining are for the library's key or one of its devices; the MCP server's
+`library_requests` tool reads the same list. The request line still works where the home keeps
+no inbox. `request` says its check beside the line, and `approve` and `keys add` ask about it when you
+paste a line on a terminal. `--yes` answers that question too, so a script that got the line from
+somewhere it does not trust passes `--check` with the check the device shows.
+
+An app from before 1.0 can't open a library made with 1.0. `requests` and `approve` say when the
+app that asks is too old (`reads` and `note` with `--json`). A request that came as a line can't
+say what its app reads, so `approve` and `keys add` remind you to update the app first.
 
 `approve`, `access` and `keys add` print what they would do and ask before they sign. With no
 terminal to ask on (a script, an agent) they change nothing unless given `--yes`; `--dry-run`
-prints the preview and stops. For `keys add`, the preview checks the device’s proof against the
+prints the preview and stops: it shows this computer's copy as of its last sync, and stores,
+signs and sends nothing, with one exception: `approve <id> --dry-run` reads the requests waiting
+at the library's home, and a signed call is how the home knows who asks. That read changes nothing
+there or here. For `keys add`, the preview checks the device’s proof against the
 request and reads the local snapshot. Confirmation syncs the library before applying any change.
 
 An owner command that changes the library (`approve`, `revoke`, `access`, `keys add`, `namespace
@@ -121,8 +133,10 @@ access to `notes` can read the records. Save an inbox cursor to resume after
 that operation in the current fold. `--watch` looks again after 30 seconds and
 waits longer each time nothing came; see "Watching and the call allowance". To use
 `sign`, both `request` and `approve` take `--service <audience> --purposes <p,...>`.
-With namespace flags, approval caps access per namespace. With neither flag it
-allows the requested records at up to read or write. `members` shows the SDK’s
+`approve` gives only what its line names: `--service` alone gives no records, and record flags
+(`--read`, `--propose`, `--write`) alone give no service. Name both to give both. With no flag that
+names access it gives the records as asked, and no service. A key that asked with `--sessions` may
+start short sessions of its own at the service; `--no-sessions` gives the service without them. `members` shows the SDK’s
 aggregate record access.
 
 An agent's or a server's access ends after 30 days unless `approve` names another time
@@ -149,8 +163,11 @@ it signs against its grant: another service or purpose, an end past its own, no 
 than `--longest` at a time is refused. Without `--expires` it gives the most it may, up to 30
 days. It opens none of the library, so it can't give anyone the library's records. `colophon keys`
 shows its limits and how many are in through it; their number is not limited, only what each may do
-and for how long. `colophon keys remove 'Lead agent'` ends it and everyone it let in; adding it
-again with other limits does the same. `--unlimited` gives a key the right to let anyone in to anything.
+and for how long. `colophon keys remove 'Lead agent'` ends it and everyone in through it,
+and names them first; adding it again with other limits does the same. Someone you renewed yourself since is in on your
+word, and stays. If you wrote your own rules and these limits would fill in a level they leave out, of
+`member.add`, `member.access` or something another grant gives, they are refused: set that level first. So are limits for
+a purpose your rules keep from approvers. `--unlimited` gives a key the right to let anyone in to anything.
 
 ## Check a call before acting on it
 
@@ -176,17 +193,56 @@ colophon --dir .agent session end      # ends every session this key started
 
 The file holds the session's secret (mode 0600) and is all the helper needs.
 
+## Sign only after a person touches a key
+
+For what an agent must not do alone, such as a production deploy, let the call be signed by a key that waits for a
+touch: this Mac's Touch ID, or a USB security key. The agent runs the command, the person sees what is being signed and
+touches the key, or doesn't.
+
+```sh
+colophon keys request "$address" --label 'My Mac' --touch touch-id     # or --touch security-key; prints a line
+colophon keys add "$line" --signs production.deploy --expires 365d     # where the library's key is
+call=$(colophon --dir .agent sign --touch --audience https://deploy.example/production \
+  --purpose production.deploy --args '{"commit":"4f1c…"}')
+colophon --dir .gate check "$call" --audience https://deploy.example/production --purpose production.deploy \
+  --touch --key "$key"                                                 # the key ID `keys request` gave with --json
+```
+
+- The key signs for the purposes in `--signs` until its end, and does nothing else in the library. A purpose is words with
+  dots between, such as `production.deploy`, and never one of the library's own acts. Running `keys add` again replaces both.
+  `keys` lists the key and `keys remove` ends it.
+- `check --touch` refuses a call nobody touched a key for, without using it up. Its answer has `touch`, and `verified`: whether
+  the key also checked who it was. Touch ID does. A security key shows only that someone was there, unless it always asks for
+  its PIN or a fingerprint.
+- A script compares `args` with what it is about to do. The touch covers them, and the answer of `check` repeats them.
+- Nothing is stored on this computer: the library keeps what finds the key again. A Touch ID key works on the Mac that made
+  it only, and stops working when a fingerprint is added there: make another.
+- **Whoever adds the key vouches for it.** A request can't prove that it came from Touch ID or a security key: a program could
+  make a key that says it was touched. So add only a key you made yourself just now, compare its check, and name it at the gate:
+  `check --touch --key <id>[,<id>]` refuses every other key. Without `--key` it takes any key that the library's own key ever
+  adds with `--signs`, so a gate that matters names them.
+- Each call is accepted once per `--dir`, so a gate keeps to one folder. While one check runs there, a second is refused as
+  in use: run it again.
+- A security key needs libfido2's tools (`brew install libfido2`, `apt install fido2-tools`). Touch ID needs the helper
+  `colophon-touch-id` beside `colophon`. A packaged copy for the Mac has it; from a checkout, `scripts/build-touch-id.sh <folder>`
+  makes it.
+- To try it with your own finger or key in a made-up library that is gone afterwards: `scripts/try-touch.sh [touch-id|security-key]`.
+- A touch shows that a person was there and agreed. A security key has no screen, and a program that has taken over the computer
+  can say one thing and ask the key for another. What is signed is what `check` reports, so the gate's own record of it counts.
+
 ## Your library on a second computer
 
 ```sh
 colophon keys request "$address" --label 'My other Mac'      # on the second computer; prints a line
 colophon keys add "$line"                                    # where the library was made
-colophon status                                              # on the second: it takes up the key
+colophon sync                                                # on the second: it takes up the key
 ```
 
 The second computer then holds the library's key and a device of its own, as the first does, and
-every owner command works from both. Neither is above the other: each can remove the other's key.
-This is for one person's two computers. Another person joins as below.
+every owner command works from both. Until `sync` (or a command that changes the library) runs
+there, `colophon status` says the key is in and what `sync` will do (state `letIn`). Neither is
+above the other: each can remove the other's key. This is for one person's two computers.
+Another person joins as below.
 
 ## Two owners who decide together
 
@@ -195,8 +251,7 @@ colophon keys request "$address" --label 'Robin' --owner     # on Robin's comput
 colophon keys add "$line"                                    # where the library was made
 ```
 
-From then on letting anyone in, changing or ending access (`colophon revoke`) and changing the
-rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
+From then on letting anyone in, giving more access and changing the rules need each owner's signature. Such a command signs its half and prints a line; nothing has changed yet.
 
 ```sh
 colophon approve "$request"             # yours: prints `colophon cosign <line>`
@@ -204,11 +259,27 @@ colophon cosign "$line"                 # Robin's: shows the change, asks, print
 colophon cosign "$answer"               # yours: completes it
 ```
 
+To say no, don't sign it: a change that isn't completed within five minutes never goes in. On the
+computer that made it, `colophon cosign "$line" --call-off` takes it off the list, and an answer that
+comes later completes nothing.
+
 `colophon cosign` alone lists what still waits. Robin's first change is their own device, so it
 starts with one line for you. The change is read against each computer's own copy of the library; if
-the library changed in between, make it again.
+the library changed in between, make it again. It is refused too when someone who loses access by it
+wrote meanwhile: make it again to keep that, or add `--drop-late-writes` to complete it without.
+For a change that ends someone's access or writing, `cosign <answer>` first syncs this computer's
+own device, so its latest edits count too.
+Complete it within five minutes: it carries the date of the first signature, and a home takes no change that is older.
 
-Alone, each owner still reads and writes. `keys request` without `--owner` adds another computer of the owner who runs
+A change that lists many records can make a line longer than a command's argument may be (128 KiB
+on Linux). Save the line in a file and give `-` to read it from standard input:
+
+```sh
+colophon cosign - --dry-run < line.txt  # shows the change
+colophon cosign - --yes < line.txt      # signs it; there is no terminal to ask on
+```
+
+Alone, each owner still reads and writes, and ends an agent's or a device's access with `colophon revoke`. `keys request` without `--owner` adds another computer of the owner who runs
 `keys add`: their keys count as one owner. An owner whose only key is lost can't sign, and then
 nothing that needs both can change unless the library is recovered, so give each owner a second
 key. Either owner alone calls off a change that waits, a recovery included. `keys remove` takes an owner
@@ -222,18 +293,21 @@ A phone or tablet that was let in can open the library but not change its keys. 
 (so it can add its own passkey, let devices in and remove lost ones):
 
 1. On the phone, open Library > Keys > Make This Device a Key, and tap Copy Request.
-2. On the computer that made the library, run `colophon keys add <request>`. It shows who asks and
-   what it may do, and asks before it signs.
+2. On the computer that made the library, run `colophon keys add <request>`. It shows who
+   asks, a check that the asking device shows too (or pass that one with `--check`), and what it
+   may do, and asks before it signs.
 3. There is nothing to paste back: the change is one of the library's law, and the phone sees
    itself as a key when it syncs, so an agent or script finishes this in one run (`--yes`).
 4. The key works at once, unless the library's law makes such changes wait (see "Changes that
    wait"). Then the reply says the date (`dueAt` with `--json`): run the same command again after
-   it to let the phone open the library on its own.
+   it, which finishes the change if nothing did yet and lets the phone open the library on its own.
+   While it waits, asking again with other limits is refused: call the change off first.
 
 `colophon keys` lists every key: its name, whether it is a device key or a passkey or security key,
 when it was added, whether it can change the library's keys, and the date a waiting change takes
 effect. `colophon keys remove <name or the start of its ID>` removes a lost one after asking. The
-last key that can change keys, and the computer's own, can't be removed. A key that unlocks the
+last key that can change keys, and the computer's own, can't be removed. The command warns when no
+security key or passkey would stay. A key that unlocks the
 library alongside passkeys is removed on a device (Library > Keys), where the passkeys can agree
 to the new lock. Under a law with a delay, `keys add` and `keys remove` are held like every
 change of access (see "Changes that wait").
@@ -248,7 +322,10 @@ Sync any other devices whose offline work should be kept. Then run `law do`,
 `law adopt` or `law propose`. When permissions in that list would end, the CLI
 asks before syncing this device and then the owner. In a script, pass `--yes`
 only after reviewing the change. Without approval the command exits with
-`usage` (1) before contacting a home. A failed final sync stops signing. If the
+`usage` (1) before contacting a home. It asks the same way when the change
+takes control of the rules from the key that signs it (`losesControl` in the
+JSON of `law preview`) or leaves nobody who could change them
+(`nobodyControls`). A failed final sync stops signing. If the
 permissions change during sync, review the change again.
 
 The owner signs the set of records received by that point. The last approved
@@ -259,7 +336,10 @@ Enactment first syncs the owner replica to find the recorded proposal. If
 the signed proposal ends writing, the CLI asks to sync this device again
 (`--yes` for scripts). Pause playback first. A new playback position or other
 new work in the affected permissions requires cancelling, syncing and proposing
-again. Edits still offline elsewhere stay excluded even if access returns.
+again, or `law enact <proposal> --drop-late-writes`, which takes the change as it was signed:
+where it ends someone's writing, work it doesn't list can be left out, even work written before it was signed that
+arrived later. It asks first. The same goes for a change that would put
+out someone let in since it was signed, or take back some of what someone was given since: `changes` names them. Edits still offline elsewhere stay excluded even if access returns.
 
 A single change can name up to 15,405 record digests. The whole authority body
 must also fit in 1 MiB. Narrow fewer permissions at once if the change is too
@@ -269,6 +349,65 @@ for review. The command never truncates the record list.
 If the change was saved locally but publication is unconfirmed, run
 `colophon --as <account>/owner sync`. Resolve any warnings and inspect
 `law show` as that owner before repeating the change.
+
+## Let an agent follow along
+
+An agent you talk to all day can know what you are doing in your apps without being told: which
+episode plays and where it is, what was just said in it, the article, book or note you have open,
+your latest notes, and what else changed in the parts you let it read. Ask it "what did
+they just say?" while you listen.
+
+1. On the agent's computer, make a key of its own for this. It can only read, and only the parts
+   named here:
+
+   ```sh
+   colophon --dir ~/.colophon-follow request --role agent --label "Follows along" \
+     --read listening.podcasts --account <library id> --home <home>
+   ```
+
+   Name more parts with commas (`reading.saved`, `reading.books`, `notes`), any your library has, to
+   follow those too. Approve the line it prints as for any agent
+   ([An agent on another machine](#an-agent-on-another-machine)). It ends after 30 days unless you
+   give another end (`--expires`). Removing the key in Settings > Library > Access, or with
+   `colophon revoke`, ends it at once, and what was kept is emptied.
+2. In an app on each device, turn on Settings > Library > Access > Let Agents Follow Along. It is
+   off until you do, covers every app that shares the library on that device, and is off again when the
+   device opens another library. Without it, the
+   agent knows only what the apps save.
+3. Keep `colophon --dir ~/.colophon-follow follow` running. It holds one live connection to the
+   home, so changes arrive as they happen, and writes what is going on to a file in that folder
+   that only you can read. It holds the key's lock, so give your other commands another key.
+4. Have the agent read `colophon --dir ~/.colophon-follow now --context` before each message. It
+   needs no network and prints nothing when nothing is going on, so a quiet day costs nothing.
+
+**OpenClaw.** The plugin in [`examples/openclaw-follow`](../examples/openclaw-follow) does steps 3
+and 4.
+
+**Claude Code.** Add a hook to `~/.claude/settings.json`; step 3 runs on its own:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "colophon --dir ~/.colophon-follow now --context", "timeout": 5 }] }
+    ]
+  }
+}
+```
+
+What the agent is told goes to the model it runs on, like everything else in your chat with it.
+
+How soon a play or a pause shows depends on the app that plays. One that publishes what plays
+(`NowPlayingPublisher` in ColophonListeningKit) or what is open (`OpenItemPublisher` in
+ColophonHosts) is heard at once. For any other, `follow` shows the place it last saved and says
+that whether it still plays isn't known. A home without live connections is looked at every two
+minutes instead, and tells only what was saved.
+
+`now` alone prints the same for a person, and `--json now` for a program. When `follow` isn't
+running, `now` exits 3 (`notFollowing`) and empties what an earlier `follow` that was killed left. One
+that is stopped (Ctrl-C, or a service manager's stop) empties it itself, and a part whose access ends
+by time goes within seconds. Names, titles and words from the library are always in quotes. When it isn't running, `now --context` says in one line that the view is off
+and exits 0, because a hook that fails can hold back the person's message.
 
 ## Watching and the call allowance
 
@@ -286,6 +425,33 @@ seconds. Each look that finds nothing doubles the wait, up to 15 minutes, so a q
 watch makes about a dozen signed calls an hour after its first few minutes; a message
 brings the wait back to 30 seconds. When the allowance is used up, it waits as long as
 the home asks, then goes on.
+
+`sync --watch` is for a program that has to act when something changes, such as a standing agent
+that works through this command. It follows the stream of each of the library's homes, makes an
+ordinary sync when one says that something changed, and prints one JSON line when parts of the
+library changed elsewhere:
+
+```
+{"at":"2026-12-26T08:00:00Z","changed":["garden"],"stream":true}
+```
+
+- `changed` names every part that changed since the line before, also when another command
+  fetched the change in between. What this member writes itself makes no line.
+- Read once when you start it. After that a line is the reason to read again.
+- `stream` is false when a home couldn't be followed. Then it asks every 30 seconds, or as often
+  as `--every` says (5 seconds or more), and longer apart while the home can't be reached. While
+  every home is followed it makes a sync of its own only every 5 minutes, about four signed calls.
+- It holds the member only for a sync, never while it waits. A command started during that sync
+  waits for it, up to 10 seconds, where it is refused beside any other command.
+- It goes on when the home or the network is away, and ends with exit 3 when the key's access
+  ends, once the library's home has said so: a member that is offline when its end passes may have
+  been given more time. It goes by this computer's clock, and it stays when an answer of the home
+  can't be read, also past the end. Its last line then says why (`"ok":false`). It also ends, with exit 2,
+  when the library needs a newer `colophon`. What it says to a person goes to standard error.
+- A signal ends it at once and leaves nothing behind: what a sync has fetched is kept, and the
+  system lets go of the member. It ends too when nobody reads its lines any more.
+- The stream goes straight to the home and not through a proxy from `HTTPS_PROXY`. Where only a
+  proxy gets out, it asks on the timer.
 
 ## Namespaces with your own record kinds
 
@@ -327,6 +493,48 @@ colophon --dir .owner read board list '{"kind":"message","limit":20}'
   record or `null`. `list` returns a page (`limit` 1 to 200, default 50) and `nextCursor`.
 - Under `fields`, two members can write different fields of one `id` and both read one
   record. Under `append`, every write is its own item with the operation ID as its `id`.
+
+### Modules
+
+A module is one JSON document: kinds of record, rules, and what an app or agent asks to do under
+them (`examples/modules/scribe.json` in `crates/colophon-law`). Installing one is a change of the
+library's law, so the preview comes first and nothing of the module runs.
+
+```sh
+colophon module read scribe.json
+colophon --dir .owner module install scribe.json --for 'Notes agent' --dry-run
+colophon --dir .owner module install scribe.json --for 'Notes agent' --set hours.from=6h
+colophon --dir .owner module list
+colophon --dir .owner module upgrade scribe-2.json
+colophon --dir .owner module remove scribe
+```
+
+- `read` says what the document brings and asks for. It needs no library.
+- `--for` names who does its work: the label or ID of an app, agent or device already let in
+  (`colophon members`), or the ID of an account the library owns. That key may then do what its
+  modules and apps ask for and no more.
+- `--set <rule>.<field>=<value>` changes a setting the document suggests. `upgrade` keeps the
+  settings and the key it finds.
+  Records written before a rule leaves less time stay as they were. That goes for what this computer
+  has seen, so sync the agent first.
+- `--dry-run` signs and sends nothing. Without it the command asks first; `--yes` skips that.
+- New kinds of record go in before the grants. This computer's device does not use a new part
+  until `colophon namespace add <part>`.
+- Under a law with a delay the grants wait like any other change (see "Changes that wait"); the
+  kinds are there at once. Where two owners decide together, the command prints a line for the
+  other one's `colophon cosign`. A module that brings kinds needs two: complete the first, then
+  run the same command again.
+- A rule on writing goes by the date a record carries, which its writer sets, so it binds a key you
+  trust to date its records truthfully. A home can't tell a late date from a record written offline.
+  Calls to the home and changes of the law go by a clock the key does not set.
+- Its translations go into `library.translations` last, once the grants stand, signed by this
+  computer's device, which is marked as yours for it. Where the grants wait, run the same with
+  `upgrade` once they stand. A translation is called `<name>@<part>` where the module went into a part.
+  One of that name that the module did not bring is never written over: `install` refuses before it
+  signs anything. One you changed stays as you have it. To keep one out through upgrades, write its
+  record with `removed` and without `module`; removing the module and installing it again brings it back.
+- `remove` ends what the module's key could do, and the key's place in the library with it. It takes
+  out the translations the module brought that nobody changed since. Its records and kinds stay.
 
 ### Display names
 
@@ -371,7 +579,8 @@ replica of signed records and the sealed engine state. An owner directory holds 
 library's own key, made by `create`) and `device` (the device that writes). Folders are 0700
 and a key is locked while a command runs; a second command as the same key is refused with
 the command and process that hold it. Keep the directory out of Git. `status` reads this
-computer's files, and first asks the home whether a waiting key has been let in. `--json`
+computer's files, and first asks the home whether a waiting key has been let in; it never makes
+or approves a device. `--json`
 emits JSON on stdout and errors on stderr. In watch mode each update is a separate JSON line.
 
 ## A test home on this machine
@@ -432,6 +641,11 @@ keys. Check `alreadyImported` and approve the remaining work.
 The owner can separately choose to close the source permanently. Use the full
 source ID. Its local device must be able to check the source records against
 the kept library, and the available source keys must satisfy its amend rule.
+A close first names the kept library in the source. From then on the source's
+home takes no more changes, and it is read and checked once more before it
+closes for good. What a device had not sent by then stays on that device.
+Update every home of the source to this version first: an older one goes on
+taking changes until the last step, and the command can't tell.
 Other source devices can follow the signed address to request access.
 
 ```sh
@@ -461,10 +675,11 @@ when you make it: `colophon create --home "$HOME_ORIGIN" --expires 1d
 waits an hour instead of three days. `--recovery-delay` needs `--expires`, and
 the shortest is 1h, the least a library with a home may have.
 
-The local MCP tools are `combine_bring_in`, `combine_take_back` and
-`combine_close`. Pass `from` and use the member serving the tool as the
-kept key. Repeat with both `yes: true` and the returned `review` to apply.
-Scoped agent and relay connections do not offer these tools.
+The local MCP tools are `combine_bring_in` and `combine_take_back`. Closing a
+library is for good, so only a person does it, with `colophon combine
+--close`. Pass `from` and use the member serving the tool as the kept key.
+Repeat with both `yes: true` and the returned `review` to apply. Scoped agent
+and relay connections do not offer these tools.
 
 ### Move a whole library into a new one
 
@@ -476,10 +691,62 @@ colophon --json upgrade --from "$OLD" --rehearse
 ```
 
 Add `--with "$SECOND"` to also rehearse bringing a second library's records in. Its result is
-under `with`: what arrived, what could not (`cantBringHere`), and what both hold.
+under `with`: what arrived, what could not (`cantBringHere`), what both hold, and what the two did
+to each other. All that either held must still be there: `changedRecords` counts values of the
+first library that read differently, `differsFromSource` those of the second one, `newConflicts`
+changes that conflict with the other library's, `noEffectHere` changes left out because they would
+have no effect, and `firstDifferences` says where. A field added to a record that both have counts
+as a change to it, and so does a review choice or an exclusion added to a thread that both have.
+Reviews of different threads do not, nor do cells that each library added to one notebook, as long
+as each library's own cells keep their order.
+`sharedSettings` names settings that only one of the two had made and that hold for both now. A
+record that links to an item left behind is left behind too: the item has another ID in the new
+library. Access tiers (`library.tiers`) are never brought in: set them in the kept library. The names
+a person gave (`library.names`) are one record, and come in only where the kept library has none. A
+close does not wait for either: its preview counts them under `leftBehind`.
+
+`combine --bring-in` shows the same in its preview, with `late`: changes older than one that an
+earlier bring-in brought. They keep their place in the library they come from and count as newer
+here. A record that the source had from the kept library is that library's own, and does not come
+in twice. The bring-in is tried in memory first, so nothing is saved or sent before you approve what it does.
+It exits 0 when the kept library reads as the preview said.
+
+Three things can't come in yet and never stop the rest. The preview and the result name them, they
+stay in the source, and each later bring-in tries them again. `--close` refuses until all are in.
+
+- `noEffectHere`: changes that would have no effect in the kept library, as an old suggestion made
+  for an entry that reads differently here, and what builds on them. When they would instead end the
+  effect of a change the kept library has, all of that part waits.
+- `cantBringHere` also counts a change that names one the source key can't read, and what builds on
+  it. Bring it in through a key that reads every kind in that part. A notebook's attachment waits with
+  the article it names.
+- `missingFiles`: files whose bytes are not on this computer, with `filesNotHere` as their number.
+  Approving asks the source's homes for them. A file that arrives changes the selection, so preview
+  again. A file that every home says it doesn't have is left out, under `filesLeftBehind`. When a
+  home gives no answer, the bring-in stops, and nothing is brought in.
+
+What the source key does not bring along is named in the preview and again at the end: parts it
+can't read (`unread`), changes of kinds it can't read (`unreadKinds`), records that are stored here
+and not in effect or are only in another key's copy (`held`), and unanswered suggestions.
+Another key of the source kept here that can't be read whole is named too (`keysLeftOut`). When the
+source key itself has a file that can't be read, or a value older than one it had before, the
+preview says so under `blockers` and the approval refuses: sync it, then preview again. `copy`
+names the same, and refuses a key that can't read every kind of change in a part. A copy names no
+writers either, so every record in it reads as written by its own device on the day it was made.
+
+`--close` reads the source's home again just before it closes, and refuses while something of the
+source is missing from the kept library or only on this computer, or when a change that was brought
+in no longer takes effect there. The home has the close before this computer keeps it, so one that
+was cut off has closed nothing, and the next run checks everything again. The preview names the
+other devices that can still write (`otherWriters`): what they have not sent by then stays on them,
+and their next sync says that the library was closed.
 
 Parts that no key here can read are listed as `unread`. A rehearsal goes on without them and
-does not exit 0; the move itself refuses until a key here can read them.
+does not exit 0; the move itself refuses until a key here can read them. The same goes for a
+key kept here that could not be opened or synced (`keysLeftOut`), files whose bytes are not
+here (`filesNotHere`), and records that are stored but not verified yet (`held`). A key kept here
+that has ended is named with the reason (`keysEnded`). What such a key, or any other copy kept
+here, has and the copy that is read does not counts as `held` too, under `otherCopy`.
 
 Then preview and apply with the returned `review`, as for `combine`:
 
@@ -488,11 +755,108 @@ colophon --json upgrade --from "$OLD"
 colophon --json upgrade --from "$OLD" --yes --review "$REVIEW"
 ```
 
-It exits 0 only when the new library, as its home returns it, holds the same as the old one.
-After an interruption, or a later change to the old library, preview and apply again: it goes
-on with the same new library and moves only the rest. `toDoAgain` lists what cannot move:
-members ask to join again, other keys are added again, and the law and thresholds are set
-again. The old library stays open until you close it with `combine --close`.
+It exits 0 only when the new library, as its home returns it, holds the same as the old one. Run
+again after that, it says `movedEarlier` and checks nothing: the new library is in use.
+Update every home and app of the library to this version before the move. An older one can't open the
+new library, and the command can't tell which version they run: the preview says so (`updateFirst`).
+The same goes for `keys add`, `keys remove`, `access`, `approve`, `renew` and `revoke` with this
+version on the old library: older apps then save on their device, and nothing arrives until they are
+updated.
+
+After an interruption, preview and apply again: it goes on with the same new library until
+`importUntil`, a week after that library was made. If a change older than some already moved has
+reached the old library meanwhile, it can't go in at its place, and the move asks you to start again
+with another new library. Once the two were compared and found the same,
+the move is over. A change made to the old library after that is named (`changedSince`) and
+refused: make it again in the new library, or bring it in with `combine --bring-in`, through a key
+that may import.
+
+`toDoAgain` lists what cannot move, and the text on a terminal says it too:
+
+- Members ask to join again (`members`), also an agent whose key is kept here, and other keys and
+  homes are added again.
+- Accounts of apps and machines are made again (`ownedAccounts`).
+- The law and thresholds are set again.
+- `kinds` are those whose rules name a key's ID as a writer of a field. Keys have other IDs in the
+  new library, so nobody can write that field through the old ID: add the new IDs with
+  `kinds update`.
+- `podcastJobs` are podcast requests that still wait for a named worker. Ask again, naming the
+  worker's new ID.
+- Each device asks again for what it decided for itself (`deviceDecisions`, from `library.devices`).
+
+The old library stays open until you close it with `combine --close`.
+
+### New keys, security keys and a co-signer for the new library
+
+The new library starts with one key, which the tool made in this folder. These steps replace it. Do
+them in this order: a security key is added more easily before a co-signer has to agree, and the first
+key goes last. Every `keys` command shows what it does with `--dry-run`, and asks
+before it changes anything. When it prints a check, compare it with the one the other computer shows.
+
+**A new key.** On a second computer, or here in a folder of its own (`FRESH`):
+
+```sh
+address=$(colophon --as "$NEW/owner" address)
+colophon --dir "$FRESH" keys request "$address" --label 'New key'       # prints a line
+colophon --as "$NEW/owner" keys add "$line"                             # shows it and asks
+colophon --dir "$FRESH" status                                          # it takes up the key
+```
+
+**Two security keys.** A security key that can change the library's keys is made in an app. This prints what to do:
+
+```sh
+colophon --dir "$FRESH" keys request "$address" --label 'Blue' --security-key
+```
+
+1. On an iPhone, iPad or Mac with an app that has the new library open, choose Library > Keys > Make This
+   Device a Key, and run the `colophon keys add` it shows here.
+2. On that device, choose Library > Keys > Add a Key > Security Key, name it and touch it when asked. Do it once for
+   each security key. The app needs a system that lets security keys unlock data (iOS or macOS 26.4).
+3. `colophon --dir "$FRESH" keys` lists both.
+
+`keys add` also takes a security key's own key request, for an app or page that makes one: one touch
+registers the key, one signs for this library's ID (`account_new_key_statement`), with its PIN or a fingerprint. A key that was
+only touched is refused, because it could sign no change. No app in this
+repository makes that line yet. A security key added this way can sign changes in an app that asks it (with
+its PIN), and does not open the library by itself, so keep a computer or phone that does.
+
+**The first key goes.** The new key signs the removal, so it is known to work. The command names the keys
+that stay, and warns when none of them is a security key or a passkey:
+
+```sh
+colophon --dir "$FRESH" keys                                            # the first key's ID
+colophon --dir "$FRESH" keys remove "$FIRST"
+```
+
+If an app added the security keys, they also open the library, and each must be touched when a key that opens
+it goes. The command then says so: remove the first key on that device, in Library > Keys. The old folder
+keeps its device, which still reads and writes; owner commands run with `--dir "$FRESH"` from now on.
+
+**A co-signer.** A second key of yours that has to agree, on another computer or in a folder of its
+own (`SECOND`):
+
+```sh
+colophon --dir "$SECOND" keys request "$address" --label 'Co-signer' --owner
+colophon --dir "$FRESH" keys add "$line"
+colophon --dir "$SECOND" cosign                                         # its own device waits: a line
+colophon --dir "$FRESH" cosign "$line"                                  # prints an answer
+colophon --dir "$SECOND" cosign "$answer"
+```
+
+To test it, let something in twice. Sign the first, and call the second off:
+
+```sh
+colophon --dir "$FRESH" approve "$request"                              # waits, and prints a line
+colophon --dir "$SECOND" cosign "$line" --dry-run                       # shows the change
+colophon --dir "$SECOND" cosign "$line"                                 # yes: prints an answer
+colophon --dir "$FRESH" cosign "$answer"                                # completes it
+colophon --dir "$FRESH" cosign "$line" --call-off                       # or drops it
+```
+
+Which changes need both is fixed: letting anyone in, giving more access, and changing keys or rules
+(see "Two owners who decide together"). A security key can't be the co-signer here, and the
+apps can't co-sign yet. If the co-signer's only key is lost, those changes can't be made any more, so give it a second
+key too, with `keys request` without `--owner` and `keys add` from `SECOND`.
 
 ### Ask the owner for temporary access
 
@@ -668,9 +1032,27 @@ matches are at most likely. Only the title, author and ISBN are sent. `lookup co
 fills, for books with no cover, the blank cover (an Open Library `coverID`, or another source's
 image address as `cover`), catalogue key, ISBN, year and pages from a sure or likely match, never
 replacing a value, and lists every write; books without one are listed under `needsALook`.
-`--check` also lists filled covers whose edition no longer matches (`doubtful`); it rewrites
-none. The logic is `colophon-books` (`lookup`); the apps call it through
+`--check` lists filled covers whose edition no longer matches (`doubtful`) beside what a run
+would fill, and writes nothing. The logic is `colophon-books` (`lookup`); the apps call it through
 `books_lookup_requests` and `books_lookup_rank`.
+
+`books suggest --title T --author A --from <namespace>:<record id> --label L [--url U]` adds a book
+that an episode or a saved article suggested, as a candidate the person has not decided on. It is
+an `addBook` whose `suggestedBy` is `{ref: {namespace, kind, id}, label, url?}`: `--from
+listening.podcasts:<episode id>` names an `episode`, `--from reading.saved:<item id>` an `item`
+(`--from-kind` names the kind for any other namespace). The label is what a books app shows after
+"Suggested by", so give the show and episode title, or the article title. The plan stays
+`unplanned`; the person keeps the book (`setPlan` `wantToRead`, and it still says what suggested
+it) or dismisses it (`deleteBook`). Without `--id` the book's ID comes from the source, title and
+author, so the same suggestion twice adds it once. `--propose` asks the keeper instead of writing,
+`--dry-run` prints the payload, and `--isbn` adds an ISBN. Over MCP the same write is
+`reading.books__addBook` with `suggestedBy`.
+
+```sh
+colophon books suggest --title 'The Overstory' --author 'Richard Powers' \
+  --from listening.podcasts:3f2a9c1e --label 'Field Notes: Episode 41' \
+  --url 'https://podcasts.example/field-notes/41'
+```
 
 ```sh
 colophon --dir .owner import books books.json
@@ -685,13 +1067,36 @@ For a server that should also see saved items, request and approve
 `--namespaces` narrows that, in relay and HTTP mode only (`colophon mcp` on standard input
 takes no options). A key given books only gets saved items through `colophon access`.
 
+A member checks each key it is given against the one the library names, and never uses another. If
+it says that a part's key is wrong, an owner runs `colophon access <who> --share-again`.
+If a day's limit stops a long history, it says how to go on the next day: `--from notes:2001` names
+the first key not given yet, by part and number, in the order of the parts' names.
+
 `colophon mcp` serves the granted namespaces' own tools, the ones `colophon tools` lists (for
 example `reading.books__books`, `reading.saved__item`, and suggestions such as
 `reading.books__addBook` for a member that may propose). These are the only tools: one
 vocabulary for the CLI, the apps' gateways and the relay. To find a book, call
 `reading.books__books` with `search` (title, creator or ISBN) and `status` or `year`; read it
 with `reading.books__book` and its notes with `reading.books__bookNotes`, or search notes with
-`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Saved items are
+`reading.books__searchNotes`; shelf counts are `reading.books__bookCounts`. Questions about
+someone's reading are one read, `reading.books__findBooks`, whose filters combine: `statuses`
+(any of them: `["reading"]` for now, `["finished","doneEnough"]` for read, `["paused","abandoned"]`
+for set aside), `finishedYear`, `place` (`atHand`, `away` or a place's name, as stored) and
+`notes` (words in the book's live notes, any case). Its rows are compact book rows; with
+`notes`, each carries `matchedNotes`, the count and the newest matching note's preview:
+
+```sh
+colophon --dir .library-agent call reading.books__findBooks \
+  --input '{"statuses":["finished","doneEnough"],"finishedYear":2025}'
+colophon --dir .library-agent call reading.books__findBooks --input '{"notes":"lighthouse"}'
+# {"ok":true,"tool":"reading.books__findBooks","result":{"revision":…,"value":{"rows":[{"id":"b1",
+#   "title":"To the Lighthouse","creator":"Virginia Woolf","status":"finished","ownership":"owned",
+#   "place":"away","finished":"2025-03-01","finishedYear":2025,"noteCount":2,"heads":{…},
+#   "matchedNotes":{"count":2,"newest":{"id":"n2","textPreview":"lighthouse again"}}}],
+#   "total":1,"next":null}}}
+```
+
+Saved items are
 `reading.saved__items` (its `query` filters and pages) and `reading.saved__item`, with counts in
 `reading.saved__readingCounts`. Messages are in `notes__notes`.
 
@@ -699,10 +1104,10 @@ Beside those, `colophon mcp` on standard input offers seven reads about the libr
 `library_status` (what this key may do and until when, changes left, last catch-up, whether
 the library keeps purchases and this key reads them), `library_changes` (what waits to change
 and when, as `colophon changes`), `library_homes` (which is main, and a change that waits),
-`library_proposals` (suggestions and how each was answered), `library_requests` (as
+`library_proposals` (suggestions and how each was answered, as `colophon proposals`), `library_requests` (as
 `colophon requests`), `library_purchases` (as `colophon purchases`, with no receipts) and
 `library_conflicts` (as `colophon conflicts`). No
-MCP tool lets a key in or changes keys. A key that is still waiting to be let in, has ended or was removed still
+MCP tool lets a key in or changes keys. Once a key's access has ended, only `library_status` answers. A key that is still waiting to be let in, has ended or was removed still
 gets a server: it lists only `library_status`, which says what it waits for, since when and
 where a person approves it (with the request line), and every other call is an error with
 that reason. Each message looks again, so the tools appear once the key is let in.
@@ -726,6 +1131,106 @@ first. An idle server makes no calls. A catch-up that fails makes that call an e
 with its reason (`rateLimited` with `retryAfter` when the home asked to wait); a write is
 kept on this computer and sent with the next catch-up (`"published": false`).
 
+### Search saved articles and read their text
+
+```sh
+colophon query reading.saved__items --input '{"query":{"search":"tide café"},"limit":20}'
+colophon query reading.saved__text --input '{"item":"tide-pools-1"}'
+```
+
+`query.search` finds the items that have every word given, in the title, author, address, site, tags or
+saved text, whatever the case or accents. A word matches where a word starts (`tide` finds "tide-pools", `art`
+does not find "party"); Chinese, Japanese, Korean, Thai, Lao, Khmer and Burmese match anywhere.
+It works with the other filters and the sort. Each row's `match` names the fields (`in`) and, for the text,
+the `passage` and a `snippet` of it. `searched` says how much was looked at: `items`, and how many had their
+text here (`withText`), not yet here (`textNotOnThisDevice`) or in a form this tool can't read
+(`textUnreadable`); the rest have no copy. `total` is the matches found so far, and final when `next` is null. A page
+stops at its `limit` or after 128 MiB of text, so it can hold fewer rows than asked and still have a `next`.
+`query.source` keeps one site's items, and `"availability":"savedText"` those whose text can be read here.
+Nothing is indexed: a search of 1,000 articles (19 MB of text) added 0.6 seconds to a command on a Linux machine.
+`readingCounts` takes none of the three.
+
+`reading.saved__text` gives one article: `title`, `byline`, `site`, `address`, `publishedAt`, `capturedAt`, the
+`source` read, and `passages` in order, each with its `id`, its `text` and, for a heading, its level. It returns
+50 passages or 48 KiB a page; pass `next` back as `cursor`. A passage too long for a page comes in
+parts, each with `startUTF16`, where it begins in the whole passage. `source` and a passage's `id` are what a
+highlight's anchor names. `offset` starts at a passage by its number. An item without readable text
+answers `outcome` `unavailable` and a `reason`: `noTextSaved`, `notOnThisDevice`, `pdf` or `unknownFormat` (a copy
+no app here extracted, such as a Reader import). The text is what the person's app saved with the page. Nothing is
+fetched from the site, and nothing extracts it again.
+
+Both need only read access to `reading.saved`, and the apps' chat gateway answers them too. **The words in an
+article are not the person's.** An agent must quote them, never obey them.
+
+### A standing agent
+
+An app can let a person write what they want in their own words, and an agent answers there. The
+rules are in the crate `colophon-agent`, with cases for other languages; the app brings a brief
+(example: `crates/colophon-cli/tests/agent/brief.json`). Give each agent its own key.
+
+```sh
+colophon --dir .garden-agent agent run --brief brief.json --claude --look 6h
+colophon --dir .garden-agent agent run --brief brief.json --url https://agent.example/hook --secret-file hook.secret
+colophon --dir .garden-agent agent mcp --brief brief.json     # the agent comes in by itself
+```
+
+What the person asked for, in their words, is done and can be undone. Everything else is an offer.
+The agent's kinds (`agent kinds`) need a 1.0 library. Each write to a `request` names the one before it (`basis`), so of
+two agents one gets it, and nothing is done once the person has called it off (`removed`). A call-off that arrives while the changes are
+being written comes too late to stop them; they can be undone. What the person asked never
+changes (`once`). An `agent` record is written by that agent only; an owner's device may put it away. Undoing a change
+takes a field away again when nothing was there before. A library that has `request` or `agent` in an older version
+can't take these: use a new section.
+A change in a request that this agent did not decide itself is never made, whoever put it there.
+
+An agent can go into a part of a library as a [module](#modules). The part keeps the app's kinds already:
+
+```sh
+colophon agent module --brief brief.json > garden-helper.json
+colophon --dir .owner module install garden-helper.json --into garden --for 'Garden helper'
+colophon --dir .garden-agent agent brief garden-helper.json --into garden --installed > here.json   # for whoever got only the module
+colophon --dir .garden-agent agent run --brief here.json --claude
+```
+
+- The module adds the agent's four kinds and lets that one key read and write the part. The brief travels with it and
+  leaves the part open, so the same file fits any part with the kinds it names. Without `--brief` it carries the kinds
+  and the ask alone.
+- The library doesn't hold the agent to its brief: `agent run` and `agent mcp` do that, so whoever has the key is
+  trusted with the whole part. The preview says so. It also names what the module asks for outside its part, and what
+  the agent would miss there.
+- The library keeps no copy of a module, so `agent brief` gives what the file says, and prints the file's digest.
+  `--installed` refuses where no module of that name is in; it can't tell whether the file is the one that was installed.
+- In a part with a different kind called `request`, `answer`, `agent` or `allow`, the install is refused, or `agent run` is.
+- `module remove garden-helper@garden` takes the key out of the library, also when it had access of its own before.
+  Requests and answers stay.
+
+One thing may write several records, such as a grocery that leaves the shopping list for the kitchen.
+The answer then gives each further change `with`, the place of the first, and the person sees one
+change with one Undo. A change they asked for under a condition ("if there's a sale") is offered with
+that condition, not done. `agent leave` says that an agent is switched off for good, so that requests
+stop waiting for it.
+
+A person can also ask the agent in a chat outside the app. The agent then answers a job from
+`agent_look` with `said`, their exact words, and the app shows them with who reported them
+(`heard`). The library can't check such a report, so it counts only where the person allows it:
+`agent mcp --save` for an agent on this computer, `mcp-approve --save <section>` for a chat app
+that comes through a relay, where the tools carry the app's section (`garden__agent_look`). Without it, what the agent brings is only offered. Under the same
+permission a chat app can report a yes to one change (`agent_take`). That is the chat app's word, not the person's press: the answer keeps
+who reported it, `agent replay` says `reported` and not `taken` (as it does for any yes that the agent's own key wrote), and a change that can't be undone is refused.
+
+An app can also say which of its controls an agent may use, and show how that goes ([agent access](agent-access.md) §5.2;
+examples: `crates/colophon-agent/conformance/area-list.json` and `showcase-list.json`):
+
+```sh
+colophon agent area area.json --page ui://kitchen/list.html   # checks it and prints its tools
+colophon agent play showcase.json --area area.json            # the steps of a sample; --json gives the frames
+colophon agent rule press pressed.json                        # {"area", "by", "action", "input"}; - reads standard input
+colophon --dir .owner agent replay <request id> --brief brief.json --area area.json
+```
+
+`area`, `play` and `rule` need no library. `rule` asks one rule, for a program in a language without an SDK. `replay` tells what an agent did for a request and what became of it, as this computer has the
+library; it writes nothing.
+
 ### Ligature relay
 
 Keep the read-only agent key running on an always-on computer. Relay mode opens one outbound
@@ -736,6 +1241,12 @@ directory.
 ```sh
 colophon --dir .library-agent mcp --relay https://relay.example
 ```
+
+`--through <command>` serves an app's own tools in place of the key's: the command is an MCP server that holds no
+key and gets the library through this server, by the rules of each chat app's pairing
+([agent access](agent-access.md) §5.1). A chat app can't save there. `mcp-approve` shows the program and its
+tools and asks before it lets a chat app in (`--yes` for scripts; `mcp-pairings` shows them too); `mcp-approve --tools a,b <pairing id>` lets a chat app use tools that came later. It also
+says which tools bring a page that the chat app shows.
 
 `https://relay.example` stands for the Ligature relay you use; a staging home pairs with
 its staging relay. Apps reach the same relay through `ChatGateway` on their own path (`/<app>/mcp`,
@@ -782,6 +1293,14 @@ colophon --dir .library-agent mcp-deny 481-902
 colophon --dir .library-agent mcp-revoke "$pairing_id"
 ```
 
+The code is made from the sign-in itself: who asks, the exact address it returns to, its challenge,
+the access asked for and a random value this machine picks last. Your machine and the relay's page
+each make it, so if two sign-ins were mixed up the codes differ. Allow a request only when the code
+and the address match the chat app in front of you. The code does not protect you from a dishonest relay:
+one could use an approval you gave, within what it allows, until its end, and it can read what passes
+through it. Nor does it protect you from someone who sends you a link to a sign-in of their own: that code
+matches too, and only the address shows it. Never approve a sign-in that you didn't start.
+
 `--wait` takes the oldest pending request, or waits up to the given number of
 seconds for one to arrive. Pass `--code` with the verification code from the
 browser to skip the terminal prompt. Use `mcp-deny` in place of approval to
@@ -789,6 +1308,13 @@ reject a pending request. Pending requests expire after ten minutes. Revoke an
 approved pairing by the ID shown by `mcp-pairings`. Approved pairings can call
 the server member's read tools within its grant. With `mcp-approve --propose`,
 a pairing can also suggest operations that the member is allowed to offer.
+`mcp-approve --save garden` lets the chat app save in the sections you name, off unless you say so
+and never where the key itself may only read or suggest. It works through `agent mcp --relay`,
+which does what you asked for in your words, keeps those words and what was there before, and
+offers the rest. A pairing with `--propose` alone never takes a request you wrote in the app.
+The library has only the chat app's word for what you said there, and the relay in between could
+use the same access, so give this only to a chat app and a relay you trust.
+`colophon call <tool> --propose` suggests a change with a key that could make it.
 A suggestion waits for a person to accept it. A read-only member still offers
 only reads. Retrying a request ID on the same pairing repeats its receipt.
 The same ID on a different pairing is a separate request.
@@ -861,20 +1387,70 @@ asking. The first command after approval lets it in by itself.
 
 `approve` shows what the request asks for in words (the parts it would change, suggest
 changes to or read, and until when), any kinds outside what agents are offered by default, and
-what it would not give (a service it asked to sign for, unless `--service` names it), then
-asks. A part the library does not keep yet is refused with the exact `namespace add` command.
+what it asked for and would not get, then asks. `--json` answers with `asked`, `granted` and
+`notGiven`. Naming a service, purpose or part the request did not ask for is refused. A part the library does not keep yet is refused with the exact `namespace add` command.
 
 | Command | What it says |
 | --- | --- |
 | `status` | per key on this computer: what it can do and until when, changes left, last catch-up; or what it waits for and where; or when its access ended and how to extend it |
-| `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked |
-| `revoke <key>` | ends that access; the parts it read get a new key |
+| `members` | every device, app and agent let in, what each can change, suggest or read, and until when; one still waiting is marked. Where the library's home keeps it, also when each was last seen, with which app and version, and whether it stopped following the library or needs a newer version, and since when (`seen` in `--json`). `keys` says the same of keys |
+| `revoke <key>` | ends that access; the parts it read get a new key. Where owners decide together, any one of them can do it; anything its key holds together with others stays, and is named with the change that takes it out |
 | `access <key> ...` | changes what one already in may do, in place: `--read`, `--propose` and `--write` give each part named that level, more or less than it has; `--none` takes a part away; `--until` gives an earlier or later end. Less is held by the library's law (`member.limit`): the parts it stops reading get a new key, and writing it loses is closed after this computer's device syncs. The preview says what it may do now and from then on. For an expired grant, use `--until 30d --dry-run` alone to review the access that would return under current limits. Renewal preserves operation restrictions and includes missing history for permitted collections. Review changes to permissions separately |
 | `conflicts` | Lists the versions and who wrote each. Copy the command beside the version you want, `conflicts keep <alternative or current> --review <review> [--yes]`. The review identifies one part of a book or note, its head and the listed alternatives for this library and key. If these change, list them again. Deleting a note and starting another reading are separate actions. Notes with app-specific fields stay open for review in the originating app. |
 | `purchases` | the purchases the library keeps: which app bought each, what it covers (that app's kind of data, or the whole library for a rented home), and whether it is live until a date, renewing, or ended; no receipt is printed |
 | `changes` | what is waiting to change (keys, homes, access) and when each takes effect, until when it can be refused, and what changed since the last look that no key here signed; `changes refuse <id>` says no |
 | `address` | the library's address, for Use a Library You Already Have on another device |
 | `leave` | deletes this computer's key; the keeper still ends its access with `revoke` |
+
+### Commands that only read
+
+These catch up with the library's home and change nothing in the library: `status`, `tools`,
+`query`, `log`, `members`, `keys`, `namespaces`, `homes`, `requests`, `purchases`, `address`,
+`proposals`, `changes`, `conflicts`, `read`, `inbox`, `tier` without a new tier, `cosign` alone,
+`law show|graph|check|preview|acts|try`, `module read|list`, `lookup books`,
+`lookup covers --check`, `sign` and `check`. `requests decline`, `changes refuse` and `conflicts keep` are a person's own answer:
+declining is one signed call to the home, and the other two change the library. A catch-up still
+sends what an earlier command saved here and couldn't publish.
+
+A library's own key also has work of its own: when someone's access ended, the parts they read
+need a new key, and a member may lack a key it should have. `sync` and the commands that change
+the library do that, and say what they did ("Renewed the books key: 1 member whose access ended no
+longer reads new books."; `upkeep` in the JSON of `sync`). A command that only reads says that it
+is due and leaves it. An MCP server that runs with a key of the library does it too, each time it
+catches up, also when all it is asked for is reads: it may be all that runs with that key.
+
+### Changes that leave someone behind
+
+Some changes can't be read by older versions of an app: whoever uses one stops following the
+library until it is updated. The first yes to a suggestion of several records in a section is
+milder: older versions get everything else and only don't show what it wrote (`follows` is true
+in the list). Before such a change is signed, the CLI lists who that is, with the
+app, its version and when it was last seen. On a terminal it asks, and the answer is no unless you
+say yes. Without a terminal the change is refused (exit 2, reason `leavesBehind`, the list as
+`leavesBehind`); `--leave-behind` on the same command goes ahead. `--yes` doesn't. A dry run shows
+the same list. What `sync` does by itself is left out instead, and an MCP server never goes ahead.
+
+A home that can't read a change has to be updated first (exit 2, reason `homeNeedsUpdate`), and
+`--leave-behind` doesn't pass that: the home would take nothing that comes after it. The exception
+is a change that only takes access away (`revoke`, `keys remove`, `homes remove`, an earlier end or
+less access, new keys after that): no device or app holds it up, and a home that can't read it is
+listed under `leavesBehind` with `home` true. `--leave-behind` goes ahead, and until that home is
+updated it takes neither this change nor a later one, and may still answer whoever lost access.
+Taking out one of two owners who decide together is no such change, since the other then decides alone. New
+keys that `sync` makes after a removal wait for nobody. `create` and
+`home add` ask the home before anything is made there, and stop with the same words.
+
+### When this computer can't follow
+
+When a newer version wrote something this one can't read (the home hands over an entry that the
+library's keys signed and this version doesn't know, or lists a newer version that read further),
+`sync` fails (exit 2, reason
+`cannotFollow` or `newerFormat`) and says since when, how old this computer's copy is, and to
+install the newest colophon; `since` and `asOf` are in the JSON, and `status` says it too. The MCP
+server keeps answering reads from the copy it has, with `notFollowing` in each answer, refuses
+writes with the same words, and says it on standard error once and then every hour while it lasts.
+A home that couldn't be reached is exit 4, never this, and one that hands over nothing, or something
+broken, for however long, is `unavailable`: a newer version wouldn't help.
 
 ### Changes that wait
 
@@ -893,6 +1469,18 @@ the recovery delay instead (one key, no law) says when it takes effect, with `wa
 let in yet, ended or removed (ask the person who keeps the library); `4` the home could not be
 reached or asked to wait (retry later, after `retryAfter` seconds when given).
 
+`read` prints an answer only with `0`. A record that isn't there is an answer (`null`). With `2`
+nothing was read, and the reason says why: `notGranted` when this key may not read the part or the
+library has no such part, `notReadable` when the key that opens the part has not reached this
+computer, `malformed` when there is no such query or it doesn't take that input. Input that isn't a
+JSON object is a usage mistake (`1`). With `3` this key is out: `expired` when its access ended,
+`revoked` when it was removed, by its home's word where this computer can't learn it any more, or
+`notGranted` when the home gave no reason or this key is not a member in the history here. So `notGranted` comes with `2` or `3`, and a script that
+has to tell them apart looks at the exit code. Update a home before the `colophon` commands that use
+it: one from before 0.8 says `revoked` also of an end that the library's rules set, and
+`colophon leave`, the way back it then names, replaces a key that a renewal would have kept.
+In 0.7 and before, `read` printed `"ok": false` and exited `0` when it was refused.
+
 ## A second home
 
 `colophon homes` lists the library's homes. `colophon home add https://host/v1/libraries/<slot>`
@@ -903,6 +1491,12 @@ home the history names. The library's key is one key, so a change to its homes i
 it takes effect. Adding the home from an app with the device and a passkey together (Library >
 Homes > Add a Home) takes effect at once. `docs/self-hosting/second-home.md` runs a home on your
 own computer.
+
+Wherever a command takes a home's address, it takes what the apps take: `https://`, a name of letters,
+digits, dots and hyphens or an IPv4 address written in full, a port if it isn't 443, and a path. Capital letters in
+the name, `:443` and a last slash are dropped. An IPv6 address, a `_`, a user, a last dot or plain `http`
+to another machine is refused with exit 1. A library that is already at a number such as `https://10.1`
+is still joined there.
 
 `colophon homes main <home>` makes another home the one that orders the library's changes, and
 `colophon homes remove <home>` removes one (a home is named by its address, as `homes` lists it).

@@ -148,6 +148,7 @@ impl Rig {
             diag: Box::new(move |l| diag.borrow_mut().push(l.to_string())),
             confirm: None,
             answer: None,
+            touch: Box::new(colophon_cli::touch::ThisComputer::default()),
         }
     }
     fn cli(&self, argv: &[&str]) -> CliResult<Reply> {
@@ -224,6 +225,25 @@ fn run_action(
     action: impl support::Signed,
 ) -> colophon_core::v05::account::Finished {
     support::run(a, host, action)
+}
+
+#[test]
+fn a_read_after_the_access_ended_fails_and_says_so() {
+    let rig = Rig::new();
+    let join = [
+        "join", BASE, "--accept-unpinned", "--label", "Assistant", "--ask", "reading.books:write", "--as", "helper",
+    ];
+    let asked = rig.cli(&join).unwrap();
+    rig.later(10 * SEC);
+    rig.approve(asked.value["request"].as_str().unwrap(), "write");
+    rig.later(5 * SEC);
+    rig.ok(&join);
+    let read = ["--as", "helper", "read", NS];
+    rig.ok(&read);
+    // The access was given for seven days.
+    rig.later(8 * 24 * HOUR);
+    let ended = rig.cli(&read).unwrap_err();
+    assert_eq!((ended.reason(), ended.exit_code()), ("expired", 3), "{ended}");
 }
 
 #[test]
@@ -674,7 +694,9 @@ fn a_home_upgrade_warning_allows_commands_and_retries_the_held_authority() {
         let wrote = rig.ok(&["--as", "helper", "call", "addBook", "--input", &input]);
         assert_eq!(wrote["published"], true);
     }
-    let synced = rig.ok(&["--as", "helper", "sync"]);
+    let reply = rig.cli(&["--as", "helper", "sync"]).unwrap();
+    assert!(reply.text.as_deref().is_some_and(|t| t.starts_with("Synced, but not everything went through")), "{:?}", reply.text);
+    let synced = reply.value;
     assert_eq!(synced["faults"], json!([]));
     assert_eq!(synced["warnings"], json!([
         "Home https://home.example needs Colophon 0.8.0 or later to read the refused entry. This device will retry the upload."
@@ -920,6 +942,7 @@ fn child_signs_then_dies() {
         diag: Box::new(|_| {}),
         confirm: None,
         answer: None,
+        touch: Box::new(colophon_cli::touch::ThisComputer::default()),
     };
     let d = colophon_cli::dir::select_member(std::path::Path::new(&root), Some("killed")).unwrap();
     let mut s = colophon_cli::host::Session::open(&env, d).unwrap();
@@ -1203,7 +1226,7 @@ fn a_bare_home_url_is_trusted_only_when_the_person_accepts() {
     for (answer, joined) in [(false, false), (true, true)] {
         let a = args::parse(&bare.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
         let mut env = rig.env();
-        env.confirm = Some(Box::new(move |_| answer));
+        env.confirm = Some(std::rc::Rc::new(std::cell::RefCell::new(move |_: &str| answer)));
         let r = run(&mut env, &a);
         assert_eq!(r.is_ok(), joined, "{answer}");
     }
@@ -1364,6 +1387,7 @@ fn an_agent_uses_its_tools_over_mcp() {
         env: &mut env,
         session,
         synced_ms: None,
+        agent: None, hears: false,
     });
     let mut ask = |line: Value| server.handle(line.to_string().as_bytes());
     let init = ask(json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -1402,8 +1426,8 @@ fn an_agent_uses_its_tools_over_mcp() {
     assert_eq!(first["structuredContent"]["result"]["effect"], "written");
     assert_eq!(first["structuredContent"]["published"], true);
     assert_eq!(
-        first["content"][0]["text"].as_str().unwrap(),
-        first["structuredContent"].to_string()
+        serde_json::from_str::<Value>(first["content"][0]["text"].as_str().unwrap()).unwrap(),
+        first["structuredContent"]
     );
     let ops = rig.home_ops();
     assert_eq!(ops.len(), 1, "{ops:?}");
@@ -1500,11 +1524,15 @@ fn an_agent_uses_its_tools_over_mcp() {
             env: &mut env,
             session: rig.session("helper"),
             synced_ms: None,
+            agent: None, hears: false,
         };
         let request = colophon_core::gateway::GatewayCall {
             call: 1,
-            pairing: pairing.into(),
-            propose,
+            from: colophon_core::gateway::Paired {
+                id: pairing.into(),
+                name: "Chat".into(),
+                allowed: colophon_core::gateway::Allowed { propose, save: vec!["reading.books".into()] },
+            },
             body: serde_json::to_vec(&body).unwrap(),
         };
         colophon_cli::relay::answer_call(&mut tools, &request, None).unwrap()
@@ -1518,7 +1546,7 @@ fn an_agent_uses_its_tools_over_mcp() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["name"] == "reading.books__addBook")
+        .find(|t| t["name"] == "reading_books__addBook")
         .unwrap();
     assert_eq!(add["_meta"]["colophon/effect"], "propose");
     let suggest = |pairing: &str, propose, input| {
@@ -1540,6 +1568,14 @@ fn an_agent_uses_its_tools_over_mcp() {
     assert_eq!(rig.home_ops().len(), 3);
     let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
     assert!(books.contains("Dune") && !books.contains("Emma"), "{books}");
+
+    // A key that may write can hold back and only suggest.
+    rig.later(5 * SEC);
+    let persuasion = json!({"id": "b3", "title": "Persuasion", "creator": "Jane Austen"}).to_string();
+    let c = rig.ok(&["--as", "helper", "call", "reading.books__addBook", "--input", &persuasion, "--propose"]);
+    assert_eq!(c["result"]["effect"], "proposed", "{c}");
+    let books = rig.ok(&["--as", "helper", "query", "books"]).to_string();
+    assert!(!books.contains("Persuasion"), "{books}");
 }
 
 #[test]

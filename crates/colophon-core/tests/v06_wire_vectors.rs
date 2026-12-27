@@ -932,8 +932,11 @@ fn wire_vectors() {
     }
     let old = std::fs::read_to_string(&p)
         .unwrap_or_else(|_| panic!("missing {p:?}; run with COLOPHON_REGEN_VECTORS=1"));
+    // As values: the order of fields in the text depends on what else is in the build.
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap();
     assert_eq!(
-        old, text,
+        read(&old),
+        read(&text),
         "vectors changed; run with COLOPHON_REGEN_VECTORS=1 and review"
     );
     check(&serde_json::from_str(&old).unwrap());

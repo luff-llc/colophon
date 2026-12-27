@@ -143,8 +143,9 @@ fn write_stream_fixture() {
         })
         .collect();
     assert_eq!(
-        kinds.iter().filter(|k| *k == "grant").count(),
-        5,
+        // The home is let in by the first change of law, each member by one more.
+        kinds.iter().filter(|k| *k == "law").count(),
+        6,
         "{kinds:?}"
     );
     if std::env::var("COLOPHON_WRITE_STREAM_FIXTURE").as_deref() == Ok("1") {

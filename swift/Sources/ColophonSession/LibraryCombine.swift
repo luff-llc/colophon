@@ -133,6 +133,7 @@ struct CombineSigningSession: Sendable {
                             continuation.resume(with: Result {
                                 do { try from.closeAsideRun(into: into, held: held, host: host) }
                                 catch AccountError.Host(let code, _) {
+                                    DeviceLibraryFlow.trace("close: the host refused: \(code)")
                                     if let refusal = CloseAsideFailure(rawValue: code) { throw refusal }
                                     if code == "closeCancelled" { throw CancellationError() }
                                     throw CombineFailure.itemsUnavailable
@@ -172,6 +173,7 @@ private func perform<T: Sendable>(_ operation: @escaping @Sendable () async thro
         let code = failure == .pendingAccess ? "combineAccessPending" : "combineHost"
         throw AccountError.Host(code: code, detail: failure.message)
     } catch {
+        DeviceLibraryFlow.trace("close: a step failed: \(DeviceLibraryFlow.kind(of: error))")
         throw AccountError.Host(code: "combineHost", detail: "The combine could not finish.")
     }
 }
@@ -180,13 +182,16 @@ private final class CloseAsideHost: CloseAsideSessionHost {
     let worker: SessionWorker
     let reader: CombineSigningSession
     let custody: KeyCustody
-    let closingRecords: Set<MediumEntry>
+    /// The records the core has checked: nothing is signed or sent over others.
+    private let closingRecords: OSAllocatedUnfairLock<Set<MediumEntry>>
+    /// A home has the freeze: it is stored whatever else changed here.
+    private let accepted = OSAllocatedUnfairLock(initialState: false)
 
     init(worker: SessionWorker, reader: CombineSigningSession, custody: KeyCustody, closingRecords: Set<MediumEntry>) {
         self.worker = worker
         self.reader = reader
         self.custody = custody
-        self.closingRecords = closingRecords
+        self.closingRecords = OSAllocatedUnfairLock(initialState: closingRecords)
     }
 
     func sign(steps: [AccountSigningStep]) throws -> [Signature] {
@@ -221,10 +226,21 @@ private final class CloseAsideHost: CloseAsideSessionHost {
     }
 
     func store(stores: [Store]) throws {
-        try perform { [self] in try await worker.storeCombine(stores, on: reader.engine, closingRecords: closingRecords) }
+        let expected: Set<MediumEntry>? = accepted.withLock { $0 } ? nil : closingRecords.withLock { $0 }
+        try perform { [self] in try await worker.storeCombine(stores, on: reader.engine, closingRecords: expected) }
     }
 
     func publish() throws {
-        try perform { [self] in try await worker.publishCombine(as: reader) }
+        let settled = try perform { [self] in try await worker.settleClose(as: reader) }
+        closingRecords.withLock { $0 = settled }
+    }
+
+    func sendClose(request: HttpRequest) throws -> HttpAnswer {
+        let expected = closingRecords.withLock { $0 }
+        let answer = try perform { [self] in
+            try await worker.sendClose(request, as: reader, closingRecords: expected)
+        }
+        if answer.status == 200 { accepted.withLock { $0 = true } }
+        return answer
     }
 }

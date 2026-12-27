@@ -94,7 +94,7 @@ export class Member {
  * A home and two members of one account, both write-entitled to `listening.podcasts`. B holds the same owner key as A
  * (one person's two devices), so B can revoke A. The history is public, so a revoked A can still read its revocation.
  */
-export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: Member; b: Member; stop(): Promise<void> }> {
+export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: Member; b: Member; hold: { changes: boolean }; stop(): Promise<void> }> {
   const tag = crypto.randomUUID().slice(0, 8);
   const relay = await RelayHome.make(host, `https://home-0.test/v1/accounts/js06-${tag}`);
   // The relay runs on a test clock set by each request; keep it moving so its rate buckets refill and timers run.
@@ -105,8 +105,15 @@ export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: 
   first.session.stopSync();
   equal(first.session.phase.kind, 'ready', `A is ready: ${first.describe()}`);
   assert(await settle(first), () => first.describe());
+  // While set, B's changes of the library do not reach the home.
+  const hold = { changes: false };
+  const reach = relay.transport();
+  const transport: HomeTransport = { send: async (request, signal) => {
+    if (hold.changes && request.method === 'POST' && request.url.endsWith('/authority')) throw new HomeTransportError('offline', 'held back');
+    return reach.send(request, signal);
+  } };
   const second = await Device.make({ medium: authorityOnly(first.medium as MemoryMedium), owner: first.owner, namespaces: [NAMESPACE],
-    homes: [{ endpoint: `${relay.base}/`, transport: relay.transport() }] });
+    homes: [{ endpoint: `${relay.base}/`, transport }] });
   await second.session.restore();
   second.session.stopSync();
   await approveByScan(second.session, first.session);
@@ -115,7 +122,7 @@ export async function world(host: BunRelayHost): Promise<{ relay: RelayHome; a: 
   assert(await settle(second), () => second.describe());
   const a = new Member('A', first, relay); const b = new Member('B', second, relay);
   return {
-    relay, a, b,
+    relay, a, b, hold,
     stop: async () => { clearInterval(clockTimer); a.close(); b.close(); },
   };
 }

@@ -88,6 +88,20 @@ test('a denial reason this SDK does not know, or a granted namespace refused, is
   } finally { device.close(); }
 });
 
+test('a section taken away is skipped while another is open, and leaves nobody in who has none', async () => {
+  const device = await Device.make();
+  try {
+    await device.session.create();
+    const held = device.session.state.members.find(m => m.id === device.session.memberId)!;
+    const member = (readable: string[]): AccountMember => ({ ...held, grant: { ...held.grant!, namespaces: ['notes', 'tasks'], readable } });
+    const access = (readable: string[]) => (namespace: string): AccountDenial | undefined =>
+      readable.includes(namespace) ? undefined : { reason: glue.AccountDenialReason.NotGranted, detail: 'taken away' };
+    const readiness = (readable: string[]) => memberReadiness(member(readable), 0n, ['notes', 'tasks'], access(readable));
+    expect(readiness(['tasks'])).toEqual({ phase: { kind: 'ready' }, readable: ['tasks'] });
+    expect(readiness([])).toEqual({ phase: { kind: 'denied' }, readable: [] });
+  } finally { device.close(); }
+});
+
 test('a real member engine without unlocked epoch keys is unavailable', async () => {
   const device = await Device.make();
   const key = SecretBytes.random(32);

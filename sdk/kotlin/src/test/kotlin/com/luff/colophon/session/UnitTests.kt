@@ -115,6 +115,42 @@ class MediumTest {
         }
     }
 
+    /** Two apps share the store: one that heard an older position from a home doesn't write it over a newer one. */
+    @Test fun aSlotNeverGoesBackToAnOlderPosition() {
+        fun at(clock: Int): ByteArray {
+            val body = java.util.Base64.getEncoder().encodeToString("""{"clock":$clock}""".toByteArray())
+            return """{"body":"$body","signature":""}""".toByteArray()
+        }
+        for (m in both()) {
+            val other = if (m is FolderMedium) FolderMedium(m.root) else m
+            m.write(listOf(MediumWrite("state/x.json", at(5))))
+            other.write(listOf(MediumWrite("state/x.json", at(9))))
+            m.write(listOf(MediumWrite("state/x.json", at(7)), MediumWrite("ops/a.json", byteArrayOf(1))))
+            assertContentEquals(at(9), m.read("state/x.json"))
+            assertContentEquals(byteArrayOf(1), m.read("ops/a.json"), "the rest of the save is written")
+            m.write(listOf(MediumWrite("state/x.json", at(10))))
+            assertContentEquals(at(10), other.read("state/x.json"))
+            m.write(listOf(MediumWrite("state/x.json", at(12)), MediumWrite("state/x.json", at(11))))
+            assertContentEquals(at(12), m.read("state/x.json"), "nor within one save")
+            if (m is FolderMedium) {
+                // A save that was left unfinished is completed after another session saved a newer position.
+                m.fault = { if (it.startsWith("move:")) throw java.io.IOException("stopped") }
+                assertFailsWith<StorageException.Unavailable> { m.write(listOf(MediumWrite("state/x.json", at(13)))) }
+                m.fault = null
+                java.nio.file.Files.write(File(m.root, "state/x.json").toPath(), at(14))
+                assertContentEquals(at(14), m.read("state/x.json"))
+                // The same where the position itself was in place already and the rest was not.
+                m.fault = { if (it == "move:ops/z.json") throw java.io.IOException("stopped") }
+                assertFailsWith<StorageException.Unavailable> { m.write(listOf(MediumWrite("state/x.json", at(15)), MediumWrite("ops/z.json", byteArrayOf(2)))) }
+                m.fault = null
+                java.nio.file.Files.write(File(m.root, "state/x.json").toPath(), at(16))
+                assertContentEquals(byteArrayOf(2), m.read("ops/z.json"))
+                assertContentEquals(at(16), m.read("state/x.json"))
+            }
+            if (m is FolderMedium) m.root.deleteRecursively()
+        }
+    }
+
     @Test fun folderFinishesACommittedBatchAndDiscardsAnUncommittedOne() {
         val root = Files.createTempDirectory("colophon-kotlin-folder-").toFile()
         try {
@@ -212,6 +248,45 @@ class SessionTest {
             assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
             assertEquals(2, admitted(d.session))
         } finally { d.close() }
+    }
+
+    /** Another app wrote while the chunks were stored, the same file or another one: the save goes through on its second try. */
+    @Test fun aFileIsSavedOnceMoreWhenAnotherAppWroteMeanwhile() = runBlocking<Unit> {
+        val mine = ByteArray(70_000) { 8 }
+        for (theirs in listOf(mine, ByteArray(70_000) { 9 })) {
+            val medium = MemoryMedium()
+            var records = listOf<MediumWrite>()
+            var chunks = 0
+            val storage = object : RecordMedium by medium {
+                override fun write(writes: List<MediumWrite>) {
+                    medium.write(writes)
+                    if (writes.any { it.path.startsWith("blobs/") } && ++chunks == 2) medium.write(records)
+                }
+            }
+            val device = Device(medium = medium, storage = storage)
+            device.session.create()
+            // The other app works on a copy of the store, so that its records arrive at once, at the moment this test picks.
+            val app = Device(medium = medium.copy(), owner = device.owner)
+            try {
+                app.session.restore()
+                val scanned = device.session.scanRequest(app.session.exportRequest())
+                device.session.approve(scanned.request, scanned.pairing)
+                app.medium.write(medium.snapshot().map { MediumWrite(it.key, it.value) })
+                app.session.refresh()
+                assertEquals(SessionPhase.Ready, app.session.phase, app.describe())
+                val before = app.medium.snapshot().keys
+                val file = app.session.putBlob(theirs, "notes", "text/plain", "theirs")
+                records = app.medium.snapshot().filter { it.key !in before }.map { MediumWrite(it.key, it.value) }
+                val saved = device.session.putBlob(mine, "notes", "text/markdown", "mine")
+                // The same file: the second try found it published. Another file: the second try stored the chunks again.
+                val same = theirs === mine
+                assertEquals(if (same) "text/plain" else "text/markdown", saved.mediaType)
+                assertEquals(if (same) 2 else 4, chunks)
+                assertNull(device.session.state.value.lastError)
+                assertContentEquals(mine, device.session.blobData("notes", saved.digest))
+                assertContentEquals(theirs, device.session.blobData("notes", file.digest))
+            } finally { app.close(); device.close() }
+        }
     }
 
     @Test fun creationNeedsAHomeOrAnOptOutAndHttps() = runBlocking<Unit> {

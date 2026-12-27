@@ -31,9 +31,10 @@ before any namespace is asked about, so a service or identity-only member, or on
 `libraryNamespaces`, is `denied` too and never `ready`. Then, for each namespace in `libraryNamespaces`, the session asks
 the engine's `access`: no denial, the namespace is readable; `notReadable` or `unavailable`, the phase is
 `unavailable(reason)`; `notGranted` for a namespace that the member's verified grant (`me().member.grant.namespaces`)
-does not name is not this member's namespace and is skipped (neither denied nor published); anything else (`revoked`,
-`expired`, `budgetSpent`, `notGranted` on a granted namespace, or a reason the SDK does not know) is `denied`. Revisions
-are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
+does not name is not this member's namespace and is skipped (neither denied nor published), and so is a granted one that
+an owner has since taken away while others are left; anything else (`revoked`, `expired`, `budgetSpent`, `notGranted` on
+every granted namespace, or a reason the SDK does not know) is `denied`. What a session holds of a namespace that was
+taken away is cleared, and a read of it that is still running is `staleRevision`. Revisions are published only for the library namespaces whose `access` has no denial. Tests: `LibraryNamespacesTests`,
 `GrantedNamespacesTests` and `MemberReadinessTests` (Swift), `LibraryNamespacesTest`, `GrantedNamespacesTest` and
 `MemberReadinessTest` (Kotlin), `library-namespaces.test.ts`, `granted-namespaces.test.ts` and
 `member-readiness.test.ts` (JS).
@@ -99,8 +100,9 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
   `SessionPhase.WaitingForApproval` (no code). Approval spends a confirmed pairing for exactly its key (spec §7.3, §9.1):
   the owner device scans the request the new device shows (`exportRequest()` as a QR code, then `scanRequest(bytes)` and
   `approve(scanned.request, scanned.pairing)`), or the two run the six-digit code (`beginJoinPairing()` on the new device;
-  `beginApproval(commitment)`, `approvalCode(pairing, e, nb)` and `pairing.confirm()` on the owner device; `rejectPairing`
-  on both when the digits differ; `abandonApproval` to cancel). One ceremony at a time and five failures an hour, kept in a
+  `beginApproval(commitment)`, `approvalCode(pairing, e, nb)` and `confirmPairing(pairing)` on the owner device; `rejectPairing`
+  on both when the digits differ; `abandonApproval` to cancel). A request that came without the camera goes to
+  `relayedRequest(bytes)`, and its `check` is compared with the one the new device shows (`accountRequestCheck`). One ceremony at a time and five failures an hour, kept in a
   sealed ledger in the private directory, as `docs/session.md` describes. The new device learns its approval through the
   home (`syncNow()`).
 * **Reads**: `query(namespace, name, argumentsJson)` and `view(namespace)`; there is no typed domain kit in Kotlin yet
@@ -119,8 +121,10 @@ session.state.collect { render(it.phase, it.notices) }                    // pen
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services = listOf(ServiceTerms(audience,
 purposes))` in `SessionConfiguration`. Its member request then carries them (`records` too when `namespaces` is not
 empty; a rig that only signs calls passes `namespaces = listOf()`). Approval without an explicit grant omits services. An approver sees them as `AccessRequest.services` and
-grants them with `approve(request, pairing, ServiceGrant(...))`: the services granted (each an audience the request
-names, with purposes it asks; null: as requested), `expires`, and `conditionsJson` (a JSON array of §10.4 predicates).
+grants them with `approve(request, pairing, ServiceGrant(...))`: `services` (each an audience the request names, with
+purposes it asks), `records` (namespaces, at the level asked), `sessions = false` (the services without sessions of the
+member's own), `expires`, and `conditionsJson` (a JSON array of §10.4 predicates). Only services it names are given. Records come as asked when it names
+neither records nor a service; once it names a service, only records it names too. 
 A grant wider than the request is `SessionError.InvalidCommand`, and the pairing is not spent.
 
 `signCall(audience, purpose, argsJson)` returns a call (§12.2) signed by this device's member key, base64url, for

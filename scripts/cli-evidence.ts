@@ -13,9 +13,12 @@ const report = await source.json();
 const required = new Set(["records.shared-queries"]);
 if (transport === "cli") {
   required.add("account.replace-player");
+  required.add("agent.garden");
   required.add("law.remove-reader");
+  required.add("modules.scribe");
   required.add("records.decide-suggestions");
   required.add("records.saved-article");
+  required.add("translations.issue-as-card");
 }
 for (const run of report) {
   if (run.transport === transport && run.steps.length) required.delete(run.chain);

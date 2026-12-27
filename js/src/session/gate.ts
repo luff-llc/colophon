@@ -3,7 +3,7 @@
  * framework. An app renders `gateContent(session.state, session.hasUsableContent)` and wires `attachPageLifecycle`.
  */
 import type { ColophonSession } from './session.js';
-import { failureMessage, type SessionPhase, type SessionState } from './types.js';
+import { CANNOT_FOLLOW_MS, failureMessage, type SessionPhase, type SessionState } from './types.js';
 
 export type GateAction = 'create' | 'join' | 'rejoin' | 'retry' | 'checkAgain' | 'cancelPairing' | 'unlock';
 export type GateContent =
@@ -21,6 +21,11 @@ export const StoppedWords = {
   title: 'Update to continue',
   message: 'Your library was moved to a newer format. Update the app to continue. What this device already holds stays readable here; nothing is changed or lost.',
   status: 'Your library was moved to a newer format; update the app to continue. You can still read what this device holds.',
+} as const;
+
+/** The line over an open library whose newest changes this app hasn't been able to read for an hour. */
+export const CannotFollowWords = {
+  status: (sinceMs: number, locale?: string) => `The newest changes to your library haven’t arrived here since ${dayWords(sinceMs, locale)}. What is here still works. Update the app to get them.`,
 } as const;
 
 /** The label each gate action's button carries, the same words as the Swift library screens. */
@@ -67,7 +72,7 @@ export function ownAccessEnd(state: Partial<Pick<SessionState, 'members' | 'memb
  * The engine's phase as a screen. Content is shown only while the session says it is usable. Pass the whole
  * `session.state` so an ended access can say when it ended, and a test library past its end says so.
  */
-export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<SessionState, 'members' | 'memberId' | 'testLibraryEndsMs' | 'setupPending'>>, usable: boolean, nowMs: number = Date.now()): GateContent {
+export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<SessionState, 'members' | 'memberId' | 'testLibraryEndsMs' | 'setupPending' | 'cannotFollowSinceMs'>>, usable: boolean, nowMs: number = Date.now()): GateContent {
   const phase: SessionPhase = state.phase;
   // A test library past its signed end no longer syncs: say so, rather than "Not syncing" for ever.
   const ends = state.testLibraryEndsMs;
@@ -75,7 +80,10 @@ export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<Se
     return screen('library.testEnded', TestLibraryWords.endedTitle(ends), TestLibraryWords.endedMessage, ['cancelPairing']);
   }
   if (usable) {
-    if (phase.kind === 'ready' || phase.kind === 'refreshing') return { kind: 'content', actions: [] };
+    if (phase.kind === 'ready' || phase.kind === 'refreshing') {
+      const since = state.cannotFollowSinceMs;
+      return { kind: 'content', ...(since !== undefined && nowMs - since >= CANNOT_FOLLOW_MS ? { status: CannotFollowWords.status(since) } : {}), actions: [] };
+    }
     if (phase.kind === 'retry') return { kind: 'content', status: 'Not syncing. Changes stay on this device until your home answers.', actions: ['retry'] };
     if (phase.kind === 'waitingForDownload') return { kind: 'content', status: 'Updating your library…', actions: ['retry'] };
     if (phase.kind === 'stopped') return { kind: 'content', status: StoppedWords.status, actions: [] };
@@ -86,7 +94,9 @@ export function gateContent(state: Pick<SessionState, 'phase'> & Partial<Pick<Se
     case 'creating': return screen('library.creating', 'Starting your library', '', [], true);
     case 'locked': return screen('library.locked', 'Your library is locked', 'Open it again to see your library on this device.', ['unlock']);
     case 'waitingForDownload': return screen('library.downloading', 'Updating your library', 'Your library is on its way to this device.', ['retry'], true);
-    case 'retry': return screen('library.retry', 'Can’t reach your library’s home', 'Check that this device is online, then try again. Nothing here is lost.', ['retry']);
+    case 'retry': return phase.full
+      ? screen('library.retry', 'This device is full', 'Free up space on this device, then try again. Nothing here is lost.', ['retry'])
+      : screen('library.retry', 'Couldn’t open your library', 'This device’s storage didn’t answer. Try again. Nothing here is lost.', ['retry']);
     case 'stopped': return screen('library.stopped', StoppedWords.title, StoppedWords.message);
     case 'updateRequired': return screen('library.updateRequired', 'Update required', 'Your library was written by a newer version. Nothing is lost and nothing was changed. Update this app to open it.');
     case 'waitingForApproval': return screen('library.waiting', WaitingWords.title, WaitingWords.message, ['checkAgain', 'cancelPairing']);

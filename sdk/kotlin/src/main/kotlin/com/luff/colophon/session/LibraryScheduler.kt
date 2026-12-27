@@ -1,7 +1,9 @@
 package com.luff.colophon.session
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -63,8 +65,9 @@ class JobId(val name: String) {
  * or a return to the foreground always runs.
  */
 class LibraryScheduler(
-    private val scope: CoroutineScope,
-    private val processCpuNanos: () -> Long,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    /** The process's CPU time so far. Without one nothing is counted, so nothing is deferred. */
+    private val processCpuNanos: () -> Long = { 0 },
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     /** Each run's `timing job.<name>` line: name, wall ms, CPU ms, trigger, mode. */
     private val timing: (String, Long, Long, JobTrigger, LibraryMode) -> Unit = { _, _, _, _, _ -> },
@@ -80,6 +83,12 @@ class LibraryScheduler(
         var deferred: JobTrigger? = null
         var timer: Job? = null
         var timerInBackground = false
+
+        fun stop() {
+            running?.cancel(); running = null
+            timer?.cancel(); timer = null
+            again = null; deferred = null
+        }
     }
 
     private val mutex = Mutex()
@@ -98,11 +107,11 @@ class LibraryScheduler(
 
     suspend fun isActive(id: JobId): Boolean = mutex.withLock { jobs[id.raw]?.paused == false }
 
-    suspend fun remove(id: JobId) { mutex.withLock { jobs.remove(id.raw)?.timer?.cancel() } }
+    /** Forgets [id] and ends its run. */
+    suspend fun remove(id: JobId) { mutex.withLock { jobs.remove(id.raw)?.stop() } }
 
-    suspend fun pause(id: JobId) {
-        mutex.withLock { jobs[id.raw]?.apply { paused = true; again = null; deferred = null; timer?.cancel(); timer = null } }
-    }
+    /** Nothing fires [id] until [resume]; its run, if one is going, ends. */
+    suspend fun pause(id: JobId) { mutex.withLock { jobs[id.raw]?.apply { paused = true; stop() } } }
 
     suspend fun resume(id: JobId) { mutex.withLock { jobs[id.raw]?.paused = false } }
 

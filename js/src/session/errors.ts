@@ -1,4 +1,5 @@
 /** Errors the session layer raises itself. Engine errors are the glue's `AccountFault` (see `wasm.ts`). */
+import type { WriteReceipt } from './types.js';
 
 export type StorageReason = 'unavailable' | 'invalidPath' | 'conflict' | 'limitExceeded';
 /** A record store failure. `unavailable` is never read as "empty". */
@@ -16,7 +17,7 @@ export class StorageError extends Error {
 /** What a write says when this reader is stopped for the library: reads go on, writes need a newer Colophon. */
 export const UPDATE_TO_WRITE = 'Update to a newer Colophon to keep writing to this library. What this device holds stays readable.';
 
-export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'cancelled';
+export type SessionErrorCode = 'notReady' | 'staleRevision' | 'destinationChanged' | 'invalidCommand' | 'noHome' | 'ownerRequired' | 'noOwnerController' | 'insecureHome' | 'changeRefused' | 'cancelled' | 'leavesBehind' | 'homeNeedsUpdate';
 const sessionMessages: Record<SessionErrorCode, string> = {
   notReady: 'The library is not ready. Restore access and retry.',
   staleRevision: 'The library changed while this action was open. Review the current values and try again.',
@@ -26,10 +27,64 @@ const sessionMessages: Record<SessionErrorCode, string> = {
   ownerRequired: "This step needs your library's passkey or security key.",
   noOwnerController: 'No passkey or security key that can change this library is on this device.',
   insecureHome: 'A home must be reached over HTTPS. This one is not, so it was not used.',
+  changeRefused: 'The library’s home didn’t take this change, so this device didn’t keep it either.',
   cancelled: 'Cancelled. Nothing changed.',
+  leavesBehind: 'Some devices couldn’t follow your library after this change. Nothing changed.',
+  homeNeedsUpdate: 'This home needs an update first. Nothing changed.',
 };
 export class SessionError extends Error {
   constructor(readonly code: SessionErrorCode, options?: ErrorOptions & { message?: string }) { super(options?.message ?? sessionMessages[code], options); this.name = 'SessionError'; }
+}
+
+/**
+ * The library's homes refused the change just made (`refusal`: their code, or `fork` where another device's change came
+ * first), so this device didn't keep it.
+ */
+export class ChangeRefused extends SessionError {
+  constructor(readonly refusal: string) {
+    super('changeRefused', { message: refusal === 'fork'
+      ? 'Another device changed the library at the same moment, so the library’s home didn’t take this change. Look at the library and make it again if you still want it.'
+      : `The library’s home didn’t take this change (${refusal.replace(/^refused:/, '')}), so this device didn’t keep it either.` });
+  }
+}
+
+/**
+ * A waiting change stays waiting (`enactChange`): put in force now, it would take back what someone wrote while it waited, or
+ * put out someone let in since.
+ */
+export class WouldTakeBack extends SessionError {
+  constructor(cause?: Error) {
+    super('invalidCommand', { cause, message: 'This change would take back what someone wrote while it waited, or put out someone let in since. Call it off and make it again to keep that.' });
+  }
+}
+
+/** A batch that stopped partway: `receipts` are the commands saved before `index`, the one that failed with `cause`. */
+export class BatchInterruption extends Error {
+  constructor(readonly receipts: WriteReceipt[], readonly index: number, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause }); this.name = 'BatchInterruption';
+  }
+}
+
+/** Who a change would leave behind: a device, app, agent or key whose version couldn't read the library after it. */
+export interface LeftBehind { id: string; label: string; /** Empty when it did not say. */ app: string; version: string; lastMs: number | null; /** It goes on following the library, and only doesn’t show what this change writes. */ follows?: boolean; /** It is a home of the library that can’t read a change which only takes access away: it takes neither that change nor a later one until it is updated, and the person may go ahead without it. */ home?: boolean }
+/**
+ * `who` reads the library now and couldn't read it after this change. Nothing was signed or changed. Show them to the
+ * person, and make the same call again with `{ leaveBehind: error.who }` when they go ahead
+ * (`approve` needs a new pairing for it: each is used once).
+ */
+export class LeavesBehindError extends SessionError {
+  constructor(readonly who: readonly LeftBehind[], options?: ErrorOptions) { super('leavesBehind', options); this.name = 'LeavesBehindError'; }
+}
+
+/**
+ * `home` (its name) can't read this change, or the library it was about to hold. Nothing was signed or changed, and no
+ * choice passes this: whoever runs that home updates it first. Everything on this device goes on working. A change that
+ * only takes access away names the home in `LeavesBehindError` instead.
+ */
+export class HomeNeedsUpdateError extends SessionError {
+  constructor(readonly home: string, options?: ErrorOptions) {
+    super('homeNeedsUpdate', { ...options, message: `This home needs an update first: ${home}. Nothing changed.` }); this.name = 'HomeNeedsUpdateError';
+  }
 }
 
 export type HomeTransportReason = 'offline' | 'invalidRequest' | 'responseTooLarge' | 'insecureEndpoint' | 'redirected' | 'timeout';
@@ -50,6 +105,14 @@ export class ProvisionRefusal extends Error {
     super(`the home refused to provision: ${status}${code ? ` ${code}` : ''}`); this.name = 'ProvisionRefusal';
   }
 }
+
+/** What a home answered in place of what was asked for. */
+export interface HomeStatus { status: number; retryAfterSeconds?: number }
+const answered = new WeakMap<object, HomeStatus>();
+/** Notes what the home answered beside the fault it became. @internal */
+export function withHomeStatus<E extends object>(error: E, status: HomeStatus): E { answered.set(error, status); return error; }
+/** @internal */
+export const homeStatusOf = (error: unknown): HomeStatus | undefined => typeof error === 'object' && error !== null ? answered.get(error) : undefined;
 
 export type KeyOutcome = 'cancelled' | 'presenceFailed' | 'unsupportedHere' | 'credentialMissing' | 'hardwareUnavailable' | 'noKey' | 'missingChallenge';
 /** A host key failure, classified at its origin. Protocol verification errors still come from the core. */

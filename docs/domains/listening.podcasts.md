@@ -207,7 +207,9 @@ published→Instant. `EndEvent` keeps eventID/episode/show/audio/endSeconds/actu
 expectedPosition/expectedState; payload id supplies batch receipt identity. `Capture` keeps
 requestID, originalText, voice:Blob?, voiceMimeType?, surroundingText, targetAgentID?; integrity
 comes from the operation and blob digests. New request references are operation IDs. Anchor
-references use new immutable transcript ID/revision and Blob rather than ciphertext identity.
+references use new immutable transcript ID/revision and Blob rather than ciphertext identity. A
+move to another library keeps the revision an anchor was cited at: find the source by its
+transcript ID and Blob digest, which do not change.
 
 Separate state indexes: shows, episode metadata, state/position heads, queue order/head,
 preferences/heads/receipts, notes/tombstones, recording content, transcript versions/selection,
@@ -249,6 +251,7 @@ means a retained descriptor, with host byte status separate. Page and Attributed
 | `jobs(kind:transcript\|question\|capture,episode?:ID,status?:Text,cursor?,limit?=20)` | Page `{id,kind,requestRevision,worker?,status,responseRevision?,sourceRefs,deadline?}` | Background broker/status |
 | `contributions(kind:answer\|context,id?:ID,episode?:ID,cursor?,limit?=20)` | Page `{id,textPreview?,question?,claims?,reference?,proposalRevision?,acceptanceRevision?,author,origin,sourceStatus}`; id requests full bounded record | Answers/context review |
 | `listeningCounts(show?:ID)` | `{followed,episodes,inProgress,finished,queued,notes,transcripts,pendingJobs,conflicts}` | Sidebar/badges |
+| `shelf()` | shows, queue, notes, playlists, transcripts, preferences, recordings and note-text conflicts as `read` gives them; `episodes` as columns `{ids,show,shows,consumption,consumptions,seconds,duration,positionRevision,stateRevision,updated}`; `queued`: the queue's episode details | A listening app's whole shelf at launch |
 | `conflicts(object:ID,cursor?,limit?)` | Page complete attributed candidates/receipts `{component,expected,found,outcome,candidate,historical}` | Recovery and explicit reconciliation |
 
 Transcript `moment`, passage paging and full-text search are **host blob-index APIs**, not

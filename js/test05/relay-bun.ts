@@ -2,7 +2,7 @@
 // Missing Bun or the home module fails the run (it never passes by skipping). Every relay is killed by `stopAll`, and
 // by an exit hook if the process dies first; its data directory names `colophon-js-relay` so `scripts/test-js.sh` can
 // check that none is left behind.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, renameSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RelayHost } from './support.ts';
@@ -10,6 +10,12 @@ import type { RelayHost } from './support.ts';
 export const repository = new URL('../..', import.meta.url).pathname.replace(/\/$/, '');
 
 interface Running { process: ReturnType<typeof Bun.spawn>; clock: string; directory: string; ticks: (() => void)[] }
+
+/** The relay reads its clock at any moment, so the file is replaced whole. */
+function replaceClock(clock: string, ms: number): void {
+  writeFileSync(`${clock}.next`, String(ms));
+  renameSync(`${clock}.next`, clock);
+}
 
 export class BunRelayHost implements RelayHost {
   private readonly running = new Map<number, Running>();
@@ -66,11 +72,11 @@ export class BunRelayHost implements RelayHost {
   local(port: number): string { return `http://127.0.0.1:${port}/v1/libraries/home`; }
   async touchClock(port: number): Promise<void> {
     const running = this.running.get(port);
-    if (running) writeFileSync(running.clock, String(Date.now()));
+    if (running) replaceClock(running.clock, Date.now());
   }
   async setClock(port: number, ms: number): Promise<void> {
     const running = this.running.get(port);
-    if (running) writeFileSync(running.clock, String(ms));
+    if (running) replaceClock(running.clock, ms);
   }
   /** One scheduler pass of the relay on `port` (its test hook: a `tick` line on stdin), finished when it answers. */
   async tick(port: number): Promise<void> {

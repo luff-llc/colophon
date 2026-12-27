@@ -9,8 +9,6 @@
 #[path = "../../colophon-core/tests/v05_engine_support/mod.rs"]
 mod support;
 mod support_relay;
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use colophon_core::model::Outcome;
 use colophon_core::v05::engine::exchange::Fault;
 use serde_json::{json, Value};
@@ -96,11 +94,7 @@ fn start_with(
 
 /// Appoint the home with exactly the member request bytes the door answered.
 fn appoint_with(f: &mut Fixture, request: &[u8]) {
-    act(
-        f,
-        "home.add",
-        json!({"request": STANDARD.encode(request), "terms": {"serves": ["home"]}}),
-    );
+    let_homes_in(f, &[(PREFIX, request)]);
     assert_eq!(f.account.homes().len(), 1);
 }
 

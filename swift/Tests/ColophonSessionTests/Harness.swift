@@ -90,7 +90,7 @@ import ColophonSavedKit
     let statement = try await engine.run { try $0.lawStatement(changeJson: change, keysJson: [], signers: [laptopID]) }
     let vote = try await custody.sign(statement, by: laptopID, form: laptop.form, challenge: "")
     let written = try await engine.execute(custody: custody) { engine in
-        try withEntropy(32) { try engine.beginLaw(changeJson: change, keysJson: [], signers: [laptopID], evidence: [vote], entropy: $0) }
+        try withEntropy(32) { try engine.beginLawWithHomes(changeJson: change, homeAddresses: [home], keysJson: [], signers: [laptopID], evidence: [vote], entropy: $0) }
     }
     try device.medium.write(written.stores.map { MediumWrite(path: $0.path, bytes: $0.bytes) })
     await engine.lock()

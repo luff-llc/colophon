@@ -38,6 +38,10 @@ public struct KeyCustody: Sendable {
         return provider
     }
     public func holds(_ id: String) -> Bool { providers[id] != nil }
+    /// These keys, and `others` where this has none by that ID.
+    package func keeping(_ others: KeyCustody) -> KeyCustody {
+        KeyCustody(providers: providers.merging(others.providers) { held, _ in held }, possessionPRF: possessionPRF)
+    }
 
     /// One signature per step, in order: raw `r||s` from `sign(body:)`, or the WebAuthn assertion for
     /// the step's challenge. A step whose signer is not held is `KeyCustodyError.noKey`.

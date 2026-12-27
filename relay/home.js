@@ -21,6 +21,8 @@ import { Readable } from 'node:stream';
 import { isDiskFull } from './disk.js';
 import { appendLines, readLogRows, replayRow, writeAll } from './files.js';
 import { isPublicPeerAddress, kindsAdmit } from './provision.js';
+import { PushQueue } from './push.js';
+import { Readers } from './readers.js';
 import { HomeStream } from './stream.js';
 
 // A Buffer is encoded as it is; anything else is viewed as bytes first (no copy of a Buffer).
@@ -326,7 +328,7 @@ export class HomeSlot {
    * URL accounts name as this home's endpoint, also the call audience), `account` (the account ID
    * the operator provisioned the slot for), `clock`, `resolve` (maps another home's endpoint to
    * the URL to reach it), `deps` (the relay's HttpError, send, readBody, clampInt), `limits`,
-   * `stream` (HomeStream options) and `scheduled` (whether the relay's scheduler ticks).
+   * `sender` (the relay's PushSender, when it has a push key), `stream` (HomeStream options) and `scheduled` (whether the relay's scheduler ticks).
    */
   constructor(o) {
     Object.assign(this, o);
@@ -351,6 +353,7 @@ export class HomeSlot {
     this.headIssued = -Infinity;
     this.headRetryAt = -Infinity;
     this.stream = new HomeStream(this, o.stream ?? {});
+    this.readers = new Readers(this);
     this.suspended = false; // read-only (SUSPENSION_FILE); read at open
     // Aborted at shutdown: a forwarding pass's waits on other homes end at once.
     this.stopping = new AbortController();
@@ -397,9 +400,14 @@ export class HomeSlot {
     if (fresh) await this.writeJson('home-state.json', this.state);
     await this.loadRoutes();
     this.inbox = (await this.readOptionalJson('inbox.json'))?.inbox ?? null;
+    await this.readers.open();
     this.noticeCommit = await this.readOptionalJson(NOTICE_COMMIT);
     await this.flushNotices();
     this.noticeSeq = await this.lastNoticeSeq();
+    if (this.sender) {
+      this.push = new PushQueue(this, this.sender);
+      await this.push.open();
+    }
     // Any entry of that name is a suspension: a damaged one never reopens the slot to writes.
     const suspension = await fsp.lstat(this.file(SUSPENSION_FILE)).catch((error) => { if (error.code === 'ENOENT') return null; throw error; });
     if (suspension && !suspension.isFile()) throw new Error(`Home slot ${this.slot.name}: ${this.file(SUSPENSION_FILE)} is not a regular file`);
@@ -433,7 +441,7 @@ export class HomeSlot {
       try { return await fsp.lstat(this.file(name)); }
       catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
     };
-    for (const name of ['replay.log', 'alive.json', 'forward.json', 'routes.json', 'notices.jsonl', NOTICE_COMMIT]) if (await stat(name)) return true;
+    for (const name of ['replay.log', 'alive.json', 'forward.json', 'routes.json', 'notices.jsonl', 'push.json', NOTICE_COMMIT]) if (await stat(name)) return true;
     const log = await stat('log.jsonl');
     if (log && (!log.isFile() || log.size > 0)) return true;
     const records = await stat('records');
@@ -616,6 +624,30 @@ export class HomeSlot {
     }
     await fsp.unlink(this.file(NOTICE_COMMIT));
     this.noticeCommit = null;
+    this.push?.wake();
+  }
+
+  /** The notices in the queue file numbered after `after`, in order. A last line with no end is an
+   * append still under way: it is read once whole. */
+  async queuedNotices(after) {
+    let text;
+    try { text = await fsp.readFile(this.file('notices.jsonl'), 'utf8'); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    // A damaged line holds up none of the others.
+    const read = (line) => { try { return JSON.parse(line); } catch { return null; } };
+    return text.split('\n').slice(0, -1).map(read).filter((notice) => notice?.seq > after);
+  }
+
+  /** Forget a push route whose device no longer has that address, unless it was registered again
+   * since (`route` is what the push was sent by). */
+  async dropRoute(id, route) {
+    await this.lock(async () => {
+      if (this.routes.get(id) !== route) return;
+      const routes = new Map(this.routes);
+      routes.delete(id);
+      await this.saveRoutes(routes);
+      this.routes = routes;
+      this.stream.route(id, 'delete');
+    });
   }
 
   publishNotices(notices) {
@@ -1070,17 +1102,19 @@ export class HomeSlot {
         ...(section === 'records' && rest === 'batch'
           ? { batchBody: b64(body) }
           : { bodySha256: digest ?? sha(body ?? Buffer.alloc(0)) }),
+        reads: req.headers['colophon-reads'],
       });
       // With counts, the module answers `drop` where it would have listed the expired rows.
       if (r.drop) this.dropRows(share ? [...r.drop, ...share.expired] : r.drop);
       if (r.allowed) {
         if (r.reserve) await this.reserve(r.reserve, effect);
+        this.readers?.note(r);
         return r;
       }
       if (r.result === 'unavailable') this.kickHead(now);
       switch (r.status) {
         case 401: throw new HttpError(401, 'A Colophon call is required', { 'www-authenticate': 'Colophon' });
-        case 403: throw new HttpError(403, 'Forbidden', {}, { result: r.result });
+        case 403: throw new HttpError(403, 'Forbidden', {}, { result: r.result, ...(r.why ? { why: r.why } : {}) });
         case 503: throw new HttpError(503, 'The home is unavailable', { 'retry-after': String(r.retryAfter ?? 2) }, { result: r.result });
         case 429: throw new HttpError(429, 'Too many requests', { 'retry-after': String(r.retryAfter ?? 60) }, { result: r.result });
         case 405: throw new HttpError(405, 'Method not allowed', { allow: r.allow });
@@ -1142,6 +1176,11 @@ export class HomeSlot {
     if (section === 'requests') {
       if (req.url.includes('?')) throw new HttpError(400, 'Join request URLs take no query');
       await this.handleRequests(req, res, rest);
+      return true;
+    }
+    if (section === 'readers') {
+      if (req.url.includes('?')) throw new HttpError(400, 'The list of readers takes no query');
+      await this.handleReaders(req, res, rest);
       return true;
     }
     if (section === 'routes') {
@@ -1411,7 +1450,7 @@ export class HomeSlot {
         const id = rest === undefined ? undefined : declining ? rest.slice(0, -'/decline'.length) : rest;
         const r = this.wasm.call({
           op: 'inbox', action, state: this.state, inbox: this.inbox, now: this.clock(),
-          ...(posting ? { body: b64(body) } : {}), ...(id ? { id } : {}),
+          ...(posting ? { body: b64(body), caller: this.deps.clientAddress(req), reads: req.headers['colophon-reads'] } : {}), ...(id ? { id } : {}),
         });
         if (typeof r.inbox === 'string') {
           await this.writeJson('inbox.json', { inbox: r.inbox });
@@ -1423,6 +1462,18 @@ export class HomeSlot {
         else if (action === 'post') send(res, r.created ? 201 : 200, { id: r.id, ...r.status }, nostore);
         else send(res, 200, r.status, nostore);
       } finally { if (key) await this.complete(key, 'completed'); }
+    });
+  }
+
+  /** `GET /readers`: who follows this library, as this home noted it (readers.js), for the
+   * library's own keys and devices, with a call. */
+  async handleReaders(req, res, rest) {
+    const { HttpError, send } = this.deps;
+    if (!await carriesNoBody(req)) throw new HttpError(400, 'This request takes no body', { connection: 'close' });
+    await this.lock(async () => {
+      const allowed = await this.access(req, 'readers', rest ?? null, null, Buffer.alloc(0));
+      try { send(res, 200, this.readers.list(), { 'cache-control': 'no-store' }); }
+      finally { await this.complete(allowed.reserve.key, 'completed'); }
     });
   }
 
@@ -1451,7 +1502,7 @@ export class HomeSlot {
     if (!check.allowed) {
       // A stopped home passes: the writer comes back later, it is not told its record is bad.
       if (check.code === 'unavailable') throw new HttpError(503, 'The library is unavailable', { 'retry-after': '5' }, { result: 'unavailable' });
-      send(res, 422, { result: check.code }); return;
+      send(res, 422, { result: check.code, ...(check.why ? { why: check.why } : {}) }); return;
     }
     const conditional = req.headers['if-none-match'];
     let status;
@@ -1474,8 +1525,9 @@ export class HomeSlot {
       const kind = /^[A-Za-z0-9._-]{1,80}$/.test(r.unreadableKind) ? r.unreadableKind : 'authority entry';
       const upgrade = r.requiredVersion ? `Colophon ${r.requiredVersion} or later` : 'a newer Colophon';
       const storage = r.nothingStored ? 'Nothing was stored.' : 'The refused entry was not stored.';
-      return send(res, 422, { result: r.result }, {
-        'Colophon-Diagnostic': `Home ${new URL(this.base).origin} runs an older Colophon and cannot read this ${kind}. Upgrade the home to ${upgrade}. ${storage} Upload the entry again after upgrading.`,
+      const cannot = r.why ? `cannot judge this ${kind}: ${r.why}` : `runs an older Colophon and cannot read this ${kind}`;
+      return send(res, 422, { result: r.result, ...(r.why ? { why: r.why } : {}) }, {
+        'Colophon-Diagnostic': `Home ${new URL(this.base).origin} ${cannot}. Upgrade the home to ${upgrade}. ${storage} Upload the entry again after upgrading.`,
         ...(r.requiredVersion ? { 'Colophon-Required-Version': r.requiredVersion } : {}),
         ...(Number.isSafeInteger(r.refusedSeq) ? { 'Colophon-Refused-Seq': String(r.refusedSeq) } : {}),
       });
@@ -1527,6 +1579,7 @@ export class HomeSlot {
   trace(what) { if (this.tracing) writeSync(2, `trace ${what}\n`); }
 
   async tickOnce() {
+    this.push?.run(); // never waited for: a push service delays nothing else
     await this.lock(async () => {
       await this.keepLease();
       await this.settle();
@@ -1599,7 +1652,7 @@ export class HomeSlot {
     if (url.username || url.password || url.hash || url.search ||
         (url.protocol !== 'https:' && !(this.allowPrivatePeers && url.protocol === 'http:')) ||
         (!this.allowPrivatePeers && (url.port || isIP(url.hostname) || url.hostname.startsWith('[')))) {
-      throw new Error('Invalid peer endpoint');
+      throw new Error('Invalid peer endpoint: a home sends to another over https, to a host name with no port');
     }
     let response;
     if (this.allowPrivatePeers) {
@@ -1646,7 +1699,7 @@ export class HomeSlot {
     return this.stopping ? AbortSignal.any([limit, this.stopping.signal]) : limit;
   }
 
-  /** At shutdown: no new forwarding pass, and the running ones stop waiting on other homes. */
+  /** At shutdown or release: no new forwarding pass or push, and the running ones stop waiting. */
   stop() {
     this.stopping ??= new AbortController();
     if (!this.stopping.signal.aborted) this.stopping.abort(new Error('the relay is closing'));
@@ -1662,10 +1715,12 @@ export class HomeSlot {
     this.stop();
     await this.forwarding;
     await Promise.allSettled([...(this.passes?.values() ?? [])]);
+    await this.push?.running;
     await this.saving;
     await this.lock(async () => {});
     await this.replayLock?.(async () => {});
     await this.saving;
+    await this.readers?.flush();
     await (this.replayLock ? this.replayLock(() => this.closeReplay()) : this.closeReplay());
   }
 
@@ -1694,8 +1749,9 @@ export class HomeSlot {
     if (a.receipts?.length) {
       await this.lock(async () => {
         const back = this.wasm.call({ op: 'post_pending', state: this.state, now: this.clock(), body: b64(Buffer.from(JSON.stringify({ objects: a.receipts.slice(0, 16) }))) });
-        await this.commit(back.state);
+        await this.commit(back.state, back.notify);
         await this.materialize(back.store);
+        this.publishNotices(back.notify);
       });
     }
     if (!a.delivered) this.note(`offer ${peerId}`, `home ${peerId} did not take a forwarded object yet (${a.why}); it will be offered again`);

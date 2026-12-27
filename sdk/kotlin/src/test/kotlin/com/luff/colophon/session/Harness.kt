@@ -1,9 +1,15 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountPairing
+import com.luff.colophon.Header
+import com.luff.colophon.HttpAnswer
+import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.accountRequestInfo
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
@@ -29,19 +35,27 @@ class Device(
     keys: AsyncKeyProvider? = null,
     /** The owner controller, when not `owner` (a passkey, say). */
     ownerKey: AsyncKeyProvider? = null,
+    memberKind: AccountMemberKind = AccountMemberKind.APP,
 ) {
     val configuration = SessionConfiguration(
         memberLabel = "Test device", namespaces = namespaces, services = services, libraryNamespaces = libraryNamespaces, medium = storage, privateDirectory = dir, keys = keys ?: member,
         ownerController = ownerKey ?: owner, homes = homes, createWithoutHome = createWithoutHome, additionalControllers = additional,
-        deviceSecrets = secrets, history = history, headQuorum = headQuorum, now = now)
+        deviceSecrets = secrets, history = history, headQuorum = headQuorum, now = now, memberKind = memberKind)
     val session = ColophonSession(configuration)
 
     suspend fun close() { session.shutdown(); dir.deleteRecursively() }
+
+    /** The phase once no pass of the session's own is under way. */
+    suspend fun settledPhase(): SessionPhase =
+        (withTimeoutOrNull(20_000) { session.state.first { it.phase != SessionPhase.Refreshing } } ?: session.state.value).phase
 
     fun describe(): String = session.state.value.let { s ->
         "phase ${s.phase} error ${s.lastError ?: "-"} issues ${s.homeIssues} faults ${s.homeFaults.map { "${it.fault.kind} ${it.fault.status ?: ""} ${it.fault.code ?: ""}" }}"
     }
 }
+
+/** What a home as new as this build answers for a library it doesn't keep: all an app asks before it gives it one. */
+fun emptyNewHome() = HttpAnswer(404u, listOf(Header("Colophon-Reads", accountReadsHeader("", ""))), ByteArray(0))
 
 /** The number of admitted records in a namespace's fold (`view_json`). */
 suspend fun admitted(session: ColophonSession, namespace: String = "notes"): Int {

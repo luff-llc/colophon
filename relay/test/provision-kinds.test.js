@@ -36,8 +36,11 @@ describe('kinds', () => {
     assert.equal(kindOfNamespace('reading.saved'), 'saved');
     for (const ns of ['notes', 'notes.pages', 'marks', 'connections']) assert.equal(kindOfNamespace(ns), 'notes');
     for (const ns of ['library', 'library.purchases']) assert.equal(kindOfNamespace(ns), null);
-    assert.equal(kindOfNamespace('games.forme'), 'other');
-    assert.equal(kindOfNamespace('listeningx'), 'other');
+    // Another app's section is its own kind, and can't pass for a kind someone else paid for.
+    for (const ns of ['kitchen', 'kitchen.lists']) assert.equal(kindOfNamespace(ns), 'kitchen');
+    assert.equal(kindOfNamespace('games.forme'), 'games');
+    assert.equal(kindOfNamespace('listeningx'), 'listeningx');
+    for (const ns of ['podcasts', 'books.x', 'saved', 'other']) assert.equal(kindOfNamespace(ns), 'other');
   });
 
   test('kindsAdmit reads the namespace after the author, and limits only ops, state and history', () => {
@@ -48,6 +51,9 @@ describe('kinds', () => {
     assert.equal(kindsAdmit(podcasts, p('ops', 'reading.books')), false);
     assert.equal(kindsAdmit(podcasts, p('history', 'notes')), false);
     assert.equal(kindsAdmit(podcasts, p('ops', 'games.forme')), false);
+    assert.equal(kindsAdmit(podcasts, p('ops', 'podcasts')), false);
+    assert.equal(kindsAdmit(['kitchen'], p('ops', 'kitchen')), true);
+    assert.equal(kindsAdmit(['kitchen'], p('ops', 'notes')), false);
     assert.equal(kindsAdmit(podcasts, p('ops', 'library')), true);
     assert.equal(kindsAdmit(podcasts, p('state', 'library.purchases')), true);
     assert.equal(kindsAdmit(podcasts, `blobs/${sha('x')}`), true);

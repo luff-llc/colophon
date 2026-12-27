@@ -10,6 +10,7 @@ export type AccountEngine = glue.AccountEngine;
 export type AccountAction = glue.AccountAction;
 
 let initialization: Promise<void> | undefined;
+let loaded = false;
 /**
  * Loads the wasm module once. With no argument the module is read from beside the package (a file URL under Node and
  * Bun, `fetch` in a browser); a bundled app passes the module's URL, a `Response`, or its bytes.
@@ -26,9 +27,14 @@ export function init(source?: URL | string | Response | BufferSource | WebAssemb
     } else {
       await wasmInit({ module_or_path: url });
     }
-  })();
+  })().then(() => { loaded = true; });
   initialization.catch(() => { initialization = undefined; });
   return initialization;
+}
+
+/** For a call an app can make before it loaded the module: says so by name, not as a fault inside the glue. */
+export function needsInit(): void {
+  if (!loaded) throw makeFault('NotReady', 'notReady', 'Call init() and wait for it first.');
 }
 
 /** The typed error of every engine call (`AccountFault` in the glue): a real `Error` with `kind`, `code`, `detail`, `reason`. */

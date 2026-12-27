@@ -94,6 +94,7 @@ fn authenticated_unknown_entry_is_set_aside_and_never_stops_the_home() {
         colophon_core::v05::history::home::Refusal::UnreadableEntry {
             kind: "later".into(),
             version: None,
+            why: None,
         }
     );
     assert!(a.receipts.is_empty());

@@ -62,14 +62,23 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/books/BooksImport.kt#preview"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/books/BooksTest.kt#anImportShowsFirstThenAddsOnlyWhatWasKeptAndNeverOverwrites"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/books-import.ts#previewBooksImport",
+          "crates/colophon-wasm/src/shared_data.rs#BooksExport"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an export is previewed, only the kept books are added, and nothing the person did is undone"
+        ]
       },
       "cli": {
         "status": "implemented",
@@ -156,14 +165,23 @@
         "tests": []
       },
       "kotlin": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/books/BooksImport.kt#apply"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/books/BooksTest.kt#anImportShowsFirstThenAddsOnlyWhatWasKeptAndNeverOverwrites"
+        ]
       },
       "js": {
-        "status": "missing",
-        "source": [],
-        "tests": []
+        "status": "implemented",
+        "source": [
+          "js/src/session/books-import.ts#addImportedBooks",
+          "crates/colophon-wasm/src/shared_data.rs#BooksExport"
+        ],
+        "tests": [
+          "js/test05/shared-data.test.ts#an export is previewed, only the kept books are added, and nothing the person did is undone"
+        ]
       },
       "cli": {
         "status": "implemented",

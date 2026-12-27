@@ -5,6 +5,7 @@
 //! a grant is compared with what is handed out. The member remembers the grant it came
 //! through, and is a member only while the law still carries that grant as it was.
 
+use super::ruling::Asked;
 use super::{model_time, State};
 use crate::v05::encoding::Obj;
 use crate::v05::history::MemberRecord;
@@ -14,7 +15,7 @@ use crate::v05::{bad_signature, malformed, require, Result};
 use colophon_law::exact::Speakers;
 use colophon_law::modules::approvers::{may_hand, service_act, Handing};
 use colophon_law::modules::{grant, grants};
-use colophon_law::{Law, Level};
+use colophon_law::{AccountId, Law, Level, World};
 use serde::{Deserialize, Serialize};
 
 /// The grant a member was let in under: its id, and the law revision it dates from.
@@ -60,11 +61,22 @@ fn acts(records: &[RecordsEntry], services: &[ServicesEntry]) -> Vec<String> {
     out
 }
 
+/// Accounts and the revisions of their laws, as a statement's `seen` lists them.
+pub(super) type Revisions = [(AccountId, u64)];
+/// The accounts a statement has seen: only they help its signers. `None` where the entry's kind
+/// has no statement.
+type Seen<'a> = Option<&'a Revisions>;
+
 impl State {
+    fn world_seen(&self, seen: Seen) -> World {
+        let world = self.world();
+        seen.map_or_else(|| world.clone(), |seen| world.restrict(seen))
+    }
+
     /// Whether the signers do `act` by their own standing in the law, not by a grant.
-    fn stands_for(&self, signers: &[String], act: &str, at_ms: i64) -> bool {
-        let world = self.world().at(model_time(at_ms));
-        let law = self.law_in_force();
+    fn stands_for(&self, signers: &[String], act: &str, asked: Asked, seen: Seen) -> bool {
+        let world = self.world_seen(seen).at(asked.grants());
+        let law = self.standing_law();
         Speakers::compute(&world, signers).speaks(signers, law.validator(law.level_of(act)))
     }
 
@@ -75,23 +87,24 @@ impl State {
         &self,
         act: &str,
         signers: &[String],
-        issued_ms: i64,
+        asked: Asked,
         records: &[RecordsEntry],
         services: &[ServicesEntry],
         ends_ms: Option<i64>,
         only: Option<&Via>,
+        seen: Seen,
     ) -> Result<Option<Via>> {
-        if self.stands_for(signers, act, issued_ms) {
+        if self.stands_for(signers, act, asked, seen) {
             return Ok(None);
         }
-        let now = model_time(issued_ms);
-        let world = self.world().at(now);
+        let now = asked.grants();
+        let world = self.world_seen(seen).at(now);
         let speakers = Speakers::compute(&world, signers);
-        let law = self.law_in_force();
+        let law = self.standing_law();
         let what = Handing {
             acts: acts(records, services),
             ends: ends_ms.map(whole_seconds),
-            lasts: ends_ms.map_or(u64::MAX, |end| whole_seconds(end.saturating_sub(issued_ms))),
+            lasts: ends_ms.map_or(u64::MAX, |end| whole_seconds(end.saturating_sub(asked.ms()))),
         };
         let mut why = None;
         for g in law.grants.iter().filter(|g| {
@@ -107,7 +120,7 @@ impl State {
             if only.is_some_and(|had| had != &via) {
                 continue;
             }
-            match may_hand(law, g, act, &what) {
+            match may_hand(&law, g, act, &what) {
                 Ok(()) => return Ok(Some(via)),
                 Err(refused) => why = why.or(Some(refused.0)),
             }
@@ -123,18 +136,23 @@ impl State {
         &self,
         act: &str,
         signers: &[String],
-        issued_ms: i64,
+        asked: impl Into<Asked>,
         terms: &Terms,
+        seen: Seen,
     ) -> Result<Option<Via>> {
-        self.handed_under(
-            act,
-            signers,
-            issued_ms,
-            terms.records().unwrap_or_default(),
-            terms.services().unwrap_or_default(),
-            terms.expires_ms(),
-            None,
-        )
+        let asked = asked.into();
+        self.with_rules(signers, act, asked, |signers| {
+            self.handed_under(
+                act,
+                signers,
+                asked,
+                terms.records().unwrap_or_default(),
+                terms.services().unwrap_or_default(),
+                terms.expires_ms(),
+                None,
+                seen,
+            )
+        })
     }
 
     /// What `admit` lets the signers do, checked before anyone signs.
@@ -145,7 +163,7 @@ impl State {
         signers: &[String],
         issued_ms: i64,
     ) -> Result<()> {
-        if !self.permits_at(signers, act, issued_ms) {
+        if !self.decides_at(signers, act, issued_ms)? {
             return Err(bad_signature("the signers may not let members in"));
         }
         let waiting = self.waiting_members()?;
@@ -156,7 +174,7 @@ impl State {
                 !terms.serves_home() && !terms.import(),
                 "a home or an importer is admitted by a change of law",
             )?;
-            self.check_admission(act, signers, issued_ms, &terms)?;
+            self.check_admission(act, signers, issued_ms, &terms, None)?;
         }
         for item in &carried.access {
             let change = AccessChange::parse(Obj::new(item.clone(), "access[]")?)?;
@@ -174,6 +192,7 @@ impl State {
                 member,
                 change.expires_ms,
                 &change.records,
+                None,
             )?;
         }
         Ok(())
@@ -182,19 +201,38 @@ impl State {
     /// More time (`ends_ms`) or more records for a member. Under a grant, only for a member
     /// that same grant let in, so nothing it gives outlives it. The answer is the member's
     /// `via` afterwards: an owner who renews a member takes it over.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn check_extension(
         &self,
         act: &str,
         signers: &[String],
-        issued_ms: i64,
+        asked: impl Into<Asked>,
         member: &MemberRecord,
         ends_ms: Option<i64>,
         more: &[RecordsEntry],
+        seen: Seen,
     ) -> Result<Option<Via>> {
         if act == "rekey" {
             return Ok(member.via.clone());
         }
-        if self.stands_for(signers, act, issued_ms) {
+        let asked = asked.into();
+        self.with_rules(signers, act, asked, |signers| {
+            self.extended_under(act, signers, asked, member, ends_ms, more, seen)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn extended_under(
+        &self,
+        act: &str,
+        signers: &[String],
+        asked: Asked,
+        member: &MemberRecord,
+        ends_ms: Option<i64>,
+        more: &[RecordsEntry],
+        seen: Seen,
+    ) -> Result<Option<Via>> {
+        if self.stands_for(signers, act, asked, seen) {
             return Ok(member.via.clone().filter(|_| ends_ms.is_none()));
         }
         let Some(had) = &member.via else {
@@ -213,11 +251,12 @@ impl State {
         self.handed_under(
             act,
             signers,
-            issued_ms,
+            asked,
             &records,
             member.terms.services().unwrap_or_default(),
             ends_ms.or(member.expires_ms),
             Some(had),
+            seen,
         )
     }
 
@@ -229,8 +268,9 @@ impl State {
             .find(|m| m.request.member_id() == id)
             .and_then(|m| m.via.as_ref())
             .is_none_or(|via| {
-                let law = self.law_in_force();
-                via.stands(law) && grant(law, &via.grant).is_some_and(|g| g.live(model_time(at_ms)))
+                let law = self.standing_law();
+                via.stands(&law)
+                    && grant(&law, &via.grant).is_some_and(|g| g.live(model_time(at_ms)))
             })
     }
 

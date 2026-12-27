@@ -160,7 +160,7 @@ describe('the client address', () => {
     const f = clientAddressResolver(clientAddressConfig({ header: 'CF-Connecting-IP', trustedPeers: ['127.0.0.1', '::1'] }));
     assert.equal(f(req('127.0.0.1', { 'cf-connecting-ip': '203.0.113.7' })), '203.0.113.7');
     assert.equal(f(req('::ffff:127.0.0.1', { 'cf-connecting-ip': '203.0.113.7' })), '203.0.113.7', 'an IPv4-mapped peer is that peer');
-    assert.equal(f(req('::1', { 'cf-connecting-ip': '2001:DB8::1' })), '2001:db8::1', 'IPv6, lower case');
+    assert.equal(f(req('::1', { 'cf-connecting-ip': '2001:DB8::1' })), '2001:0db8:0000:0000::/64', 'IPv6 counts by its /64');
     assert.equal(f(req('::1', { 'cf-connecting-ip': ' 203.0.113.7 ' })), '203.0.113.7');
     assert.equal(f(req('198.51.100.9', { 'cf-connecting-ip': '203.0.113.7' })), '198.51.100.9', 'ignored from another peer');
     for (const spoof of ['203.0.113.7, 198.51.100.1', '203.0.113.7,198.51.100.1', 'unknown', '', '203.0.113.7:443', '[2001:db8::1]']) {
@@ -175,13 +175,14 @@ describe('the client address', () => {
       assert.equal(f(req(peer, ip)), '203.0.113.7', peer);
     }
     for (const peer of ['172.32.0.1', '172.15.255.255', 'fe80::1', '100.128.0.1', '192.0.2.6', '10.0.0.1', '::ffff:10.0.0.1', '']) {
-      assert.equal(f(req(peer, ip)), peer, `not trusted: ${peer}`);
+      const counted = { 'fe80::1': 'fe80:0000:0000:0000::/64', '::ffff:10.0.0.1': '10.0.0.1' }[peer] ?? peer;
+      assert.equal(f(req(peer, ip)), counted, `not trusted: ${peer}`);
     }
     assert.equal(f(req('172.18.0.3', {})), SHARED_BUCKET, 'a trusted range is still one shared bucket without a usable header');
     const v6 = clientAddressResolver(clientAddressConfig({ header: 'X', trustedPeers: ['2001:db8:0:0:0:0:0:0/32', '::/127'] }));
     assert.equal(v6(req('2001:db8:ffff::1', { x: '198.51.100.1' })), '198.51.100.1');
     assert.equal(v6(req('::1', { x: '198.51.100.1' })), '198.51.100.1', '::/127 holds ::1');
-    assert.equal(v6(req('2001:db9::1', { x: '198.51.100.1' })), '2001:db9::1');
+    assert.equal(v6(req('2001:db9::1', { x: '198.51.100.1' })), '2001:0db9:0000:0000::/64');
   });
   test('a malformed or trust-everything range refuses start-up', () => {
     for (const p of ['0.0.0.0/0', '::/0', '10.0.0.1/8', '10.0.0.0/33', 'fd00::/129', '10.0.0.0/', '10.0.0.0/08x', 'localhost/8', '::ffff:10.0.0.0/104', 'fe80::%eth0/64']) {

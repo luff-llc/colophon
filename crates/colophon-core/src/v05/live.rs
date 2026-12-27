@@ -26,6 +26,7 @@
 //! * A head whose body is also an admitted immutable record (an exact retained copy) is folded
 //!   once, as that record.
 use super::history::law::Retained;
+use colophon_law::rules::Answer;
 use super::ids::AccountId;
 use super::records::{EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
 use super::terms::Access;
@@ -71,7 +72,8 @@ pub enum LiveVerdict {
     Retained,
     /// Two different bodies at its generation.
     Equivocation,
-    /// Held until authority or a key arrives: `authorityBehind` or `unavailable`.
+    /// Held until authority or a key arrives: `authorityBehind` or `unavailable`. Or for a
+    /// version that can run the installed rule it turns on: `newerFormat`.
     Quarantined(&'static str),
     /// Refused, by §19 reason or `caveatedLive`.
     Refused(&'static str),
@@ -163,17 +165,22 @@ fn judge_one(
         &body,
         |_| None,
     );
-    if closed.is_none()
-        && !(state.member_granted(&hd.author, false)
-            && state.law_allows_records_at(
-                &hd.author,
-                &hd.namespace,
-                Access::Write,
-                state.last_issued_ms(),
-            ))
-    {
-        return Err(LiveVerdict::Refused("notGranted"));
+    // Chains reach back to durable records only.
+    let closed = closed.filter(|c| *c != Retained::MaybeKept);
+    // At its own date, as a durable record is judged: a grant that ends later takes nothing back
+    // from what was written while it stood, whatever the history says next.
+    let asks = state.asked_before(member.revoked_seq, closed);
+    if closed.is_none() || asks.is_some() {
+        match auth.answers_before(asks, &hd.author, &hd.namespace, Access::Write, hd.created.1) {
+            Answer::Yes => {}
+            Answer::No => return Err(LiveVerdict::Refused("notGranted")),
+            Answer::Unknown => return Err(LiveVerdict::Quarantined("newerFormat")),
+        }
     }
+    // What a permission that only ran out was used for in time stands until an entry closes it.
+    // Nobody signed a list for that, so nobody has copied the last position either: the slot
+    // is still where it is.
+    let closed = closed.filter(|c| !matches!(c, Retained::InTime(_)));
     if super::records::live_caveated_at(member, &hd.namespace, hd.authority) {
         return Err(LiveVerdict::Refused(super::Reason::CaveatedLive.as_str()));
     }
@@ -189,7 +196,7 @@ fn judge_one(
     let opened = match cache.as_ref().and_then(|c| c.opened_get(&body)) {
         Some(o) => o,
         None => {
-            let o = key.open(&hd).ok();
+            let o = key.open(&hd, auth.state().is_v1()).ok();
             if let Some(c) = cache.as_mut() {
                 c.opened_put(&body, o.clone());
             }
@@ -199,6 +206,9 @@ fn judge_one(
     let Some(pt) = opened else {
         return Err(LiveVerdict::Refused("invalidPayload"));
     };
+    if auth.in_later_form(&hd, &pt) {
+        return Err(LiveVerdict::Quarantined("newerFormat"));
+    }
     if auth.kinds(&hd.namespace).is_some() {
         return Err(LiveVerdict::Refused("invalidPayload"));
     }
@@ -217,7 +227,7 @@ fn judge_one(
     // checks needed to compare and replace the slot, but can never be a head.
     // Only the approved, admitted immutable copy supplies a position.
     if let Some(approved) = closed {
-        return Err(if approved == Retained::Kept && durable.retains(&body) {
+        return Err(if matches!(approved, Retained::Kept(_)) && durable.retains(&body) {
             LiveVerdict::Retained
         } else {
             LiveVerdict::Superseded

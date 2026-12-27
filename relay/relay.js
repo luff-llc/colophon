@@ -9,6 +9,7 @@ import https from 'node:https';
 import { appendLines, writeAll } from './files.js';
 import { failingChecks, healthChecks } from './health.js';
 import { carriesNoBody, HomeKey, HomeModule, HomeSlot, JOIN_REQUEST_BYTES, ModuleError, RateLimit, SUSPENSION_FILE, inboxRefusal, isCanonicalHomePath, moduleMemoryBytes } from './home.js';
+import { PushSender, pushConfig } from './push.js';
 import { streamOptions } from './stream.js';
 import { Admission, admissionOptions } from './admission.js';
 import { DISK_CACHE_MS, DISK_RESERVE_BYTES, DiskSpace, diskFullError, isDiskFull } from './disk.js';
@@ -59,9 +60,9 @@ export function sha256(bytes) { return createHash('sha256').update(bytes).digest
 
 // Cross-origin answers (operator behaviour, not protocol). CORS is not access control: no
 // decision about a request reads `Origin`; it only chooses which headers decorate the answer.
-const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic';
+const CORS_EXPOSE = 'ETag, Retry-After, WWW-Authenticate, Colophon-Version, Colophon-Required-Version, Colophon-Refused-Seq, Colophon-Diagnostic, Colophon-Reads';
 const CORS_METHODS = 'GET, POST, PUT, OPTIONS';
-const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match';
+const CORS_HEADERS = 'Authorization, Content-Type, If-Match, If-None-Match, Colophon-Reads';
 const CORS_MAX_AGE = '600';
 const OPTIONS_ALLOW = 'GET, HEAD, POST, PUT, DELETE, OPTIONS';
 const CACHE_CONTROL = 'no-store, no-transform';
@@ -92,12 +93,13 @@ export function corsOrigins(list) {
  * handler runs, and `res.writeHead` (which every answer passes through, an implicit one from a
  * bare `res.end()` included) is wrapped so that the headers a call site passes are merged first
  * and these are set last: no later call site can drop or override them. */
-function enforceAnswerHeaders(req, res, origins) {
+function enforceAnswerHeaders(req, res, origins, reads) {
   const origin = req.headers.origin;
   const listed = typeof origin === 'string' && origins.has(origin);
   const apply = () => {
     res.setHeader('cache-control', CACHE_CONTROL);
     res.setHeader('Colophon-Version', packageInfo.version);
+    if (reads !== undefined && req.url.startsWith('/v1/libraries/')) res.setHeader('Colophon-Reads', String(reads));
     res.removeHeader('content-encoding');
     res.removeHeader('access-control-allow-credentials');
     if (origins.size > 0) {
@@ -595,7 +597,7 @@ async function serveBatch(res, slot, decisions) {
 /** Slot passes a timed scheduler pass keeps in flight at once. */
 const TICK_CONCURRENCY = 16;
 
-export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, drainMs = DRAIN_MS, metrics, privateApi = false, admission: admissionIn, disk: diskTest = {} }) {
+export async function createRelay({ dataDir, libraries, limits = {}, home, clock = Date.now, resolve, tickMs = 0, expirySweepMs = tickMs > 0 ? 60_000 : 0, tracing = false, cors, provision, clientAddress: addressConfig, crashAt, hook, stream: streamOptionsIn = {}, push, pushHosts, drainMs = DRAIN_MS, metrics, privateApi = false, admission: admissionIn, disk: diskTest = {} }) {
   if (!dataDir) throw new Error('dataDir is required');
   // Who gets the home module's time when many arrive at once (relay/admission.js).
   const admission = new Admission(admissionOptions(admissionIn), HttpError);
@@ -604,6 +606,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   const origins = corsOrigins(cors?.origins);
   const provisioning = provisionConfig(provision);
   streamOptions(streamOptionsIn);
+  const pushSettings = pushConfig(push);
+  // `pushHosts` is a test's stand-in for Apple's addresses; no setting reaches it.
+  const sender = pushSettings && new PushSender(pushSettings, { clock, ...(pushHosts ? { hosts: pushHosts } : {}) });
   // The address requests count against, for every per-address limit (never for access).
   const clientAddress = clientAddressResolver(clientAddressConfig(addressConfig));
   // Test builds only (tracing needs --test-clock): a marker on stderr, a SIGKILL of this process
@@ -721,7 +726,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (held && held.account !== op.account) throw new Error(`provision.operator.slot ${op.slot} serves account ${held.account}, not provision.operator.account ${op.account}`);
     if (configured.has(REPLAY_DIR) || table.get(REPLAY_DIR)) throw new Error(`${REPLAY_DIR} is the provisioning replay table, not a slot name, while gate "grant" is on`);
     if (homeModule && !homeModule.call({ op: 'provision_access', query: 'audience', audience: provisioning.audience }).valid) {
-      throw new Error(`provision.audience ${JSON.stringify(provisioning.audience)} is not an audience (§10.1: an https URL with no port, query or fragment, or a urn:)`);
+      throw new Error(`provision.audience ${JSON.stringify(provisioning.audience)} is not an audience (§10.1: an https URL with no query or fragment and no port 443 written out, or a urn:)`);
     }
     for (const [name, h] of homeSlots) if (h.base === provisioning.audience.replace(/\/+$/, '')) throw new Error(`provision.audience is the base of slot ${name}: the door's audience must be its own`);
     if (granting) provisionReplay = await ProvisionReplay.open(path.resolve(dataDir), { wasm: homeModule, clock, table });
@@ -746,7 +751,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
         if (isHome) {
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
-            clock, resolve, tracing, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
+            clock, resolve, tracing, sender, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
             deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding, disk,
               // A paid slot's kinds of data (its provisioning row's `by.kinds`); undefined is every kind.
               kinds: () => table.get(name)?.by?.kinds },
@@ -869,8 +874,10 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       const refuse = () => Promise.reject(new Error(`slot ${name} was released`));
       s.released = true;
       await s.home.replayLock(() => s.home.closeReplay());
+      await s.home.readers.flush();
       s.home.lock = refuse; s.home.replayLock = refuse; s.exclusive = refuse;
       s.home.stream.closeAll('released');
+      s.home.stop();
       slots.delete(name); opening.delete(name);
       // One rename takes the directory out of the slot's name at once; its contents are removed
       // after the lock (a crash leaves the renamed directory, removed at the next start-up).
@@ -1384,12 +1391,12 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (action === 'open' || action === 'answer' || action === 'deliver') {
       if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
       const body = await readBody(req, JOIN_REQUEST_BYTES);
-      if (action === 'deliver') fields = { body: body.toString('base64') };
+      if (action === 'deliver') fields = { body: body.toString('base64'), reads: req.headers['colophon-reads'] };
       else {
         let parsed;
         try { parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)); } catch { throw new HttpError(400, 'Invalid JSON'); }
         if (!parsed || typeof parsed !== 'object') throw new HttpError(400, 'Invalid JSON');
-        fields = action === 'open' ? { label: String(parsed.label ?? '') }
+        fields = action === 'open' ? { label: String(parsed.label ?? ''), caller: clientAddress(req) }
           : { account: String(parsed.account ?? ''), home: String(parsed.home ?? ''), from: String(parsed.from ?? '') };
       }
     } else if (!await carriesNoBody(req)) {
@@ -1433,7 +1440,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (provisioning.enabled && url.pathname === '/v1/provision') return door(req, res);
     if (url.pathname.startsWith('/v1/operator/')) return operator(req, res, url);
     if (url.pathname.startsWith('/v1/meetings/')) return meeting(req, res, url);
-    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|requests|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
+    const route = /^\/v1\/libraries\/([^/]+)(?:\/(changes|records|head|authority|pending|routes|requests|readers|stream|release)(?:\/(.*))?)?$/.exec(url.pathname);
     if (!route) throw new HttpError(404, 'Not found');
     const [, name, section, recordPath] = route;
     // The release drains the slot's requests, so it must run outside the slot's work count.
@@ -1448,7 +1455,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     }
     if (!SLOT.test(name)) throw new HttpError(401, 'Unauthorized', { 'www-authenticate': 'Bearer' });
     if (!homeSlots.has(name)) {
-      if (section === 'routes' || section === 'requests' || section === 'stream') throw new HttpError(404, 'Not found');
+      if (section === 'routes' || section === 'requests' || section === 'readers' || section === 'stream') throw new HttpError(404, 'Not found');
       authorize(req, name);
     }
     const s = await slot(name);
@@ -1485,7 +1492,9 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       published.blobBytes = Math.min(published.blobBytes, effective.inFlightBodyBytes);
       const { slotBytes } = effective;
       return send(res, 200, { protocol: PROTOCOL, slot: name, limits: published, ...(slotBytes ? { quotaBytes: slotBytes } : {}),
-        ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}) });
+        ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}),
+        // The apps this home can push to (a `push` route for another app is kept but never sent to).
+        ...(s.home && sender ? { push: { apns: [...sender.topics] } } : {}) });
     }
     if (section === 'changes') return serveChanges(req, res, url, s, recordPath);
     // A home's access decision named the record's kind already.
@@ -1562,21 +1571,28 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (!entry) throw new HttpError(404, 'Not found');
     const etag = `"${entry.sha256}"`;
     const conditional = req.headers['if-none-match'];
-    if (conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)) {
-      res.writeHead(304, { etag, 'cache-control': 'no-store' });
-      return res.end();
-    }
-    if (req.method === 'HEAD') {
+    const known = conditional === '*' || conditional?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag);
+    // A client may delete its own copy of a file chunk on a 304, so that one is said of bytes just checked.
+    const chunk = known && req.method === 'GET' && recordPath.startsWith('blobs/');
+    if (!chunk && (known || req.method === 'HEAD')) {
       const file = await s.target(recordPath, false);
       const st = file && await fsp.lstat(file).catch((e) => { if (e.code !== 'ENOENT') throw e; });
       if (!st) throw new HttpError(404, 'Not found');
       if (!st.isFile() || st.size !== entry.size) throw new HttpError(500, 'Relay storage does not match index');
+      if (known) {
+        res.writeHead(304, { etag, 'cache-control': 'no-store' });
+        return res.end();
+      }
       res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': entry.size, etag });
       return res.end();
     }
     const bytes = await s.readFile(recordPath);
     const actual = sha256(bytes);
     if (bytes.length !== entry.size || actual !== entry.sha256) throw new HttpError(500, 'Relay storage does not match index');
+    if (known) {
+      res.writeHead(304, { etag, 'cache-control': 'no-store' });
+      return res.end();
+    }
     res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': bytes.length,
       etag, 'cache-control': 'no-store' });
     return res.end(bytes);
@@ -1643,8 +1659,11 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     try { await s.home.upgrade(req, url, connect); } finally { leave(s); }
   }
 
+  // What this home reads itself, on every answer of a library route: it tells a caller that this
+  // home keeps readers (readers.js), and only then is it told what the caller's app reads.
+  const reads = homeModule?.call({ op: 'limits' }).reads;
   const serve = (scope) => function listener(req, res) {
-    const listed = enforceAnswerHeaders(req, res, origins);
+    const listed = enforceAnswerHeaders(req, res, origins, reads);
     const work = { slot: null };
     const settled = handle(req, res, work, scope, listed).catch((error) => {
       if (res.headersSent || res.destroyed) { res.destroy(); return; }
@@ -1771,6 +1790,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       s.home?.stop();
       for (const waiter of [...s.waiters]) waiter.wake();
     }
+    sender?.close();
     const drain = async () => {
       await Promise.allSettled([...requests, ...opening.values(), ...releases.values(), provisionTail, expirySweep]);
       // Then each home's own work no request carries (forwarding, its saves, queued lock work).

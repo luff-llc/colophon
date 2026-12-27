@@ -1,8 +1,12 @@
 //! WebAssembly transport for the pure core. Every private-key operation is a Uint8Array host step.
 #![deny(missing_docs)]
 #![deny(unsafe_code)]
+mod device;
+pub use device::*;
 mod server_calls;
 pub use server_calls::*;
+mod shared_data;
+pub use shared_data::*;
 mod tiers;
 pub use tiers::*;
 /// The 0.5 exports, sharing their sources with the native crate.

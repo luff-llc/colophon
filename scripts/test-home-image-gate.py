@@ -4,7 +4,7 @@ import json, os, pathlib, re, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHA = "5e1f" * 10
-NEEDED = ("rust-core", "wasm-and-js", "home-and-relay")
+NEEDED = ("rust-core", "wasm-and-js", "home-and-relay", "workspace-with-home")
 
 # `gh` and `sleep` over a world: the runs that exist, each with its jobs. A request that names another commit, event, run
 # or attempt gets what GitHub would give it, which is nothing or a 404. A case is a list of worlds; the next one begins
@@ -63,6 +63,7 @@ CASES = {
     "Rust failed": ([world(run("in_progress", BAD_RUST))], False),
     "web job skipped": ([world(run("completed", jobs(wasm_and_js="skipped")))], False),
     "home job cancelled": ([world(run("completed", jobs(home_and_relay="cancelled")))], False),
+    "the workspace's tests cancelled": ([world(run("completed", jobs(workspace_with_home="cancelled")))], False),
     "a job missing from a finished run": ([world(run("completed", jobs(home_and_relay="absent")))], False),
     "a job not listed yet": ([world(run("in_progress", jobs(home_and_relay="absent"))),
                               world(run("in_progress", GOOD))], True),

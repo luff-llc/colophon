@@ -40,6 +40,31 @@ pub struct PlanFacts {
     pub import_request: Option<ImportRequest>,
 }
 
+impl PlanFacts {
+    /// What a bring-in plan (`bring_in_plan`, as JSON) says. `needs_catalog`: the kept library doesn't
+    /// declare a collection the earlier one holds items of, so not everything can be in it yet.
+    pub fn of_plan(plan: &serde_json::Value, needs_catalog: bool) -> PlanFacts {
+        let count = |field: &str| plan[field].as_u64().unwrap_or(0);
+        let none = |field: &str| plan[field].as_array().is_none_or(Vec::is_empty);
+        let total: u64 = plan["operations"]
+            .as_object()
+            .into_iter()
+            .flat_map(|spaces| spaces.values())
+            .filter_map(|kinds| kinds.as_object())
+            .flat_map(|kinds| kinds.values())
+            .filter_map(serde_json::Value::as_u64)
+            .sum();
+        let already_imported = count("alreadyImported");
+        let open = none("blockers") && none("operationBlockers");
+        PlanFacts {
+            already_imported,
+            everything_in: !needs_catalog && open && total <= already_imported,
+            can_bring_in: plan["review"].is_string() && open && total > already_imported,
+            import_request: None,
+        }
+    }
+}
+
 /// Who holds the keys of the kept library, from its history.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]

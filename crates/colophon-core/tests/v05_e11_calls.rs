@@ -21,16 +21,18 @@
 )]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine as _};
 use colophon_core::v05::account::{CreateProgress, HomeCall, Identity, RevokeKeep};
 use colophon_core::v05::calls::{
     home_record_writes, verify_home_request, AccountView, CallConfig, HomeRequest,
 };
+use colophon_core::v05::encoding::{canonical, digest};
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
 use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::history::{verify_history, Objects, Persisted};
 use colophon_core::v05::replay::MemoryReplayStore;
 use serde_json::{json, Value};
+use colophon_core::v05::write::SignatureResult;
 use sha2::{Digest, Sha256};
 use support::*;
 
@@ -87,6 +89,8 @@ struct CallingHome {
     public_history: bool,
     accepted: usize,
     refused: Vec<(String, String)>,
+    /// A path this home answers with a fault of its own.
+    fails: Option<&'static str>,
 }
 impl CallingHome {
     fn new(sim: SimHome, public_history: bool) -> Self {
@@ -95,6 +99,7 @@ impl CallingHome {
             public_history,
             accepted: 0,
             refused: Vec::new(),
+            fails: None,
         }
     }
     /// The home's view: what it holds and its own head, now.
@@ -117,8 +122,12 @@ impl CallingHome {
         body: &[u8],
         now_ms: i64,
     ) -> Result<(), String> {
+        self.judge_at(BASE, host, call, method, path, body, now_ms)
+    }
+    /// The same for a home whose place is `base`.
+    fn judge_at(&self, base: &str, host: &Host, call: &[u8], method: &str, path: &str, body: &[u8], now_ms: i64) -> Result<(), String> {
         let view = self.view(host, now_ms);
-        let audiences = [BASE.to_string()];
+        let audiences = [base.to_string()];
         let origins = Default::default();
         let cfg = CallConfig {
             now_ms,
@@ -154,6 +163,13 @@ impl Wire for CallingHome {
         let path = req.url.strip_prefix(BASE).unwrap().to_string();
         let bare = path.split('?').next().unwrap_or("").to_string();
         let method = req.method.as_str();
+        if self.fails == Some(bare.as_str()) {
+            return Response {
+                status: 500,
+                headers: vec![],
+                body: vec![],
+            };
+        }
         let open = bare == "/head"
             || (method == "POST" && (bare == "/authority" || bare == "/pending"))
             || (method == "PUT" && bare.starts_with("/records/heads/"));
@@ -310,11 +326,42 @@ fn a_member_syncs_the_history_with_calls_when_the_history_is_for_members() {
     let mut host = std::mem::replace(&mut f.host, Host::new());
     home_w.sim = SimHome::new(&f, &home, BASE, NOW);
     let before = e.account().head().0;
+    assert!(e.exchange_history_read(&home));
+    home_w.fails = Some("/authority");
+    pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 500);
+    assert!(
+        !e.exchange_history_read(&home),
+        "the head is ahead of what was read"
+    );
+    home_w.fails = None;
     let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 1_000);
     assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{p:?}");
     assert_eq!(e.account().head().0, before + 1, "the history was pulled");
+    assert!(
+        e.exchange_history_read(&home),
+        "also where reading it needed a call"
+    );
     assert!(home_w.sim.requests.iter().any(|r| r == "Get /authority"));
     assert_eq!(home_w.refused, Vec::<(String, String)>::new());
+
+    // Later its head can't be read, but it answers the upload of what the pass pulled with one.
+    f.host = host;
+    let third = f.host.identity(35);
+    admit(
+        &mut f,
+        &third,
+        "Watch",
+        "device",
+        terms_for(&[(NS, "write")]),
+        terms_for(&[(NS, "write")]),
+    );
+    let mut host = std::mem::replace(&mut f.host, Host::new());
+    home_w.sim = SimHome::new(&f, &home, BASE, NOW);
+    home_w.fails = Some("/head");
+    pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW + 1_500);
+    assert_eq!(e.account().head().0, before + 2);
+    assert!(home_w.sim.requests.iter().any(|r| r == "Post /authority"));
+    assert!(e.exchange_history_read(&home));
 }
 
 /// Gap 2. A member writes and pushes its own records with `colophon.home.write` calls although
@@ -393,6 +440,10 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
             &format!("/records/blobs/{}", "a".repeat(64)),
             r.as_str(),
         ),
+        // The home's own base, and this key's own notice route: neither needs a write grant.
+        ("GET", "", r.as_str()),
+        ("POST", "/routes", r.as_str()),
+        ("POST", "/routes", a.as_str()),
     ] {
         let msrc = MemSource::new();
         msrc.store_account(&f.account);
@@ -402,16 +453,15 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
         msrc.put(&format!("heads/{home}.json"), head);
         m.refresh(msrc.listing()).unwrap();
         let body = b"{}";
-        let call = HomeCall {
-            audience: BASE.into(),
-            method: method.into(),
-            path: path.into(),
-            body_sha256: hex(&Sha256::digest(body)),
-            as_of: None,
-        };
         let action = m
-            .account()
-            .begin_home_call(&host.ids[member].public().signing, &call, host.fresh())
+            .begin_home_call(
+                BASE,
+                method,
+                path,
+                body,
+                &host.ids[member].public().signing,
+                host.fresh(),
+            )
             .unwrap();
         let sigs = host.sign(action.steps());
         let built = m.finish_write(action, sigs);
@@ -419,7 +469,10 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
             Ok(w) => home_w.judge(&host, w.artifact.as_ref().unwrap(), method, path, body, NOW),
             Err(_) => Err("not built".into()),
         };
-        let expect_ok = (path == own && member == a) || path.starts_with("/changes");
+        let expect_ok = (path == own && member == a)
+            || path.starts_with("/changes")
+            || path.is_empty()
+            || path == "/routes";
         assert_eq!(
             built.is_ok(),
             expect_ok,
@@ -947,6 +1000,9 @@ fn a_revoked_or_unknown_device_is_refused_by_its_own_check_or_by_the_home() {
 
 /// A call signed by the controller `id` (whose key the host holds) over what `f.account` holds.
 fn controller_call(f: &Fixture, id: &str, purpose: &str, method: &str, path: &str) -> Vec<u8> {
+    controller_call_at(BASE, f, id, purpose, method, path)
+}
+fn controller_call_at(audience: &str, f: &Fixture, id: &str, purpose: &str, method: &str, path: &str) -> Vec<u8> {
     use base64::engine::general_purpose::STANDARD;
     let me = &f.host.ids[id];
     let (seq, digest) = f.account.head();
@@ -956,7 +1012,7 @@ fn controller_call(f: &Fixture, id: &str, purpose: &str, method: &str, path: &st
         "asOf": {"seq": seq, "digest": digest},
         "signer": {"controller": id},
         "key": STANDARD.encode(me.public().signing),
-        "audience": BASE,
+        "audience": audience,
         "purpose": purpose,
         "args": {"method": method, "path": path, "body": hex(&Sha256::digest(b""))},
         "requestId": URL_SAFE_NO_PAD.encode([path.len() as u8 ^ purpose.len() as u8; 32]),
@@ -1002,5 +1058,327 @@ fn history_read_reads_the_history_and_not_the_records() {
     ] {
         assert_eq!(judge(&f.k, "colophon.history.read", path), Ok(()), "{path}");
         assert_eq!(judge(&f.d, "colophon.home.read", path), Ok(()), "{path}");
+    }
+}
+
+/// A call is for one address, letter for letter: the home on another port of the same host, or on none, refuses it.
+/// A text no reader takes is refused everywhere, by a home that has it as its place too.
+#[test]
+fn a_call_for_one_port_is_no_call_for_another() {
+    let mut f = fixture("members");
+    let home = appoint_home(&mut f);
+    let home_w = CallingHome::new(SimHome::new(&f, &home, BASE, NOW), false);
+    let places = ["https://home.example", "https://home.example:8443", "https://home.example:9000", "https://home.example:8443/kept"];
+    let judge = |to: &str, at: &str| {
+        let call = controller_call_at(to, &f, &f.d, "colophon.home.read", "GET", "/pending");
+        home_w.judge_at(at, &f.host, &call, "GET", "/pending", b"", NOW)
+    };
+    for to in places {
+        for at in places {
+            let wanted = if to == at { Ok(()) } else { Err("refused:audience".to_string()) };
+            assert_eq!(judge(to, at), wanted, "for {to}, at {at}");
+        }
+        for bad in ["https://home.example:443", "https://home.example:08443", "https://HOME.example"] {
+            assert_eq!(judge(bad, to), Err("malformed".into()), "for {bad}, at {to}");
+        }
+    }
+    for bad in ["https://home.example:443", "https://HOME.example"] {
+        assert_eq!(judge(bad, bad), Err("malformed".into()), "{bad}");
+    }
+}
+
+/// A member whose time ran out in the history it holds, by its terms or by the library's law, learns at the home
+/// that it was given a later end: renewed after the old end, or before it while the member was away. One that
+/// was not renewed, or was removed, gets nothing, and asks for nothing but the history.
+#[test]
+fn a_member_past_its_end_learns_of_its_renewal_through_the_home() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Given {
+        InTimeWhileAway,
+        Late,
+        Nothing,
+        Removed,
+    }
+    const END: i64 = NOW + HOUR;
+    const LATER: i64 = NOW + 2 * HOUR;
+    const RENEWED: i64 = NOW + 90 * 24 * HOUR;
+    for by_law in [false, true] {
+        for given in [Given::InTimeWhileAway, Given::Late, Given::Nothing, Given::Removed] {
+            let case = format!("ended by the law: {by_law}, {given:?}");
+            let mut f = fixture("members");
+            let home = appoint_home(&mut f);
+            let a = f.host.identity(30);
+            let mut terms = terms_for(&[(NS, "write")]);
+            if !by_law {
+                terms["expires"] = json!(colophon_core::v05::write::format_date(END));
+            }
+            admit(&mut f, &a, "Agent", "agent", terms.clone(), terms);
+            f.account.advance(NOW).unwrap();
+            let limit = |end: i64| json!({"member": a, "scope": {NS: "write"}, "expires": end / 1000});
+            if by_law {
+                act(&mut f, "member.limit", limit(END));
+            }
+            let src = MemSource::new();
+            src.store_account(&f.account);
+            let mut e = member_engine(&f, &f.host, &src, &a, NOW);
+            let mut home_w = CallingHome::new(SimHome::new(&f, &home, BASE, NOW), false);
+            let mut host = std::mem::replace(&mut f.host, Host::new());
+            let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, NOW);
+            assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{case}: {p:?}");
+
+            // Past its end and with nothing newer at the home, its own check answers and nothing is sent.
+            let sent = home_w.sim.requests.len();
+            if given != Given::InTimeWhileAway {
+                let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, LATER);
+                assert_eq!(p.unbuilt, ["refused:expired"], "{case}");
+                assert_eq!(home_w.sim.requests[sent..], ["Get /head"], "{case}");
+            }
+
+            f.host = host;
+            let at = if given == Given::InTimeWhileAway { NOW + 60_000 } else { LATER };
+            f.account.advance(at).unwrap();
+            match given {
+                Given::InTimeWhileAway | Given::Late if by_law => {
+                    act(&mut f, "member.limit", limit(RENEWED));
+                }
+                Given::InTimeWhileAway | Given::Late => {
+                    let until = colophon_core::v05::write::format_date(RENEWED);
+                    act(&mut f, "member.access", json!({"member": a, "records": [], "expires": until}));
+                }
+                Given::Removed => {
+                    let evidence = f.account.begin_end_member(&a, &[f.d.clone()]).unwrap();
+                    run(&mut f.account, &f.host, evidence);
+                }
+                Given::Nothing => {}
+            }
+            // The library goes on either way, so the member is behind its home.
+            let other = f.host.identity(34);
+            admit(&mut f, &other, "Tablet", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+            let mut host = std::mem::replace(&mut f.host, Host::new());
+            home_w.sim = SimHome::new(&f, &home, BASE, LATER);
+            let before = e.account().head().0;
+            let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, LATER);
+            assert!(p.puts.is_empty(), "{case}: {p:?}");
+            if matches!(given, Given::InTimeWhileAway | Given::Late) {
+                assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{case}: {p:?}");
+                assert!(home_w.refused.is_empty(), "{case}: {:?}", home_w.refused);
+                assert_eq!(e.account().head(), f.account.head(), "{case}");
+                engine_write(&mut e, &mut host, &src, NS, "note.put", json!({"id": "n1", "text": "back"}));
+                let p = pass(&mut e, &src, &home, &mut home_w, &mut host, &a, LATER + 1_000);
+                assert!(p.unbuilt.is_empty() && p.faults.is_empty(), "{case}: {p:?}");
+                assert_eq!(p.puts.iter().filter(|u| u.contains("/ops/")).count(), 1, "{case}: {p:?}");
+                continue;
+            }
+            assert!(matches!(p.faults[..], [Fault::Unauthorized { .. }]), "{case}: {p:?}");
+            assert_eq!(home_w.refused.len(), 1, "{case}: {:?}", home_w.refused);
+            // The member can't fetch what the home judged by, so the home's word tells an end from a removal.
+            let word = if given == Given::Removed { "refused:revoked" } else { "refused:expired" };
+            assert_eq!(home_w.refused[0], ("GET /authority".into(), word.into()), "{case}");
+            assert_eq!(e.account().head().0, before, "{case}");
+            // The history is all it may ask for.
+            for (method, path) in [("GET", "/changes?limit=500"), ("GET", "/pending"), ("POST", "/routes")] {
+                let key = host.ids[&a].public().signing;
+                let action = e.begin_home_call(BASE, method, path, b"", &key, host.fresh()).unwrap();
+                let sigs = host.sign(action.steps());
+                let refused = e.finish_write(action, sigs).err().map(|x| x.code());
+                assert_eq!(refused.as_deref(), Some("refused:expired"), "{case}: {method} {path}");
+            }
+        }
+    }
+}
+
+/// Whether time alone keeps `id` out at `at`, by the history the library holds.
+fn ran_out(f: &Fixture, id: &str, at: i64) -> bool {
+    colophon_core::v05::records::RecordAuthority::from_objects(f.account.objects(), at).unwrap().state().member_ran_out(id, at)
+}
+
+/// The law ends a member with its own grant or with the one it came in through, whichever runs out first. A home says
+/// `expired` of each, and `revoked` once the grant it came through is gone: to the member and to what verifies its call.
+#[test]
+fn a_member_whose_approver_ran_out_has_ended_and_one_whose_approver_is_gone_is_removed() {
+    use colophon_core::v05::write::format_date;
+    const END: i64 = NOW + HOUR;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum First {
+        Approver,
+        OwnLimit,
+        ApproverRemoved,
+    }
+    for first in [First::Approver, First::OwnLimit, First::ApproverRemoved] {
+        let mut f = fixture("members");
+        let home = appoint_home(&mut f);
+        f.account.advance(NOW).unwrap();
+        let approver = f.host.identity(54);
+        let library = f.account.id().as_str().to_owned();
+        let key = f.host.raw_controller(&approver, "CI", &["approve"]);
+        let statement = colophon_core::v05::account::new_key_statement(&library, &key).unwrap();
+        let held = SignatureResult { signature: f.host.ids[&approver].sign(&statement).to_vec(), assertion: None };
+        let key = colophon_core::v05::account::proven_key(&library, &key, &held).unwrap();
+        let ends = if first == First::Approver { END } else { END + HOUR };
+        act(&mut f, "approver.add", json!({"key": key, "scope": {NS: "write"}, "expires": ends / 1000}));
+        let a = f.host.identity(30);
+        let mut terms = terms_for(&[(NS, "write")]);
+        terms["expires"] = json!(format_date(ends));
+        let request = request_for(&f, &f.host, &a, "Agent", "agent", terms.clone(), NOW);
+        let permit = colophon_core::v05::pairing::FailureLimiter::new().permit(NOW).unwrap();
+        let paired = colophon_core::v05::pairing::scanned_request(f.account.id(), &request.raw, permit).unwrap();
+        let seed = f.host.fresh();
+        let evidence = f.account.begin_approve(&request.raw, terms, std::slice::from_ref(&approver), seed, paired).unwrap();
+        // An approver's change counts once the home has recorded it.
+        let entry = run(&mut f.account, &f.host, evidence).entries.remove(0).1;
+        let entry_body = STANDARD.decode(serde_json::from_slice::<Value>(&entry).unwrap()["body"].as_str().unwrap()).unwrap();
+        let body = canonical(&json!({
+            "protocol": "colophon/receipt/5", "account": library, "object": digest(&entry_body),
+            "received": format_date(NOW), "by": home,
+        }))
+        .unwrap();
+        let receipt = canonical(&json!({"body": b64(&body), "signature": b64(&f.host.ids[&home].sign(&body))})).unwrap();
+        let objects = Objects { entries: vec![entry], pending: vec![receipt], ..Default::default() };
+        f.account.merge(colophon_core::v05::account::Incoming { objects, records: vec![] }, NOW).unwrap();
+        // Its terms can't outlast its approver, so without a sooner end the two run out together.
+        if first == First::OwnLimit {
+            act(&mut f, "member.limit", json!({"member": a, "scope": {NS: "write"}, "expires": END / 1000}));
+        }
+        let ran_out = |f: &Fixture, at: i64| ran_out(f, &a, at);
+        assert_eq!((ran_out(&f, END), ran_out(&f, END + 1_000)), (false, first != First::ApproverRemoved), "{first:?}");
+        let src = MemSource::new();
+        src.store_account(&f.account);
+        let mut e = member_engine(&f, &f.host, &src, &a, NOW);
+        // What the member doesn't hold: the approver is taken out, or the library just goes on.
+        if first == First::ApproverRemoved {
+            act(&mut f, "approver.remove", json!({"key": approver}));
+            assert!(!ran_out(&f, ends + 1_000), "{first:?}");
+        }
+        let other = f.host.identity(34);
+        admit(&mut f, &other, "Tablet", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+        let at = if first == First::ApproverRemoved { ends } else { END } + 1_000;
+        let mut home_w = CallingHome::new(SimHome::new(&f, &home, BASE, at), false);
+        let mut host = std::mem::replace(&mut f.host, Host::new());
+        pass(&mut e, &src, &home, &mut home_w, &mut host, &a, at);
+        let word = if first == First::ApproverRemoved { "refused:revoked" } else { "refused:expired" };
+        assert_eq!(home_w.refused.first(), Some(&("GET /authority".into(), word.into())), "{first:?}");
+    }
+}
+
+/// What a member past its end may still ask is the history, at a home it is behind, with its own key and no links.
+/// One that holds its own removal, by the act that ends it or by a change of law that drops its grant, builds nothing.
+#[test]
+fn a_member_past_its_end_asks_for_the_history_and_nothing_else() {
+    use colophon_core::v05::account::LawChange;
+    use colophon_core::v05::write::calls::{
+        finish_home_call, finish_link, prepare_call, prepare_link, CallSignerSpec, CallSpec, LinkSpec,
+    };
+    use colophon_core::v05::write::format_date;
+    const END: i64 = NOW + HOUR;
+    const LATER: i64 = NOW + 2 * HOUR;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Holds {
+        Nothing,
+        Removal,
+        DroppedGrant,
+    }
+    for by_law in [false, true] {
+        for holds in [Holds::Nothing, Holds::Removal, Holds::DroppedGrant] {
+            let mut f = fixture("members");
+            let home = appoint_home(&mut f);
+            let a = f.host.identity(30);
+            let mut terms = terms_for(&[(NS, "write")]);
+            terms["services"] = json!([{"audience": BASE, "purposes": ["colophon.history.read"]}]);
+            terms["depth"] = json!(1);
+            if !by_law {
+                terms["expires"] = json!(format_date(END));
+            }
+            admit(&mut f, &a, "Agent", "agent", terms.clone(), terms);
+            f.account.advance(NOW).unwrap();
+            if by_law {
+                act(&mut f, "member.limit", json!({"member": a, "scope": {NS: "write"}, "expires": END / 1000}));
+            }
+            match holds {
+                Holds::Nothing => {}
+                Holds::Removal => {
+                    let evidence = f.account.begin_end_member(&a, &[f.d.clone()]).unwrap();
+                    run(&mut f.account, &f.host, evidence);
+                }
+                Holds::DroppedGrant => {
+                    let (me, world) = f.account.law_world();
+                    let mut law = world.law(&me).unwrap().clone();
+                    law.grants.retain(|g| g.id != a);
+                    let evidence = f.account.begin_law_evidence(LawChange::Amend(law), vec![], &[f.d.clone()]).unwrap();
+                    run(&mut f.account, &f.host, evidence);
+                }
+            }
+            // What the member holds, and a home that is level with it or ahead of it, both with a head fresh now.
+            let held: Vec<Vec<u8>> = f.account.objects().entries.clone();
+            let level = SimHome::new(&f, &home, BASE, NOW).head_env(&f.host, LATER);
+            let then_head = SimHome::new(&f, &home, BASE, NOW).head_env(&f.host, NOW);
+            let other = f.host.identity(34);
+            admit(&mut f, &other, "Tablet", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+            let ahead = SimHome::new(&f, &home, BASE, NOW).head_env(&f.host, LATER);
+            let view_at = |head: &Option<Vec<u8>>, now: i64| {
+                let objects = Objects { entries: held.clone(), heads: head.clone().into_iter().collect(), ..Default::default() };
+                AccountView::from_history_verifier(&verify_history(&objects, &Persisted::default(), now), &objects, now).unwrap()
+            };
+            let session = f.host.identity(40);
+            let own = f.host.ids[&a].public().signing;
+            let sessions = f.account.members().iter().find(|m| m.member.id == a).map_or(0, |m| m.session);
+            let (made, date) = (format_date(NOW), format_date(LATER));
+            // The code its own check gives a call, `None` when it is built.
+            let mut check = |head: &Option<Vec<u8>>, method: &str, path: &str, linked: bool| -> Option<String> {
+                let view = view_at(head, LATER);
+                let audiences = [BASE.to_string()];
+                let origins = Default::default();
+                let cfg = CallConfig { now_ms: LATER, audiences: &audiences, call_origins: &origins, controller_purposes: &[], home_endpoints: &audiences };
+                let purpose = *colophon_core::v05::calls::home_purposes(method, path).last().unwrap();
+                let then = linked.then(|| view_at(&then_head, NOW));
+                let mut links = Vec::new();
+                let mut key = own.clone();
+                if linked {
+                    key = f.host.ids[&session].public().signing;
+                    let spec = LinkSpec {
+                        account: view.account(), member: &a, prior: &[], to_signing: &key, session: Some(sessions),
+                        terms: json!({"services": [{"audience": BASE, "purposes": [purpose]}]}),
+                        not_before: &made, expires: &format_date(NOW + HOUR / 2), created: &made,
+                    };
+                    // Made while its access still ran, unless it was removed: then there is none to make.
+                    let then = then.as_ref().unwrap_or(&view);
+                    let link = prepare_link(then, &spec).unwrap();
+                    let signed = SignatureResult { signature: f.host.ids[&a].sign(link.step().body()).to_vec(), assertion: None };
+                    match finish_link(&link, &signed, then, NOW) {
+                        Ok(link) => links.push(link),
+                        Err(refused) if holds != Holds::Nothing => return Some(refused.code()),
+                        Err(refused) => panic!("{refused:?}"),
+                    }
+                }
+                let seq = view.history().len();
+                let body_sha256 = hex(&Sha256::digest(b""));
+                let spec = CallSpec {
+                    account: view.account(), as_of: (seq as u64, &view.history()[seq - 1]), signer: CallSignerSpec::Member(a.clone()),
+                    key: &key, links: &links, audience: BASE, purpose,
+                    args: colophon_core::v05::calls::home_call_args(method, path, &body_sha256),
+                    request_id: f.host.fresh(), created: &date, webauthn: false,
+                };
+                let call = prepare_call(&spec).unwrap();
+                let signer = if linked { &session } else { &a };
+                let signed = SignatureResult { signature: f.host.ids[signer].sign(call.step().body()).to_vec(), assertion: None };
+                let writes = path.strip_prefix("/records/").filter(|_| method == "PUT").and_then(home_record_writes).unwrap_or_default();
+                let req = HomeRequest { method, path, body_sha256: &body_sha256, writes: &writes };
+                finish_home_call(&call, &signed, &view, &cfg, &req).err().map(|e| e.code())
+            };
+            let case = format!("ended by the law: {by_law}, holds {holds:?}");
+            let refused = if holds == Holds::Nothing { "refused:expired" } else { "refused:revoked" };
+            let history = check(&ahead, "GET", "/authority?after=3&limit=64", false);
+            assert_eq!(history.as_deref(), (holds != Holds::Nothing).then_some(refused), "{case}");
+            assert_eq!(check(&level, "GET", "/authority?after=3&limit=64", false).as_deref(), Some(refused), "{case}: not behind");
+            assert!(check(&ahead, "GET", "/authority?after=3&limit=64", true).is_some(), "{case}: with a link");
+            let blob = format!("/records/blobs/{}", "a".repeat(64));
+            let op = format!("/records/ops/{a}/{NS}/000000000001-{}.json", "b".repeat(32));
+            for (method, path) in [("GET", "/pending"), ("GET", "/changes?limit=500"), ("GET", &blob), ("PUT", &blob), ("GET", &op),
+                                   ("PUT", &op), ("POST", "/records/batch"), ("POST", "/stream/ticket"), ("GET", "")] {
+                assert_eq!(check(&ahead, method, path, false).as_deref(), Some(refused), "{case}: {method} {path}");
+            }
+            let ran_out = |at: i64| ran_out(&f, &a, at);
+            let last = if by_law { END + 999 } else { END };
+            assert_eq!((ran_out(last), ran_out(last + 1)), (false, holds == Holds::Nothing), "{case}");
+        }
     }
 }

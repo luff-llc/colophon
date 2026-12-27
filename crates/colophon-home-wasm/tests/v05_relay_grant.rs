@@ -417,11 +417,7 @@ fn q(e: &colophon_core::v05::engine::Engine<MemSource>, name: &str, a: Value) ->
 
 /// Appoint the home with exactly the member request bytes the door answered.
 fn appoint_with(f: &mut Fixture, request: &[u8]) {
-    act(
-        f,
-        "home.add",
-        json!({"request": STANDARD.encode(request), "terms": {"serves": ["home"]}}),
-    );
+    let_homes_in(f, &[(PREFIX, request)]);
     assert_eq!(f.account.homes().len(), 1);
 }
 

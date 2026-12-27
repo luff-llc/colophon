@@ -71,6 +71,34 @@ class ApprovalPairingTest {
         } finally { first.close(); second.close(); attacker.close() }
     }
 
+    /**
+     * A request someone else carried is let in only after the person compared its check with the joining device's own. One
+     * put in its place shows another check, whatever name it gives itself, and turning it down approves nothing.
+     */
+    @Test fun aCarriedRequestNeedsItsCheckCompared() = runBlocking<Unit> {
+        val (first, second) = world()
+        val other = Device(medium = first.medium)
+        try {
+            other.session.restore()
+            val shown = com.luff.colophon.accountRequestCheck(second.session.exportRequest())
+            assertTrue(Regex("[2-9A-HJ-NP-Z]{4}( [2-9A-HJ-NP-Z]{4}){2}").matches(shown), shown)
+            val swapped = first.session.relayedRequest(other.session.exportRequest())
+            assertNotEquals(shown, swapped.check)
+            assertFails { first.session.approve(swapped.request, swapped.pairing) }
+            first.session.rejectPairing(swapped.pairing)
+            assertFails { first.session.approve(swapped.request, swapped.pairing) }
+            assertFalse(isMember(other, first))
+
+            val carried = first.session.relayedRequest(second.session.exportRequest())
+            assertEquals(shown, carried.check)
+            assertFails { first.session.approve(carried.request, carried.pairing) }
+            assertFalse(isMember(second, first))
+            first.session.confirmPairing(carried.pairing)
+            first.session.approve(carried.request, carried.pairing)
+            assertTrue(isMember(second, first))
+        } finally { first.close(); second.close(); other.close() }
+    }
+
     @Test fun onePairingApprovesOnce() = runBlocking<Unit> {
         val (first, second) = world()
         try {
@@ -131,6 +159,7 @@ class ApprovalPairingTest {
 
     // The approving device's ledger: one ceremony at a time, every start counted (§7.3).
 
+    private fun ledgerFile(device: Device, part: String) = File(device.dir, "pairing-ledger-${device.session.libraryId!!}.$part")
     private suspend fun commitment(joining: ColophonSession) = joining.beginJoinPairing().commitment()
 
     /** A second commitment while one ceremony is live is refused and yields no nonce. */
@@ -142,6 +171,29 @@ class ApprovalPairingTest {
             assertEquals("pairing:busy", e.code)
             first.session.abandonApproval(live.pairing)
             first.session.beginApproval(commitment(second.session))
+        } finally { first.close(); second.close() }
+    }
+
+    /** A confirmed pairing holds up nobody, also when the app closed before the approval: the ledger is kept at once. */
+    @Test fun aConfirmedPairingFreesTheNextAlsoAfterTheAppCloses() = runBlocking<Unit> {
+        val (first, second) = world()
+        val again = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir)
+        try {
+            val raw = second.session.exportRequest()
+            val left = first.session.relayedRequest(raw)
+            again.session.restore()
+            assertEquals("pairing:busy", assertFailsWith<AccountException.Refused> { again.session.relayedRequest(raw) }.code)
+            first.session.confirmPairing(left.pairing)
+            again.session.rejectPairing(again.session.relayedRequest(raw).pairing)
+        } finally { again.session.shutdown(); first.close(); second.close() }
+    }
+
+    /** Bytes that are no request start no ceremony, so the next one isn't held up. */
+    @Test fun aRequestThatCannotBeReadHoldsUpNoOther() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            repeat(6) { assertFails { first.session.relayedRequest("{}".toByteArray()) } }
+            first.session.rejectPairing(first.session.relayedRequest(second.session.exportRequest()).pairing)
         } finally { first.close(); second.close() }
     }
 
@@ -167,11 +219,87 @@ class ApprovalPairingTest {
         } finally { first.close(); second.close() }
     }
 
+    /** The count belongs to a library: a device that spent it in one still lets devices into the next, in the same private directory. */
+    @Test fun eachLibraryHasItsOwnCount() = runBlocking<Unit> {
+        val (first, second) = world()
+        val journal = File(first.dir, "session.json")
+        val open = ArrayList<Device>()
+        try {
+            repeat(5) { first.session.abandonApproval(first.session.beginApproval(commitment(second.session)).pairing) }
+            val kept = journal.readBytes()
+            journal.delete()
+            val next = Device(member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir).also(open::add)
+            next.session.create()
+            assertNotEquals(first.session.libraryId, next.session.libraryId)
+            next.session.abandonApproval(next.session.beginApproval(commitment(second.session)).pairing)
+            journal.writeBytes(kept)
+            val back = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir).also(open::add)
+            back.session.restore()
+            assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { back.session.beginApproval(commitment(second.session)) }.code)
+        } finally { open.forEach { it.session.shutdown() }; first.close(); second.close() }
+    }
+
+    /** A ledger that can't be read closes the hour, once: later attempts and relaunches don't start the hour again. */
+    @Test fun aLostLedgerClosesOneHour() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            first.session.abandonApproval(first.session.beginApproval(commitment(second.session)).pairing)
+            ledgerFile(first, "bin").delete()
+            var ahead = 0L
+            suspend fun look(minutes: Int): Device {
+                ahead += minutes * 60_000L
+                return Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir,
+                    now = { System.currentTimeMillis() + ahead }).also { it.session.restore() }
+            }
+            for (minutes in listOf(0, 30, 25)) {
+                val again = look(minutes)
+                assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { again.session.beginApproval(commitment(second.session)) }.code)
+                again.session.shutdown()
+            }
+            val later = look(10)
+            later.session.abandonApproval(later.session.beginApproval(commitment(second.session)).pairing)
+            later.session.shutdown()
+        } finally { first.close(); second.close() }
+    }
+
+    /** A lost ledger first seen by a clock that ran ahead opens an hour after the clock is corrected, not when that wrong hour is over. */
+    @Test fun aLostLedgerSeenByAWrongClockOpensAnHourAfterTheCorrection() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            first.session.abandonApproval(first.session.beginApproval(commitment(second.session)).pairing)
+            ledgerFile(first, "bin").delete()
+            suspend fun at(minutes: Int) = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir,
+                now = { System.currentTimeMillis() + minutes * 60_000L }).also { it.session.restore() }
+            for (minutes in listOf(24 * 60, 0, 55)) {
+                val again = at(minutes)
+                assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { again.session.beginApproval(commitment(second.session)) }.code)
+                again.session.shutdown()
+            }
+            val later = at(65)
+            later.session.abandonApproval(later.session.beginApproval(commitment(second.session)).pairing)
+            later.session.shutdown()
+        } finally { first.close(); second.close() }
+    }
+
+    /** After an update from a version that kept one ledger for every library: what that one counted is not looked at, and the count then holds. */
+    @Test fun theUpdateToALedgerPerLibraryClosesNobodyOut() = runBlocking<Unit> {
+        val (first, second) = world()
+        try {
+            File(first.dir, "pairing-ledger.bin").writeText("an earlier version's ledger")
+            File(first.dir, "pairing-ledger.generation").writeText("5")
+            val updated = Device(medium = first.medium, member = first.member, owner = first.owner, secrets = first.secrets, dir = first.dir)
+            updated.session.restore()
+            repeat(5) { updated.session.abandonApproval(updated.session.beginApproval(commitment(second.session)).pairing) }
+            assertEquals("pairing:limit", assertFailsWith<AccountException.Refused> { updated.session.beginApproval(commitment(second.session)) }.code)
+            updated.session.shutdown()
+        } finally { first.close(); second.close() }
+    }
+
     /** When the ledger cannot be persisted, no nonce is produced. */
     @Test fun withoutAPersistedLedgerThereIsNoNonce() = runBlocking<Unit> {
         val (first, second) = world()
         try {
-            File(first.dir, "pairing-ledger.bin/blocked").mkdirs()
+            File(ledgerFile(first, "bin"), "blocked").mkdirs()
             assertFails { first.session.beginApproval(commitment(second.session)) }
         } finally { first.close(); second.close() }
     }
@@ -179,7 +307,7 @@ class ApprovalPairingTest {
     /** The ledger alone rolled back to an earlier copy (its recorded generation kept), or deleted, does not restore the budget after a relaunch. */
     @Test fun aRolledBackLedgerAloneDoesNotRestoreTheBudget() = runBlocking<Unit> {
         val (first, second) = world()
-        val ledger = File(first.dir, "pairing-ledger.bin")
+        val ledger = ledgerFile(first, "bin")
         try {
             first.session.abandonApproval(first.session.beginApproval(commitment(second.session)).pairing)
             val early = ledger.readBytes()
@@ -217,8 +345,8 @@ class ApprovalPairingTest {
     /** The residual limit, as a test: restoring the sealed ledger and its recorded generation together (a wholesale restore of the private directory) restores the budget. Nothing on the device can tell; the docs say so. */
     @Test fun aWholesaleRestoreOfLedgerAndGenerationRestoresTheBudget() = runBlocking<Unit> {
         val (first, second) = world()
-        val ledger = File(first.dir, "pairing-ledger.bin")
-        val floor = File(first.dir, "pairing-ledger.generation")
+        val ledger = ledgerFile(first, "bin")
+        val floor = ledgerFile(first, "generation")
         try {
             first.session.abandonApproval(first.session.beginApproval(commitment(second.session)).pairing)
             val early = ledger.readBytes() to floor.readBytes()

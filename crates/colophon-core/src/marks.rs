@@ -5,13 +5,13 @@
 //! "authorKind", "at", "clock"}`. `ref` is a `ref` value (see `v05::kinds`) naming the record the
 //! mark is on, with its anchor. `authorKind` is `agent` when the authenticated author is an
 //! agent and `person` otherwise. `at` is the author's claimed time and may be null. Pages are
-//! newest first by fold order (clock, author, mark id), `offset`/`limit` (default 50, maximum
+//! newest first by fold order (clock, author, operation ID), `offset`/`limit` (default 50, maximum
 //! 200), with `nextOffset` null at the end.
 use serde_json::{json, Value};
 
 /// One mark before paging.
 pub struct Mark {
-    /// Fold-order key: clock, author, mark id.
+    /// Fold-order key: the clock, author and ID of the operation that wrote it.
     pub order: (u64, String, String),
     /// The mark in the shared shape.
     pub value: Value,
@@ -27,6 +27,8 @@ pub struct Attribution<'a> {
     pub origin: &'a str,
     /// Operation clock.
     pub clock: u64,
+    /// Operation ID.
+    pub revision: &'a str,
     /// The claimed time, if held.
     pub at: Value,
 }
@@ -46,7 +48,7 @@ pub fn mark(
             .map_or(Value::Null, |s| json!(s))
     };
     Mark {
-        order: (who.clock, who.author.to_owned(), id.to_owned()),
+        order: (who.clock, who.author.to_owned(), who.revision.to_owned()),
         value: json!({
             "ref": reference,
             "mark": id,

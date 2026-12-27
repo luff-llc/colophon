@@ -179,4 +179,5 @@ actor PausingTransport: HomeTransport {
         sent += 1
         return try await home.send(request)
     }
+    func delete(url: String, headers: [Header]) async throws -> HttpAnswer { try await home.delete(url: url, headers: headers) }
 }

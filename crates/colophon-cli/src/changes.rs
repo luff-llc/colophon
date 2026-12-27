@@ -7,6 +7,7 @@ use crate::error::{usage, CliError, CliResult};
 use crate::host::{Env, Session};
 use crate::state::MemberFile;
 use crate::words::{and_list, when};
+use colophon_core::v05::account::CameSecond;
 use colophon_core::v05::write::format_date;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -65,12 +66,56 @@ fn what_changes(components: &[String], adds: &str, removes: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The report: waiting changes, waiting changes of the rules, and changes since `shown_seq`
+/// What of the person's own came second to another device's change, in words. `None` when nothing did.
+pub(crate) fn second_words(s: &Session, second: &CameSecond) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    if !second.changes.is_empty() {
+        let changes: Vec<&str> = second.changes.iter().map(|c| c.text.as_str()).collect();
+        out.push(format!("This did not happen, because another device changed the library first: {}", changes.join(" ")));
+        out.push("Do it again if you still want it.".into());
+    }
+    let records = |n: u64| if n == 1 { "1 record".to_string() } else { format!("{n} records") };
+    if !second.still_in.is_empty() {
+        let verb = if second.still_in.len() == 1 { "is" } else { "are" };
+        out.push(format!(
+            "{} {verb} still in the library, so what is written here for what they read is kept on this computer{} until you end that access again, or let them stay with `colophon changes let-stay`.",
+            named(&labels(s), &second.still_in),
+            if second.held > 0 { format!(" ({} so far)", records(second.held)) } else { String::new() },
+        ));
+    }
+    if second.waiting > 0 {
+        out.push(format!(
+            "{} written here after a change that did not happen can't reach the other devices or be read here for now. \
+             Nothing is deleted.",
+            records(second.waiting)
+        ));
+    }
+    (!out.is_empty()).then(|| out.join(" "))
+}
+
+/// Keep the answer to `changes` in every key and device this computer has for the library, `s` included.
+fn answer(env: &Env, s: &mut Session, changes: &[String]) -> CliResult<()> {
+    fn keep(s: &mut Session, changes: &[String]) -> CliResult<()> {
+        s.state.answered_second.extend(changes.iter().cloned());
+        s.engine.answer_came_second(s.state.answered_second.iter().cloned());
+        crate::state::commit(&s.dir, &s.state)
+    }
+    keep(s, changes)?;
+    for dir in list_members(&env.root)? {
+        if dir.account == s.dir.account && dir.name != s.dir.name && MemberFile::load(&dir)?.joined {
+            keep(&mut Session::open(env, dir)?, changes)?;
+        }
+    }
+    Ok(())
+}
+
+/// The report: waiting changes, waiting changes of the rules, and changes since the last look
 /// that no key in `keys` signed. Also the newest of those, to mark them seen.
-pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u64) {
+pub(crate) fn report(s: &Session, keys: &[String]) -> (Report, u64) {
+    let shown_seq = s.state.shown_seq;
     let account = s.engine.account();
     let names = labels(s);
-    let notices = account.notices(shown_seq, &Default::default(), keys);
+    let notices = s.engine.notices(shown_seq, &Default::default(), keys);
     let mut lines = Vec::new();
     let mut waiting = Vec::new();
     for p in &notices.pending {
@@ -126,17 +171,28 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u
         if let Some(f) = sentence.get(..1) {
             sentence = f.to_uppercase() + &sentence[1..];
         }
+        let cut = account.newer_access_cut(&w.id).unwrap_or_default();
+        let newer = if cut.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " It stays waiting: it would take away access given to {} since it was signed. Call it off and make it \
+                 again to keep that, or finish it with `--drop-late-writes`.",
+                named(&names, &cut)
+            )
+        };
         lines.push(format!(
-            "- {sentence}, signed by {}, waits until {}. Then `colophon law enact {}` finishes it; \
-             `colophon law cancel` calls it off before then.",
+            "- {sentence}, signed by {}, waits until {}{}. Then `colophon law enact {}` finishes it; \
+             `colophon law cancel` calls it off before then.{newer}",
             named(&names, std::slice::from_ref(&w.by)),
             when(w.due_ms),
+            if w.recorded { "" } else { " or shortly after, once a home has recorded it" },
             w.id
         ));
         rules.push(json!({
-            "proposal": w.id, "by": w.by, "dueAt": format_date(w.due_ms),
+            "proposal": w.id, "by": w.by, "dueAt": format_date(w.due_ms), "recorded": w.recorded,
             "admits": w.admits.iter().map(|(id, label)| json!({"id": id, "label": label})).collect::<Vec<_>>(),
-            "removes": w.removes, "widens": w.widens, "recovery": w.recovery,
+            "removes": w.removes, "widens": w.widens, "cutsNewer": cut, "recovery": w.recovery,
         }));
     }
     let mut text = if lines.is_empty() {
@@ -168,6 +224,9 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u
             seen_lines.join("\n")
         ));
     }
+    if let Some(words) = notices.came_second.as_ref().and_then(|second| second_words(s, second)) {
+        text.push_str(&format!("\n\n{words}"));
+    }
     if notices.no_home {
         text.push_str(
             "\n\nThis library has no home, so nothing witnesses when a change was made. Add one \
@@ -175,7 +234,10 @@ pub(crate) fn report(s: &Session, keys: &[String], shown_seq: u64) -> (Report, u
         );
     }
     let value = json!({"ok": true, "waiting": waiting, "rules": rules, "unseen": unseen,
-                       "noHome": notices.no_home});
+                       "noHome": notices.no_home,
+                       "cameSecond": notices.came_second.as_ref().map(|c| json!({
+                           "changes": c.changes, "stillIn": c.still_in, "recordsHeld": c.held, "recordsWaiting": c.waiting,
+                       }))});
     (Report { value, text }, newest)
 }
 
@@ -193,13 +255,14 @@ fn open(env: &Env, wanted: Option<&str>) -> CliResult<Session> {
     }
 }
 
-/// `changes [--keep]` and `changes refuse <id>`.
+/// `changes [--keep]`, `changes refuse <id>` and `changes let-stay`.
 pub fn cli(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Reply> {
     match rest {
         [] => list(env, wanted, true),
         [flag] if flag == "--keep" => list(env, wanted, false),
         [verb, id] if verb == "refuse" => refuse(env, wanted, id),
-        _ => Err(usage("changes [--keep] | changes refuse <id>")),
+        [verb] if verb == "let-stay" => let_stay(env, wanted),
+        _ => Err(usage("changes [--keep] | changes refuse <id> | changes let-stay")),
     }
 }
 
@@ -220,12 +283,33 @@ fn list(env: &mut Env, wanted: Option<&str>, mark: bool) -> CliResult<Reply> {
         ));
     }
     let keys = local_keys(env, &s.dir.account)?;
-    let (report, newest) = report(&s, &keys, s.state.shown_seq);
+    let (report, newest) = report(&s, &keys);
+    // Shown is answered, unless someone is still in: that the person says themselves.
+    let second = s.came_second();
+    if mark && second.still_in.is_empty() && !second.changes.is_empty() {
+        let changes: Vec<String> = second.changes.into_iter().map(|c| c.id).collect();
+        answer(env, &mut s, &changes)?;
+    }
     if mark && newest > s.state.shown_seq {
         s.state.shown_seq = newest;
         crate::state::commit(&s.dir, &s.state)?;
     }
     Ok(report.into())
+}
+
+/// Who a change that came second would have ended may stay, and what was kept here for that goes out.
+fn let_stay(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
+    let (mut s, _) = crate::owner::reader(env, wanted)?;
+    let second = s.came_second();
+    let names = named(&labels(&s), &second.still_in);
+    let changes: Vec<String> = second.changes.into_iter().map(|c| c.id).collect();
+    answer(env, &mut s, &changes)?;
+    let text = if second.still_in.is_empty() {
+        "Nobody is in the library that a change made here would have ended.".to_string()
+    } else {
+        format!("{names} may stay. What was kept on this computer goes out with the next sync.")
+    };
+    Ok(Report { value: json!({"ok": true, "letStay": second.still_in}), text }.into())
 }
 
 fn refuse(env: &mut Env, wanted: Option<&str>, id: &str) -> CliResult<Reply> {

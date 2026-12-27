@@ -24,6 +24,36 @@ object Json {
         return v
     }
 
+    /** The elements of a JSON array, each as its own text: for passing records on without writing them again. */
+    internal fun rawList(text: String): List<RawJson> {
+        val p = Parser(text)
+        val out = ArrayList<RawJson>()
+        p.ws(); if (text.getOrNull(p.i) != '[') p.fail("expected a list")
+        p.i++; p.ws()
+        if (text.getOrNull(p.i) == ']') return out
+        while (true) {
+            out.add(p.raw())
+            when (text.getOrNull(p.i)) { ',' -> p.i++; ']' -> return out; else -> p.fail("expected ',' or ']'") }
+        }
+    }
+
+    /** The fields of a JSON object, each value as its own text. */
+    internal fun rawObject(text: String): LinkedHashMap<String, RawJson> {
+        val p = Parser(text)
+        val out = LinkedHashMap<String, RawJson>()
+        p.ws(); if (text.getOrNull(p.i) != '{') p.fail("expected an object")
+        p.i++; p.ws()
+        if (text.getOrNull(p.i) == '}') return out
+        while (true) {
+            p.ws(); if (text.getOrNull(p.i) != '"') p.fail("expected a key")
+            val key = p.str(); p.ws()
+            if (text.getOrNull(p.i) != ':') p.fail("expected ':'")
+            p.i++
+            out[key] = p.raw()
+            when (text.getOrNull(p.i)) { ',' -> p.i++; '}' -> return out; else -> p.fail("expected ',' or '}'") }
+        }
+    }
+
     /** `parse` as an object, or null when the text is not a JSON object. */
     fun obj(text: String): Map<String, Any?>? = try {
         @Suppress("UNCHECKED_CAST")
@@ -90,6 +120,8 @@ object Json {
         var i = 0
         fun ws() { while (i < s.length && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t')) i++ }
         fun fail(what: String): Nothing = throw ParseException("$what at $i")
+        /** The next value's own text; stops after the space behind it. */
+        fun raw(): RawJson { ws(); val start = i; value(0); return RawJson(s.substring(start, i)).also { ws() } }
         fun value(depth: Int): Any? {
             if (depth > MAX_DEPTH) fail("nested too deeply")
             if (i >= s.length) fail("unexpected end")

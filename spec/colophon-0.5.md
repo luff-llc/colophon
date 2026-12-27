@@ -420,7 +420,7 @@ an account is resolved only by obtaining the history and checking the prefix.
 {"account":"<64 hex>","hints":["https://home.example/v1/accounts/<64 hex>"]}
 ```
 
-- `hints` is optional: 1–8 `https://` URLs of at most 512 bytes. Never signed, never digested.
+- `hints` is optional: 1–8 `https://` addresses in the audience grammar (§10.1). Never signed, never digested.
 - A hint is untrusted; what it returns is checked under §8, or dropped.
 - A reader fetching a hint sends no cookie, credential, call or account secret; bounds size,
   time and redirects (at most 5); and on a server refuses loopback, private, link-local,
@@ -847,8 +847,8 @@ rule names (for an entry, the state before it, and expiry at its `issued`):
   final (§8.7), is not suspended (§8.7) unless signing what a suspended key may sign, and holds a
   role the rule allows (a `sign`-only controller signs calls only, §6.1);
 - a **member** is current when it is in the member table, not revoked, not provisional (added by an
-  activation that is not final) and not expired at the entry's `issued` (for a call, at the
-  verifier's clock, §12.3);
+  activation that is not final), granted by the library's law, and not past its end, its terms' or
+  the law's, at the entry's `issued` (for a call, at the verifier's clock, §12.3);
 - a **home** is current as §8.7 and §13.1 say (appointed by a final activation, its revocation not
   final) and is a current member besides. A home's term (its grant's `expires`) bounds what it may serve
   and whether its head is accepted for a call or decides a conflict (§13.3, §8.6), never its
@@ -1199,7 +1199,7 @@ with the result shown, and an entry that fails changes nothing. Every recording 
 | `terms` | Terms asked for (§10). MUST NOT contain `import`. |
 | `custody` | Optional: `hardware`, `platform`, `software` or `custodial`. Display. |
 | `operator` | Optional, 1–200 bytes: who runs the key. Required when `custody` is `custodial`. |
-| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints of at most 512 bytes. Discovery data only. |
+| `service` | Present iff `terms.serves` is present: 1–8 distinct sorted `https://` endpoints in the audience grammar (§10.1). Discovery data only. |
 
 Signed `raw` by `member.signing`, stored at `requests/<memberID>.json`, immutable. Before
 approval, the requesting device and the approving device MUST pair under §7.3 with `E` =
@@ -1362,8 +1362,8 @@ authority entry except its own `endSessions`, and only while it is a current pri
 
 | Field | Rule |
 | --- | --- |
-| `records` | 1–64 entries, distinct namespaces. `access` `read`, `propose` or `write`; `write` ⊃ `propose` ⊃ `read`. Optional `kinds`: 1–64 distinct kinds (1–128 bytes of `A–Z a–z 0–9 . _ -`). |
-| `services` | 1–64 entries, distinct audiences. `audience`: an `https://` URL (host by the `rp` grammar, optional path, no port, query, fragment or user information) or a `urn:` URI, 1–512 printable ASCII bytes (§2.2). `purposes`: `["*"]` or 1–64 distinct names of 1–128 bytes of `A–Z a–z 0–9 . _ : / -`. |
+| `records` | 1–64 entries, distinct namespaces. `access` `read`, `propose` or `write`; `write` ⊃ `propose` ⊃ `read`. Optional `kinds`: 1–64 distinct kinds (1–128 bytes of `A–Z a–z 0–9 . _ -`; each part between dots starts with a letter, a digit or `_`). |
+| `services` | 1–64 entries, distinct audiences. `audience`: an `https://` URL (host by the `rp` grammar, optional port, optional path, no query, fragment or user information; the port is 1–65535 with no leading zero and is never 443, which `https://` alone already says) or a `urn:` URI, 1–512 printable ASCII bytes (§2.2). `purposes`: `["*"]` or 1–64 distinct names of 1–128 bytes of `A–Z a–z 0–9 . _ : / -`. |
 | `expires` | Inclusive last moment, a §2.2 date. Absent: no expiry. |
 | `writes` | Most admitted records, counted as 0.3 §5 counts `writeBudget`. |
 | `depth` | 0–4 links may follow. Absent 0. |
@@ -1503,7 +1503,9 @@ A `propose` record is admitted like a write and not folded as one.
 
 - `colophon.accept` and `colophon.decline` have payload `{"proposals":["<operation ID>", …]}`
   (1–64). Each is a `write` record in the proposals' namespace and resolves a proposal only if
-  its author may `write` the proposal's kind and **its clock exceeds the proposal's**. A resolution
+  its author may `write` the proposal's kind (to accept, also everything in it: its `conditions` hold
+  for the payload, and each record of a batch is of a kind it may write) and **its clock exceeds the
+  proposal's**. A resolution
   is a record of its own kind, so a resolver whose grant lists `kinds` for the namespace MUST list
   the resolution's kind (`colophon.accept` to accept, `colophon.decline` to decline), or that
   resolution is refused `outOfScope`: there is no implicit right to resolve.
@@ -1679,7 +1681,14 @@ A verifier MUST, in order (the pipeline of §1):
        for its `rp`, else `refused:origin`.
    - **A member:** it must be present, not revoked, and not added by an activation with no
      `final` in the history the verifier holds, else `refused:revoked`, and not expired at the verifier's clock (`expires` is the last
-     valid moment), else `refused:expired`.
+     valid moment), else `refused:expired`. An end that the library's law sets, in the member's own
+     grant or in the one it came in through, is an end too; without such a grant, or once it was
+     changed or taken away, the member is `refused:revoked`. A member that can't fetch the history has
+     only this word to tell an end from a removal. It is given before the key is checked (step 6), so
+     whoever knows an account and a member ID can learn from it which of the two that member is. The
+     same words answer a member that may still read a library combined into another, there and when it
+     joins at a head. A home that has accepted a call may still answer `refused:revoked` when the
+     member's standing ends before the answer, such as a stream, opens; the next call gets the right word.
 6. **Chain.** First the bindings, for every link from the member outward: it verifies under the
    previous key and has this `account` and `from`; then the acting `key` equals the last link's
    `to.signing` (no links: the member's key). Any failure: `badSignature`. Then, link by link:
@@ -1702,7 +1711,7 @@ A verifier MUST, in order (the pipeline of §1):
 9. Otherwise `ok`, recorded in the replay store as §12.4 says.
 
 **The signer's own check.** A host judges every call it builds by these steps before it sends
-it, with a replay store of its own, and sends nothing that fails. Three things differ, and nothing
+it, with a replay store of its own, and sends nothing that fails. These things differ, and nothing
 else. The first two are for a call to a home whose fresh head it holds and verifies but that names
 an entry beyond its own history (the signer is behind that home):
 - Step 4: such a head counts as covering through the signer's highest held seq, not refused
@@ -1717,8 +1726,12 @@ an entry beyond its own history (the signer is behind that home):
 - Likewise a host that holds no history and asks with a WebAuthn controller's key (§13.4, "A
   device with a passkey") may sign `colophon.history.read`, and nothing else, as that
   controller, naming as `asOf` the entry it was given or the genesis `(1, account ID)`.
+- Step 5: a member whose time ran out in the history it holds, by its terms or by the law, and that
+  was not removed there, may still sign `GET /authority` to a home it is behind, with its own key and
+  no links (it may have been given a later end it has not fetched). The home, which holds the
+  history, decides. It may sign nothing else, and nothing to a home it is not behind.
 
-A signer that holds its own revocation, expiry, ended session or removal builds nothing. A
+Otherwise a signer that holds its own revocation, expiry, ended session or removal builds nothing. A
 verifier, and so a home, never applies this leniency: it fetches first (step 4).
 
 ### 12.4 Replay store
@@ -2119,6 +2132,9 @@ stored and MAY keep the new one too (§2.2); which envelopes it keeps never chan
 digest>.json` for pending objects; `receipts/<object digest>/<home member ID>.receipt.json`;
 `heads/<home member ID>.json`, each home's latest head; and `predecessor/authority/<seq, 8
 digits>.json` for a predecessor's entries (§15.1). A receipt is read only under `receipts/`.
+A device whose own entry at a seq lost a conflict (§8.6) keeps it where it is, and stores the entry
+that stands beside it at `authority/<seq, 8 digits>-<body digest>.json`. Every reader of a store
+reads both; the verdict, never the path, says which stands. A home serves no such path.
 
 **A home that holds nothing of the account**, or that holds a first upload not yet appointing
 it, serves nothing it holds: it answers 404 to every request but `GET {base}`, `POST
@@ -2636,6 +2652,32 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   on this device signed and the person hasn't seen, with when each home receipted it. A recovery
   key is no exception: a person whose only device was stolen learns of the thief's transitions the
   next time they use any recovery key with any host.
+- **Homes first.** Each entry goes on from the one before, so one that is kept here and that no home
+  takes stops every later one. Before a host stores a new entry it SHOULD send it to a home that has
+  all before it, and store nothing a home refused. A refusal counts only where every home it was sent
+  to gave a definite answer. Where one's answer is lost or unclear that home may have the entry, so
+  the host stores it and sends it later, as where no home answers, or where a home may take it later
+  (`early`, a full window or quota, a format it can't read yet). A home can have an entry it said it
+  refused: the host SHOULD remember the digest of each it did not store, and say so when one stands.
+  What a host makes unasked and the homes refused it SHOULD NOT make again before the history has a new
+  head or a day has passed.
+- **A change that came second.** Where an entry held here lost a conflict (§8.6), it did not happen,
+  whoever signed it. Only a history that verifies up to it counts: an envelope alone proves no
+  signer. Once the device holds the entry that stands, the host MUST say which change did not
+  happen, name the members and keys whose reading it ended and who read on, and say how many records
+  of this member the history that stands does not take. It MUST NOT write those again unasked. Asked, it
+  writes each once, sealed anew, with the date it had and with the new IDs of what it names. A file is
+  sealed under the key that lost too, so it and what names it are left out unless its chunks are sealed anew.
+- **What is written after a removal that came second.** A record cites a seq, not an entry, so where
+  the lost entry made no new epoch the history that stands admits what was written under it, and the
+  one it removed holds the key. For each namespace someone reads on in, a session MUST NOT send a home
+  any record or live value that cites the lost seq or later, whoever wrote it and whichever key the
+  session is for, nor a blob chunk of that namespace, until that reading is ended again or the person
+  answers that they may stay. What those who read on wrote themselves is not held. The host keeps the
+  answer and gives it to every session it opens; without one, all of them hold. A folder or medium
+  shared with the one removed gives them the files whatever is held.
+- **A home that refuses a change (409).** It has another history. In that pass a device MUST NOT send
+  it a record or live value that cites a seq it has not acknowledged, nor a blob chunk.
 - **Submitting.** Hosts MUST submit every transition, veto and `suspend` to every current home
   directly, and retry until each has receipted it or 300 s have passed; and publish entries to the
   primary home and then every home.
@@ -2719,7 +2761,7 @@ account set up that way may fail to make progress. What 0.5.0 does not do is lis
 | Records (§11.5) | `newerFormat` (an unknown condition result); refused `notGranted`, `expired`, `revoked`, `wrongEpoch`, `clockJump`, `budgetSpent`, `outOfScope`, `invalidPayload`, `duplicateID`, `wrongFormat`, `budgetScopeUnavailable`; held `revokedBackdated`, `authorityBehind`, `unavailable` |
 | Evidence (§8.6, §15.1) | equivocation evidence; `malformed` entries after a final entry |
 | Transitions (§8.7) | pending, due, vetoed, activated (provisional or final), void |
-| Calls (§12.3) | `refused:audience`, `refused:window`, `refused:replay`, `refused:conflict`, `refused:fork`, `refused:revoked` (also for a member no grant names, §20), `refused:expired`, `refused:ended`, `refused:notNarrower`, `refused:outOfScope`, `refused:origin`; `unavailable` (no history, too few fresh heads, or a stopped reader) |
+| Calls (§12.3) | `refused:audience`, `refused:window`, `refused:replay`, `refused:conflict`, `refused:fork`, `refused:revoked` (also for a member no grant names, §20), `refused:expired` (also for an end that the law sets), `refused:ended`, `refused:notNarrower`, `refused:outOfScope`, `refused:origin`; `unavailable` (no history, too few fresh heads, or a stopped reader) |
 | Homes, reserved (§14) | `refused:overQuota`, `refused:noEntitlement`, `refused:closed`, `refused:notProvisioned`, `refused:subscriptionLapsed`; any other `refused:` from a home refuses that request only and is shown raw |
 | Heads (§13.3) | `refused:fork`, `refused:rollback`; `unavailable` |
 | Succession (§15) | `refused:fork`; unverified claim |

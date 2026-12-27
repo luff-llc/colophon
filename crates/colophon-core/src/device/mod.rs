@@ -18,6 +18,7 @@ mod journey;
 mod launch;
 mod reasons;
 pub mod records;
+mod words;
 
 pub use journey::{
     journey_step, ApprovalRoute, ImportRequest, ImportRequestState, JourneyFacts, JourneyStep,
@@ -29,6 +30,7 @@ pub use launch::{
     RecordsOnDevice, Removal, Step, SyncResult, Trigger,
 };
 pub use reasons::{Fault, HomeRefusal, Reason, ReasonInfo, StillWorks, WayOn};
+pub use words::{Place, Platform, ReasonWords};
 
 /// One call from a host: the machine it holds (or none on first use), an event and the time.
 #[derive(Clone, Debug, serde::Deserialize)]
@@ -56,6 +58,51 @@ pub fn step_json(input: &[u8]) -> Result<Vec<u8>, String> {
 pub fn reason_info_json(reason: &[u8]) -> Result<Vec<u8>, String> {
     let reason: Reason = serde_json::from_slice(reason).map_err(|e| format!("reason: {e}"))?;
     serde_json::to_vec(&reason.info()).map_err(|e| format!("reason info: {e}"))
+}
+
+/// [`Reason::words`] over JSON: `{reason, place}` in, `{title, line, action}` out.
+pub fn reason_words_json(input: &[u8]) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize)]
+    struct In {
+        reason: Reason,
+        place: Place,
+    }
+    let i: In = serde_json::from_slice(input).map_err(|e| format!("reason words: {e}"))?;
+    serde_json::to_vec(&i.reason.words(&i.place)).map_err(|e| format!("reason words: {e}"))
+}
+
+/// [`journey_step`] over JSON: `{decisions, plan?, importRequest?, needsCatalog, keys, nowMs}` in, with
+/// `plan` as the engine's bring-in plan came; `{step, nextCheck?, canBringIn, everythingIn}` out.
+pub fn journey_step_json(input: &[u8]) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct In {
+        #[serde(default)]
+        decisions: Decisions,
+        #[serde(default)]
+        plan: Option<serde_json::Value>,
+        #[serde(default)]
+        import_request: Option<ImportRequest>,
+        #[serde(default)]
+        needs_catalog: bool,
+        #[serde(default)]
+        keys: JourneyFacts,
+        now_ms: u64,
+    }
+    let i: In = serde_json::from_slice(input).map_err(|e| format!("journey step: {e}"))?;
+    let mut plan = i
+        .plan
+        .map(|plan| PlanFacts::of_plan(&plan, i.needs_catalog))
+        .unwrap_or_default();
+    plan.import_request = i.import_request;
+    let step = journey_step(&i.decisions, &plan, &i.keys, i.now_ms);
+    serde_json::to_vec(&serde_json::json!({
+        "nextCheck": step.next_check(),
+        "step": step,
+        "canBringIn": plan.can_bring_in,
+        "everythingIn": plan.everything_in,
+    }))
+    .map_err(|e| format!("journey step: {e}"))
 }
 
 /// The `library.devices` record for a pair's decisions, over JSON: `{member, earlier, kept, decisions}` in,
@@ -97,4 +144,10 @@ pub fn decisions_json(input: &[u8]) -> Result<Vec<u8>, String> {
 /// A home's refusal code to the reason's refusal, as JSON (`"full"`) or `null`.
 pub fn home_refusal_json(code: &str) -> String {
     serde_json::to_string(&HomeRefusal::from_code(code)).unwrap_or_else(|_| "null".into())
+}
+
+/// [`Fault::reason`] over JSON.
+pub fn fault_reason_json(fault: &str, retry_at_ms: Option<u64>) -> Result<String, String> {
+    let fault: Fault = serde_json::from_str(fault).map_err(|e| format!("fault: {e}"))?;
+    serde_json::to_string(&fault.reason(retry_at_ms)).map_err(|e| format!("reason: {e}"))
 }

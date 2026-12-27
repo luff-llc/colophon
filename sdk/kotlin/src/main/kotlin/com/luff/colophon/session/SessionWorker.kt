@@ -2,10 +2,13 @@ package com.luff.colophon.session
 
 import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.AccessKind
+import com.luff.colophon.AccountAction
+import com.luff.colophon.AccountEngine
 import com.luff.colophon.AccountException
 import com.luff.colophon.AccountIdentity
 import com.luff.colophon.AccountIdentityKind
 import com.luff.colophon.AccountMember
+import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountDenial
 import com.luff.colophon.AccountRequest
 import com.luff.colophon.AccountDenialReason
@@ -25,18 +28,21 @@ import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.ExchangeStep
 import com.luff.colophon.ExchangeStepKind
 import com.luff.colophon.Home
+import com.luff.colophon.HttpRequest
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.CallTarget
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.ListedPath
 import com.luff.colophon.Notices
 import com.luff.colophon.PairingTransferKey
+import com.luff.colophon.Pending
 import com.luff.colophon.PairingFailureLimiter
 import com.luff.colophon.PairingStage
 import com.luff.colophon.Report
 import com.luff.colophon.RequestInfo
 import com.luff.colophon.RequestSpec
 import com.luff.colophon.RuleKind
+import com.luff.colophon.SavedState
 import com.luff.colophon.SealedSeed
 import com.luff.colophon.SeenActivation
 import com.luff.colophon.SignForm
@@ -48,6 +54,7 @@ import com.luff.colophon.Standing
 import com.luff.colophon.StandingKind
 import com.luff.colophon.StatusKind
 import com.luff.colophon.Store
+import com.luff.colophon.UnsentPick
 import com.luff.colophon.Written
 import com.luff.colophon.HomeStatus
 import com.luff.colophon.accountControllerJson
@@ -56,6 +63,7 @@ import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountKeyId
 import com.luff.colophon.accountNewKeyStatement
 import com.luff.colophon.accountProvenKeyJson
+import com.luff.colophon.accountNewLibraryReads
 import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountVerifyHistory
 import kotlinx.coroutines.CoroutineDispatcher
@@ -87,33 +95,41 @@ internal data class SessionSnapshot(
     val controllers: List<Controller> = listOf(),
     /** The slots that open the library with keys still in it, each the set of its keys' IDs, holding a key that changes keys. */
     val ownerSlots: List<Set<String>> = listOf(),
+    /** The position of the library's history: it moves with every change of keys or access. */
+    val head: ULong = 0uL,
+    val readers: List<LibraryReader> = listOf(),
+    val cannotFollowSinceMs: Long? = null,
+    /** What each device, app and agent may sign for, by member; one that isn't there can't be listed. */
+    val memberServices: Map<String, List<ServiceTerms>> = mapOf(),
 ) {
     val usable: Boolean get() = phase.usable
 }
 
 /**
  * A member's readiness, judged as the core judges a member current (spec §10.1): a member that is missing, revoked,
- * provisional or past its expiry (inclusive: denied only once `nowMs > expiresMs`) is `Denied` before any namespace is
+ * provisional or past its expiry (inclusive: denied only once `nowMs > lastMs`) is `Denied` before any namespace is
  * asked about, so a service or identity-only grant, or one with no namespace in [namespaces], cannot come out `Ready`.
- * Then each library namespace: a `NOT_GRANTED` one its verified grant does not name is skipped (a wider library, or an
- * approval that narrowed the request, is not a loss of access); a missing epoch key is `Unavailable`; any other
- * reason, including one this SDK does not know, is `Denied`.
+ * Then each library namespace: a `NOT_GRANTED` one its verified grant does not let it read now is skipped (a wider library, an
+ * approval that narrowed the request, or one section taken away: the others stay open), unless that leaves none of those
+ * the grant names; a missing epoch key is `Unavailable`; any other reason, including one this SDK does not know, is `Denied`.
  */
 internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namespaces: List<String>,
                                      access: suspend (String) -> AccountDenial?): Pair<SessionPhase, List<String>> {
-    if (member == null || member.revokedAt != null || member.provisional || member.expiresMs?.let { nowMs > it } == true)
+    if (member == null || member.revokedAt != null || member.provisional || member.lastMs?.let { nowMs > it } == true)
         return SessionPhase.Denied to emptyList()
     val granted = member.grant?.namespaces ?: emptyList()
+    val inForce = member.grant?.readable ?: emptyList()
+    var lost = false
     val readable = ArrayList<String>()
     for (namespace in namespaces) {
         val denial = access(namespace)
         if (denial == null) { readable.add(namespace); continue }
-        if (denial.reason == AccountDenialReason.NOT_GRANTED && namespace !in granted) continue
+        if (denial.reason == AccountDenialReason.NOT_GRANTED && namespace !in inForce) { lost = lost || namespace in granted; continue }
         val phase = if (denial.reason == AccountDenialReason.NOT_READABLE || denial.reason == AccountDenialReason.UNAVAILABLE)
             SessionPhase.Unavailable(denial.detail) else SessionPhase.Denied
         return phase to emptyList()
     }
-    return SessionPhase.Ready to readable
+    return (if (lost && readable.isEmpty()) SessionPhase.Denied else SessionPhase.Ready) to readable
 }
 
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
@@ -125,6 +141,10 @@ internal class SessionRefusal(val snapshot: SessionSnapshot, val error: SessionE
  * stores a finish returned: the engine is never ahead of the disk when another operation reads it. A port of the
  * Swift SDK's `SessionWorker`, with the same names.
  */
+/** Nothing was signed: the person said no before the approval was. */
+internal class ApprovalStopped : Exception("The request was turned down.")
+private val MEMBER_ID = Regex("[0-9a-f]{32}")
+
 internal class SessionWorker(val configuration: SessionConfiguration) {
     @Suppress("OPT_IN_USAGE")
     private val lane: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1, "colophon-session")
@@ -141,9 +161,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     @Volatile private var locked = false
     private var revision = 0L
     private var lastRevisions: Map<String, ULong> = mapOf()
+    private var lastHead = 0uL
     private var lastPhase: SessionPhase = SessionPhase.Opening
     private var memberOpened = false
-    private val journalFile = File(configuration.privateDirectory, "session.json")
+    private val journalFile = SessionJournal.file(configuration.privateDirectory)
     private val cache = SavedStateCache(configuration.privateDirectory)
     /** A Retry-After deadline always carries the issue to show while the home is deferred. */
     private class Retry(val until: Long, val issue: HomeIssue, var denied: Boolean = false)
@@ -183,14 +204,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     fun storage(): RecordMedium = configuration.medium
     private fun loadJournal() {
         if (journalLoaded) return
-        journal = AtomicFile.read(journalFile, 8 * 1024 * 1024)?.let { SessionJournal.decode(it) } ?: SessionJournal()
+        journal = SessionJournal.read(journalFile) ?: SessionJournal()
         journalLoaded = true
     }
     private fun saveJournal() = AtomicFile.write(journalFile, journal.encode())
-    private val nowMs: Long get() = configuration.now()
+    internal val nowMs: Long get() = configuration.now()
 
     /** Persists the stores of one finished step, all or none. If the disk refuses, the engine is ahead of the disk: discard it. */
-    private suspend fun persist(stores: List<Store>, on: ColophonEngine? = null) {
+    @JvmSynthetic internal suspend fun persist(stores: List<Store>, on: ColophonEngine? = null) {
         if (stores.isEmpty()) return
         try {
             storage().write(stores.map { MediumWrite(it.path, it.bytes) })
@@ -201,7 +222,65 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     private suspend fun persist(written: Written, on: ColophonEngine? = null) = persist(written.stores, on)
     /** Persists a finish's stores in the same uncancellable step as the finish (`ColophonEngine.execute`). */
-    private fun persistOn(on: ColophonEngine?): suspend (Written) -> Unit = { persist(it, on) }
+    private fun persistOn(owner: ColophonEngine?): suspend (Written) -> Unit = { if (owner == null) persist(it) else keep(it.stores, owner) }
+    /**
+     * Persists what the owner's key signed, once the homes were offered the changes of the library in it (spec §17.5
+     * "Homes first"): every later change goes on from the one before, so one that is kept and that no home takes would
+     * stop them all. Where they refuse it, nothing they refused is kept and the owner's engine, which holds it, ends.
+     * [automatic]: nobody asked for it, so nobody is told that it was made after all.
+     */
+    private suspend fun keep(stores: List<Store>, owner: ColophonEngine, automatic: Boolean = false) {
+        try {
+            val known = engine?.run { it.homesHold() }.orEmpty()
+            val homes = owner.run { it.homes() }
+            val end = System.nanoTime() + HomeLimits.OFFER_TIME_MS * 1_000_000
+            val waits = HashMap<String, Retry>()
+            val result = owner.run { it.offerChange(stores, known) }.use { offer ->
+                while (true) {
+                    val request = offer.next() ?: break
+                    val home = homes.firstOrNull { it.id == request.home }?.let(::transportFor)?.takeIf { it.isAllowed && pending(request.home) == null }
+                    val left = (end - System.nanoTime()) / 1_000_000
+                    // However it fails, the home may have it.
+                    val answer = if (home == null || left <= 0) null else try { withTimeoutOrNull(left) { home.transport.send(request) } }
+                        catch (_: Exception) { currentCoroutineContext().ensureActive(); null }
+                    val refusal = answer?.let { HomeRefusal.of(it.status.toInt(), it.headers, it.body) }
+                    refusal?.retryAfterSeconds?.let { wait ->
+                        val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
+                        waits[request.home] = Retry(nowMs + wait * 1000L, HomeIssue(request.home, problem))
+                    }
+                    offer.answered(answer)
+                }
+                offer.end()
+            }
+            val refused = result.refused ?: return persist(result.stores, owner)
+            retry.putAll(waits)
+            if (!automatic) {
+                // Noted before anything else: only this tells what to say if one of them comes back.
+                journal.refused = (journal.refused + result.dropped).takeLast(64)
+                saveJournal()
+            }
+            persist(result.stores, owner)
+            throw SessionError.ChangeRefused(refused)
+        } catch (e: Throwable) { owner.discard(); throw e } // It holds what is not stored.
+    }
+    /** What this device does by itself that the homes refused on this head. They would refuse it again with every sync. */
+    private suspend fun heldOff(engine: ColophonEngine): List<SessionJournal.HeldOff> {
+        if (journal.heldOff.isEmpty()) return listOf()
+        val head = engine.run { it.headDigest() }
+        val now = nowMs
+        return journal.heldOff.filter { it.head == head && it.until in now + 1..now + HomeLimits.HOLD_OFF_MS }
+    }
+    /** The code to tell the person. Another device's change that came first (`fork`) is settled by the next sync, unless it stays. */
+    private suspend fun toldHeldOff(engine: ColophonEngine): String? = heldOffToTell(engine).firstOrNull()?.code
+    private suspend fun heldOffToTell(engine: ColophonEngine): List<SessionJournal.HeldOff> {
+        val settling = nowMs + HomeLimits.HOLD_OFF_MS - HomeLimits.FORK_SETTLES_MS
+        return heldOff(engine).filter { it.code != "fork" || it.until <= settling }
+    }
+    private suspend fun holdOff(what: String, engine: ColophonEngine, refused: SessionError.ChangeRefused) {
+        val head = engine.run { it.headDigest() }
+        journal.heldOff = journal.heldOff.filter { it.head == head && it.what != what } + SessionJournal.HeldOff(what, head, nowMs + HomeLimits.HOLD_OFF_MS, refused.code)
+        saveJournal()
+    }
 
     // Opening
 
@@ -225,19 +304,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
     /** Owner engines open right now (each lives for one owner operation), so `lock` can lock them too. */
     private val openOwners = HashSet<ColophonEngine>()
-    private fun <T : ColophonEngine?> tracked(owner: T): T { if (owner != null) synchronized(openOwners) { openOwners.add(owner) }; return owner }
-    private suspend fun release(owner: ColophonEngine) { owner.lock(); synchronized(openOwners) { openOwners.remove(owner) } }
+    internal fun <T : ColophonEngine?> tracked(owner: T): T { if (owner != null) synchronized(openOwners) { openOwners.add(owner) }; return owner }
+    @JvmSynthetic internal suspend fun release(owner: ColophonEngine) { owner.lock(); synchronized(openOwners) { openOwners.remove(owner) } }
     suspend fun unlock(): SessionSnapshot = gated { locked = false; reconcile() }
 
-    private fun listed(entries: List<MediumEntry>) = entries.map { ListedPath(it.path, it.version) }
+    internal fun listed(entries: List<MediumEntry>) = entries.map { ListedPath(it.path, it.version) }
 
-    private suspend fun reconcile(): SessionSnapshot {
+    internal suspend fun reconcile(): SessionSnapshot {
         loadJournal()
         if (journal.left) return snapshot(SessionPhase.NoLibrary)
         if (locked) return snapshot(SessionPhase.Locked)
         val entries = storage().listing()
         if (entries.none { it.path.startsWith("authority/") }) {
-            if (journal.account != null) throw StorageException.Unavailable("Selected library is unavailable")
+            // Stopped before the library itself was written: there is none, and the next create starts afresh.
+            if (journal.account != null && !journal.setupPending) throw StorageException.Unavailable("Selected library is unavailable")
             return snapshot(SessionPhase.NoLibrary)
         }
         try {
@@ -249,8 +329,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             engine?.discard(); engine = null
             throw e
         }
+        if (journal.setupPending) {
+            // This device's member is let in last, so once it is in only the mark is left.
+            if (engine?.run { it.me() }?.kind != StandingKind.MEMBER) return snapshot(SessionPhase.Failed(SessionFailure.Other(
+                "Setting up this library was interrupted. Retry to finish it.")))
+            journal.setupPending = false; saveJournal()
+        }
         return build()
     }
+
+    /** Whether a library made here still needs its set-up finished ([create] goes on with it). */
+    suspend fun setupPending(): Boolean = gated { loadJournal(); journal.setupPending }
 
     private fun discoverAccount(entries: List<MediumEntry>): String {
         val medium = storage()
@@ -273,6 +362,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 identity = AccountIdentity(AccountIdentityKind.MEMBER, keyId), account = account,
                 namespaces = configuration.libraryNamespaces, saved = saved, deviceKey = key, nowMs = nowMs)
         }
+        named(opened)
         if (locked) { opened.lock(); throw AccountException.Locked("locked", "the session was locked while it opened") }
         engine = opened; accountId = account
         // A member that is not approved yet holds no keys; the records can still be read and the exchange can still
@@ -281,6 +371,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (journal.account == null) { journal.account = account; saveJournal() }
         unlockIfPossible()
     }
+
+    /** Tells the engine which app it runs in, for the homes' notes of who follows the library. */
+    private suspend fun named(engine: ColophonEngine) = engine.run { it.setApp(configuration.appName, configuration.appVersion) }
 
     private suspend fun refreshEngine(entries: List<MediumEntry>) {
         val engine = engine ?: return
@@ -316,23 +409,49 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (lastPhase != SessionPhase.Ready && !lastPhase.isStopped) return@gated
         persistSaved(engine, account)
     }
+    /** What the last stored saved state held: an unchanged library is not sealed and written again. */
+    private var savedMark: Pair<ColophonEngine, String>? = null
     /** Seals and stores the engine's saved state (inside the gate). A stopped account's saved state carries the stop as a floor. */
     private suspend fun persistSaved(engine: ColophonEngine, account: String) {
-        engine.run { it.verifyBatch(128u) }
-        val state = engine.run { e -> withEntropy(32) { e.save(it) } }
+        val previous = savedMark?.takeIf { it.first === engine }?.second
+        val (state, mark) = engine.run { e ->
+            e.verifyBatch(128u)
+            val stats = e.stats()
+            val revisions = e.revisions().map { "${it.namespace}=${it.revision}" }.sorted()
+            val mark = "${e.headSeq()} ${e.headDigest()} ${stats.heldPaths} ${stats.unreadPaths} $revisions"
+            (if (mark == previous) null else withEntropy(32) { e.save(it) }) to mark
+        }
+        if (state == null) return
         cache.save(account, state)
+        savedMark = engine to mark
     }
+
+    /** Saves with every fold sealed where it stands, so the next open shows its first rows from the saved folds. */
+    suspend fun saveForNextOpen() = gated { storeWhole { e, seed -> e.saveForNextOpen(seed) } }
+    private suspend fun storeWhole(save: (com.luff.colophon.AccountEngine, ByteArray) -> SavedState) {
+        val engine = engine ?: return
+        val account = accountId ?: return
+        if (lastPhase != SessionPhase.Ready) return
+        cache.save(account, engine.run { e -> withEntropy(32) { save(e, it) } })
+        savedMark = null
+    }
+
+    /** Rewrites the saved state in one piece when the engine says its parts have grown too many. */
+    suspend fun compactSaved() = gated { if (engine?.run { it.wantsCompaction() } == true) storeWhole { e, seed -> e.compact(seed) } }
 
     // Snapshot
 
     private fun snapshot(phase: SessionPhase, members: List<AccountMember> = listOf(), requests: List<AccessRequest> = listOf(),
                          notices: SessionNotices = SessionNotices.empty, revisions: Map<String, ULong> = mapOf(), homes: List<Home> = listOf(),
                          duties: HostDuties = HostDuties(), combinedInto: LibrarySuccessor? = null,
-                         controllers: List<Controller> = listOf(), ownerSlots: List<Set<String>> = listOf()): SessionSnapshot {
-        if (phase != lastPhase || revisions != lastRevisions) revision++
+                         controllers: List<Controller> = listOf(), ownerSlots: List<Set<String>> = listOf(),
+                         readers: List<LibraryReader> = listOf(), cannotFollowSinceMs: Long? = null): SessionSnapshot {
+        // A namespace that holds nothing is as one that isn't there: the library declaring it (this device's own decisions,
+        // while it opens) shows the person nothing new, so a write they began stays current.
+        if (phase != lastPhase || revisions.filterValues { it != 0uL } != lastRevisions.filterValues { it != 0uL }) revision++
         lastPhase = phase; lastRevisions = revisions
         return SessionSnapshot(phase, revision, revisions, accountId, memberId, members, requests, notices, homes, duties, combinedInto,
-            controllers, ownerSlots)
+            controllers, ownerSlots, lastHead, readers, cannotFollowSinceMs, memberServices)
     }
 
     /**
@@ -350,9 +469,23 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             for (r in engine.run { it.revisions() }) {
                 if (r.namespace in configuration.libraryNamespaces && engine.run { it.access(r.namespace) } == null) revisions[r.namespace] = r.revision
             }
-            if (revisions.isNotEmpty()) revisions["colophon.authority"] = engine.run { it.headSeq() }
+            if (revisions.isNotEmpty()) revisions["colophon.authority"] = standingFence(standing.member)
         }
         return snapshot(SessionPhase.Stopped(stop.seq.toLong(), stop.layout?.toLong()), members, revisions = revisions, homes = homes)
+    }
+
+    private var memberServices: Map<String, List<ServiceTerms>> = mapOf()
+    /** The history's head and the members [memberServices] was read for: what they may sign for changes with these only. */
+    private var servicesReadFor: Pair<String, List<String>>? = null
+    /** Each review reads the whole history of keys and access: only when something changed. */
+    private suspend fun readServices(engine: ColophonEngine, members: List<AccountMember>) {
+        val ids = members.filter { it.kind in setOf(AccountMemberKind.DEVICE, AccountMemberKind.APP, AccountMemberKind.AGENT) && it.revokedAt == null && !it.provisional }.map { it.id }
+        val now = engine.run { it.headDigest() } to ids
+        if (now == servicesReadFor) return
+        memberServices = engine.run { e ->
+            ids.mapNotNull { id -> try { LibraryRenewal.of(e, id)?.let { id to it.services.map { s -> ServiceTerms(s.audience, s.purposes ?: listOf("*")) } } } catch (_: AccountException) { null } }.toMap()
+        }
+        servicesReadFor = now
     }
 
     private suspend fun build(): SessionSnapshot {
@@ -389,13 +522,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val revisions = HashMap<String, ULong>()
         if (phase == SessionPhase.Ready) for (r in engine.run { it.revisions() }) if (r.namespace in readable) revisions[r.namespace] = r.revision
         val notices = currentNotices()
-        val head = engine.run { it.headSeq() }
-        if (phase == SessionPhase.Ready) revisions["colophon.authority"] = head
+        readServices(engine, members)
+        lastHead = engine.run { it.headSeq() }
+        if (phase == SessionPhase.Ready) revisions["colophon.authority"] = standingFence(standing.member)
         val duties = hostDuties(notices, homes)
         val controllers = engine.run { it.controllers() }
         val ownerSlots = usableOwnerSlots(controllers, engine.run { it.slots() })
         return snapshot(phase, members, pending, notices, if (phase == SessionPhase.Ready) revisions else mapOf(), homes, duties, successor,
-            controllers, ownerSlots)
+            controllers, ownerSlots, LibraryReader.list(engine.run { it.readersJson() }), engine.run { it.cannotFollowSince() })
     }
 
     /** Slots whose keys are all still in the library and that hold a key that changes keys: what removing a key keeps. */
@@ -406,21 +540,32 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         return slots.map { s -> s.controllers.map { it.id }.toSet() }.filter { activeIds.containsAll(it) && it.any(owners::contains) }
     }
 
-    private suspend fun ownerId(): String? = try { KeyCustody.keyId(configuration.ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    /** The key owner steps are signed with, when it is not the one this session was opened with. */
+    @Volatile private var replacementOwner: AsyncKeyProvider? = null
+    @get:JvmSynthetic internal val ownerController: AsyncKeyProvider get() = replacementOwner ?: configuration.ownerController
+    /** From now on [key], a current key of this library with its own way to open it, signs owner steps. */
+    @JvmSynthetic internal suspend fun useLibraryOwner(key: AsyncKeyProvider) = gated { replacementOwner = key }
+
+    private suspend fun ownerId(): String? = keyIdOrNull(ownerController)
+    /** The keys this session signs owner steps with, or was opened with: a waiting change either signed is this device's own. */
+    private suspend fun ownerIds(): Set<String> = listOfNotNull(ownerId(), keyIdOrNull(configuration.ownerController)).toSet()
+    private suspend fun keyIdOrNull(key: AsyncKeyProvider): String? =
+        try { KeyCustody.keyId(key) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
+    /** The owner key this session signs with, for a screen that says what a change does to it. */
+    @JvmSynthetic internal suspend fun signingKeyId(): String? = ownerId()
 
     private suspend fun localKeyIds(): List<String> {
         val ids = ArrayList<String>()
         memberId?.let { ids.add(it) }
-        ownerId()?.let { ids.add(it) }
+        ids.addAll(ownerIds())
         configuration.recoveryKeys?.let { kit -> try { ids.add(KeyCustody.keyId(kit)) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
         return ids
     }
 
     private suspend fun currentNotices(): SessionNotices {
         val engine = engine ?: return SessionNotices.empty
-        val keys = localKeyIds()
-        val seq = journal.shownSeq; val shown = journal.shownTransitions
-        val raw = engine.run { it.notices(seq, shown, keys) }
+        val raw = rawNotices() ?: return SessionNotices.empty
         // The member engine that reads the account is not a controller, so the engine reports nothing as vetoable to
         // it. The one-tap veto is the owner controller's: offered when the owner key is a controller with `control` or
         // `recover` and the deadline the engine computed has not passed.
@@ -430,7 +575,40 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val now = nowMs
         val pending = raw.pending.map { p -> p.copy(vetoable = ownerMayVeto && p.fullSet != true && (p.vetoDeadlineMs?.let { now <= it } ?: false)) }
         val activations = raw.activations.filter { it.seq !in journal.seenActivations }
-        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome), engine.run(::waitingChanges))
+        return SessionNotices(Notices(pending, activations, raw.owed, raw.controllersWithoutSlot, raw.vaultRetiring, raw.noHome, raw.cameSecond), engine.run(::waitingChanges),
+            engine.run { e -> journal.refused.mapNotNull(e::refusedStands) }, toldHeldOff(engine), changesMadeHere())
+    }
+
+    /** Whether, since the notices were last told of, a home showed its head in some pass and this device then held all that head covers. */
+    private var aHomeWasRead = false
+    /** A sync starts: what an earlier one read no longer counts. */
+    fun startsReadingHomes() { aHomeWasRead = false }
+    /** The notices to tell of after an exchange; null when no home was read since the last time. */
+    suspend fun noticesReadFromHome(): SessionNotices? = gated {
+        if (!aHomeWasRead || engine == null) return@gated null
+        currentNotices().also { aHomeWasRead = false }
+    }
+
+    /** Apart from the journal, which another session over the same files may have written since this one read it. */
+    private val madeHereFile = File(configuration.privateDirectory, "changes-made-here.json")
+    /** The changes of law this app's own sessions signed that had to wait. One that no longer waits goes with the next one signed. */
+    private fun changesMadeHere(): Set<String> = try {
+        AtomicFile.read(madeHereFile, 1 shl 20)?.let { bytes -> (Json.parse(String(bytes)) as List<*>).map { it as String }.toSet() }.orEmpty()
+    } catch (_: Exception) { setOf() }
+    /**
+     * Remembers the waiting change [sign] makes, so this app doesn't tell its person of their own act. Only the signature
+     * comes in between, nothing from a home or another app. One that can't be noted is told of.
+     */
+    private suspend fun notingChangesMadeHere(owner: ColophonEngine, sign: suspend () -> Written): Written {
+        val before = owner.run(::waitingChanges).map { it.id }.toSet()
+        val written = sign()
+        try {
+            val now = owner.run(::waitingChanges).map { it.id }.toSet()
+            val made = now - before
+            // Calling changes off notes nothing: until that is saved, they still wait.
+            if (made.isNotEmpty()) AtomicFile.write(madeHereFile, Json.write((changesMadeHere().intersect(now + before) + made).sorted()).toByteArray())
+        } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        return written
     }
 
     /** Marks one activation seen, and nothing else (a pending transition is never dismissed by it). */
@@ -448,11 +626,87 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         saveJournal()
         build()
     }
-    private suspend fun rawActivations(): List<SeenActivation> {
-        val engine = engine ?: return listOf()
+    private suspend fun rawActivations(): List<SeenActivation> = rawNotices()?.activations ?: listOf()
+    private suspend fun rawNotices(): Notices? {
+        val engine = engine ?: return null
         val keys = localKeyIds()
         val seq = journal.shownSeq; val shown = journal.shownTransitions
-        return engine.run { it.notices(seq, shown, keys) }.activations
+        return engine.run { it.answerCameSecond(shown); it.notices(seq, shown, keys) }
+    }
+    /** The person was told of these changes that came second, and lets who they would have ended stay. */
+    suspend fun answerCameSecond(changes: List<String>): SessionSnapshot = gated {
+        if (engine == null) return@gated snapshot(lastPhase)
+        loadJournal()
+        journal.shownTransitions = (journal.shownTransitions + changes).distinct()
+        journal.refused = journal.refused.filter { it.digest !in changes }
+        saveJournal()
+        build()
+    }
+
+    /**
+     * The person asks for what the homes refused (`notices.heldOff`) to be tried now: the next sync does it. What the
+     * person isn't told of stays, such as a `fork` that the next sync settles. `null` where there is nothing to try.
+     */
+    suspend fun retryHeldOff(): SessionSnapshot? = gated {
+        val engine = engine ?: return@gated null
+        loadJournal()
+        val told = heldOffToTell(engine).map { it.what }.toSet()
+        if (told.isEmpty()) return@gated null
+        journal.heldOff = journal.heldOff.filter { it.what !in told }
+        saveJournal()
+        build()
+    }
+
+    /** Writes again what this device wrote after a change that came second, and the library can't take. Whether anything was. */
+    suspend fun writeAgain(): Pair<Boolean, SessionSnapshot> = gated {
+        unlockIfPossible()
+        val engine = engine; val custody = memberCustody
+        if (engine == null || custody == null || locked) throw SessionError.NotReady()
+        var made = false
+        // Each round leaves fewer waiting. One that doesn't is the last.
+        var before = ULong.MAX_VALUE
+        while (true) {
+            val told = engine.run { it.notices(0uL, emptyList(), emptyList()).cameSecond } ?: break
+            if (told.again == 0uL || told.waiting >= before) break
+            before = told.waiting
+            engine.executeIfAny(custody, persistOn(null)) { e -> withEntropy(32) { e.beginWriteAgain(it) } } ?: break
+            made = true
+        }
+        made to build()
+    }
+
+    /** What an earlier key of this app wrote and the library never took. */
+    suspend fun unsentChanges(): UnsentChanges = gated {
+        unlockIfPossible()
+        val engine = engine?.takeIf { !locked } ?: throw SessionError.NotReady()
+        val of = WrittenAgainFile(configuration.privateDirectory).unsent(earlierMembers())
+        if (of.earlier.isEmpty()) UnsentChanges() else UnsentChange.list(engine.run { it.unsentJson(of) })
+    }
+
+    private fun earlierMembers() = configuration.earlierMembers ?: throw SessionError.NotReady()
+
+    /** What came of [writeUnsent]: whether anything was written, and why the rest was left, by ID. */
+    class WroteUnsent(val made: Boolean, val refused: Map<String, UnsentChange.Refusal>, val snapshot: SessionSnapshot)
+
+    /** Writes the [picked] ones again, each as the person was shown it. */
+    suspend fun writeUnsent(picked: List<UnsentChange>): WroteUnsent = gated {
+        unlockIfPossible()
+        val engine = engine; val custody = memberCustody
+        if (engine == null || custody == null || locked) throw SessionError.NotReady()
+        val again = WrittenAgainFile(configuration.privateDirectory)
+        val earlier = earlierMembers()
+        val picks = picked.map { UnsentPick(it.id, it.newer?.mark) }
+        var made = false
+        // Each round writes one of them.
+        for (round in picks) {
+            engine.executeIfAny(custody, persistOn(null)) { e ->
+                withEntropy(32) { e.beginUnsent(again.unsent(earlier), picks, it) }
+                    ?.also { action -> again.note(action.info()?.again ?: throw SessionError.NotReady()) }
+            } ?: break
+            made = true
+        }
+        val refused = UnsentChange.refusals(engine.run { it.unsentRefusedJson(again.unsent(earlier), picks) })
+        WroteUnsent(made, refused, build())
     }
 
     // Host duties (§17.5)
@@ -546,10 +800,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Pairing before approval (§7.3, §9.1)
 
     /**
-     * The pairing ledger of this device (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
-     * core. Kept sealed under the device key in the private directory (`pairing-ledger.bin`), its generation recorded beside
-     * it (`pairing-ledger.generation`): a missing, edited or older ledger opens as a spent budget. It records sessions only,
-     * never a request.
+     * The pairing ledger of this device for its library (§7.3): five failed sessions an hour and one ceremony at a time, enforced by the
+     * core. Kept sealed under the device key in the private directory (`pairing-ledger-<library>.bin`), its generation
+     * recorded beside it (`.generation`). Each library has its own, so the count of one this device left never closes the next.
+     * A missing, edited or older ledger opens as a spent budget, for one hour from the first look at it. It records sessions
+     * only, never a request.
      *
      * Every change happens under [withLedger]: a lock on `pairing-ledger.lock` in the private directory, taken by every
      * process ([java.nio.channels.FileChannel.lock]) and every session in this process (a JVM-wide monitor per file, since
@@ -558,22 +813,21 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * another instance started is seen live (`pairing:busy`), and a change is sealed and written before the lock goes.
      */
     private var ledger: Triple<String, PairingFailureLimiter, ULong>? = null
-    private val ledgerFile = File(configuration.privateDirectory, "pairing-ledger.bin")
-    private val ledgerFloorFile = File(configuration.privateDirectory, "pairing-ledger.generation")
+    private fun ledgerFile(account: String, part: String) = File(configuration.privateDirectory, "pairing-ledger-$account.$part")
     private val ledgerLockFile = File(configuration.privateDirectory, "pairing-ledger.lock")
-    private fun storedGeneration(): ULong = AtomicFile.read(ledgerFloorFile, 64)?.toString(Charsets.UTF_8)?.trim()?.toULongOrNull() ?: 0uL
+    private fun storedGeneration(account: String): ULong = AtomicFile.read(ledgerFile(account, "generation"), 64)?.toString(Charsets.UTF_8)?.trim()?.toULongOrNull() ?: 0uL
     private fun loadLedger(account: String): PairingFailureLimiter {
-        val sealed = AtomicFile.read(ledgerFile, 1 shl 20) ?: ByteArray(0)
-        val opened = configuration.deviceSecrets.key(account).use { key -> key.lend { PairingFailureLimiter.open(sealed, it, account, storedGeneration(), nowMs) } }
+        val sealed = AtomicFile.read(ledgerFile(account, "bin"), 1 shl 20) ?: ByteArray(0)
+        val opened = configuration.deviceSecrets.key(account).use { key -> key.lend { PairingFailureLimiter.open(sealed, it, account, storedGeneration(account), nowMs) } }
         ledger = Triple(account, opened, opened.generation())
         return opened
     }
     /** Persists the sealed ledger, then its generation (the lock is held). Throws when either cannot be written: a start is then never answered with a nonce (fail closed). */
     private fun keepLedger(account: String, limiter: PairingFailureLimiter) {
         val sealed = configuration.deviceSecrets.key(account).use { key -> key.lend { k -> withEntropy(32) { limiter.seal(k, account, it) } } }
-        AtomicFile.write(ledgerFile, sealed)
+        AtomicFile.write(ledgerFile(account, "bin"), sealed)
         val generation = limiter.generation()
-        AtomicFile.write(ledgerFloorFile, generation.toString().toByteArray(Charsets.UTF_8))
+        AtomicFile.write(ledgerFile(account, "generation"), generation.toString().toByteArray(Charsets.UTF_8))
         ledger = Triple(account, limiter, generation)
     }
     /** Runs [body] on the ledger under the cross-instance lock; a change it made is persisted before the lock is released, also when it throws. */
@@ -586,14 +840,16 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     // The held ledger is current when the store still has the generation it was loaded or persisted at;
                     // its own later changes (a confirmed pairing's release) are then kept. Otherwise another instance wrote.
                     val held = ledger
-                    val limiter = if (held != null && held.first == account && held.third == storedGeneration()) held.second else loadLedger(account)
-                    val base = ledger?.third ?: 0uL
+                    val before = storedGeneration(account)
+                    val limiter = if (held != null && held.first == account && held.third == before) held.second else loadLedger(account)
+                    // Compared with what is stored: a ledger that opened as spent is kept too, so its hour runs from now, not
+                    // from every later look.
                     try {
                         val out = body(limiter)
-                        if (limiter.generation() != base) keepLedger(account, limiter)
+                        if (limiter.generation() != before) keepLedger(account, limiter)
                         return out
                     } catch (e: Exception) {
-                        if (runCatching { limiter.generation() }.getOrNull() != base) runCatching { keepLedger(account, limiter) }
+                        if (runCatching { limiter.generation() }.getOrNull() != before) runCatching { keepLedger(account, limiter) }
                         throw e
                     }
                 }
@@ -643,6 +899,14 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
         }
     }
+    /**
+     * The person says both screens show the same: [approve] takes [pairing] now, and the ledger is kept at once, so an
+     * approval that fails or never comes doesn't hold up the next request, also after the app closes.
+     */
+    suspend fun confirmPairing(pairing: AccountPairing) = gated {
+        val account = accountId ?: throw SessionError.NotReady()
+        withLedger(account) { pairing.confirm() }
+    }
     /** Ends a ceremony this device started, in any stage before it is confirmed. It stays counted. */
     suspend fun abandonApproval(pairing: AccountPairing) = gated {
         val at = nowMs
@@ -653,18 +917,28 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     suspend fun scanRequest(data: ByteArray): ScannedRequest = gated {
         if (engine == null) reconcile()
         val account = accountId ?: throw SessionError.NotReady()
+        val request = accessRequest(accountRequestInfo(data)) // before the ceremony: one that can't be read holds up no other
         val at = nowMs
         val pairing = withLedger(account) { AccountPairing.scanRequest(account, data, it, at) }
-        ScannedRequest(accessRequest(accountRequestInfo(data)), pairing)
+        ScannedRequest(request, pairing)
+    }
+    /** The approving device got a request that someone else carried: a ceremony at its check, which the person compares. Nothing is stored about the request. */
+    suspend fun relayedRequest(data: ByteArray): RelayedRequest = gated {
+        if (engine == null) reconcile()
+        val account = accountId ?: throw SessionError.NotReady()
+        val request = accessRequest(accountRequestInfo(data)) // before the ceremony: one that can't be read holds up no other
+        val at = nowMs
+        val pairing = withLedger(account) { AccountPairing.relayedRequest(account, data, it, at) }
+        RelayedRequest(request, pairing, pairing.digits())
     }
 
     // Owner operations
 
     /** Opens a controller engine for the owner, unlocks it by the owner's slot, runs `body`, locks it. */
-    private suspend fun <T> withOwner(expected: ColophonEngine? = null, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
+    @JvmSynthetic internal suspend fun <T> withOwner(expected: ColophonEngine? = null, body: suspend (ColophonEngine, KeyCustody, String) -> T): T {
         val account = accountId ?: throw SessionError.NotReady()
         val custody = ownerCustody()
-        val ownerId = KeyCustody.keyId(configuration.ownerController)
+        val ownerId = KeyCustody.keyId(ownerController)
         val entries = storage().listing()
         val owner = tracked(configuration.deviceSecrets.key(account).use { key ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(entries),
@@ -672,8 +946,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 namespaces = listOf(), saved = null, deviceKey = key, nowMs = nowMs)
         })
         try {
+            named(owner)
+            owner.follower = engine
             if (owner.run { it.controllers() }.none { it.id == ownerId }) throw SessionError.OwnerRequired()
             if (expected != null && (locked || expected !== engine)) throw SessionError.StaleRevision()
+            val answered = journal.shownTransitions
+            owner.run { it.answerCameSecond(answered) }
             unlockOwner(owner, custody, ownerId)
             return body(owner, custody, ownerId)
         } finally {
@@ -681,7 +959,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         }
     }
     private suspend fun ownerCustody(): KeyCustody =
-        KeyCustody.of(listOfNotNull(SessionKeys(configuration.ownerController), configuration.recoveryKeys?.let { SessionKeys(it) }))
+        KeyCustody.of(listOfNotNull(SessionKeys(ownerController), configuration.recoveryKeys?.let { SessionKeys(it) }))
 
     /** Opens the controller's own slot with the owner's key (a PRF ceremony for a passkey, a silent ECDH for a device key). */
     private suspend fun unlockOwner(owner: ColophonEngine, custody: KeyCustody, ownerId: String) {
@@ -691,14 +969,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val inputs = owner.run { it.beginUnlockSlot(slot.index) }
         owner.finishUnlockSlot(slot.index, custody.answerUnlock(inputs))
     }
-    private suspend fun signers(owner: ColophonEngine, ownerId: String, need: SignerNeed): List<String> {
+    @JvmSynthetic internal suspend fun signers(owner: ColophonEngine, ownerId: String, need: SignerNeed): List<String> {
         val chosen = owner.run { it.suggestSigners(listOf(ownerId), need) }
         return chosen.ifEmpty { listOf(ownerId) }
     }
 
-    /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused; it is spent whatever the answer. */
-    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?): SessionSnapshot = gated {
+    /** Approves `request`, spending `pairing`: confirmed on this device for exactly the request's key (§9.1). Any other pairing is refused. Signing the approval spends it. */
+    suspend fun approve(request: AccessRequest, pairing: AccountPairing, terms: String?, stopped: () -> Boolean = { false }): SessionSnapshot = gated {
         if (engine == null) reconcile()
+        // The confirmed pairing gave its reservation back; keep the ledger whatever comes of the approval (a lost write
+        // only leaves it counted).
+        accountId?.let { keepLedgerChange(it) }
         // Every device asks for its own decisions' namespace; a library made before it existed doesn't declare it. Only
         // that one is dropped from the grant (it comes later with the catalog and a widen); any other undeclared
         // namespace is still refused by the core, by name.
@@ -706,55 +987,200 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         withOwner { owner, custody, ownerId ->
             val asked = terms ?: narrowed(request.termsJson)
             val t = if (declared == null) asked else DeviceRecordsTerms.droppingUndeclaredDeviceRecords(asked, declared)
-            approveByLaw(owner, custody, ownerId, request.record, t, pairing)
+            approveByLaw(owner, custody, ownerId, request.record, t, pairing, stopped)
         }
-        // The confirmed pairing gave its reservation back; keep the ledger (a lost write only leaves it counted).
-        accountId?.let { keepLedgerChange(it) }
         reconcile()
     }
     /** What a key gives a change it agrees to, or proves it is held with: its signature over [statement], a passkey's as an assertion. */
     private suspend fun vote(custody: KeyCustody, signer: String, form: SignForm, statement: ByteArray, possession: Boolean = false): Signature =
         custody.sign(statement, signer, form, P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(statement)), possession)
     /** Lets in the key that signed the request [raw], spending [pairing]. */
-    private suspend fun approveByLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, raw: ByteArray, terms: String, pairing: AccountPairing) {
+    @JvmSynthetic internal suspend fun approveByLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, raw: ByteArray, terms: String, pairing: AccountPairing, stopped: () -> Boolean = { false }) {
         val statement = owner.run { it.approveStatement(raw, terms, listOf(ownerId)) }
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
-        owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(raw, terms, listOf(ownerId), listOf(vote), pairing, it) } }
+        // The person may have said no while a key was asked.
+        if (stopped()) throw ApprovalStopped()
+        notingChangesMadeHere(owner) {
+            owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginApprove(raw, terms, listOf(ownerId), listOf(vote), pairing, it) } }
+        }
     }
-    /** One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. */
-    private suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?): Written {
+    /**
+     * One change of law (`lawStatement`'s JSON) by the owner key: it signs the statement, then the entry. [homes]: the
+     * address each home it lets in was asked at, in the order of its acts.
+     */
+    private suspend fun byLaw(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: String, then: (suspend (Written) -> Unit)?,
+                              homes: List<String> = listOf()): Written {
         val statement = owner.run { it.lawStatement(change, listOf(), listOf(ownerId)) }
         val vote = vote(custody, ownerId, custody.provider(ownerId).form, statement)
-        return owner.execute(custody, then) { e -> withEntropy(32) { e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it) } }
+        return notingChangesMadeHere(owner) {
+            owner.execute(custody, then) { e -> withEntropy(32) {
+                if (homes.isEmpty()) e.beginLaw(change, listOf(), listOf(ownerId), listOf(vote), it)
+                else e.beginLawWithHomes(change, homes, listOf(), listOf(ownerId), listOf(vote), it)
+            } }
+        }
     }
-    /** Named acts (their `{act, args}`) that stand or fall together, persisted, and what they leave owed. */
-    private suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>) {
-        byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), persistOn(owner))
-        upkeep(owner, custody, ownerId, persistOn(owner))
+    /** Named acts (their `{act, args}`) that stand or fall together, persisted with what they leave owed. */
+    @JvmSynthetic internal suspend fun doActs(owner: ColophonEngine, custody: KeyCustody, ownerId: String, acts: List<Map<String, Any?>>,
+                               homes: List<String> = listOf()) =
+        store(settled(owner, custody, ownerId) { byLaw(owner, custody, ownerId, Json.write(mapOf("operation" to "do", "acts" to acts)), null, homes) }, owner)
+    /**
+     * Makes one [change] on the unlocked owner engine and returns its stores with what it leaves owed, to be written
+     * together: a new vault for every surviving slot where it removed a key, new epochs, and the keys of whoever may now
+     * read. A key that can't be asked here, or a prompt that is dismissed, refuses all of it.
+     */
+    private suspend fun settled(owner: ColophonEngine, custody: KeyCustody, ownerId: String, change: suspend () -> Written): List<Store> {
+        suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
+        // What a member is owed that this device can't give.
+        suspend fun beyond() = owner.run { it.owedShares() }.filter { !it.provisional && !it.held }.map { Triple(it.member, it.namespace, it.epoch) }.toSet()
+        val retired = retiring()
+        val beyondBefore = beyond()
+        val keysBefore = owner.run { it.controllers() }.map { it.id }.toSet()
+        val stores = change().stores.toMutableList()
+        if (retiring()) {
+            val slots = owner.run { it.slots() }
+            if (slots.isNotEmpty() && slotPasskeys(owner).all(custody::holds)) {
+                // The default plans omit PRF slots. Preserve combined slots as one plan each.
+                val plans = slots.map { slot -> SlotPlan(slot.controllers.map { it.id }, slot.label) }
+                stores += owner.execute(custody) { e -> withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) } }.stores
+            } else if (!retired) throw SessionError.InvalidCommand("Use a device that can confirm the library’s other passkeys to remove this key.")
+        }
+        // A device key that may now change the library opens it alone from the start. A passkey needs its person for that,
+        // and a key that only lets others in opens nothing.
+        for (key in owner.run { it.controllers() }) {
+            if (key.id in keysBefore || key.hasSlot || key.form != SignForm.RAW || ControllerRole.CONTROL !in key.roles || retiring()) continue
+            val signer = slotSigner(key.id, owner, custody, ownerId) ?: continue
+            stores += owner.execute(custody) { e -> withEntropy(32) { e.beginAddSlot(signer, SlotPlan(listOf(key.id), key.label), it) } }.stores
+        }
+        // What the library refuses for now, the first clean sync that can makes ([keepUp]): the change is kept.
+        upkeep(owner, custody, ownerId) { stores += it.stores }
+        // Only a key that can also hand out what a change gives makes it.
+        if (!beyondBefore.containsAll(beyond()))
+            throw SessionError.InvalidCommand("This device can’t open everything the change gives. Finish it on a device that can.")
+        return stores
     }
-    /** The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the epochs a reader has not been given. */
+    /**
+     * The epochs and shares the library owes: a new epoch where someone who may no longer read holds the latest, and the
+     * epochs a reader has not been given. Ends early where the library refuses one for now, as past the day's limit.
+     */
     private suspend fun upkeep(owner: ColophonEngine, custody: KeyCustody, ownerId: String, then: suspend (Written) -> Unit) {
-        while (owner.executeIfAny(custody, then) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } != null) { /* the next one */ }
-    }
-    private fun waitingChanges(engine: com.luff.colophon.AccountEngine): List<WaitingChange> = WaitingChange.list(engine.lawWaitingJson())
-    /** The changes this device's owner key signed take effect here once their delay has passed. One device does it, so two never race to record the same change. */
-    private suspend fun enactOwnDue(engine: ColophonEngine, then: suspend (Written) -> Unit) {
-        val due = engine.run(::waitingChanges).filter { it.dueMs <= nowMs }
-        if (due.isEmpty()) return
-        val ownerId = ownerId() ?: return
-        for (change in due) if (change.by == ownerId) {
-            try { engine.execute(KeyCustody(mapOf()), then) { it.beginLawEnact(change.id, ByteArray(0)) } }
-            catch (_: AccountException) { /* The delay counts from the home's recording: it is not over yet, or the change can't be made as signed. */ }
+        try {
+            while (true) owner.executeIfAny(custody, then) { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } ?: break
+        } catch (_: AccountException.Refused) {
+        } catch (_: AccountException.Malformed) {
         }
     }
-    /** Puts a waiting change of law in force once its delay has passed (`notices.waiting`). It needs no signature. */
-    suspend fun enactChange(id: String): SessionSnapshot = gated {
-        if (engine == null) reconcile()
-        withOwner { owner, custody, ownerId ->
-            owner.execute(custody, persistOn(owner)) { it.beginLawEnact(id, ByteArray(0)) }
-            upkeep(owner, custody, ownerId, persistOn(owner))
+    /**
+     * After a clean sync: makes the epochs and shares the library still owes, where this device's owner key asks nobody and
+     * it is its turn (`upkeepFallsTo`), so two never record the same thing at once. Whether anything
+     * was made, which the next exchange publishes. One that would leave someone behind, or that a home can't read, waits.
+     */
+    suspend fun keepUp(): Boolean = byItself { gated {
+        val engine = engine
+        if (engine == null || locked) return@gated false
+        val ownerId = silentOwner(engine) ?: return@gated false
+        // The device's own engine says whether anything is due, so the owner's is opened only then.
+        val due = try { engine.mayMakeByItself { e -> withEntropy(32) { e.beginUpkeep(listOf(ownerId), it) } } }
+        catch (_: AccountException.Refused) { false } catch (_: AccountException.Malformed) { false }
+        if (!due || !engine.run { it.upkeepFallsTo(ownerId) } || heldOff(engine).any { it.what == "upkeep" }) return@gated false
+        var made = false
+        try { withOwner { owner, custody, id -> upkeep(owner, custody, id) { keep(it.stores, owner, automatic = true); made = true } } }
+        catch (refused: SessionError.ChangeRefused) { holdOff("upkeep", engine, refused) }
+        catch (_: SessionError.LeavesBehind) {} catch (_: SessionError.HomeNeedsUpdate) {}
+        made
+    } }
+    /** What this device writes without being asked: what a person agreed to for the change around it doesn't count here. */
+    private suspend fun <T> byItself(body: suspend () -> T): T = withContext(LeavingBehindChosen(emptySet())) { body() }
+    /** This device's owner key, if it opens the library alone and asks nobody. */
+    private suspend fun silentOwner(engine: ColophonEngine): String? {
+        val ownerId = ownerId() ?: return null
+        if (engine.run { it.controllers() }.firstOrNull { it.id == ownerId }?.form != SignForm.RAW) return null
+        return ownerId.takeIf { engine.run { it.slots() }.any { s -> s.controllers.map { it.id } == listOf(ownerId) } }
+    }
+    /** Who signs a slot of [key]'s own: this owner key, unless that asks a person or is not enough and [key] is here itself. */
+    private suspend fun slotSigner(key: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String): String? {
+        val single = owner.run { it.policy() }.addThreshold == 1uL
+        if (custody.holds(key) && (!single || custody.provider(ownerId).form != SignForm.RAW)) return key
+        return if (single) ownerId else null
+    }
+    @JvmSynthetic internal fun waitingChanges(engine: com.luff.colophon.AccountEngine): List<WaitingChange> = WaitingChange.list(engine.lawWaitingJson())
+    /**
+     * The next change this device's owner key signed whose delay has passed. One device does it, so two never race to
+     * record the same change. One that would ask a person for a passkey, or leave someone behind, waits for [enactChange];
+     * one that a home can't read waits for that home's update.
+     */
+    private suspend fun nextOwnDue(tried: Set<String>): String? {
+        val engine = engine ?: return null
+        val ownerId = silentOwner(engine) ?: return null
+        val due = due(engine, ownerId) { false }.filter { it.id !in tried }.ifEmpty { return null }
+        val held = heldNow(engine)
+        val off = heldOff(engine).map { it.what }
+        return due.firstOrNull { change ->
+            change.id !in off && notHere[change.id] != held &&
+                // What can't be started on this engine is judged with the owner's, in [enactChange].
+                try { engine.mayMakeByItself { it.beginLawEnact(change.id, ByteArray(0)) } } catch (_: AccountException) { true }
+        }?.id
+    }
+    /**
+     * What a refusal to put a change in force was judged by: the library's head, how much this device holds, and which
+     * changes take something from someone, which can end by the clock alone.
+     */
+    private suspend fun heldNow(engine: ColophonEngine): String {
+        val taking = engine.run(::waitingChanges).filter { it.endsWriting }.joinToString(",") { it.id }
+        return "${engine.run { it.headDigest() }} ${storage().listing().size} $taking"
+    }
+    /** The due changes this key could not put in force, and [heldNow] when it tried. */
+    private val notHere = HashMap<String, String>()
+    @JvmSynthetic internal suspend fun enact(id: String, owner: ColophonEngine, custody: KeyCustody, ownerId: String, asSigned: Boolean = false, automatic: Boolean = false, check: () -> Unit = {}) {
+        val stores = settled(owner, custody, ownerId) {
+            owner.execute(custody) { if (asSigned) refusable { it.beginLawEnactAsSigned(id, ByteArray(0)) } else beginEnact(it, id) }
         }
-        reconcile()
+        check()
+        store(stores, owner, automatic)
+    }
+    /** Starts putting [id] in force. A refusal that taking it as signed would not meet is about what it would take back. */
+    private fun beginEnact(engine: AccountEngine, id: String): AccountAction = try {
+        engine.beginLawEnact(id, ByteArray(0))
+    } catch (refused: AccountException.Malformed) {
+        refusable { engine.beginLawEnactAsSigned(id, ByteArray(0)) }.close()
+        throw SessionError.WouldTakeBack(refused)
+    }
+    /**
+     * Asks the core for something it refuses while nothing is signed yet: `Malformed` is then what the caller asked for, not
+     * a fault of the library, so the session stays as it was.
+     */
+    private fun <T> refusable(ask: () -> T): T =
+        try { ask() } catch (refused: AccountException.Malformed) { throw SessionError.InvalidCommand(refused.detail, refused) }
+    /** The changes [ownerId] signed whose delay is over, that ask for no passkey but those [holds] names. */
+    private suspend fun due(engine: ColophonEngine, ownerId: String, holds: (String) -> Boolean): List<WaitingChange> =
+        engine.run(::waitingChanges).filter { change ->
+            change.recorded && change.dueMs <= nowMs && change.by == ownerId && ownerId !in change.dropsKeys &&
+                (change.dropsKeys.isEmpty() || slotPasskeys(engine, change.dropsKeys).all(holds))
+        }
+    /** The passkeys a new vault would ask for, once the keys [without] are gone: a slot they are part of goes too. */
+    private suspend fun slotPasskeys(engine: ColophonEngine, without: List<String> = listOf()): List<String> {
+        val passkeys = engine.run { it.controllers() }.filter { it.form == SignForm.WEBAUTHN }.map { it.id }.toSet()
+        return engine.run { it.slots() }.map { s -> s.controllers.map { it.id } }.filter { ids -> ids.none { it in without } }
+            .flatten().filter { it in passkeys }
+    }
+    /** Writes what one owner operation made, all or none. A caller cancelled before this leaves nothing. */
+    @JvmSynthetic internal suspend fun store(stores: List<Store>, owner: ColophonEngine, automatic: Boolean = false) {
+        currentCoroutineContext().ensureActive()
+        withContext(NonCancellable) { keep(stores, owner, automatic) }
+    }
+    /**
+     * Puts a waiting change of law in force once its delay has passed (`notices.waiting`), with what it leaves owed.
+     * [keeping] are the library's other passkeys and security keys, asked for to rebuild their slots when it removes a key.
+     * It takes in what every home holds first, whatever the change looks like from here: it may take back what someone let in
+     * meanwhile, or whose access changes by itself, wrote. Then it is refused. [asSigned] leaves that out instead, and is
+     * the way when a home is gone for good.
+     */
+    suspend fun enactChange(id: String, keeping: List<AsyncKeyProvider> = listOf(), asSigned: Boolean = false, automatic: Boolean = false): SessionSnapshot = onLane {
+        val review = gated {
+            reconcile()
+            val device = engine ?: throw SessionError.NotReady()
+            Closing(device, device.run { it.headDigest() }, if (asSigned) null else device.run { it.exchangeHomes() })
+        }
+        withFinalSync(review, KeyCustody.of(keeping)) { owner, custody, ownerId, check -> enact(id, owner, custody, ownerId, asSigned, automatic, check) }
     }
     /** Calls off every waiting change of law, signed by the owner key. */
     suspend fun cancelChanges(): SessionSnapshot = gated {
@@ -762,81 +1188,121 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         withOwner { owner, custody, ownerId -> byLaw(owner, custody, ownerId, "{\"operation\":\"cancel\"}", persistOn(owner)) }
         reconcile()
     }
-    private fun actJson(act: String, argsJson: String, change: Boolean): String =
+    internal fun actJson(act: String, argsJson: String, change: Boolean): String =
         "{${if (change) "\"operation\":\"do\"," else ""}\"act\":${Json.quote(act)},\"args\":$argsJson}"
     /** What one named act of the library's law would change, as the core words it (`{changes, adoptionNeeds, warnings, text}`). */
     suspend fun previewAct(act: String, argsJson: String): String =
-        onLane { (engine ?: throw SessionError.NotReady()).run { it.lawPreviewJson(actJson(act, argsJson, false)) } }
+        onLane { (engine ?: throw SessionError.NotReady()).run { e -> refusable { e.lawPreviewJson(actJson(act, argsJson, false)) } } }
 
-    private data class ActPlan(val head: String, val held: Boolean, val endsMembership: Boolean, val homes: List<Home>)
+    /** What a module's document brings; the modules installed; what a change to one would do ([Modules]). */
+    suspend fun moduleRead(args: String): String = onLane { (engine ?: throw SessionError.NotReady()).run { it.moduleReadJson(args) } }
+    suspend fun moduleList(): String = onLane { (engine ?: throw SessionError.NotReady()).run { it.moduleListJson() } }
+    suspend fun modulePreview(act: String, argsJson: String): String =
+        onLane { (engine ?: throw SessionError.NotReady()).run { it.modulePreviewJson(actJson(act, argsJson, false)) } }
+    suspend fun moduleTranslations(act: String, argsJson: String): List<DomainCommand> = onLane {
+        val rows = Json.parse((engine ?: throw SessionError.NotReady()).run { it.moduleTranslationsJson(actJson(act, argsJson, false)) }) as? List<*>
+        rows.orEmpty().map { DomainCommand(LibraryCatalog.translations.namespace, "translation", Json.write(it)) }
+    }
+    /** Whether this session asks for [namespace] at all, and whether this device may write it now. */
+    suspend fun asksFor(namespace: String): Boolean = onLane { namespace in configuration.namespaces && AccessKind.WRITE in configuration.access }
+    suspend fun writes(namespace: String): Boolean = onLane { (engine ?: throw SessionError.NotReady()).run { it.writeDenial(namespace) } == null }
+    /** Marks this device as the owner's before a change that ends in writing [namespace], or refuses while that would have to wait. */
+    suspend fun beOwners(namespace: String): SessionSnapshot = gated {
+        if (reconcile().phase != SessionPhase.Ready) throw SessionError.NotReady()
+        markOwnersDevice(engine ?: throw SessionError.NotReady(), namespace)
+        build()
+    }
+    /** Adds the kinds of record a module brings and the library lacks. */
+    suspend fun addModuleKinds(args: String): SessionSnapshot = gated {
+        if (engine == null) reconcile()
+        withOwner { owner, custody, ownerId ->
+            val signers = signers(owner, ownerId, SignerNeed.CONTROL)
+            while (true) persistOn(owner)(owner.executeIfAny(custody) { e -> withEntropy(32) { e.beginModuleKinds(args, signers, it) } } ?: break)
+        }
+        reconcile()
+    }
 
-    private suspend fun actPlan(source: ColophonEngine, draft: String): ActPlan = source.run { e ->
-        val plan = Json.obj(e.lawPreviewJson(draft)) ?: throw SessionError.InvalidCommand()
+    private data class ActPlan(val head: String, val held: Boolean, val endsMembership: Boolean, val homes: List<Home>?)
+
+    private suspend fun actPlan(source: ColophonEngine, draft: String, approved: List<Any?>): ActPlan = source.run { e ->
+        val plan = Json.obj(refusable { e.lawPreviewJson(draft) }) ?: throw SessionError.InvalidCommand()
         val losses = plan["endsWriting"] as? List<*> ?: throw SessionError.InvalidCommand()
-        if (losses.isNotEmpty()) throw SessionError.InvalidCommand("Use a client that can confirm the final sync before reducing write access.")
+        if (losses.isNotEmpty() && approved.isEmpty()) throw SessionError.InvalidCommand("Confirm a final sync before reducing write access.")
+        if (losses != approved) throw SessionError.StaleRevision()
         val held = plan["held"] as? Boolean ?: throw SessionError.InvalidCommand()
         val closing = plan["endsMembership"] as? Boolean ?: throw SessionError.InvalidCommand()
-        if (closing) {
+        if (closing || losses.isNotEmpty()) {
             val status = e.status()
             if (status.kind != StatusKind.OK || status.rollback || status.stopped != null) throw SessionError.StaleRevision()
         }
-        ActPlan(e.headDigest(), held, closing, if (closing) e.exchangeHomes() else emptyList())
+        val homes = if (closing || losses.isNotEmpty()) e.exchangeHomes() else null
+        if (losses.isNotEmpty() && homes?.size != 1) throw SessionError.InvalidCommand("Reducing write access requires one home.")
+        ActPlan(e.headDigest(), held, closing, homes)
     }
 
-    /** The member may see only part of the library. Collect the departing member's writes as the owner. */
-    suspend fun performAct(act: String, argsJson: String, requireRemoval: Boolean = false, keeping: List<AsyncKeyProvider> = listOf()): SessionSnapshot = onLane {
+    /** What [member] has, for the person to read before it is given more, or given again; null when a date alone wouldn't restore it. */
+    suspend fun renewalReview(member: String): LibraryRenewal? = gated {
+        reconcile()
+        (engine ?: throw SessionError.NotReady()).run { LibraryRenewal.of(it, member) }
+    }
+
+    /** [judge] is asked about the library as the signing key sees it, right before it signs. [approved]: the rows of the preview's `endsWriting` a person agreed to, with a last sync first. The member may see only part of the library. Collect the departing member's writes as the owner. */
+    @JvmSynthetic
+    suspend fun performAct(act: String, argsJson: String, requireRemoval: Boolean = false, keeping: List<AsyncKeyProvider> = listOf(),
+                           approved: List<Any?> = listOf(), judge: (AccountEngine) -> Unit = {}): SessionSnapshot = onLane {
         val draft = actJson(act, argsJson, false)
         val (device, plan) = gated {
             // A sibling may have written new authority to the shared folder.
             reconcile()
             val device = engine ?: throw SessionError.NotReady()
-            device to actPlan(device, draft)
+            device to actPlan(device, draft, approved)
         }
-        val change = actJson(act, argsJson, true)
+        val change = actJson(act, argsJson, true).let { if (approved.isEmpty()) it else "${it.dropLast(1)},\"approvedFinalSync\":${Json.write(approved)}}" }
         if (requireRemoval && (plan.held || !plan.endsMembership))
             throw SessionError.InvalidCommand("The library did not allow immediate member removal.")
-        if (plan.homes.any { it.status != HomeStatus.HOME || transportFor(it)?.isAllowed != true || pending(it.id) != null })
-            throw SessionError.NotReady("Sync all homes before removing a member.")
-        suspend fun sign(owner: ColophonEngine, custody: KeyCustody, ownerId: String, inputs: Set<MediumEntry>?) = gated {
-            fun checkInputs() {
-                if (locked || engine !== device || (inputs != null && signingInputs(storage().listing()) != inputs))
-                    throw SessionError.StaleRevision()
-            }
-            val current = actPlan(owner, draft)
+        withFinalSync(Closing(device, plan.head, plan.homes), KeyCustody.of(keeping), change) { owner, custody, ownerId, check ->
+            val current = actPlan(owner, draft, approved)
             if (current.head != plan.head || current.held != plan.held || current.endsMembership != plan.endsMembership ||
-                current.homes != plan.homes || device.run { it.headDigest() } != plan.head) throw SessionError.StaleRevision()
-            checkInputs()
+                current.homes != plan.homes) throw SessionError.StaleRevision()
+            check()
+            owner.run(judge)
             val held = current.held
             val removing = !held && (act == "device.remove" || act == "key.remove")
             suspend fun retiring() = owner.run { it.notices(0uL, emptyList(), emptyList()).vaultRetiring }
             if (removing && retiring()) throw SessionError.InvalidCommand()
             // Stage on the temporary owner so a cancelled prompt leaves the original library intact.
-            val stores = byLaw(owner, custody, ownerId, change, null).stores.toMutableList()
-            if (!held) {
-                if (removing && retiring()) {
-                    // The default plans omit PRF slots. Preserve combined slots as one plan each.
-                    val plans = owner.run { it.slots() }.map { slot ->
-                        SlotPlan(slot.controllers.map { it.id }, slot.label)
-                    }
-                    if (plans.isEmpty()) throw SessionError.InvalidCommand()
-                    stores += owner.execute(custody) { e ->
-                        withEntropy(64) { e.beginRotateVault(ownerId, true, plans, it) }
-                    }.stores
-                }
-                upkeep(owner, custody, ownerId) { stores += it.stores }
-            }
-            currentCoroutineContext().ensureActive()
-            checkInputs()
-            withContext(NonCancellable) { persist(stores, owner) }
-            reconcile()
+            val stores = if (held) byLaw(owner, custody, ownerId, change, null).stores
+                else settled(owner, custody, ownerId) { byLaw(owner, custody, ownerId, change, null) }
+            check()
+            store(stores, owner)
         }
-        val retained = KeyCustody.of(keeping)
-        withOwner(device) { owner, ownerCustody, ownerId ->
-            var custody = ownerCustody
-            for ((keyId, provider) in retained.providers) if (!custody.holds(keyId)) custody = custody.merging(keyId, provider)
-            if (owner.run { it.headDigest() } != plan.head) throw SessionError.StaleRevision()
-            val inputs = if (plan.endsMembership) settleRemoval(ClosingOwner(owner, custody, ownerId, device), plan.homes) else null
-            sign(owner, custody, ownerId, inputs)
+    }
+
+    /** The library one owner operation was prepared by: [device] at [head]. [homes]: it can end someone's writing, and these keep the library. */
+    private class Closing(val device: ColophonEngine, val head: String, val homes: List<Home>?)
+
+    /**
+     * One owner operation, then a fresh snapshot. Where it can end someone's writing the owner key takes in what every home
+     * holds first, and gives every home the last live positions [change] keeps: this device alone may not send another's.
+     */
+    private suspend fun withFinalSync(review: Closing, keeping: KeyCustody, change: String? = null,
+                                      body: suspend (ColophonEngine, KeyCustody, String, () -> Unit) -> Unit): SessionSnapshot {
+        if (review.homes.orEmpty().any { it.status != HomeStatus.HOME || transportFor(it)?.isAllowed != true || pending(it.id) != null })
+            throw SessionError.NotReady("Sync with every home first.")
+        return withOwner(review.device) { owner, ownerCustody, ownerId ->
+            val custody = KeyCustody(keeping.providers + ownerCustody.providers)
+            if (owner.run { it.headDigest() } != review.head) throw SessionError.StaleRevision()
+            val inputs = review.homes?.let { settleRemoval(ClosingOwner(owner, custody, ownerId, review.device), it, change) }
+            gated {
+                val check = {
+                    if (locked || engine !== review.device || (inputs != null && signingInputs(storage().listing()) != inputs))
+                        throw SessionError.StaleRevision()
+                }
+                if (owner.run { it.headDigest() } != review.head || review.device.run { it.headDigest() } != review.head) throw SessionError.StaleRevision()
+                check()
+                body(owner, custody, ownerId, check)
+                reconcile()
+            }
         }
     }
     /**
@@ -849,14 +1315,37 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val engine = engine ?: throw SessionError.NotReady()
             val ownerSlots = usableOwnerSlots(engine.run { it.controllers() }, engine.run { it.slots() })
             if (ownerSlots.none { id !in it }) throw SessionError.InvalidCommand("Removing this key would leave no key that changes keys.")
-            engine.run(::waitingChanges).any { id in it.dropsKeys }
+            engine.run(::waitingChanges).firstOrNull { id in it.dropsKeys }
         }
-        if (removing) return gated { reconcile() }
+        if (removing != null) {
+            // Once its wait is over this finishes it, with the passkeys whose lock is made again. One that does more is
+            // finished by name, with [enactChange].
+            return if (removing.removesKeyOnly && removing.recorded && removing.dueMs <= nowMs) enactChange(removing.id, keeping) else gated { reconcile() }
+        }
         return performAct("key.remove", Json.write(mapOf("key" to id)), keeping = keeping)
     }
-    /** Gives a member already in a new end for its access (`member.access`), signed by the owner key: an access that ended starts again. */
-    suspend fun renew(member: String, expiresMs: Long): SessionSnapshot =
-        performAct("member.access", Json.write(mapOf("member" to member, "expires" to accountFormatDate(expiresMs))))
+    /**
+     * Gives a member already in a new end for its access (`member.access`), signed by the owner key: an access that ended
+     * starts again, only as [reviewed] shows it and it still is. [extendingActive]: only while it hasn't ended.
+     */
+    suspend fun renew(member: String, expiresMs: Long, reviewed: LibraryRenewal? = null, extendingActive: Boolean = false): SessionSnapshot {
+        val checkedAt = nowMs
+        return performAct("member.access", Json.write(mapOf("member" to member, "expires" to accountFormatDate(expiresMs)))) { engine ->
+            val had = engine.members().firstOrNull { it.id == member && it.revokedAt == null && !it.provisional }?.expiresMs
+            if (had == null || had >= expiresMs || expiresMs <= checkedAt) throw SessionError.StaleRevision()
+            if (reviewed == null) { if (had < checkedAt) throw SessionError.StaleRevision(); return@performAct }
+            val limit = reviewed.latestEndMs
+            if (limit != null && limit <= had) throw SessionError.InvalidCommand("The library’s own limit ends this access. Change that limit to give it more time.")
+            if ((had >= checkedAt) != extendingActive || limit != null && expiresMs > limit) throw SessionError.StaleRevision()
+            stillAs(reviewed, engine)
+        }
+    }
+    /** Gives a member more ([args] of `member.access`), where it still has what [reviewed] shows. */
+    suspend fun editAccess(args: String, reviewed: LibraryRenewal?): SessionSnapshot =
+        performAct("member.access", args) { engine -> reviewed?.let { stillAs(it, engine) } }
+    private fun stillAs(reviewed: LibraryRenewal, engine: AccountEngine) {
+        if (LibraryRenewal.of(engine, reviewed.member) != reviewed) throw SessionError.StaleRevision()
+    }
     /** How long the library's own rules make a change wait (`amendDelay`), in seconds; zero when changes take effect at once. */
     suspend fun lawDelaySeconds(): Double = onLane {
         val law = Json.obj((engine ?: throw SessionError.NotReady()).run { it.lawShowJson() })?.obj("law")
@@ -903,7 +1392,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private suspend fun keyAct(custody: KeyCustody, spec: ControllerSpec): Map<String, Any?> {
         val account = accountId ?: throw SessionError.NotReady()
         val owns = ControllerRole.CONTROL in spec.roles
-        if (!owns && ControllerRole.APPROVE !in spec.roles) throw SessionError.InvalidCommand()
+        if (!owns && (ControllerRole.APPROVE !in spec.roles || ControllerRole.RECOVER in spec.roles)) throw SessionError.InvalidCommand(
+            "A key that only recovers a library can't be added to one that exists. Choose the recovery key when you make the library.")
         val offered = accountControllerJson(spec)
         val proof = vote(custody, accountKeyId(spec.key.signing), spec.key.form, accountNewKeyStatement(account, offered), possession = true)
         val key = Json.parse(accountProvenKeyJson(account, offered, proof))
@@ -921,16 +1411,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val account = accountId ?: journal.account ?: try { discoverAccount(storage().listing()) } catch (_: Exception) { null } ?: throw SessionError.NotReady()
         accountId = account
         val custody = ownerCustody()
-        val ownerId = KeyCustody.keyId(configuration.ownerController)
+        val ownerId = KeyCustody.keyId(ownerController)
         val owner = tracked(configuration.deviceSecrets.key(account).use { secret ->
             ColophonEngine.open(label = "colophon-owner", source = MediumSource(storage()), listing = listed(storage().listing()),
                 identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), account = account,
                 namespaces = listOf(), saved = null, deviceKey = secret, nowMs = nowMs)
         })
         try {
+            named(owner)
+            owner.follower = engine
             owner.run { it.acceptSeedTransfer(key, pairing, sealed) }
             owner.run { it.load() }
-            val written = owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginAddSlot(ownerId, SlotPlan(listOf(ownerId), label), it) } }
+            // The device that let this key in has usually given it its slot already.
+            if (owner.run { it.slots() }.none { s -> s.controllers.map { it.id } == listOf(ownerId) })
+                owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginAddSlot(ownerId, SlotPlan(listOf(ownerId), label), it) } }
         } finally {
             release(owner)
         }
@@ -943,6 +1437,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     internal enum class AppointStep { SIGNED, SLOTTED }
     /** Tests only: [appointHomes] throws right after this step, as if the process died there. */
     @Volatile internal var appointStopForTests: AppointStep? = null
+    /** Tests only: changes signed before libraries had a law, beside the library's own. No version writes one any more. */
+    @Volatile internal var earlierChangesForTests: List<Pending> = listOf()
     internal class AppointStopped : Exception("stopped for a test")
     private fun reached(step: AppointStep) { if (appointStopForTests == step) throw AppointStopped() }
 
@@ -959,22 +1455,64 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * signs any of these twice. A home request that names another account or does not name the configured endpoint, and a key
      * already present (or waiting) with another label or standing, are refused (`InvalidCommand`) before anything is signed.
      */
-    suspend fun appointHomes(homes: List<HomeConfiguration>, adding: Pair<ControllerSpec, AsyncKeyProvider>?): Pair<HomesAppointment, SessionSnapshot> = gated {
+    suspend fun appointHomes(homes: List<HomeConfiguration>, adding: Pair<ControllerSpec, AsyncKeyProvider>?): Pair<HomesAppointment, SessionSnapshot> = onLane {
         if (!homes.all { it.isAllowed }) throw SessionError.InsecureHome()
-        if (engine == null) reconcile()
-        val account = accountId ?: throw SessionError.NotReady()
         val addedId = adding?.let { accountKeyId(it.first.key.signing) }
-        fun covers(endpoints: List<String>, configured: HomeConfiguration) = endpoints.any { it.trim('/') == configured.endpoint.trim('/') }
+        // What this owner signed for these homes and this key takes effect once due. One that can't yet stays waiting, and
+        // is answered so.
+        for (id in gated { reconcile(); dueToAppoint(homes, adding, addedId) }) {
+            try { enactChange(id, listOfNotNull(adding?.second)) } catch (_: SessionError.NotReady) {
+            } catch (_: HomeTransportException.Offline) {
+            } catch (_: SessionError.StaleRevision) {
+            } catch (_: SessionError.InvalidCommand) {
+            } catch (_: AccountException) {}
+        }
+        gated {
+            // Its refusals again: the library may have moved on.
+            reconcile()
+            dueToAppoint(homes, adding, addedId)
+            checkNewHomes(homes)
+            appoint(homes, adding, addedId)
+        }
+    }
+    /** What a home, or an app about to be let in, has to read to follow this library; zero when any version does. */
+    suspend fun libraryNeeds(): UInt = onLane { requireEngine().run { it.libraryNeeds() } }
+    /** Refuses, before anything is asked of them or signed, those of [homes] not in the library yet that can't read it. */
+    suspend fun checkNewHomes(homes: List<HomeConfiguration>) {
+        val need = libraryNeeds()
+        val current = requireEngine().run { it.homes() }
+        for (home in homes) if (current.none { it.status == HomeStatus.HOME && covers(it.endpoints, home) }) HomeReads.check(home, need)
+    }
+    private fun covers(endpoints: List<String>, configured: HomeConfiguration) = endpoints.any { LibraryAddress.samePlace(it, configured.endpoint) }
+    /** The due changes that let in these homes or this key. A key already here, or waiting, with another label or standing is refused. */
+    private suspend fun dueToAppoint(homes: List<HomeConfiguration>, adding: Pair<ControllerSpec, AsyncKeyProvider>?, addedId: String?): List<String> {
+        val engine = engine ?: throw SessionError.NotReady()
+        val ownerId = ownerId() ?: return listOf()
+        fun same(change: WaitingChange): Boolean {
+            val key = change.addsKeys.firstOrNull { it.id == addedId } ?: return true
+            return key.label == adding!!.first.label && (key.id in change.addsOwners) == (ControllerRole.CONTROL in adding.first.roles)
+        }
+        val mine = ownerIds()
+        if (!engine.run(::waitingChanges).filter { it.by in mine }.all(::same)) throw SessionError.InvalidCommand()
+        if (adding != null) engine.run { it.controllers() }.firstOrNull { it.id == addedId }?.let { held ->
+            if (held.label != adding.first.label ||
+                (ControllerRole.CONTROL in held.roles) != (ControllerRole.CONTROL in adding.first.roles)) throw SessionError.InvalidCommand()
+        }
+        return mine.flatMap { signer -> due(engine, signer) { it == addedId || it == ownerId } }
+            .filter { change -> change.addsKeys.any { it.id == addedId } || homes.any { covers(change.homeEndpoints, it) } }.map { it.id }
+    }
+    private suspend fun appoint(homes: List<HomeConfiguration>, adding: Pair<ControllerSpec, AsyncKeyProvider>?, addedId: String?): Pair<HomesAppointment, SessionSnapshot> {
+        val account = accountId ?: throw SessionError.NotReady()
         fun isCurrent(configured: HomeConfiguration, current: List<Home>) = current.any { it.status == HomeStatus.HOME && covers(it.endpoints, configured) }
         val outcome = withOwner<HomesAppointment> { owner, ownerCustody, ownerId ->
             val custody = if (adding != null && addedId != null) ownerCustody.merging(addedId, SessionKeys(adding.second)) else ownerCustody
-            // Changes of this owner that are due take effect; the others say what they already let in.
-            enactOwnDue(owner, persistOn(owner))
-            val mine = owner.run(::waitingChanges).filter { it.by == ownerId }
+            val signers = ownerIds()
+            val mine = owner.run(::waitingChanges).filter { it.by in signers }
             val inFlight = ArrayList<String>()
             // 1. Each home neither current nor pending: its request for this account, checked, and the terms it asks.
             val current = owner.run { it.homes() }
             val acts = ArrayList<Map<String, Any?>>()
+            val asked = ArrayList<String>()
             for (home in homes) {
                 if (isCurrent(home, current)) continue
                 val waiting = mine.firstOrNull { covers(it.homeEndpoints, home) }
@@ -985,6 +1523,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 if (named != account || !covers(endpoints, home)) throw SessionError.InvalidCommand()
                 val info = accountRequestInfo(raw)
                 acts.add(homeAct(raw, info.termsJson))
+                asked.add(home.endpoint)
             }
             // The key: in the library or waiting, or else added here.
             var add: ControllerSpec? = null
@@ -992,13 +1531,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 val held = owner.run { it.controllers() }.firstOrNull { it.id == addedId }
                 val waiting = mine.firstOrNull { change -> change.addsKeys.any { it.id == addedId } }
                 when {
-                    held != null -> if (held.label != adding.first.label ||
-                        (ControllerRole.CONTROL in held.roles) != (ControllerRole.CONTROL in adding.first.roles)) throw SessionError.InvalidCommand()
-                    waiting != null -> {
-                        if (waiting.addsKeys.first { it.id == addedId }.label != adding.first.label) throw SessionError.InvalidCommand()
-                        inFlight.add(waiting.id)
-                    }
-                    else -> add = adding.first
+                    held != null -> {}
+                    waiting != null -> inFlight.add(waiting.id)
+                    // An earlier version signed it: it takes effect by itself, and isn't signed twice.
+                    else -> (owner.run { it.pending() } + earlierChangesForTests).firstOrNull { addedId in it.adds && it.stillWaits(nowMs) }
+                        ?.let { inFlight.add(it.digest) } ?: run { add = adding.first }
                 }
             }
             val possessionPrf = if (add != null && addedId != null && adding != null &&
@@ -1009,7 +1546,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 add?.let { acts.add(keyAct(appointmentCustody, it)) }
                 if (acts.isNotEmpty()) {
                     val before = owner.run(::waitingChanges).map { it.id }.toSet()
-                    doActs(owner, appointmentCustody, ownerId, acts)
+                    doActs(owner, appointmentCustody, ownerId, acts, asked)
                     owner.run(::waitingChanges).map { it.id }.filterTo(inFlight) { it !in before }
                     reached(AppointStep.SIGNED)
                 }
@@ -1036,8 +1573,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
         }
         // 4. This session reaches the homes from now on (the exchange and the sync loop), without a relaunch.
-        for (home in homes) if (homeConfigurations.none { it.endpoint.trim('/') == home.endpoint.trim('/') }) appointedHomes.add(home)
-        outcome to reconcile()
+        for (home in homes) if (homeConfigurations.none { LibraryAddress.samePlace(it.endpoint, home.endpoint) }) appointedHomes.add(home)
+        return outcome to reconcile()
     }
     private fun homeAct(request: ByteArray, termsJson: String): Map<String, Any?> = mapOf("act" to "home.add",
         "args" to mapOf("request" to Base64.getEncoder().encodeToString(request), "terms" to homeTerms(termsJson)))
@@ -1046,9 +1583,18 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
 
     suspend fun create(expires: LibraryExpirySpec? = null): SessionSnapshot = gated {
         loadJournal()
-        if (engine != null || journal.account != null || storage().listing().any { it.path.startsWith("authority/") }) throw SessionError.DestinationChanged()
+        val made = storage().listing().any { it.path.startsWith("authority/") }
+        if (made && journal.setupPending) {
+            accountId = journal.account
+            withOwner { owner, custody, ownerId -> setUpFirstDevice(owner, accountId!!, ownerId, custody, expires) }
+            return@gated reconcile()
+        }
+        if (engine != null || made || (journal.account != null && !journal.setupPending)) throw SessionError.DestinationChanged()
         if (configuration.homes.isEmpty() && !configuration.createWithoutHome) throw SessionError.NoHome()
         if (!configuration.homes.all { it.isAllowed }) throw SessionError.InsecureHome()
+        val need = accountNewLibraryReads()
+        for (home in configuration.homes) if (home.request != null)
+            HomeReads.check(home, need, expires?.libraryEndpoint(HomeReads.NO_LIBRARY) ?: home.endpoint)
         journal.left = false
         var custody = ownerCustody()
         val ownerKey = configuration.ownerController.keyDescriptor()
@@ -1072,62 +1618,145 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         configuration.recoveryDelay?.let { policy["recoveryDelay"] = it }
         configuration.history?.let { policy["history"] = it.wire }
         configuration.headQuorum?.let { policy["headQuorum"] = it }
-        val params = CreateParams(configuration.memberLabel, configuration.libraryNamespaces.sorted(), controllers, slots, null, null, null, false,
+        // The shared catalog is never declared bare at genesis: [ensureCatalog] declares it with its kind documents.
+        val params = CreateParams(configuration.memberLabel, LibraryCatalog.without(configuration.libraryNamespaces).sorted(), controllers, slots, null, null,
             Json.write(policy), listOf(ownerId), listOf(ownerId), expires)
         val (creation, created) = AccountCreator.create(params, AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId), custody, nowMs)
         creation.use {
-            storage().write(created.stores.map { MediumWrite(it.path, it.bytes) })
+            // Marked before the library is written, so a set-up that stops anywhere after this is found and finished.
             journal.account = created.account; accountId = created.account
+            journal.madeHere = true; journal.setupPending = true
             saveJournal()
+            storage().write(created.stores.map { MediumWrite(it.path, it.bytes) })
             // The creation's own engine: unlocked as the creation left it, so the owner is asked once at first run.
             val owner = tracked(configuration.deviceSecrets.key(created.account).use { key ->
                 ColophonEngine.openCreated(creation, label = "colophon-owner", source = MediumSource(storage()), listing = listed(storage().listing()),
                     account = created.account, identity = AccountIdentity(AccountIdentityKind.CONTROLLER, ownerId),
                     namespaces = configuration.libraryNamespaces, deviceKey = key, nowMs = nowMs)
             })
-            setUpFirstDevice(owner, created.account, ownerId, custody, expires)
+            named(owner)
+            try { setUpFirstDevice(owner, created.account, ownerId, custody, expires) } finally { release(owner) }
         }
         reconcile()
     }
 
-    /** Lets in the homes by one change of law, and approves this device's member, with the creation's own engine. */
+    /**
+     * Lets in the homes by one change of law, then approves this device's member, on the unlocked [owner] engine. What an
+     * earlier try already did is left as it is.
+     */
     private suspend fun setUpFirstDevice(owner: ColophonEngine, account: String, ownerId: String, custody: KeyCustody,
                                          expires: LibraryExpirySpec?) {
-        try {
-            val appoint = ArrayList<Map<String, Any?>>()
-            var expiryHome: HomeConfiguration? = null
-            for (home in configuration.homes) {
-                val makeRequest = home.request ?: continue
-                val raw = makeRequest(account)
-                if (expires != null) {
-                    val (requestedAccount, endpoints) = requestBody(raw)
-                    val endpoint = endpoints.singleOrNull()
-                    require(requestedAccount == account && endpoint != null && base(endpoint) == base(expires.libraryEndpoint(account))) {
-                        "The signed home request must name the test library and its home."
-                    }
-                    expiryHome = HomeConfiguration(endpoint, home.label, transport = home.transport)
+        val appoint = ArrayList<Map<String, Any?>>()
+        val asked = ArrayList<String>()
+        var expiryHome: HomeConfiguration? = null
+        if (owner.run { it.homes() }.isEmpty()) for (home in configuration.homes) {
+            val makeRequest = home.request ?: continue
+            val raw = makeRequest(account)
+            if (expires != null) {
+                val (requestedAccount, endpoints) = requestBody(raw)
+                val endpoint = endpoints.singleOrNull()
+                require(requestedAccount == account && endpoint != null && base(endpoint) == base(expires.libraryEndpoint(account))) {
+                    "The signed home request must name the test library and its home."
                 }
-                val info = accountRequestInfo(raw)
-                appoint.add(homeAct(raw, info.termsJson))
+                expiryHome = HomeConfiguration(endpoint, home.label, transport = home.transport)
             }
-            if (appoint.isNotEmpty()) {
-                doActs(owner, custody, ownerId, appoint)
-                expiryHome?.let(appointedHomes::add)
-            }
-            memberId = KeyCustody.keyId(memberKeys)
-            accountId = account
-            val memberRaw = ownRequestBytes()
-            // This device made the request itself, with its own member key: there is no second device to pair with, so it
-            // reads its own canonical request as the scan path does (§9.1). A fresh ledger: nothing failed.
-            // The creation's engine keeps the time it opened at; bring it to the scan's time, which the pairing may not precede (§9.1).
-            val at = nowMs
-            owner.run { it.advance(at) }
-            val own = AccountPairing.scanRequest(account, memberRaw, PairingFailureLimiter.fresh(), at)
-            val terms = terms(configuration.namespaces, configuration.access, null, null, configuration.services)
-            approveByLaw(owner, custody, ownerId, memberRaw, terms, own)
-        } finally {
-            release(owner)
+            val info = accountRequestInfo(raw)
+            appoint.add(homeAct(raw, info.termsJson))
+            asked.add(home.endpoint)
         }
+        if (appoint.isNotEmpty()) {
+            doActs(owner, custody, ownerId, appoint, asked)
+            expiryHome?.let(appointedHomes::add)
+        }
+        memberId = KeyCustody.keyId(memberKeys)
+        accountId = account
+        val memberRaw = ownRequestBytes()
+        // This device made the request itself, with its own member key: there is no second device to pair with, so it
+        // reads its own canonical request as the scan path does (§9.1). A fresh ledger: nothing failed.
+        // The creation's engine keeps the time it opened at; bring it to the scan's time, which the pairing may not precede (§9.1).
+        val at = nowMs
+        owner.run { it.advance(at) }
+        val own = AccountPairing.scanRequest(account, memberRaw, PairingFailureLimiter.fresh(), at)
+        // The catalog is not declared yet: this device gets it from [ensureCatalog].
+        val terms = terms(LibraryCatalog.without(configuration.namespaces), configuration.access, null, null, configuration.services)
+        approveByLaw(owner, custody, ownerId, memberRaw, terms, own)
+    }
+
+    // The shared catalog
+
+    /** What [declareCatalog] writes: the namespaces to declare, this device's widening, and the devices missing their own decisions. */
+    private data class CatalogPlan(val member: String, val missing: List<CatalogNamespace>, val unreachable: List<String>, val withoutDecisions: List<String>)
+
+    /**
+     * Declares the [catalog] namespaces this library lacks and widens this device's member to write those its grant does not
+     * cover, signed by the owner key this device holds. Only for an owner key that signs without asking (a device key): a
+     * passkey owner is never prompted for this. Null when nothing was needed or possible.
+     */
+    suspend fun ensureCatalog(catalog: List<CatalogNamespace>): SessionSnapshot? {
+        if (catalog.isEmpty() || ownerController.keyDescriptor().form != SignForm.RAW) return null
+        // Every open asks; almost every open finds nothing to do and costs one local read.
+        val needed = gated {
+            val shown = reconcile()
+            val engine = engine
+            engine != null && !shown.phase.isStopped && shown.combinedInto == null && catalogPlan(catalog, engine) != null
+        }
+        if (!needed) return null
+        return try { declareCatalog(catalog) } catch (e: CancellationException) { throw e } catch (_: Exception) {
+            // Another device may have declared it from the same head: catch up and check again, once.
+            if (homeConfigurations.isNotEmpty()) try { exchange() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            declareCatalog(catalog)
+        }
+    }
+
+    private suspend fun catalogPlan(catalog: List<CatalogNamespace>, on: ColophonEngine): CatalogPlan? {
+        val member = memberId ?: return null
+        val owner = ownerId() ?: return null
+        // Only a key of this library declares it.
+        if (on.run { it.controllers() }.none { it.id == owner && ControllerRole.CONTROL in it.roles && !it.suspended && !it.provisional }) return null
+        val members = on.run { it.members() }.filter { it.revokedAt == null && !it.provisional }
+        // Automatic setup never lifts a limit the owner set, or spreads a write budget over more.
+        fun AccountMember.open() = grant?.takeIf { !it.limited && !it.import && it.writeBudget == null }
+        val grant = members.firstOrNull { it.id == member }?.open() ?: return null
+        val declared = DeviceRecordsTerms.declaredNames(on.run { it.namespacesJson() })
+        val widening = on.run(::waitingChanges).flatMap { it.widens }.toSet()
+        val missing = catalog.filter { it.namespace !in declared }
+        val unreachable = if (member in widening) listOf() else catalog.map { it.namespace }.filter { it !in grant.namespaces }
+        // Every other device keeps its own decisions here too: one let in before the library declared that namespace had it
+        // dropped from its grant.
+        val devices = DeviceRecordsTerms.DEVICE_NAMESPACE
+        val withoutDecisions = if (catalog.none { it.namespace == devices }) listOf() else members.filter {
+            it.id != member && it.id !in widening && it.kind == AccountMemberKind.DEVICE && it.open()?.let { g -> devices !in g.namespaces } == true
+        }.map { it.id }
+        if (missing.isEmpty() && unreachable.isEmpty() && withoutDecisions.isEmpty()) return null
+        return CatalogPlan(member, missing, unreachable, withoutDecisions)
+    }
+
+    /** All of it is made on a temporary owner engine and stored together: a failure leaves the library as it was. */
+    private suspend fun declareCatalog(catalog: List<CatalogNamespace>): SessionSnapshot? = gated {
+        reconcile()
+        val device = engine ?: return@gated null
+        val plan = catalogPlan(catalog, device) ?: return@gated null
+        withOwner { owner, custody, ownerId ->
+            if (owner.run { it.headDigest() } != device.run { it.headDigest() }) throw SessionError.StaleRevision()
+            val stores = ArrayList<Store>()
+            if (plan.missing.isNotEmpty()) {
+                val signers = signers(owner, ownerId, SignerNeed.CONTROL)
+                stores += owner.execute(custody) { e -> withEntropy(32) { e.beginAddNamespaces(LibraryCatalog.declarationsJson(plan.missing), signers, it) } }.stores
+            }
+            suspend fun widen(member: String, namespaces: List<String>, propose: Boolean) {
+                val args = Json.write(mapOf("member" to member, "records" to namespaces.map { mapOf("namespace" to it, "access" to "write") }))
+                val held = actPlan(owner, actJson("member.access", args, false), listOf()).held
+                // A law that makes changes wait would get a proposal for each device: those wait for a person.
+                if (held && !propose) return
+                val change = actJson("member.access", args, true)
+                stores += if (held) byLaw(owner, custody, ownerId, change, null).stores
+                    else settled(owner, custody, ownerId) { byLaw(owner, custody, ownerId, change, null) }
+            }
+            if (plan.unreachable.isNotEmpty()) widen(plan.member, plan.unreachable, propose = true)
+            for (other in plan.withoutDecisions) widen(other, listOf(DeviceRecordsTerms.DEVICE_NAMESPACE), propose = false)
+            store(stores, owner)
+        }
+        reconcile()
     }
 
     // Leave and rejoin
@@ -1135,7 +1764,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     suspend fun leave() = gated {
         loadJournal()
         engine?.lock(); engine = null
-        journal.left = true; saveJournal()
+        journal.left = true; journal.setupPending = false; saveJournal()
     }
     suspend fun rejoin(keys: AsyncKeyProvider): SessionSnapshot = gated {
         loadJournal()
@@ -1198,8 +1827,39 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         build()
     }
 
-    suspend fun write(command: DomainCommand, observed: Long, claimedMs: Long? = null): Pair<WriteReceipt, SessionSnapshot> = gated {
+    /** [recording], when given, hears the operation's path after it is signed and before it is stored; if it throws, nothing is. */
+    suspend fun write(command: DomainCommand, observed: Long, claimedMs: Long? = null,
+                      recording: (suspend (String) -> Unit)? = null): Pair<WriteReceipt, SessionSnapshot> = gated {
         if (claimedMs != null && !claimable(claimedMs, nowMs)) throw SessionError.InvalidCommand()
+        val (engine, custody) = writable(observed, ownersPart(listOf(command)))
+        sign(command, claimedMs, engine, custody, recording) to build()
+    }
+
+    /** A batch that stopped: what came before [index] is durable, and [snapshot] shows it. */
+    class BatchStop(val receipts: List<WriteReceipt>, val index: Int, val error: Exception, val snapshot: SessionSnapshot?) : Exception(error)
+    /**
+     * Writes [commands] in order under one gate and one reconcile. Each is signed and stored before the next is signed. A
+     * refusal of the whole batch (not ready, a stale revision) writes nothing; a command that fails stops it ([BatchStop]).
+     */
+    suspend fun write(commands: List<DomainCommand>, observed: Long): Pair<List<WriteReceipt>, SessionSnapshot> = gated {
+        val (engine, custody) = writable(observed, ownersPart(commands))
+        val receipts = ArrayList<WriteReceipt>()
+        for ((index, command) in commands.withIndex()) {
+            try {
+                // The clock moves as it would between separate writes: a grant that expires meanwhile is refused.
+                if (index > 0) { val at = nowMs; engine.run { it.advance(at) } }
+                receipts += sign(command, null, engine, custody)
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) {
+                val after = try { if (this.engine == null) reconcile() else build() } catch (c: CancellationException) { throw c } catch (_: Exception) { null }
+                throw BatchStop(receipts, index, e, after)
+            }
+        }
+        receipts to build()
+    }
+
+    /** Reconciles and checks a write may go ahead: the session is ready and what the caller observed is still current. */
+    private suspend fun writable(observed: Long, ownersPart: String?): Pair<ColophonEngine, KeyCustody> {
         val fresh = reconcile()
         val engine = engine; val custody = memberCustody
         // A stopped account (an entry this version can't read) says so, rather than "not ready" (galley issue 178, gap 1).
@@ -1210,19 +1870,130 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         }
         if (fresh.phase != SessionPhase.Ready || engine == null || custody == null) throw SessionRefusal(fresh, SessionError.NotReady())
         if (observed != revision) throw SessionRefusal(fresh, SessionError.StaleRevision())
+        return (if (ownersPart != null) markOwnersDevice(engine, ownersPart) else engine) to custody
+    }
+    /** The first namespace among [commands] that is the owner's alone to write, of those this session may write at all ([sign]). */
+    private fun ownersPart(commands: List<DomainCommand>): String? = commands.firstOrNull {
+        it.namespace in OWNERS && it.namespace in configuration.namespaces && AccessKind.WRITE in configuration.access && fits(it) }?.namespace
+    private fun fits(command: DomainCommand): Boolean =
+        command.payloadJson.toByteArray(Charsets.UTF_8).size <= if (command.kind == "colophon.blobPublish") 1024 * 1024 else 256 * 1024
+
+    /** Signs [command] as a suggestion (spec §11.6): it waits until someone who may write there accepts or declines it. */
+    suspend fun propose(command: DomainCommand, observed: Long): Pair<WriteReceipt, SessionSnapshot> = gated {
+        val (engine, custody) = writable(observed, null)
+        if (command.namespace !in configuration.namespaces || command.payloadJson.toByteArray(Charsets.UTF_8).size > 256 * 1024)
+            throw SessionError.InvalidCommand()
+        val written = engine.execute(custody, { persist(it) }) { e ->
+            withEntropy(32) { e.beginPropose(command.namespace, command.kind, command.payloadJson, it) } }
+        WriteReceipt.Saved(operationId(written.stores) ?: "") to build()
+    }
+    /** What is suggested in [namespace] and waits for a person, oldest first. */
+    suspend fun suggestions(namespace: String): List<Suggestion> = onLane {
+        proposalList(namespace).filter { it["state"] == "pending" }.map { row ->
+            fun text(name: String) = row[name] as? String ?: throw SessionError.NotReady()
+            val chatApp = (row["chatApp"] as? Map<*, *>)?.let { app -> (app["id"] as? String)?.let { Suggestion.ChatApp(it, app["callsItself"] as? String ?: "") } }
+            Suggestion(text("id"), text("namespace"), text("kind"), text("proposer"), Json.write(row["payload"]), chatApp)
+        }
+    }
+    private suspend fun proposalList(namespace: String): List<Map<*, *>> {
+        val rows = Json.parse((engine ?: throw SessionError.NotReady()).run { it.proposalsJson(namespace) }) as? List<*> ?: throw SessionError.NotReady()
+        return rows.map { it as? Map<*, *> ?: throw SessionError.NotReady() }
+    }
+    /** Whether this device holds all it should of the library: a readable list alone can't rule out missing suggestions. */
+    @JvmSynthetic internal suspend fun suggestionReadComplete(): Boolean = onLane {
+        val open = engine ?: return@onLane false
+        val whole = try { open.run { e ->
+            val status = e.status()
+            val stats = e.stats()
+            status.kind == StatusKind.OK && !status.rollback && status.stopped == null && stats.unreadPaths == 0uL &&
+                stats.skippedReads == 0uL && e.missingCovered().isEmpty() && e.sourceFaults().isEmpty()
+        } } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+        whole && engine === open && !locked
+    }
+    /** What the library holds for the answer [accept] to suggestion [id], and to [registrationId] when one row covered both. */
+    @JvmSynthetic internal suspend fun suggestionOutcome(namespace: String, id: String, registrationId: String?, accept: Boolean): SuggestionOutcome = onLane {
+        val rows = proposalList(namespace)
+        if (!suggestionReadComplete()) return@onLane SuggestionOutcome.Unknown
+        fun accepted(target: String): Boolean? = when (rows.firstOrNull { it["namespace"] == namespace && it["id"] == target }?.get("state")) {
+            "accepted" -> true
+            "declined" -> false
+            else -> null
+        }
+        val decision = accepted(id) ?: return@onLane SuggestionOutcome.Unknown
+        if (registrationId != null) {
+            val details = accepted(registrationId) ?: return@onLane SuggestionOutcome.Unknown
+            if (details != decision) return@onLane SuggestionOutcome.Split(details)
+        }
+        if (decision == accept) SuggestionOutcome.Matches else SuggestionOutcome.Differs
+    }
+    /** Accepts or declines suggestions in one namespace, in one signed record. An accepted one then counts as its writer's. */
+    suspend fun resolve(namespace: String, proposals: List<String>, accept: Boolean, observed: Long): Pair<WriteReceipt, SessionSnapshot> = gated {
+        val may = namespace in configuration.namespaces && AccessKind.WRITE in configuration.access && proposals.size in 1..64
+        val (engine, custody) = writable(observed, namespace.takeIf { may && it in OWNERS })
+        if (!may) throw SessionError.InvalidCommand()
+        val written = engine.execute(custody, { persist(it) }) { e ->
+            withEntropy(32) { e.beginResolution(namespace, accept, proposals, it) } }
+        WriteReceipt.Saved(operationId(written.stores) ?: "") to build()
+    }
+
+    /**
+     * Which apps open a library, which is the default, and its translations are written only by the owner's own devices
+     * (`kinds/library.kinds.json`). A device that holds the owner's key says so itself (`member.link`) when it is about to
+     * write that or to answer a suggestion there, yes or no, once for each key: the mark ends with the key that made it, and lasts otherwise. It also lets the device
+     * write what else is the owner's alone, such as access tiers. The core refuses any other device. Returns the engine that
+     * has read the change.
+     */
+    private suspend fun markOwnersDevice(engine: ColophonEngine, namespace: String): ColophonEngine {
+        val member = memberId ?: return engine
+        val own = try { KeyCustody.keyId(ownerController) } catch (e: CancellationException) { throw e } catch (_: Exception) { return engine }
+        if (engine.run { e -> e.writeDenial(namespace) != null || e.ownersMark(member, own, namespace) != "needed" }) return engine
+        // A library from before 1.0 needs an address in the mark, and one with no home has none to give.
+        val home = engine.run { it.homes() }.firstOrNull { it.primary }?.endpoints?.firstOrNull()?.trimEnd('/') ?: ""
+        withOwner { owner, custody, ownerId ->
+            val proof = owner.execute(custody) { it.beginMemberLinkProof(owner.account, member, home, ByteArray(0)) }.artifact
+                ?: throw SessionError.NotReady()
+            val link = mapOf("act" to "member.link", "args" to mapOf("proof" to RawJson(proof.toString(Charsets.UTF_8))))
+            val plan = Json.obj(owner.run { refusable { it.lawPreviewJson(Json.write(mapOf("operation" to "do") + link)) } })
+            // Under rules that wait it would be asked for again at every write.
+            if (plan?.get("held") != false) throw SessionError.InvalidCommand(
+                "This library's rules make the owner's devices wait to be marked as the owner's. Do that first.")
+            doActs(owner, custody, ownerId, listOf(link))
+        }
+        if (reconcile().phase != SessionPhase.Ready) throw SessionError.NotReady()
+        return this.engine ?: throw SessionError.NotReady()
+    }
+    /** Signs one command this session may write (its namespace, a payload within its ceiling) and stores it. */
+    private suspend fun sign(command: DomainCommand, claimedMs: Long?, engine: ColophonEngine, custody: KeyCustody,
+                             recording: (suspend (String) -> Unit)? = null): WriteReceipt {
         if (command.namespace !in configuration.namespaces || AccessKind.WRITE !in configuration.access) throw SessionError.InvalidCommand()
-        val ceiling = if (command.kind == "colophon.blobPublish") 1024 * 1024 else 256 * 1024
-        if (command.payloadJson.toByteArray(Charsets.UTF_8).size > ceiling) throw SessionError.InvalidCommand()
-        val written = engine.execute(custody, persistOn(null)) { e -> withEntropy(32) {
+        if (!fits(command)) throw SessionError.InvalidCommand()
+        val keep: suspend (Written) -> Unit = { finished ->
+            operationPath(finished.stores)?.let { path ->
+                try { recording?.invoke(path) } catch (e: Exception) {
+                    // The engine holds a write the disk never will: read the library again.
+                    engine.discard(); this.engine = null
+                    throw e
+                }
+            }
+            persist(finished)
+        }
+        val written = engine.execute(custody, keep) { e -> withEntropy(32) {
             if (claimedMs != null) e.beginWriteClaimed(command.namespace, command.kind, command.payloadJson, claimedMs, it)
             else e.beginWrite(command.namespace, command.kind, command.payloadJson, it)
         } }
-        WriteReceipt.Saved(operationId(written.stores) ?: "") to build()
+        return WriteReceipt.Saved(operationId(written.stores) ?: "")
     }
+
+    /** Whether the library's records here hold [path], a batch a failure left half done completed first. */
+    suspend fun holds(path: String): Boolean = onLane { storage().holds(path) }
 
     suspend fun query(namespace: String, name: String, argumentsJson: String): String = onLane {
         val engine = engine ?: throw SessionError.NotReady()
         queryResult(engine.run { it.queryJson(namespace, name, argumentsJson) })
+    }
+    /** The writes an import makes in the library as it is now, as the core's shared import decides them. */
+    suspend fun booksImportPlan(names: List<String>, lengths: List<UInt>, data: ByteArray, chosenJson: String): String = onLane {
+        (engine ?: throw SessionError.NotReady()).run { it.booksImportPlan(names, lengths, data, chosenJson) }
     }
     /** The namespace's whole fold as the engine reports it (`view_json`), unchanged. */
     suspend fun view(namespace: String): String = onLane {
@@ -1234,7 +2005,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     // Exchange
 
     private fun transportFor(home: Home): HomeConfiguration? =
-        homeConfigurations.firstOrNull { configured -> home.endpoints.any { it.trim('/') == configured.endpoint.trim('/') } }
+        homeConfigurations.firstOrNull { configured -> home.endpoints.any { LibraryAddress.samePlace(it, configured.endpoint) } }
+
+    /** Where the close that [reader] signed goes: the home it names, at that home's own address. */
+    @JvmSynthetic internal suspend fun closingTransport(reader: ColophonEngine, request: HttpRequest): HomeTransport {
+        val home = reader.run { it.exchangeHomes() }.firstOrNull { it.id == request.home } ?: throw CombineFailure.HomeRequired()
+        val configured = transportFor(home)?.takeIf { it.isAllowed && pending(home.id) == null } ?: throw CombineFailure.HomeRequired()
+        if (!request.url.startsWith(base(configured.endpoint) + "/")) throw CombineFailure.HomeRequired()
+        return configured.transport
+    }
 
     private class ClosingOwner(val engine: ColophonEngine, val custody: KeyCustody, val id: String, val device: ColophonEngine)
 
@@ -1243,28 +2022,32 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         it.path.startsWith("state/") || it.path.startsWith("ops/") || it.path.startsWith("authority/")
     }
 
-    private suspend fun refreshOwner(owner: ColophonEngine): Set<MediumEntry> {
+    @JvmSynthetic internal suspend fun refreshOwner(owner: ColophonEngine): Set<MediumEntry> {
         val entries = storage().listing()
         owner.run { it.refresh(listed(entries)) }
         withContext(NonCancellable) { for (written in owner.run { it.recordDue() }) persist(written, owner) }
         return signingInputs(entries)
     }
 
-    private suspend fun settleRemoval(owner: ClosingOwner, homes: List<Home>): Set<MediumEntry> {
+    private suspend fun settleRemoval(owner: ClosingOwner, homes: List<Home>, change: String?): Set<MediumEntry> {
         if (owner.engine.run { it.exchangeHomes() } != homes) throw SessionError.StaleRevision()
         val expected = homes.map { it.id }.toSet()
         val inputs = if (expected.isEmpty()) gated { refreshOwner(owner.engine) } else {
             var settled: Set<MediumEntry>? = null
-            for (attempt in 1..HomeLimits.PASSES) {
+            for (attempt in 1..HomeLimits.FINAL_PASSES) {
                 val sweep = exchange(owner) ?: break
-                if (sweep.failed || sweep.stopped || sweep.unauthorized ||
-                    sweep.faults.isNotEmpty() || sweep.issues.isNotEmpty()) break
-                if (sweep.settledHomes != expected) continue
+                // A long list of changes is read in parts, and a pass takes a bounded number of steps: the next goes on from there.
+                val short = sweep.issues.isNotEmpty() && sweep.issues.all { it.problem is HomeProblem.TooManySteps }
+                if (sweep.stopped || sweep.unauthorized || (!short && (sweep.failed || sweep.issues.isNotEmpty())) ||
+                    sweep.faults.any { it.fault.kind != ExchangeFaultKind.MORE }) break
+                if (short || sweep.faults.isNotEmpty() || sweep.settledHomes != expected) continue
+                val last = change?.let { owner.engine.run { e -> e.lawLastPositions(it, listOf(owner.id)) } }.orEmpty()
+                if (last.isNotEmpty()) { gated { persist(last, owner.engine) }; continue }
                 // A later home can supply a record the first home had not seen.
                 settled = sweep.signingInputs
                 if (settled != null) break
             }
-            settled ?: throw SessionError.NotReady("Sync all homes before removing a member.")
+            settled ?: throw SessionError.NotReady("Sync with every home first.")
         }
         owner.engine.run { e ->
             val status = e.status()
@@ -1279,13 +2062,25 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                          var changed: Boolean = false, var unauthorized: Boolean = false,
                          /** A retry deadline also applies when the issue itself is WaitingForApproval. */
                          var unavailable: Boolean = false,
-                         var failed: Boolean = false,
+                         /** The library names homes, and this device has a way to none of them. */
+                         var noHomeHere: Boolean = false,
                          /** The account is stopped (a final layout raise this device verified, spec §1 "A stop"): no pass runs, and a pass that brought the stop in ended there. Not a failure. */
                          var stopped: Boolean = false) {
         val settledHomes = mutableSetOf<String>()
         /** The soonest time (ms) a home asked to be contacted again (`Retry-After`, or the engine's time for a busy home): the next exchange runs then. */
         var retryAtMs: Long? = null
         var signingInputs: Set<MediumEntry>? = null
+        /** The faults of the last pass with each home. Each pass reads the home anew, so what an earlier one left open and this one didn't is done. */
+        val standing = ArrayList<HomeFault>()
+        private fun any(bearing: SyncBearing) = faults.any { it.bearing == bearing } || issues.any { it.problem.bearing == bearing }
+        /** No sync: something could not be read or trusted, or nothing was sent. */
+        val failed: Boolean get() = any(SyncBearing.FAILS) ||
+            standing.filter { it.fault.kind == ExchangeFaultKind.CURSOR_RESET }.groupBy { it.home }.values.any { it.size > 1 }
+        /** A home will answer later. */
+        val offline: Boolean get() = unavailable || any(SyncBearing.UNAVAILABLE)
+        /** Nothing went wrong, and it is no sync all the same: a home said no to something, or something is left for the next one. */
+        val leftOpen: Boolean get() = noHomeHere || any(SyncBearing.REFUSED) ||
+            (standing.map { it.bearing } + issues.map { it.problem.bearing }).any { it == SyncBearing.LEAVES_OPEN }
     }
 
     /** Tests only: answers `exchange_next` for a home instead of the engine when it returns a step. */
@@ -1295,7 +2090,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      * One exchange with every home. The network calls run outside the gate; each engine step and the persistence of
      * its stores run inside it, so an unpersisted answer is never visible to a refresh. A home is held to [HomeLimits].
      */
-    suspend fun exchange(): ExchangeResult? = exchange(null)
+    suspend fun exchange(): ExchangeResult? = exchanging.withLock { exchange(null) }
+    /** The engine holds one outstanding request per home: a pass the scheduler runs and one a journey's step runs take turns. */
+    private val exchanging = Mutex()
     private suspend fun exchange(owner: ClosingOwner?): ExchangeResult? = onLane {
         if (owner == null) gated { if (engine == null) reconcile() }
         val engine = owner?.engine ?: engine ?: return@onLane null
@@ -1309,13 +2106,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val homes = engine.run { it.exchangeHomes() }
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         val awaitingApproval = runCatching { engine.run { it.me() }.kind == StandingKind.UNKNOWN }.getOrDefault(false)
+        result.noHomeHere = homes.isNotEmpty() && homes.all { transportFor(it) == null }
         for (home in homes) {
             val configured = transportFor(home) ?: continue
             if (deferred(home.id, result)) continue
             retry.remove(home.id)
             if (!configured.isAllowed) {
                 result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint)))
-                result.failed = true
                 continue
             }
             // The pass starts from fresh local state.
@@ -1334,6 +2131,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             val started = System.nanoTime()
             var progress = true
             var passIndex = 0
+            var passFaults = result.faults.size
             var stopped: HomeProblem? = null
             var problemHome = home.id
             var recovered = false
@@ -1344,7 +2142,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             // run passes until one moves nothing, at most HomeLimits.PASSES.
             homeLoop@ while (progress && passIndex < HomeLimits.PASSES) {
                 if (owner != null && passIndex > 0) passInputs = gated { refreshOwner(engine) }
-                progress = false; passIndex++
+                progress = false; passIndex++; passFaults = result.faults.size
                 var steps = 0
                 while (true) {
                     steps++
@@ -1357,6 +2155,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                     }
                     when (step.kind) {
                         ExchangeStepKind.DONE -> {
+                            if (owner == null && engine.run { it.exchangeHistoryRead(home.id) }) aHomeWasRead = true
                             if (owner != null && !progress) {
                                 if (result.settledHomes.isEmpty()) result.signingInputs = passInputs
                                 else if (result.signingInputs != passInputs) result.signingInputs = null
@@ -1477,7 +2276,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                                     result.issues.add(HomeIssue(fault.home, HomeProblem.AuthorityDeferred(warning)))
                                     continue
                                 }
-                                result.faults.add(HomeFault(if (peerHead) destination else fault.home, fault))
+                                val named = HomeFault(if (peerHead) destination else fault.home, fault)
+                                result.faults.add(named)
                                 if (fault.kind == ExchangeFaultKind.UNAUTHORIZED) result.unauthorized = true
                             }
                             if (report.store.isNotEmpty() || report.changes.reorganized || report.changes.authorityToSeq != report.changes.authorityFromSeq || report.changes.namespaces.isNotEmpty()) {
@@ -1520,15 +2320,10 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 }
                 throw e
             }
+            result.standing.addAll(result.faults.drop(passFaults))
             val problem = stopped
             if (problem != null) {
                 result.issues.add(HomeIssue(problemHome, problem))
-                when (problem) {
-                    is HomeProblem.TooSlow -> result.unavailable = true
-                    HomeProblem.StillWaiting, is HomeProblem.TooManySteps, is HomeProblem.CallNotBound,
-                    is HomeProblem.ResponseTooLarge, is HomeProblem.InsecureEndpoint -> result.failed = true
-                    else -> Unit
-                }
             }
             if (abandon && !result.unauthorized) result.unavailable = true
             if (abandon || problem != null) abortPass(engine, home.id)
@@ -1608,6 +2403,30 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         written.artifact ?: throw AccountException.Internal("internal", "a call returned no envelope")
     }
 
+    /**
+     * A `colophon.home.read` call at this session's first home, signed by this device's member key with no links and judged
+     * by the core first: what the home's inbox of join requests takes to list the waiting requests, or to decline the one
+     * of [declining] ([HomeInbox]). The call's bytes, and the home's endpoint.
+     */
+    suspend fun inboxCall(declining: String?): Pair<ByteArray, String> = gated {
+        if (engine == null) reconcile()
+        val engine = engine; val custody = memberCustody; val id = memberId; val home = homeConfigurations.firstOrNull()
+        if (engine == null || custody == null || id == null || home == null) throw SessionError.NotReady()
+        if (declining != null && !MEMBER_ID.matches(declining)) throw SessionError.InvalidCommand()
+        val method = if (declining == null) "GET" else "POST"
+        val path = if (declining == null) "/requests" else "/requests/$declining/decline"
+        val audience = base(home.endpoint)
+        val signing = custody.provider(id).publicKeys().signing
+        val at = nowMs
+        engine.run { it.advance(at) }
+        // The SHA-256 of the empty body, as the home binds the call (`home_call_args`).
+        val empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        val args = Json.write(mapOf("method" to method, "path" to path, "body" to empty))
+        val target = CallTarget(listOf(audience), listOf(), listOf(), listOf(audience))
+        val written = engine.execute(custody) { e -> withEntropy(32) { e.beginCall(signing, listOf(), audience, "colophon.home.read", args, target, it) } }
+        (written.artifact ?: throw AccountException.Internal("internal", "a call returned no envelope")) to home.endpoint
+    }
+
     /** The configured transport of the home `home` (matched by its endpoints), if any: where its ticket requests go. */
     suspend fun transportOf(home: String): HomeTransport? = onLane {
         val engine = engine ?: return@onLane null
@@ -1615,13 +2434,36 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     }
 
     /** Records transitions that came due (§8.7) and puts in force the changes of law this device signed that are due. A schedule calls it; refresh calls it too. */
-    suspend fun recordDue(): SessionSnapshot = gated {
-        val engine = engine ?: return@gated reconcile()
-        val at = nowMs
-        engine.run { it.advance(at) }
-        withContext(NonCancellable) { for (written in engine.run { it.recordDue() }) persist(written) }
-        enactOwnDue(engine) { persist(it) }
-        build()
+    suspend fun recordDue(): SessionSnapshot = byItself { recordAllDue() }
+    private suspend fun recordAllDue(): SessionSnapshot {
+        val tried = HashSet<String>()
+        var next = gated {
+            val engine = engine
+            if (engine == null || locked) return@gated null
+            val at = nowMs
+            engine.run { it.advance(at) }
+            withContext(NonCancellable) { for (written in engine.run { it.recordDue() }) persist(written) }
+            nextOwnDue(tried)
+        }
+        while (next != null) {
+            val id = next
+            tried.add(id)
+            try { enactChange(id, automatic = true) } catch (_: SessionError.NotReady) {
+                // A home could not be heard, or the library moved on meanwhile: it stays waiting for the next time.
+            } catch (_: HomeTransportException.Offline) {
+            } catch (refused: SessionError.ChangeRefused) {
+                gated { engine?.let { holdOff(id, it, refused) } }
+            } catch (_: SessionError.StaleRevision) {
+            } catch (_: SessionError.LeavesBehind) { // It waits for a person.
+            } catch (_: SessionError.HomeNeedsUpdate) {
+            } catch (refused: Exception) {
+                if (refused !is AccountException && refused !is SessionError.InvalidCommand) throw refused
+                // It can't be made as signed, or not by this key alone. It is tried again once this device holds more.
+                gated { engine?.let { notHere[id] = heldNow(it) } }
+            }
+            next = gated { nextOwnDue(tried) }
+        }
+        return gated { if (engine == null) reconcile() else build() }
     }
     /** How many homes hold a verified receipt for `object`, and how many the account names. */
     suspend fun receipts(obj: String, vetoOf: String? = null): Triple<Int, Int, Boolean> = onLane {
@@ -1649,6 +2491,19 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     suspend fun currentSnapshot(): SessionSnapshot = gated { build() }
 
     companion object {
+        /**
+         * The `colophon.authority` fence: this member's own standing (who it is, when it was let in, whether it was removed,
+         * when it ends, whether it is provisional), not the length of the history. A namespace declared or another device let
+         * in no longer makes a write the person already saw go stale; what the member may write is still the engine's to
+         * admit or refuse when the write is signed.
+         */
+        fun standingFence(member: AccountMember?): ULong {
+            if (member == null) return 0uL
+            val text = listOf(member.id, member.since, member.revokedAt ?: "-", member.expiresMs ?: "-", if (member.provisional) "p" else "f").joinToString("|")
+            var hash = 0xcbf29ce484222325uL // FNV-1a
+            for (byte in text.toByteArray(Charsets.UTF_8)) hash = (hash xor byte.toUByte().toULong()) * 0x100000001b3uL
+            return hash
+        }
         /** A member's terms (§9.1, §10.1): `records` for `namespaces` (sorted; absent when there are none) and `services` when asked, keys sorted. */
         fun terms(namespaces: List<String>, access: Set<AccessKind>, expires: String?, budget: ULong?, services: List<ServiceTerms> = listOf()): String {
             val terms = LinkedHashMap<String, Any?>()
@@ -1683,25 +2538,39 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         /** Whether `services` name `purpose` at exactly `audience`. A membership proof (`colophon.membership`) needs none. */
         fun servicesCover(services: List<ServiceTerms>, audience: String, purpose: String): Boolean =
             purpose == "colophon.membership" || services.any { it.audience == audience && purposesCover(it.purposes, listOf(purpose)) }
+        /** Whether date `a` is after `b`. A date has two spellings (§2.2), with and without milliseconds, that don't sort as text; the core refuses any other. */
+        private fun isLater(a: String, b: String): Boolean {
+            fun full(date: String) = if (date.length == 20) date.take(19) + ".000Z" else date
+            return full(a) > full(b)
+        }
         /**
-         * The request's terms narrowed by `grant` (`ServiceGrant`): each granted service names an audience the request asks
-         * for with purposes it asks; `expires` is no later than a requested one; conditions are added to any the request
-         * carries. Everything else is kept. A grant wider than the request, or one that leaves no `records`, `services` or
-         * `serves`, is `InvalidCommand`.
+         * The request's terms narrowed by `grant` (`ServiceGrant`): the services it names and no other; the records it
+         * names, or as asked when it names neither records nor a service; `expires` no later than a requested one;
+         * conditions added to any the request carries. A grant wider than the request, or one that leaves no `records` or
+         * `services`, is `InvalidCommand`.
          */
-        fun narrowed(requestTerms: String, grant: ServiceGrant = ServiceGrant(services = emptyList())): String {
+        fun narrowed(requestTerms: String, grant: ServiceGrant = ServiceGrant()): String {
             val terms = LinkedHashMap(Json.obj(requestTerms) ?: throw SessionError.InvalidCommand())
-            grant.services?.let { granted ->
-                val asked = requestedServices(requestTerms)
-                for (g in granted) {
-                    val a = asked.firstOrNull { it.audience == g.audience }
-                    if (a == null || !purposesCover(a.purposes, g.purposes)) throw SessionError.InvalidCommand()
-                }
-                if (granted.isEmpty()) terms.remove("services") else terms["services"] = servicesValue(granted)
+            terms.remove("serves"); terms.remove("import")
+            val services = grant.services.orEmpty()
+            if (grant.records != null || services.isNotEmpty()) {
+                val named = grant.records.orEmpty()
+                val asked = (terms["records"] as? List<*>).orEmpty().map { it to (it as? Map<*, *>)?.get("namespace") }
+                if (!named.all { n -> asked.any { it.second == n } }) throw SessionError.InvalidCommand()
+                terms["records"] = asked.filter { it.second in named }.map { it.first }
+                if (named.isEmpty()) { terms.remove("records"); terms.remove("writes") } // the write budget is the records'
             }
+            val askedServices = requestedServices(requestTerms)
+            for (g in services) {
+                val a = askedServices.firstOrNull { it.audience == g.audience }
+                if (a == null || !purposesCover(a.purposes, g.purposes)) throw SessionError.InvalidCommand()
+            }
+            if (services.isEmpty()) terms.remove("services") else terms["services"] = servicesValue(services)
+            // Sessions sign only for services.
+            if (services.isEmpty() || !grant.sessions) terms.remove("depth")
             grant.expires?.let { expires ->
                 val held = terms["expires"] as? String
-                if (held != null && expires > held) throw SessionError.InvalidCommand()
+                if (held != null && isLater(expires, held)) throw SessionError.InvalidCommand()
                 terms["expires"] = expires
             }
             grant.conditionsJson?.let { text ->
@@ -1711,7 +2580,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 for (c in added) if (seen.add(Json.write(c))) held.add(c)
                 if (held.isNotEmpty()) terms["conditions"] = held
             }
-            if (terms["records"] == null && terms["services"] == null && terms["serves"] == null) throw SessionError.InvalidCommand()
+            if (terms["records"] == null && terms["services"] == null) throw SessionError.InvalidCommand()
             return Json.write(terms)
         }
         /** The account and the `service.endpoints` a request envelope's signed body names (empty when it does not parse). */
@@ -1737,14 +2606,13 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         fun claimable(claimedMs: Long, nowMs: Long): Boolean =
             claimedMs >= -62_135_596_800_000L && claimedMs < 253_402_300_800_000L && claimedMs <= nowMs
         /** `ops/<author>/<namespace>/<clock>-<id>.json`: the operation ID is the part after the clock. */
-        fun operationId(stores: List<Store>): String? {
-            for (s in stores) {
-                if (!s.path.startsWith("ops/")) continue
-                val name = s.path.substringAfterLast('/').removeSuffix(".json")
-                val dash = name.indexOf('-')
-                if (dash >= 0) return name.substring(dash + 1)
-            }
-            return null
+        fun operationId(stores: List<Store>): String? = operationPath(stores)?.let(::operationIdOf)
+        /** The most one [FolderMedium.pack] moves: a full batch means more are loose. */
+        fun operationPath(stores: List<Store>): String? = stores.firstOrNull { it.path.startsWith("ops/") }?.path
+        fun operationIdOf(path: String): String? {
+            val name = path.substringAfterLast('/').removeSuffix(".json")
+            val dash = name.indexOf('-')
+            return if (dash >= 0) name.substring(dash + 1) else null
         }
         /** The engine's `{"ok":true,"value":X}` outcome as the value's JSON, or `{"ok":false,"reason":...}`. */
         fun queryResult(text: String): String {

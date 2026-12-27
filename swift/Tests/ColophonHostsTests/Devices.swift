@@ -17,9 +17,12 @@ let nowPlaying = "now-playing"
          history: HistoryAccess? = nil, namespaces: [String] = [listening]) {
         self.medium = medium; self.owner = owner
         home = FileManager.default.temporaryDirectory.appendingPathComponent("colophon-hosts-\(UUID().uuidString)")
-        session = ColophonSession(configuration: SessionConfiguration(memberLabel: "Test device", namespaces: namespaces, location: .memory(medium),
+        var configuration = SessionConfiguration(memberLabel: "Test device", namespaces: namespaces, location: .memory(medium),
             privateContainer: home, keys: SoftwareKeys(), ownerController: owner, homes: homes, createWithoutHome: createWithoutHome,
-            deviceSecrets: MemoryDeviceSecrets(), history: history))
+            deviceSecrets: MemoryDeviceSecrets(), history: history)
+        // The other tests' work beside this one would hold back its exchange for a minute (`LibraryMode.budget`).
+        configuration.scheduler = LibraryScheduler(allowance: .seconds(3_600))
+        session = ColophonSession(configuration: configuration)
     }
     var id: String { session.memberID ?? "" }
     func account() throws -> SessionHostAccount { try SessionHostAccount(session: session) }
