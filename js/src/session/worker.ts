@@ -119,11 +119,12 @@ const ownerSlots = (engine: ColophonEngine): string[][] => {
   return plain<SlotInfo[]>(engine.run(e => e.slots())).map(s => s.controllers.map(c => c.id))
     .filter(ids => ids.every(id => active.some(c => c.id === id)) && ids.some(id => owners.some(c => c.id === id)));
 };
-/** The place in the library's history of the last change in what is sent to a home's `/authority`. */
+/** The place in the library's history of the last change in what is sent to a home's `/authority`; undefined where it can't be read. */
 function lastSent(sent: Uint8Array): bigint | undefined {
-  const { entries } = (sent.length > 0 ? JSON.parse(new TextDecoder().decode(sent)) : {}) as { entries?: { body: string }[] };
-  const last = entries?.at(-1);
-  return last && BigInt((JSON.parse(atob(last.body)) as { seq: number }).seq);
+  try {
+    const { entries } = JSON.parse(new TextDecoder().decode(sent)) as { entries: { body: string }[] };
+    return BigInt((JSON.parse(atob(entries.at(-1)!.body)) as { seq: number }).seq);
+  } catch { return undefined; }
 }
 /** A change that adds the key `id` and does nothing else that can be told from here. */
 const addsOnly = (c: WaitingChange, id: string): boolean => c.addsKeys.length === 1 && c.addsKeys[0]!.id === id && !c.recovery && !c.endsWriting && !c.homes

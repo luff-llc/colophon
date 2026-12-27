@@ -133,12 +133,12 @@ internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namesp
     return (if (lost && readable.isEmpty()) SessionPhase.Denied else SessionPhase.Ready) to readable
 }
 
-/** The place in the library's history of the last change in what is sent to a home's `/authority`. */
-private fun lastSent(sent: ByteArray): ULong? {
+/** The place in the library's history of the last change in what is sent to a home's `/authority`; null where it can't be read. */
+private fun lastSent(sent: ByteArray): ULong? = try {
     val last = (Json.obj(sent.toString(Charsets.UTF_8))?.get("entries") as? List<*>)?.lastOrNull() as? Map<*, *>
-    val body = last?.get("body") as? String ?: return null
-    return (Json.obj(String(Base64.getDecoder().decode(body), Charsets.UTF_8))?.get("seq") as? Number)?.toLong()?.toULong()
-}
+    val body = (last?.get("body") as? String)?.let { Base64.getDecoder().decode(it).toString(Charsets.UTF_8) }
+    (body?.let(Json::obj)?.get("seq") as? Number)?.toLong()?.toULong()
+} catch (_: IllegalArgumentException) { null }
 
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 internal class SessionRefusal(val snapshot: SessionSnapshot, val error: SessionError) : Exception(error.message)
