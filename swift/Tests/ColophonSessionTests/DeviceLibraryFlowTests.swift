@@ -2737,7 +2737,7 @@ import ColophonHosts
         let account = try #require(ownerSession.libraryID)
         let address = try await fixture.publishedAddress(of: owner)
         let place = DeviceLibraryFlow.parseAddress(address)?.home.absoluteString
-        #expect(place == home.base + "/")
+        #expect(place == home.base, "the spelling signed calls use, without the last slash")
 
         let joinerApp = fixture.app("Joiner", folder: true, items: MemoryKeychainItems(), transport: home)
         let joiner = fixture.flow(joinerApp, named: "Joiner")
