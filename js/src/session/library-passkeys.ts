@@ -130,7 +130,7 @@ export class LibraryPasskeys {
     const { flow, session } = this, kept = this.kept!;
     let done: boolean;
     try {
-      const appointed = await session.appointKey(flow.passkey(kept.key), kept.name, kept.change);
+      const appointed = await session.appointKey(flow.passkey(kept.key), kept.name, kept.change, flow.leaving);
       ({ done } = appointed);
       if (appointed.change !== undefined) { kept.change = appointed.change; await this.store.write(FILE, encode(kept)); }
     } catch (error) {

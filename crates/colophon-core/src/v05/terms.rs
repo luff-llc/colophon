@@ -919,6 +919,13 @@ mod tests {
         }
         for bad in [
             "http://a",
+            // Nothing stands before it, so `readers::needs` finds a port in every address there can be.
+            " https://a:1",
+            "home:https://a:1",
+            "https://a https://b:1",
+            "HTTPS://a:1",
+            "a:1",
+            "http://a:1",
             "https://a:",
             "https://a:0",
             "https://a:08443",

@@ -92,14 +92,21 @@ impl Session {
                 evidence.left_out()
             );
         }
+        // Nothing is signed for a home that can't read it.
+        let (behind, left) = self.engine.law_leaves_behind(&evidence)?;
+        crate::behind::homes_read(&behind)?;
+        let account = self.engine.account();
+        // Where owners decide together, this key's signature starts the change and another
+        // owner's completes it: nothing is stored in the library until then.
+        let together = !account.law_votes_suffice(evidence.change(), evidence.signers())?;
+        if together {
+            crate::behind::settle(&left)?;
+        }
         let signature = SignatureResult {
             signature: self.sign_raw(&evidence.statement_bytes())?,
             assertion: None,
         };
-        // Where owners decide together, this key's signature starts the change and another
-        // owner's completes it: nothing is stored in the library until then.
-        let account = self.engine.account();
-        if !account.law_votes_suffice(evidence.change(), evidence.signers())? {
+        if together {
             return Err(crate::cosign::ask(self, &evidence, &signature.signature)?);
         }
         let action = account.begin_law(evidence, vec![signature])?;
@@ -124,6 +131,14 @@ impl Session {
         let waits = matches!(evidence.change(), LawChange::Propose(_));
         self.adopt(env, evidence)?;
         Ok(waits.then(|| self.latest_change()))
+    }
+
+    /// Show a dry run whom the named act would leave behind.
+    pub(crate) fn foresee(&self, act: &str, args: &Value) {
+        // What stops the act itself is said when it is made.
+        if let Ok((_, left)) = self.act_evidence(act, args).and_then(|e| Ok(self.engine.law_leaves_behind(&e)?)) {
+            crate::behind::show(&left);
+        }
     }
 
     /// A named act that lets nobody in. Giving a member more is also open to a key that may do

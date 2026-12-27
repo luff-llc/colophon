@@ -193,7 +193,7 @@ test('of two removals that wait, only one can take effect: a key that changes th
   const removes = (id: string) => session.notices.waiting.find(w => w.dropsKeys.includes(id))!.id, ownRemoval = removes(own);
   await session.enactChange(removes(other));
   expect(session.notices.waiting).toEqual([]);
-  for (const asSigned of [false, true]) expect(await session.enactChange(ownRemoval, [], asSigned).then(() => 'done', () => 'refused')).toBe('refused');
+  for (const asSigned of [false, true]) expect(await session.enactChange(ownRemoval, { asSigned }).then(() => 'done', () => 'refused')).toBe('refused');
   // The last one can't be removed any more, by the flow or by the act itself.
   await flow.keys.remove(own);
   expect(flow.state.notice).toEqual({ kind: 'lastKey' });

@@ -1,7 +1,7 @@
 // A module put in, upgraded and taken out from the session (`session.modules`), against the reference relay.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { init, keyIdOf, LibraryCatalog, type MemoryMedium } from '../src/session/index.js';
+import { glue, init, keyIdOf, LibraryCatalog, type MemoryMedium } from '../src/session/index.js';
 import { recordNow } from '../src/session/records-read.js';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost, repository } from './relay-bun.ts';
@@ -77,7 +77,8 @@ test('an agent does what a module asks for until it is taken out, and its record
     }
     throw new Error(`did not settle: ${device.describe()}`);
   };
-  const owner = await Device.make({ now: clock, namespaces: ['notes'], homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+  // A device, which its home tells who follows the library: an app is not told, so its changes would name the agent.
+  const owner = await Device.make({ now: clock, memberKind: glue.AccountMemberKind.Device, namespaces: ['notes'], homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
     request: async (account: string) => { await relay.start(account, []); return relay.memberRequest(account); } }] });
   let agent: Device | undefined;
   try {
@@ -93,6 +94,7 @@ test('an agent does what a module asks for until it is taken out, and its record
     await settle(owner); await settle(agent); await settle(agent);
     await note(scribeAgent, 'a');
     await settle(agent);
+    await settle(owner); // It hears from its home which version the agent runs.
 
     const id = scribeAgent.memberId!;
     const modules = owner.session.modules;

@@ -32,6 +32,7 @@ use colophon_law::rules::Answer;
 use crate::v05::ids::AccountId;
 use crate::v05::members::Request;
 use crate::v05::pairing::ConfirmedPairing;
+use crate::v05::readers::Asks;
 use crate::v05::records::{EpochKeys, HeldRecord, Level};
 use crate::v05::slots::{PrfInput, PrfRequest, PrfResult, Slot, SlotBuild, SlotPlan, SlotTarget};
 use crate::v05::vault::VaultSeed;
@@ -139,6 +140,16 @@ pub struct PendingAction {
     /// The entry it was prepared on.
     on: Option<String>,
     info: ActionInfo,
+    /// A person chose to leave behind whoever can't read this change (`super::super::readers`).
+    pub(crate) leaves_behind: bool,
+    /// The members and homes this ends, and whether a change of law is one that only takes
+    /// ([`State::only_takes`](crate::v05::history::State)).
+    pub(crate) ends: BTreeSet<String>,
+    pub(crate) takes: bool,
+    /// Nobody asked for this just now: what is due after someone's access ended ([`Account::begin_upkeep`]).
+    pub(crate) unasked: bool,
+    /// The section in which this accepts the first suggestion of several records.
+    pub(crate) first_group_in: Option<String>,
     stage: Stage,
 }
 enum Stage {
@@ -346,6 +357,38 @@ impl PendingAction {
     pub fn account(&self) -> &AccountId {
         &self.account
     }
+    /// What the history entries this action writes ask of their readers (`readers::needs`): 0
+    /// for a record or a call, and while PRF assertions are still needed.
+    pub fn needs(&self) -> u32 {
+        let asked = self.entries_to_sign().map(|b| crate::v05::readers::needs(&b));
+        asked.max().unwrap_or(0)
+    }
+    /// What this action asks of whoever reads the library, for [`readers`](crate::v05::readers).
+    pub(crate) fn asks(&self) -> Asks {
+        let mut asks = Asks { need: self.needs(), ends: self.ends.clone(), unasked: self.unasked, ..Asks::default() };
+        asks.takes = asks.need > 0
+            && self.entries_to_sign().all(|b| match b["kind"].as_str().unwrap_or_default() {
+                "revoke" | "endSessions" | "rekey" | "suspend" => true,
+                "law" => self.takes || b["operation"] == "end" || b["operation"] == "leave",
+                _ => false,
+            });
+        asks.ends.extend(self.entries_to_sign().filter(|b| b["kind"] == "revoke").filter_map(|b| b["member"].as_str().map(str::to_owned)));
+        asks
+    }
+    fn entries_to_sign(&self) -> impl Iterator<Item = Value> + '_ {
+        self.steps()
+            .iter()
+            .filter_map(|s| serde_json::from_slice::<Value>(s.body()).ok())
+            .filter(|b| {
+                b["protocol"] == crate::v05::history::law::PROTOCOL
+                    || b["protocol"] == crate::v05::history::BEFORE_V1
+            })
+    }
+    /// Finish this action even though some members can't read what it writes, or, where it only
+    /// takes access away, a home can't. Only for a person who was shown them (`Engine::left_behind`).
+    pub fn leave_behind(&mut self) {
+        self.leaves_behind = true;
+    }
 }
 
 /// What a finished action produced: the bytes to store and publish, and what changed.
@@ -437,6 +480,11 @@ impl Account {
     fn pending_for(&self, name: &str, work: Work, steps: Vec<SigningStep>) -> PendingAction {
         PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
+            ends: BTreeSet::new(),
+            takes: false,
+            unasked: false,
+            first_group_in: None,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -768,6 +816,15 @@ impl Account {
         signers: &[String],
         seed: [u8; 32],
     ) -> Result<Option<PendingAction>> {
+        let mut due = self.due(signers, seed)?;
+        // New keys after a removal wait for nobody's say, and for no home's.
+        if let Some(action) = &mut due {
+            action.unasked = true;
+        }
+        Ok(due)
+    }
+
+    fn due(&self, signers: &[String], seed: [u8; 32]) -> Result<Option<PendingAction>> {
         let st = self.d.auth.state();
         if self.require_writable().is_err() || self.d.auth.vault_retiring() {
             return Ok(None);
@@ -1137,6 +1194,11 @@ impl Account {
         };
         let action = PendingAction {
             retained: Vec::new(),
+            leaves_behind: false,
+            ends: BTreeSet::new(),
+            takes: false,
+            unasked: false,
+            first_group_in: None,
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1670,11 +1732,13 @@ impl Account {
             }
             self.d.check_suggestion(namespace, &payload, &me)?;
         }
+        let mut first_group = false;
         if kind == "colophon.accept" {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
             self.d.check_acceptance(namespace, &targets, &me)?;
+            first_group = self.d.first_group(namespace, &targets);
         }
         // Constant work: the clock, the chain tip, the budget and the nonces come from the
         // judgement the account already holds, not from a pass over the held records.
@@ -1706,11 +1770,9 @@ impl Account {
             },
         )?;
         let steps = vec![prepared.step().clone()];
-        Ok(Ok(self.pending_for(
-            "write",
-            Work::Operation(Box::new(prepared)),
-            steps,
-        )))
+        let mut action = self.pending_for("write", Work::Operation(Box::new(prepared)), steps);
+        action.first_group_in = first_group.then(|| namespace.to_owned());
+        Ok(Ok(action))
     }
 
     /// The form a module asks of an operation of its own.
@@ -1758,6 +1820,12 @@ impl Account {
         self.d.review_suggestion(namespace, id, self.identity().id())
     }
 
+    /// Whether a version of `member` that doesn't show accepted suggestions of several records would show `namespace`
+    /// wrongly. `noted`: a home knows its version, so what the member did before says nothing more.
+    pub(crate) fn may_miss_groups(&self, namespace: &str, member: &str, noted: bool) -> bool {
+        self.d.reads_section(namespace, member) && (noted || !self.d.makes_groups(member))
+    }
+
     /// Propose a record (§11.6): admitted like a write, folded only if accepted.
     pub fn begin_propose(
         &self,
@@ -1799,7 +1867,9 @@ impl Account {
             self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }
         let steps = vec![prepared.step().clone()];
-        Ok(self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps))
+        let mut action = self.pending_for("resolution", Work::Operation(Box::new(prepared)), steps);
+        action.first_group_in = (accept && self.d.first_group(namespace, proposals)).then(|| namespace.to_owned());
+        Ok(action)
     }
 
     // -----------------------------------------------------------------------------------------
@@ -2098,7 +2168,7 @@ impl Account {
             "the action is for another account",
         )?;
         self.refuse_stale(&action)?;
-        let PendingAction { retained, account, info, stage, on } = action;
+        let PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, stage, on } = action;
         let Stage::Sign(mut stage) = stage else {
             return Err(malformed("the PRF assertions have not been provided"));
         };
@@ -2108,7 +2178,7 @@ impl Account {
         self.check_keeps(stage.keeps.as_ref())?;
         stage.work = Work::Signed(batch.finish(signatures)?, records);
         stage.steps.clear();
-        Ok(PendingAction { retained, account, info, stage: Stage::Sign(stage), on })
+        Ok(PendingAction { retained, account, info, leaves_behind, ends, takes, unasked, first_group_in, stage: Stage::Sign(stage), on })
     }
 
     /// Finish an action with the host's signatures, one per step in order: assemble, verify,

@@ -184,14 +184,15 @@ impl Account {
         };
         let held = scope_of(g);
         let mut wider = held.clone();
-        if let Some((seq, then)) = self.grant_written(g) {
-            let st = self.d.auth.state();
+        // Only what the key has beyond the grant can be new to it, and mostly there is none: then the
+        // history isn't read for when the grant was written.
+        let st = self.d.auth.state();
+        let mut beyond = st.key_scope_at(self.me.id(), &law, u64::MAX);
+        beyond.retain(|ns, access| held.get(ns) < Some(access));
+        if let Some((seq, then)) = (!beyond.is_empty()).then(|| self.grant_written(g)).flatten() {
             let had = st.key_scope_at(self.me.id(), &then, seq);
-            for (ns, access) in st.key_scope_at(self.me.id(), &law, u64::MAX) {
-                if had.get(&ns) < Some(&access) && held.get(&ns) < Some(&access) {
-                    wider.insert(ns, access);
-                }
-            }
+            beyond.retain(|ns, access| had.get(ns) < Some(access));
+            wider.extend(beyond);
         }
         let mut entry = json!({"account": account, "scope": named(&held)});
         if wider != held {

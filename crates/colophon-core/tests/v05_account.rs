@@ -5631,6 +5631,16 @@ fn a_device_hands_over_its_key_and_its_proof_in_one_step() {
         .is_err());
     let evidence = add(&offered).unwrap();
     assert!(evidence.unproven_keys().unwrap().is_empty());
+    // The new key may sign the change that brings it in, and its signature is checked as any other's.
+    let both = [f.d.clone(), new.clone()];
+    let args = json!({"key": offered, "standing": "owner"});
+    let signed = f.account.begin_act("device.add", &args, vec![], &both, None).unwrap();
+    let votes = f.host.vote(&signed);
+    for (id, vote) in both.iter().zip(&votes) {
+        f.account.check_law_signature(&signed, id, vote).unwrap();
+    }
+    assert!(f.account.check_law_signature(&signed, &new, &votes[0]).is_err());
+    f.account.begin_law(signed, votes).unwrap();
     let action = f
         .account
         .begin_law(evidence.clone(), f.host.vote(&evidence))

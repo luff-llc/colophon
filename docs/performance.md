@@ -67,6 +67,11 @@ Neither step made creating a library, writing 200 notes or opening it again meas
 - `wasm-opt -Os` (Binaryen 134), on the module before both steps, makes it smaller raw (10,542,548 bytes)
   but larger over the network than removing the names alone (gzip 3,811,224).
 
+The budget was raised on 27 December from 11,950,000 raw and 3,650,000 gzip to 12,580,000 and 3,840,000, for a
+module of 11,979,783 and 3,658,116 (GitHub's build). The last two changes that took room are the
+apps' own features (#288: 136,609 raw) and who follows a library (95,929). Compared function by function, the last one is its own code: no new dependency, and nothing
+built again for each type.
+
 Without its names a stack trace shows `wasm-function[123]`. The module cargo leaves in the target
 directory keeps them.
 

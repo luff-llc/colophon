@@ -461,9 +461,13 @@ fn answer(env: &mut Env, s: &mut Session, v: &Value, yes: bool, dry: bool) -> Cl
     let first = raw(&signature(&v["signature"])?);
     account.check_law_signature(&evidence, &evidence.signers()[0], &first)?;
     env.say(&format!("\"{by}\" asks you to sign this change:\n{text}"));
+    let (behind, left) = s.engine.law_leaves_behind(&evidence)?;
+    crate::behind::homes_read(&behind)?;
     if dry {
+        crate::behind::show(&left);
         return Ok(ok(json!({"ok": true, "dryRun": true, "by": by, "shows": shows}), "Nothing signed.".into()));
     }
+    crate::behind::settle(&left)?;
     let mine = s.sign_raw(&evidence.statement_bytes())?;
     let action = account.begin_law(evidence, vec![first, raw(&mine)])?;
     crate::owner::agree(env, s, yes, "Sign it? [y/N] ", "nothing signed")?;

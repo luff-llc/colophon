@@ -25,7 +25,7 @@ export { QueryRefusal } from './records-read.js';
 export { bookDetail, changedBooks, compactBooks, setBookPlace, setHoldingCommand, type BookChange, type BookCover, type BookDetail, type BookFormat, type BookHeads, type BookHolding, type BookOwnership, type BookPlace, type BookStatus, type BookValue, type ChangedBooks, type CompactBookRow, type SeenBooks } from './books.js';
 export * from './books-lookup.js';
 export * from './books-import.js';
-export { attachPageLifecycle, dayWords, gateContent, GateActionWords, momentWords, performGateAction, StoppedWords, TestLibraryWords, WaitingWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
+export { attachPageLifecycle, CannotFollowWords, dayWords, gateContent, GateActionWords, momentWords, performGateAction, StoppedWords, TestLibraryWords, WaitingWords, type GateAction, type GateContent, type PageLifecycleOptions } from './gate.js';
 export { ColophonEngine } from './engine.js';
 export type { ExchangeResult } from './worker.js';
 export { narrowedTerms } from './worker.js';
@@ -33,7 +33,7 @@ export { type JoinRequest, type JoinRequestList, type JoinRequests } from './joi
 export { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFETIME_MS, type HomeInboxStatus } from './home-inbox.js';
 export { LibraryFlow, type LibraryFlowCause, type LibraryFlowNotice, type LibraryFlowOptions, type LibraryFlowState } from './library-flow.js';
 export { type LibrarySuggestion, type LibrarySuggestions, type SuggestionAnswer, type SuggestionList } from './library-suggestions.js';
-export { AccessWords, KeysWords, LetInWords, LibraryFlowWords, partWords, SuggestionsWords } from './library-words.js';
+export { AccessWords, KeysWords, LeavingBehindWords, LetInWords, LibraryFlowWords, partWords, SuggestionsWords } from './library-words.js';
 export { type LibraryPasskeys, type PendingPasskey } from './library-passkeys.js';
 export { type AccessEnd, type LibraryAccess, type LibraryAppAccess, type MoreAccess, type RenewalResult } from './library-access.js';
 export { type LibraryDevice, type LibraryDevices, type MemberAccess } from './library-devices.js';

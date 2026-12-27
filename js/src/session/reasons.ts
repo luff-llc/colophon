@@ -13,6 +13,8 @@ export type LibraryReason =
   | { code: 'homeRefusedChanges'; refusal: LibraryHomeRefusal }
   | { code: 'testLibraryEnded'; endedMs: number }
   | { code: 'removed'; sinceMs: number | null; canStillRead: boolean }
+  | { code: 'cannotFollow'; sinceMs: number }
+  | { code: 'appAccessEnded'; sinceMs: number | null; removed: boolean }
   | { code: 'unexpected'; typeName: string }
   | { code: 'notSyncing' | 'updateRequired' | 'keysUnavailable' | 'deviceFull' | 'storageUnavailable' | 'homeGone' | 'libraryChanged'
       | 'passkeyCancelledMadeLibrary' | 'passkeyLibraryNotReached' | 'passkeyNotForLibrary' | 'passkeyForAnotherLibrary'
