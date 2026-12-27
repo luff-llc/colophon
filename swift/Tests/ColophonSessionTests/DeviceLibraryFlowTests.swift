@@ -2187,6 +2187,8 @@ import ColophonHosts
         try await session.addController(SoftwareKeys(), label: "Laptop", roles: [.approve])
         let taken = try #require(try app.keychain.historyMark(of: account))
         #expect(taken.seq == UInt64(home.entryCount))
+        // The home's own head has shown it. Without that a head one entry short only means the entry is sent once more.
+        try #require(await session.sync() == .synced, "\(session.homeFaults)")
         home.wrongHead = head
         #expect(await session.sync() == .failed, "\(session.homeFaults)")
         #expect(try app.keychain.historyMark(of: account) == taken)
