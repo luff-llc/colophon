@@ -1659,6 +1659,13 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func latestEpoch(namespace: String) throws  -> UInt64
     
     /**
+     * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
+     */
+    func lawAppJson(nonce: String) throws  -> String?
+    
+    /**
      * The warnings a draft law would raise: `{"warnings", "text"}`.
      */
     func lawCheckJson(draftJson: String) throws  -> String
@@ -3373,6 +3380,21 @@ open func latestEpoch(namespace: String)throws  -> UInt64  {
     uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(namespace),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * This key's own entry for the app `app.add` founds with `nonce`: `{"account", "scope"}`,
+     * or `None` while the law has none. With `"widen"` it is the scope to write with `app.access`:
+     * what the key was given since the entry was last written is added to it.
+     */
+open func lawAppJson(nonce: String)throws  -> String?  {
+    return try  FfiConverterOptionString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_law_app_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(nonce),uniffiCallStatus
     )
 })
 }
@@ -25612,6 +25634,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() != 3767) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_law_app_json() != 22606) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_law_check_json() != 7767) {

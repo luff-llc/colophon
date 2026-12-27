@@ -237,7 +237,7 @@ validates bytes and current authorization. A missing blob is never a blank artic
 | `setState` | `id;consumption:enum?,retention:enum?,expect:Rev?` | Item state CAS, preserve missing values; explicit nullable initial state only at capture. |
 | `editMetadata` | `id;title,creator,summary,collection:Text?,tags:Text[]?,expect:Rev?` | Metadata CAS; creator avoids authenticated author collision; empty tags/collection clear. |
 | `delete` | `id,expectActivity:Rev` | Exact **current** item activity required, permanent tombstone. Structural old witness acceptance is not the new rule. |
-| `retainSource` | `id,item,manifest:SourceManifest;select:Bool=false,expect:Rev?` | Immutable version, validate typed metadata/Blob descriptors, exact source head for selection; item must exist. No extraction inside reducer. |
+| `retainSource` | `id,item,manifest:SourceManifest;select:Bool=false,expect:Rev?` | Immutable version, validate typed metadata/Blob descriptors, exact source head for selection; item must exist. No extraction inside reducer. With `select` at a stale head nothing is retained: the row in `conflicts` holds the manifest, and marks made on that copy wait. Writing the same source again without `select` retains it and frees them. |
 | `selectSource` | `item,source:ID,expect:Rev\|null` | Exact source selection head; retain all prior versions. |
 | `position` | `item,source:ID,position:AnchorPosition;expect:Rev?` | Separate position head CAS; validate source binding and range shape; deliberate backwards reading allowed. |
 | `reviseAnnotation` | `id,thread,item,source:ID,parents:Rev[],action:create\|edit\|relocate\|resolve\|delete,anchor:Anchor,text` | Immutable DAG nodes, exact referenced parents; concurrent siblings kept. Resolve names all observed heads; terminal delete, late alternatives retained; explicit copy-as-new for recovery. |
@@ -311,7 +311,7 @@ values retrieved only by single-record queries. Any head array too large returns
 
 | Query(arguments) | Result value / ordering | UI path |
 | --- | --- | --- |
-| `items(query:ViewQuery,cursor?,limit?)` | Page ItemRow; requested sort then ID | Home/search/saved views, indexed filters; host savedText index joined by ID |
+| `items(query:ViewQuery,cursor?,limit?)` | Page ItemRow; requested sort then ID | Home/search/saved views, indexed filters. `search`, `source` and `availability` need the host: `colophon_saved::host` answers them over the engine, and the fold alone says `hostSearchIndexRequired` |
 | `item(id,includeDeleted:Bool=false)` | `{item:Attributed,heads:{state,metadata,source,position,activity},selectedSource?,metadataOnly:Bool,extensions}` | Details, pre-write CAS, reader destination |
 | `readingCounts(query?:ViewQuery)` | `{total,readingNow,unread,finished,archived,deleted,sourceOnly,notes,conflicts}` | Badges, empty-state headings |
 | `sources(item,kind:versions\|images,source?:ID,cursor?,limit?)` | Page SourceManifest or ImageAsset descriptor, source creation order/ID | Source picker/images; never embedded blob bytes |

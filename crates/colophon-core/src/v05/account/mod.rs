@@ -2144,7 +2144,9 @@ impl Account {
     /// are exactly those the judgement now yields, as a prefix.
     /// Takes back the folds of a saved state. `saved` is the state's text as the part held it: kept as the fold's
     /// snapshot at its length, so a late record rewinds there and resuming serializes nothing.
-    pub(crate) fn import_folds(&mut self, folds: Vec<FoldBack>) {
+    /// Returns the namespaces whose state is not taken, as one its module has outgrown: they fold from their records.
+    pub(crate) fn import_folds(&mut self, folds: Vec<FoldBack>) -> Vec<String> {
+        let mut refused = Vec::new();
         for FoldBack { snap: s, saved, state, hashes } in folds {
             // Read back as a module's, before the history was known; a namespace whose kinds the history declares
             // folds by those instead.
@@ -2152,7 +2154,10 @@ impl Account {
                 None => state,
                 kinds => crate::domain::State::restore(&s.namespace, kinds, self.modules(), text(&saved)),
             };
-            let Ok(state) = state else { continue };
+            let Ok(state) = state else {
+                refused.push(s.namespace);
+                continue;
+            };
             let at = crate::engine::Snapshot {
                 position: s.order.len(),
                 digest: hashes.last().copied().unwrap_or([0; 32]),
@@ -2179,6 +2184,7 @@ impl Account {
                 ),
             );
         }
+        refused
     }
     /// The record-layer view of the verified history, for the engine (crate-private: it holds
     /// no secret, but the engine must not take verified state from a caller, so it reads this).

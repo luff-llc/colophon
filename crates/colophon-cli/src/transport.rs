@@ -41,6 +41,24 @@ pub trait Transport {
 
     /// From now on no request goes on past `end`, for whoever waits for it no longer than that; None lifts it.
     fn until(&mut self, _end: Option<Instant>) {}
+
+    /// The address to open a home's stream at, given the `wss://` (or `ws://`) URL the engine
+    /// built: the URL itself, once it may be reached by the same rule as a request.
+    fn stream_url(&self, url: &str) -> Result<String, String> {
+        allowed_url(&http_form(url)?, false)
+            .map_err(|_| "the home's stream address may not be reached".to_string())?;
+        Ok(url.to_string())
+    }
+}
+
+/// A WebSocket URL as the HTTP URL of the same place. The URL carries a ticket, so an error
+/// never repeats it.
+fn http_form(url: &str) -> Result<String, String> {
+    match url.split_once("://") {
+        Some(("wss", rest)) => Ok(format!("https://{rest}")),
+        Some(("ws", rest)) => Ok(format!("http://{rest}")),
+        _ => Err("the home's stream has no WebSocket address".into()),
+    }
 }
 
 /// Why there is no socket.
@@ -307,6 +325,14 @@ pub fn local_home(origin: &'static str, port: std::num::NonZeroU16) -> Box<dyn T
         fn until(&mut self, end: Option<Instant>) {
             self.inner.until(end);
         }
+        fn stream_url(&self, url: &str) -> Result<String, String> {
+            let path = http_form(url)?
+                .strip_prefix(self.origin)
+                .filter(|s| s.starts_with('/'))
+                .map(str::to_string)
+                .ok_or_else(|| format!("expected test home {}", self.origin))?;
+            Ok(format!("ws://127.0.0.1:{}{path}", self.port))
+        }
     }
 
     let config = HttpTransport::config_builder().proxy(None).build();
@@ -334,6 +360,11 @@ impl Transport for HttpTransport {
         self.end = end;
     }
 
+    fn stream_url(&self, url: &str) -> Result<String, String> {
+        allowed_url(&http_form(url)?, self.loopback_http)
+            .map_err(|_| "the home's stream address may not be reached".to_string())?;
+        Ok(url.to_string())
+    }
     fn send(&mut self, req: &HttpRequest) -> Result<Response, String> {
         allowed_url(&req.url, self.loopback_http)?;
         let mut b = ureq::http::Request::builder()

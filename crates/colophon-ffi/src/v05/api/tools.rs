@@ -529,6 +529,24 @@ mod tests {
         assert_eq!(answer["error"]["code"], -32602);
     }
 
+    /// `query_json` answers for the device itself. A chat app's call only gets there through this step, which hands
+    /// back no tool the device's own list lacks: neither an article's text nor a search through saved articles.
+    #[test]
+    fn a_chat_app_reads_no_saved_article_the_device_does_not_offer() {
+        let answer = |step: &ToolsStep| serde_json::from_str::<Value>(&step.answer).unwrap();
+        for tool in ["reading.saved__text", "reading_saved__text", "reading.saved__items", "reading_saved__items"] {
+            let step = begin(&call(tool), &device(), true, true);
+            assert!(step.answered && step.namespace.is_empty() && step.name.is_empty(), "{tool}");
+            assert_eq!(answer(&step)["error"]["code"], -32602, "{tool}");
+        }
+        // Where the device reads saved articles, the same call is handed back for it to answer.
+        let item = Spec { name: "reading.saved__item".into(), ..device()[0].clone() };
+        let reader = colophon_saved::host::with_tools(vec![item]);
+        let step = begin(&call("reading_saved__text"), &reader, false, false);
+        assert_eq!((step.answered, step.namespace.as_str(), step.name.as_str()), (false, "reading.saved", "text"));
+        assert!(colophon_saved::host::with_tools(device()).iter().all(|t| !t.name.starts_with("reading.saved__")));
+    }
+
     #[test]
     fn the_list_shows_reads_and_proposals_and_a_notification_needs_nothing() {
         let list = br#"{"jsonrpc":"2.0","id":"l","method":"tools/list"}"#;

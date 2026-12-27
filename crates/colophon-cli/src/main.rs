@@ -76,6 +76,28 @@ fn serve_mcp(a: &args::Args) -> ! {
     }
 }
 
+/// Let Ctrl-C and a service manager's stop end `follow` through its own way out, which empties what `now` reads. Asked
+/// a second time, it ends at once.
+#[allow(unsafe_code)]
+fn stop_on_signals() {
+    extern "C" fn stop(_: libc::c_int) {
+        if colophon_cli::stop_following() {
+            // SAFETY: `_exit` may be called in a signal handler.
+            unsafe { libc::_exit(130) }
+        }
+    }
+    let stop = stop as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+        // SAFETY: the handler only swaps an atomic or calls `_exit`. A signal the program was started to ignore
+        // (`nohup`, a shell's `&`) stays ignored.
+        unsafe {
+            if libc::signal(signal, stop) == libc::SIG_IGN {
+                libc::signal(signal, libc::SIG_IGN);
+            }
+        }
+    }
+}
+
 fn main() {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     let parsed = args::parse(&argv);
@@ -83,11 +105,16 @@ fn main() {
         if a.command == Command::Mcp {
             serve_mcp(a);
         }
+        if matches!(&a.command, Command::Ext { name, .. } if name == "follow") {
+            stop_on_signals();
+        }
     }
-    // `request` prints its one line even into a pipe, so `line=$(colophon request …)` works.
-    let plain = parsed
-        .as_ref()
-        .is_ok_and(|a| matches!(&a.command, Command::Ext { name, .. } if name == "request"));
+    // `request` prints its one line even into a pipe, so `line=$(colophon request …)` works,
+    // and `now --context` prints its text into an agent's prompt.
+    let plain = parsed.as_ref().is_ok_and(|a| {
+        matches!(&a.command, Command::Ext { name, rest }
+            if name == "request" || name == "now" && rest.iter().any(|r| r == "--context"))
+    });
     let json =
         parsed.as_ref().is_ok_and(|a| a.json) || (!std::io::stdout().is_terminal() && !plain);
     let outcome = parsed.and_then(|a| {
@@ -98,6 +125,7 @@ fn main() {
     let code = match outcome {
         Ok(reply) => {
             let _ = match (&reply.text, json) {
+                (Some(t), false) if t.is_empty() => Ok(()),
                 (Some(t), false) => writeln!(out, "{}", colophon_cli::words::plain(t)),
                 _ => writeln!(out, "{}", colophon_cli::words::json(&reply.value)),
             };

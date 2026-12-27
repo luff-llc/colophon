@@ -222,6 +222,46 @@ fn cover(v: &Value) -> bool {
         && o.get("id").is_none_or(|id| id.as_str().is_some_and(|id| !id.is_empty() && id.len() <= 1024))
 }
 
+/// Whether a new write is one this version makes: [`validate`], and a `suggestedBy` it can show. A record from the
+/// library is judged by [`validate`] alone, as every build judges it: to refuse a malformed `suggestedBy` there would
+/// leave this build with other heads than one that doesn't know the field.
+pub fn validate_new(kind: &str, payload: &Value) -> bool {
+    validate_input(kind, payload, false)
+}
+pub(crate) fn validate_input(kind: &str, payload: &Value, optional_id: bool) -> bool {
+    validate_with_optional_id(kind, payload, optional_id)
+        && payload.get("suggestedBy").is_none_or(|v| match kind {
+            "addBook" => suggested_by(v),
+            // Null takes it away.
+            "editBook" => v.is_null() || suggested_by(v),
+            _ => false,
+        })
+}
+
+/// What suggested a book, as its author says: a `ref` to the record (an episode in `listening.podcasts`, an item in
+/// `reading.saved`, ...), a short label a person can read (the show and episode title, or the article title) and, when
+/// there is one, its http(s) address. Lengths are in characters, as the schema counts them.
+pub(super) fn suggested_by(v: &Value) -> bool {
+    let Some(o) = v.as_object() else { return false };
+    let text = |k: &str, most: usize| o.get(k).and_then(Value::as_str).filter(|t| t.chars().count() <= most);
+    o.keys().all(|k| matches!(k.as_str(), "ref" | "label" | "url"))
+        && o.get("ref").is_some_and(|r| colophon_core::v05::kinds::valid_ref(r) && r.get("anchor").is_none())
+        && text("label", 1024).is_some_and(|l| !l.trim().is_empty())
+        && (!o.contains_key("url")
+            || text("url", 2048).is_some_and(|u| {
+                let rest = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://"));
+                rest.is_some_and(|rest| !rest.is_empty() && !rest.chars().any(char::is_whitespace))
+            }))
+}
+fn suggested_by_schema() -> Value {
+    json!({"type":"object","required":["ref","label"],"additionalProperties":false,"properties":{
+        "ref":{"type":"object","required":["namespace","kind","id"],"additionalProperties":false,"properties":{
+            "namespace":{"type":"string","minLength":1},"kind":{"type":"string","minLength":1},"id":{"type":"string","minLength":1,"maxLength":1024}}},
+        "label":{"type":"string","minLength":1,"maxLength":1024,"pattern":"\\S"},
+        "url":{"type":"string","maxLength":2048,"pattern":"^https?://\\S+$"}},
+        "description":"The record that suggested this book: ref {namespace, kind, id} (an episode in listening.podcasts, an item in reading.saved), a short label (show and episode title, or article title) and its address. It is shown as the word of whoever writes it. An unplanned book added with it is a candidate: keep it with setPlan wantToRead or dismiss it with deleteBook. editBook on a book someone else added makes no candidate of it; null takes it away there"})
+}
+
 pub(super) fn operations() -> Vec<Spec> {
     ["addBook","editBook","deleteBook","setPlan","setHolding","position","addNote","editNote","resolveNote","deleteNote","setCopyLoan","resolvePlan"].into_iter().map(|kind| {
         let (required,defined)=fields(kind).unwrap_or((&[],&[]));
@@ -250,6 +290,12 @@ pub(super) fn operations() -> Vec<Spec> {
             if *k=="title" || *k=="place" {schema["minLength"]=json!(1);schema["pattern"]=json!("\\S");}
             if ["expect","isbn","pages","coverID","cover","publicationYear","catalogKey","started","finished","page","quote","location","reflection","format","via","place"].contains(k) && !(*k=="expect" && (kind=="resolveNote" || kind=="resolvePlan")) {schema=json!({"anyOf":[schema,{"type":"null"}]});}
             properties.insert((*k).into(),schema);
+        }
+        // Not among `fields`: the fold gives it no meaning of its own.
+        match kind {
+            "addBook"=>{properties.insert("suggestedBy".into(),suggested_by_schema());}
+            "editBook"=>{properties.insert("suggestedBy".into(),json!({"anyOf":[suggested_by_schema(),{"type":"null"}]}));}
+            _=>{}
         }
         Spec{name:kind.into(),description:match kind {
             "addBook"=>"Add a book once with an unplanned reading",

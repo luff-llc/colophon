@@ -36,7 +36,7 @@ import os
             // Every finished pass of the app's library, at launch, behind it or later, counts as this device's last sync.
             oldValue?.onSynced = nil
             session?.onSynced = { [weak self, weak session] in if let self, let session { self.noteSynced(session) } }
-            if oldValue !== session { watchKeys(); observedRevision = nil; observeOpenLibrary() }
+            if oldValue !== session { watchKeys(); observedRevision = nil; observeOpenLibrary(); readFollowAlong() }
             // Once the app works on the kept library, its session is what a preview reads: the kept reader goes. (The
             // earlier library's reader stays: it opens every collection, which the app's own session doesn't.)
             if let id = session?.libraryID, id == asideLibraries?.kept, let held = asideReaders.removeValue(forKey: id),
@@ -153,10 +153,60 @@ import os
     /// The end of the open test library, while it lasts; nil for a library that lasts.
     public private(set) var testLibraryEnds: Date?
 
+    /// The device's follow-along switch, for the library this app has open; nil until this app has something to tell
+    /// (`offerFollowAlong`).
+    public private(set) var followAlong: Bool?
+
+    public func setFollowAlong(_ on: Bool) {
+        guard followAlong != nil, followAlong != on else { return }
+        // Off holds in this app even when the keychain refuses; on only once it is kept.
+        do {
+            try originalApp.keychain.setFollowsAlong(on, in: session?.libraryID)
+            followAlong = on
+            offNotKept = false
+        } catch {
+            if !on { followAlong = false; offNotKept = true }
+        }
+    }
+    /// The person turned it off here and the keychain still says on: that isn't read back as their word.
+    @ObservationIgnored private var offNotKept = false
+
+    /// This app tells what the person does (`Library.onFollowAlong`), so its screens show the switch.
+    package func offerFollowAlong() { followAlong = (try? originalApp.keychain.followsAlong(in: session?.libraryID)) ?? false }
+
+    /// Another app on the device may have turned it on or off meanwhile. What can't be read (a device locked since it
+    /// started) leaves it as it was.
+    package func readFollowAlong() {
+        guard followAlong != nil else { return }
+        if offNotKept {
+            do { try originalApp.keychain.setFollowsAlong(false) } catch { return }
+            offNotKept = false
+        }
+        guard let on = try? originalApp.keychain.followsAlong(in: session?.libraryID), on != followAlong else { return }
+        followAlong = on
+    }
+
     private let originalApp: DeviceApp
     /// The app as it opens its own library, in its own container: where the earlier library's records stay.
     var ownApp: DeviceApp { originalApp }
     var app: DeviceApp
+    /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
+    @ObservationIgnored var adding: Task<Void, Never>?
+    /// The question `add(_:askingPerson:)` has on screen, and how it is asked: always by the SDK, except in a test.
+    @ObservationIgnored var askingPerson: Task<Bool, any Error>?
+    @ObservationIgnored var finishesAdding = false
+    @ObservationIgnored var asksPerson: @MainActor @Sendable (PersonQuestion) async throws -> Bool = {
+        try await WebAuthnPresentationContext.ask($0)
+    }
+    /// The bring-in whose kept library this app opened in place of its earlier one.
+    private var continued: LibraryPair?
+    /// The earlier library whose records are all in the open one, which this app opened in its place; nil otherwise. Set
+    /// together with `session`: an app that shows an item of that library, or plays it, goes on in this one instead of
+    /// starting over. Any other change of library is another library.
+    public var continuedLibrary: String? {
+        guard let continued, session?.libraryID == continued.kept else { return nil }
+        return continued.source
+    }
     public internal(set) var asideLibraries: LibraryPair? {
         didSet {
             if oldValue != asideLibraries {
@@ -477,6 +527,8 @@ import os
     @ObservationIgnored private var launchSelected: String?
     /// The waiting screen a check started from: a check that can't reach the home leaves it waiting.
     @ObservationIgnored private var launchChecking: LibraryState?
+    /// The library that takes the open one's place at the end of a bring-in, while it opens.
+    @ObservationIgnored private var replacingOpen: String?
     /// The records looked like this device's own unfinished library but weren't: launch treats them as found records.
     @ObservationIgnored private var unfinishedRejected = false
     /// An effect opened an engine in this launch: the next Open the machine names is a new arrival.
@@ -543,7 +595,9 @@ import os
             Self.trace("reopen kept: the record isn't brought in (\(Self.describe(decisions(pair))))")
             return false
         }
-        try await showKept(pair.kept)
+        let continuedBefore = continued
+        continued = pair
+        do { try await showKept(pair.kept) } catch { continued = continuedBefore; throw error }
         // The kept library's own record is the newer side: a return the person started is written there first.
         // Unread, what is held stays: it says brought in, which is this library.
         do { try await loadDecisions(pair, from: session) }
@@ -1465,11 +1519,15 @@ import os
                     }
                 }
                 // Catch-up right before the switch: the app stops writing to its earlier library, and whatever it
-                // wrote during the copy comes in too. Copying is by operation, so only new ones are added.
+                // wrote during the copy comes in too. Copying is by operation, so only new ones are added. The earlier
+                // library stays open to read, so what the person has on screen stays there until the kept one opens.
                 let earlier = session?.libraryID == pair.source ? session : nil
+                // An approval under review ends first: the library must still take that.
                 if let earlier { await dropApproval(in: earlier) }
-                await earlier?.lock()
                 do {
+                    // A record being added to a collection the app doesn't open lands first; a later one is refused.
+                    await finishAdding()
+                    try await earlier?.holdWrites()
                     await source.refresh()
                     // Nobody reviews the catch-up: when either library moves between its plan and its copy (the kept
                     // library syncing an approval, a catalog step), plan it again rather than fail the bring-in.
@@ -1494,7 +1552,7 @@ import os
                     let checked = try await checkingCatalog(final, in: kept)
                     guard record.canFinish(checked) else { throw JourneyIncomplete() }
                 } catch {
-                    await earlier?.unlock()
+                    await earlier?.releaseWrites()
                     throw error
                 }
             }
@@ -2079,6 +2137,7 @@ import os
     /// with the key that holds it: the app's own session from `adopt` when there is one (never a second session on
     /// the same records), otherwise the device's key.
     private func openEarlier(_ pair: LibraryPair) async throws {
+        continued = nil
         if session?.libraryID == pair.source { return }
         let keychain = originalApp.keychain
         try Self.failForTests(pair.source)
@@ -2161,6 +2220,10 @@ import os
         switched.broughtIn = true
         forgetSynced()
         var recorded = false
+        // An app already showing the earlier library keeps it on screen until the kept one, which now holds the same
+        // records, takes its place in one step.
+        if case .open = state, let session, session.libraryID == pair.source, session.hasUsableContent { replacingOpen = pair.kept }
+        defer { replacingOpen = nil }
         do {
             if kept.homesConfigured, await kept.sync() != .synced { throw SessionError.syncRequired }
             try await checkAside(pair)
@@ -2179,7 +2242,7 @@ import os
             guard try await reopenKept(pair) else { throw SessionError.destinationChanged }
         } catch {
             if recorded { await keepDecisions(before, for: pair) }
-            if let earlier = session, earlier.libraryID == pair.source { await earlier.unlock() }
+            if let earlier = session, earlier.libraryID == pair.source { await earlier.releaseWrites() }
             throw error
         }
         setJourney(pair, working: .kept, step: .broughtIn)
@@ -2548,6 +2611,9 @@ import os
             await dropApproval(in: earlier)
             earlier.stopSync()
             await earlier.lock()
+            // Locked and paused, it takes nothing; a return may use this session again, and must find it writable.
+            await earlier.releaseWrites()
+            earlier.stopSync()
         }
     }
 
@@ -2949,6 +3015,18 @@ import os
 
     /// What the machine decided, on screen.
     private func show(_ step: DeviceMachine.Step) async {
+        if let replacingOpen {
+            // The open library stays on screen until the other one is open. When that one can't open, the caller hears
+            // of it and nothing on screen changed.
+            switch step.state {
+            case .open(let library, _) where library == replacingOpen: break
+            case .starting: return
+            default:
+                Self.trace("the kept library didn't open (\(Self.label(step.state))); the open one stays")
+                dropPendingCandidate()
+                return
+            }
+        }
         let shown = step.notice.map { LibraryNotice(kind: Self.noticeKind(for: $0)) }
         switch step.state {
         case .starting:
@@ -3090,7 +3168,9 @@ import os
             case .declareCatalog:
                 if let session { declareCatalog(in: session) }
             case .lock:
-                if let candidate = pendingCandidate { await candidate.lock() } else { await session?.lock() }
+                if let candidate = pendingCandidate { await candidate.lock() }
+                // Mid-switch the open session is the library the app keeps when the other one can't open.
+                else if replacingOpen == nil || session?.libraryID == replacingOpen { await session?.lock() }
             case .wake(let trigger):
                 await wake(on: trigger)
             case .gatherFacts:
