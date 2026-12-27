@@ -16,6 +16,7 @@ import type { LibrarySyncStatus } from './sync-status.js';
 import type { LibraryProblem } from './library-problem.js';
 import type { LibraryRenewal, RenewalRecord, ServiceTerms } from './types.js';
 import { glue } from './wasm.js';
+import type { PushState } from './web-push.js';
 
 const lists = new Intl.ListFormat('en', { type: 'conjunction' });
 /** @internal */
@@ -119,6 +120,8 @@ export const SuggestionsWords = {
   /** A chat app that asked through a device or agent. Its name is only what it says. */
   chatApp: (name: string, through: string): string => `a chat app that calls itself “${name}”, through ${through}`,
 } as const;
+/** The fixed words of notifications of changes that wait. */
+export const PushWords = { title: 'Notifications', turnOn: 'Turn On Notifications', turnOff: 'Turn Off Notifications' } as const;
 const SUGGESTED: Record<string, string> = {
   capture: 'A saved item', default: 'Which app opens this kind of item', app: 'An app to open items with', 'colophon.suggest': 'Several changes at once',
 };
@@ -133,16 +136,19 @@ export class LibraryFlowWords {
   /** The Library row: where the library is kept, or what stops it syncing. */
   rowStatus(status: LibrarySyncStatus, homeName: string | undefined): string {
     switch (status.kind) {
-      case 'synced': case 'notYet': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
+      case 'notYet': return 'Not synced yet';
+      case 'synced': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
       case 'refused': if (status.refusal === 'homeFull') return 'Home full'; if (status.refusal === 'accessEnded') return 'Read-only at your home'; return 'Not syncing';
       case 'removed': return 'Removed';
       default: return 'Not syncing';
     }
   }
-  /** One line under the Library page's header, and over the content when something is wrong: when it last synced and what to do. */
+  /** One line under the Library page's header, and over the content when something is wrong (not for `synced` or `notYet`): when it last synced and what to do. */
   syncLine(status: LibrarySyncStatus, nowMs: number = Date.now()): string | undefined {
-    if (status.kind === 'deviceOnly' || status.kind === 'notYet') return undefined;
-    const last = status.lastMs, here = this.thisDevice, app = this.appName;
+    if (status.kind === 'deviceOnly') return undefined;
+    const here = this.thisDevice, app = this.appName;
+    if (status.kind === 'notYet') return `Not synced yet since you opened ${app}. Changes stay on ${here} until it has.`;
+    const last = status.lastMs;
     if (status.kind === 'synced') return nowMs - status.lastMs < 60_000 ? 'Synced just now' : `Synced ${when(status.lastMs, nowMs)}`;
     const line = (): string => {
       switch (status.kind) {
@@ -189,6 +195,21 @@ export class LibraryFlowWords {
       case 'testLibraryEnded': return { title: `This test library ended on ${dayWords(problem.endedMs)}`,
         lines: [`It no longer syncs, and nothing more can be added to it. Leave it to use another library here. What ${here} keeps of it is deleted then.`] };
       case 'other': return { title: `${app} couldn’t open your library`, lines: [`Nothing here was changed. Try again, or leave this library to start over. What ${here} keeps of it is deleted then.`] };
+    }
+  }
+
+  /** Under `PushWords.title`: how notifications stand here (`session.state.push`), and what helps. `button` is absent where none does. */
+  push(state: PushState): { line: string; button?: string } {
+    const here = this.thisDevice, app = this.appName;
+    switch (state.kind) {
+      case 'unknown': return { line: '' };
+      case 'unsupported': return { line: state.homeScreen ? `To get notifications here, add ${app} to your Home Screen and open it from there.` : `${sentenceCase(here)} can’t get notifications from ${app}.` };
+      case 'blocked': return { line: `${sentenceCase(here)} doesn’t allow notifications from ${app}. Allow them for this site in its settings, then reload ${app}.` };
+      case 'noHome': return { line: `Your library’s home can’t send notifications to ${here}. ${app} shows a change that waits when you open it.` };
+      case 'noService': return { line: `Your library’s home can’t use the push service of ${here}. ${app} shows a change that waits when you open it.` };
+      case 'off': return { line: `${app} can tell you when a change to your library is waiting, also while it’s closed.`, button: PushWords.turnOn };
+      case 'waiting': return { line: `Notifications start once your library’s home answers. ${app} tries again by itself.`, button: PushWords.turnOff };
+      case 'on': return { line: `${app} tells you when a change to your library is waiting, also while it’s closed.`, button: PushWords.turnOff };
     }
   }
 

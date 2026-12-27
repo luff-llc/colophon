@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpRequest
 import java.io.File
@@ -34,17 +35,25 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         @Volatile var online = true
         /** What this phone hears instead of its home's answer; null: the answer itself. */
         @Volatile var heard: (HttpRequest) -> HttpAnswer? = { null }
-        /** What this phone sent, as "METHOD path". */
-        val sent: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+        /** What this phone makes of its home's answer. */
+        @Volatile var answered: (HttpRequest, HttpAnswer) -> HttpAnswer = { _, answer -> answer }
+        /** What this phone sent, as "METHOD path". A test reads it while the app goes on sending. */
+        val sent: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
         /** The app's records, in storage of its own making. While [storageFull] nothing can be stored there. */
         private val records = File(dir, "records")
         @Volatile var storageFull = false
         /** The next time the session takes in its records fails; one that only counts what waits goes on without them. */
         @Volatile var readFails = false
+        /** Runs once, before the session next takes in its records: what is written to them then came from elsewhere. */
+        @Volatile var beforeTakingIn: (() -> Unit)? = null
         private fun takingIn() = Throwable().stackTrace.firstOrNull { it.className.endsWith(".SessionWorker") }?.methodName.orEmpty().startsWith("reconcile")
         fun medium(): RecordMedium = object : RecordMedium by FolderMedium(records) {
             private val folder = FolderMedium(records)
-            override fun listing(): List<MediumEntry> { if (readFails && takingIn()) { readFails = false; throw StorageException.Unavailable("busy") }; return folder.listing() }
+            override fun listing(): List<MediumEntry> { 
+                if (readFails && takingIn()) { readFails = false; throw StorageException.Unavailable("busy") }
+                beforeTakingIn?.takeIf { takingIn() }?.let { beforeTakingIn = null; it() }
+                return folder.listing()
+            }
             override fun write(writes: List<MediumWrite>) { if (storageFull) throw StorageException.Unavailable("full"); folder.write(writes) }
         }
         /** How many security keys this phone registered. */
@@ -59,15 +68,22 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         fun launch(): DeviceLibraryFlow {
             val home = relay.transport()
             val plain = HttpHomeTransport(allowingLoopbackHttp = true)
-            val transport = HomeTransport { r ->
+            val sending = HomeTransport { r ->
                 if (!online) throw HomeTransportException.Offline("offline")
                 sent.add("${r.method} ${r.url.removePrefix("https://phones.test")}")
                 before(r)
                 heard(r)?.let { return@HomeTransport it }
                 // The meeting place is the home's own, beside its libraries.
-                if (!r.url.startsWith("https://phones.test/v1/meetings/")) home.send(r) else {
+                if (!r.url.startsWith("https://phones.test/v1/meetings/")) answered(r, home.send(r)) else {
                     relay.touch()
                     plain.send(HttpRequest(r.ticket, r.home, r.method, r.url.replace("https://phones.test", "http://127.0.0.1:${relay.port}"), r.headers, r.body))
+                }
+            }
+            val transport = object : HomeTransport by sending {
+                override suspend fun delete(url: String, headers: List<Header>): HttpAnswer {
+                    if (!online) throw HomeTransportException.Offline("offline")
+                    sent.add("DELETE ${url.removePrefix("https://phones.test")}")
+                    return home.delete(url, headers)
                 }
             }
             app = DeviceApp(appName = "Taupe", deviceLabel = name, namespaces = namespaces, medium = medium(),

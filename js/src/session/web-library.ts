@@ -83,7 +83,7 @@ export interface WebLibraryMember { id: string; name: string; detail: string; is
 export interface WebLibraryPage {
   title: string;
   address: { label: string; value: string; copy: WebLibraryAction };
-  /** This browser's access end and a test library's end, when there are any. */
+  /** When the library last synced or what keeps it from that, then this browser's access end and a test library's end, when there are any. */
   lines: string[];
   members: { heading: string; note: string; rows: WebLibraryMember[] };
   /** Leave Library; while it asks to confirm, `confirm` is the question and these are Leave and Cancel. */
@@ -436,10 +436,11 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       : problem.kind === 'keysUnavailable' ? [again, startOver(locator, back, stop)]
       : canLeave(problem) ? [again, leaveThis(locator, back, stop)] : [again];
 
-  /** Asks the same library again with a new key and request: the old one stays declined, or ended. */
-  const askAgain = (locator: Locator, back: () => void, stop: () => void, open?: () => boolean) =>
+  /** Asks the same library again with a new key and request: the old one stays declined, or ended. `first` runs before the old one goes. */
+  const askAgain = (locator: Locator, back: () => void, stop: () => void, open?: () => boolean, first?: () => Promise<unknown>) =>
     action(words.askAgain, () => {
-      void discardAsking(locator, back, stop, open, () => {
+      void discardAsking(locator, back, stop, open, async () => {
+        await first?.();
         // Another tab went on without this one: this page shows what it left.
         if (savedLocator()?.id !== locator.id) return location.reload();
         // A check compared before was the earlier request's, so the new one's is compared again.
@@ -478,8 +479,12 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     });
     try {
       const session = await library.start();
-      // The answer to the check counts only for the request that is kept now.
-      const answered = async (): Promise<boolean> => !locator.byCode || locator.compared === requestCheck(await session.requestJoin(locator.account, options.records));
+      // The answer to the check counts only for the request that is kept now. Only read: an open library waits for nothing else.
+      const answered = async (): Promise<boolean> => {
+        if (!locator.byCode) return true;
+        const asked = await session.worker.keptRequest(locator.account);
+        return asked !== undefined && locator.compared === requestCheck(asked);
+      };
       if (session.libraryId === locator.account && await answered()) return show(library, session, locator);
       if (session.libraryId && session.libraryId !== locator.account) { library.close(); return failed(locator, 'otherLibrary'); }
       const request = await session.requestJoin(locator.account, options.records);
@@ -715,7 +720,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
             void navigator.clipboard.writeText(address).then(() => { pageNotice.textContent = words.copied; }, () => { pageNotice.textContent = words.copyFailed; });
           }, 'tinted', 'library.copyAddress'),
         },
-        lines: dateLines(),
+        lines: [flowWords.syncLine(librarySyncStatus(session.state, session.homesConfigured)) ?? '', ...dateLines()].filter(Boolean),
         members: { heading: words.membersHeading, note: words.membersNote, rows },
         actions, ...(confirmingLeave ? { confirm: words.leaveConfirm } : {}),
         notice: pageNotice,
@@ -743,7 +748,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     };
     /** What keeps the library from syncing, unless the gate says it. */
     const syncLines = (status: LibrarySyncStatus, gateStatus?: string): string[] =>
-      gateStatus || status.kind === 'synced' ? [] : [flowWords.syncLine(status)].filter(line => line !== undefined);
+      gateStatus || status.kind === 'synced' || status.kind === 'notYet' ? [] : [flowWords.syncLine(status)].filter(line => line !== undefined);
     const heldLines = (syncSaid: boolean): string[] => {
       const lines = (items: OutboxItem[], count: (n: number) => string): string[] => {
         const why = items[0]?.why;
@@ -763,7 +768,9 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     const act = (gateAction: GateAction): (() => void) | undefined => {
       switch (gateAction) {
         case 'retry': case 'unlock': case 'checkAgain': return () => { void performGateAction(session, gateAction); };
-        case 'rejoin': case 'cancelPairing': return () => { asking = true; void discardAsking(locator, () => { asking = false; render(); }, () => library.close(), () => removal() === undefined && gateContent(session.state, session.hasUsableContent).kind === 'content'); };
+        case 'rejoin': case 'cancelPairing': return () => { asking = true; void discardAsking(locator, () => { asking = false; render(); }, () => library.close(), () => removal() === undefined && gateContent(session.state, session.hasUsableContent).kind === 'content',
+          // The homes and the browser forget its push address first; that never takes long, nor fails.
+          () => { void session.push.forget().then(() => discard(locator, () => library.close())); }); };
         // Making a library and choosing one are the apps' on a device; a browser only joins.
         case 'create': case 'join': return undefined;
       }
@@ -782,7 +789,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         content = undefined;
         status = undefined;
         const { title, lines } = flowWords.removed(removed === 'homeSays');
-        const again = askAgain(locator, () => { asking = false; render(); }, () => library.close(), () => removal() === undefined);
+        const again = askAgain(locator, () => { asking = false; render(); }, () => library.close(), () => removal() === undefined, () => session.push.forget());
         const waits = held.filter(item => item.fate.kind !== 'refused').length;
         return screen({ id: 'library.denied', tone: 'ended', title, lines: [...lines, waits ? words.changesWaiting(waits) : ''],
           actions: [{ ...again, id: 'library.rejoin', run: () => { asking = true; again.run(); } }, { ...leaveThis(locator, render), run: act('rejoin')! }] });

@@ -31,6 +31,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `address.ts` | `parseAddress`, `parseHome`, `libraryAddress`: a library address (`<library ID> <home>`) by the same rule as Swift and the CLI; a home given as its origin is `<origin>/v1/libraries/<library ID>`. |
 | `locate.ts` | `findHostedLibrary` and `locateLibrary`: where a hosted library lives, by the purchase that pays for it or by its ID, as the app's service answers it. A place to look and nothing more. |
 | `web-library.ts` | `mountWebLibrary`: the one set of web screens for a browser joining an existing library (address, request with where to approve it, when it was asked and when it ends, waiting, Not let in and an ended request with Ask Again and Check, every gate state with its buttons, a test library's end, the Library section with devices and access read-only and Leave). The app gives its name, records, a `renderer` that draws the views (Typecase Web's `libraryRenderer`), an optional QR renderer and its content; `WebLibraryHandle.page()` is the Library section for its settings. |
+| `web-push.ts`, `../service-worker/` | `session.turnOnPush`, `keepPush`, `turnOffPush`: notifications of a change that waits, through the browser's push service. `showPushNotices` is the app's service worker's part, with no WebAssembly. |
 | `home-inbox.ts` | `listRequests`, `declineRequest`: a home's inbox for a device of the library. `postRequest`, `requestStatus`: the same from the asking side (Swift's `HomeInbox`): post this browser's signed request, read waiting or declined with the date. `HomeInboxError` is the home's answer; no answer is a `HomeTransportError`. |
 | `short-code.ts` | `ShortCode` and `MeetingPlace`: a short code in place of a scan. The home sees a hash of the code, and the code lets nobody in. |
 | `join-wait.ts` | `JoinWait`: the wait behind those screens. The code stays on the screen through every check; the line under it says when the home last answered (`checkedMs`) and, offline, that the browser keeps asking. Each check asks whether this browser was let in, then the inbox. It ends at a decline or when the request ends (seven days). A home with no inbox (404, 405) or that takes no app's request (`notADevice`) can't tell a browser it was turned down, and the screen says so; no answer is never read as that. The page's scheduler runs the checks: every 5 seconds for 3 minutes, every 15 until 15 minutes, then once a minute, and none while the page is hidden. |
@@ -245,13 +246,14 @@ Forward brings back as it was looks again at what is kept, and starts over when 
 
 **The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `notYet`,
 `synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `removed`, `unfinished`,
-`updateNeeded` or `notAccepted`, with `lastMs`, when one last worked. It is `synced` only after an exchange that finished
-with no issue and no fault at any home, and only then does `state.lastSyncedMs` move; before the first it is `notYet`, and a stopped library is
-`updateNeeded`. A home that
+`updateNeeded` or `notAccepted`, with `lastMs`, when one last worked. It is `synced` only after an exchange that finished with no issue and no
+fault at any home, and only then does `state.lastSyncedMs` move; before the first since the library was opened it is `notYet`
+("Not synced yet"). A stopped library is `updateNeeded`, whatever the last exchange met. A home that
 answers 5xx or "busy" is `homeUnavailable`, not `offline`; one that names why it refused, as a full one does with 507, is
 `refused`. While an exchange is under way the status stays what the one before it came to. `flow.words.rowStatus` and
-`flow.words.syncLine` have the words, and `mountWebLibrary` shows the line over the content while something is wrong, with
-Reload where the app needs an update. An app without a flow calls `librarySyncStatus(session.state, session.homesConfigured)`.
+`flow.words.syncLine` have the words. `mountWebLibrary` shows the line in its Library section, and over the content while
+something is wrong, which `notYet` is not, with Reload where the app needs an update. An app without a flow calls
+`librarySyncStatus(session.state, session.homesConfigured)`.
 
 **A namespace this member was never granted.** A session is `denied` only when its own member has lost access it was
 granted, never because the library declares namespaces this member was never granted (`libraryNamespaces` wider than
@@ -348,6 +350,57 @@ core's own words, and the session stays as it was.
 A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
+
+### Notifications of a change that waits
+
+A home with a key for browsers (`push.web`, relay/README.md) can tell a browser that a change waits, also while the page is
+closed, through the browser's own push service. An app needs a service worker and a button:
+
+```ts
+// The app's service worker, bundled with it: at the top, before anything is awaited. No WebAssembly is loaded.
+import { showPushNotices } from '@colophon/core/service-worker';
+showPushNotices({ icon: '/icon-192.png' });
+```
+
+```ts
+const registration = await navigator.serviceWorker.register('/worker.js');
+await session.keepPush({ registration });                       // at every open: asks nobody anything
+button.onclick = () => { void session.turnOnPush({ registration }); };   // in the click, with nothing awaited before it
+off.onclick = () => { void session.turnOffPush(); };
+```
+
+`session.state.push` says how it stands, and `LibraryFlowWords.push(state)` has the line and the button (`PushWords`):
+
+| State | When |
+| --- | --- |
+| `unsupported` | The browser can't. `homeScreen`: Safari on iPhone and iPad, where only a page added to the Home Screen can. That page keeps its own data, so it asks to be let in like a new browser |
+| `blocked` | The person, or the browser's settings, said no. A page can't ask again |
+| `noHome` | No home of the library sends notifications to browsers, or none took this one's address. `turnOnPush` then asks for no permission |
+| `noService` | Homes of the library send notifications, but not through the push service this browser uses. Whoever runs a home can add it (`push.web.services`) |
+| `off`, `on` | |
+| `waiting` | Turned on, but no home has the address yet. It goes on after the next sync |
+
+`keepPush` registers the address again at each open. It makes a new subscription when the browser dropped the old one or the
+home's key changed, and what this browser registered before is deleted. Nothing about the address is stored by the SDK.
+A home drops an address when a push to it fails for good, and when this browser's access ends. While the page stays open the
+session does the same as `keepPush` by itself: at the first sync an hour after the last time, and at once when access that had ended is given again.
+`turnOffPush` deletes the address at every home and ends the subscription; it returns false when a home couldn't be asked, which
+then drops the address at its next push. Leaving the library does the same, and waits at most 5 seconds in all. A subscription the
+browser couldn't end is ended at the next `keepPush`.
+
+Call `keepPush` at every open, before the button can be pressed. It finds out whether a home can push, so the browser's prompt opens at once in the
+click. Without it `turnOnPush` asks the homes first, for two seconds at most, and a slow answer can cost the click its prompt.
+
+* **One subscription holds one key.** A library with several homes uses the key of the home that orders its changes, or of the
+  first after it that has one and sends to this browser's push service, and registers at each home with that same key. Homes run by one operator can share a key; another
+  home doesn't push to this browser, and an address it still holds is deleted.
+* **There is no `pushsubscriptionchange` handler.** The service worker holds no key of the library and can't sign a home's request. When the browser
+  replaces the subscription by itself, pushes stop until the app is next opened, and `keepPush` then registers the new address.
+* The service worker's one push subscription becomes the library's. An app with pushes of its own needs another service worker for them.
+* A push has no content. The worker shows the same fixed words each time, under one tag, also while the app is open: a browser
+  takes the subscription from a site that shows nothing. Each push alerts again, in browsers that know `renotify`: it doesn't
+  say which change it is for, and a new change must not come in silence. So one change can alert once for each home that pushes it. A click focuses a window of the app, or opens one.
+* A `HomeTransport` of your own must send `DELETE` too, or turning off reaches no home.
 
 ### Display names
 
@@ -479,9 +532,9 @@ ends, and `keyId` when it holds a key of the library; `flow.words.deviceLine(row
 isn't in the list. Ask with `flow.words.removeDevice(row)`, then `flow.devices.remove(row)` with the row that was shown: the
 device's key goes with it. If the device became a key since, nothing is done, because the person wasn't told. Where the
 library's rules make the removal wait, nothing is signed and the notice says what to do. If the device is out but its key
-couldn't be removed, the notice says that the key stays. An older key that doesn't name its device is matched by name only
-while nobody else in the library ever had that name; otherwise the row has `mayHoldKey`, the question says so, the key stays,
-and the notice `deviceMayHoldKey` says to look in Keys.
+couldn't be removed, the notice says that the key stays. An older key that doesn't name its device is never
+removed with one, as a shared name proves nothing: the row has `mayHoldKey`, the question says so, the key stays, and the
+notice `deviceMayHoldKey` says to look in Keys.
 
 ### What apps and agents may do, on your own screens
 
@@ -609,7 +662,9 @@ Not run, exactly:
   the same relay through the same core; they have not been run together.
 * The pairing ceremony and seed transfer (`transferSeed`, `acceptSeedTransfer`) are passed through to the engine and
   have no journey here.
-* Delivery-route registration has no home that offers it yet.
+* Delivery-route registration has no home that offers it yet, but for the push address of a browser.
+* A subscription at a browser's real push service. The tests stand in for `pushManager`; in Chrome the service worker's part ran
+  with a push delivered over the DevTools protocol.
 * `*_json` results pass through `JSON.parse` in `query` and the blob manifest reader: a `u64` above 2^53 inside them
   loses precision (bindings-05.md §9). `view` returns the engine's text untouched.
 
