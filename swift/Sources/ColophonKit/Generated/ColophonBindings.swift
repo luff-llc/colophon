@@ -24978,6 +24978,36 @@ public func accountShownName(name: String) -> String  {
 })
 }
 /**
+ * What a person typed as the address of a home a library is to have, in the one spelling that
+ * signed calls use (lowercase host, no port 443, no last slash), or nothing where no home can have
+ * that address or its host is a number that isn't an IPv4 address in full.
+ * Pass the text as it was typed: a URL parser may turn other letters into ones that pass.
+ * `loopback_http` also takes a plain `http` home on this machine, for tests.
+ */
+public func accountTypedAddress(typed: String, loopbackHttp: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_typed_address(
+        FfiConverterString.lower(typed),
+        FfiConverterBool.lower(loopbackHttp),uniffiCallStatus
+    )
+})
+}
+/**
+ * What a person typed as a library's address (`<library ID> <home>`): the ID in lowercase, a
+ * space, and the library's place at that home, or nothing. The library is there already, so any
+ * address that signed calls can name is taken. Pass the text as it was typed here too.
+ */
+public func accountTypedLibrary(typed: String, loopbackHttp: Bool) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_typed_library(
+        FfiConverterString.lower(typed),
+        FfiConverterBool.lower(loopbackHttp),uniffiCallStatus
+    )
+})
+}
+/**
  * The §S7 sample of one `pong` (`rtt = max(0, (now - echo) - hold)`, `offset = t - now +
  * floor(rtt / 2)`, `error = ceil(rtt / 2)`), as the machine computes it.
  */
@@ -25495,6 +25525,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_shown_name() != 40092) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_typed_address() != 7011) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_typed_library() != 54360) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_session_clock_sample() != 26025) {

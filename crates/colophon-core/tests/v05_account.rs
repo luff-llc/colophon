@@ -9797,6 +9797,47 @@ fn an_older_library_opens_with_a_home_at_an_address_nobody_may_name_now() {
     }
 }
 
+/// The library that keeps another one's records is named by an address that a call can name, in a history from before
+/// 1.0 also by one in an older spelling. An entry with another one is left out: the library stands where it stood, open, with its records.
+#[test]
+fn an_older_library_names_its_successor_only_where_a_call_can_go() {
+    use colophon_core::v05::write::{envelope, Header, Kind, Signature};
+    before_v1();
+    let mut f = create(&["notes"]);
+    let app = f.host.identity(30);
+    admit(&mut f, &app, "Phone", "device", agent_terms("write"), agent_terms("write"));
+    since_v1();
+    let into = create(&["notes"]).account.id().clone();
+    let (seq, previous) = f.account.head();
+    let named = |f: &Fixture, address: &str| {
+        let at = colophon_core::v05::write::format_date(f.account.now_ms());
+        let kind = Kind::LibraryCombined(colophon_core::v05::history::CombinedLibrary {
+            into: into.clone(), address: address.into(), at: at.clone(), label: None,
+        });
+        let body = kind.body(&Header {
+            protocol: "colophon/authority/5".into(),
+            seq: seq + 1, previous: Some(previous.clone()), recorded: None, issued: at, by: f.d.clone(),
+        }).unwrap();
+        let signature = Signature { signer: f.d.clone(), signature: f.host.ids[&f.d].sign(&body).to_vec(), assertion: None };
+        let mut objects = f.account.objects().clone();
+        objects.entries.push(envelope(&body, Some(&signature), &[], &[]).unwrap());
+        Account::open_with_modules(objects, vec![], None, Identity::Controller(f.d.clone()), f.account.now_ms(), f.account.modules()).unwrap()
+    };
+    for address in ["https://10.1/named/place/", "https://home.example:8443"].into_iter().chain(NOT_NOW) {
+        let account = named(&f, address);
+        assert_eq!(account.head().0, seq + 1, "{address}");
+        assert_eq!(account.combined_into().unwrap().address, address);
+    }
+    for address in ["https://[fd00::1]:8443/x", "https://my_home.example/x"] {
+        let account = named(&f, address);
+        assert_eq!((account.head().0, account.combined_into()), (seq, None), "{address}");
+        f.account = account;
+        unlock_controller(&f.host, &mut f.account, &f.d);
+        member_writes(&mut f, &app, "b1", "Plans");
+        assert!(notebooks(&f).contains("Plans"), "{address}");
+    }
+}
+
 /// An app that asked to be a home too got records and nothing else, by a grant that takes effect at once. Its request
 /// stays in the history with the address in it.
 #[test]

@@ -391,10 +391,10 @@ import Observation
         await work { access.removeAll { $0.id == id } }
     }
 
-    public func addHome(address: URL, setupCode: String?) async {
+    public func addHome(address: String, setupCode: String?) async {
         calls.append("addHome")
         guard keys.filter(\.changesKeys).count >= 2 else { notice = LibraryNotice(kind: .homeNeedsSecondKey); return }
-        guard address.scheme == "https", let host = address.host() else { notice = LibraryNotice(kind: .homeAddressInvalid); return }
+        guard let address = DeviceLibraryFlow.typedHome(address, allowingLoopbackHTTP: false), let host = address.host() else { notice = LibraryNotice(kind: .homeAddressInvalid); return }
         await work { extraHomes.append(LibraryHome(id: host, name: host, address: address, isDefault: false, isMain: false, unreachable: false)) }
     }
 
