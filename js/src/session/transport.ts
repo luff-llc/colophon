@@ -34,9 +34,13 @@ export const HomeLimits = {
   /** The longest a busy home that asked for `asked` seconds is left alone. The engine names the time within it: the seconds
    *  asked for (5 without any, an hour at most), and up to a quarter more, a minute at most. */
   longestWaitMs(asked: number | undefined): number {
-    const seconds = Math.min(asked ?? 5, 3_600);
+    const seconds = Math.min(asked ?? HomeLimits.busyDefaultSeconds, HomeLimits.retryAfterCapSeconds);
     return (seconds + Math.min(seconds / 4, 60)) * 1000;
   },
+  /** The longest any `Retry-After` is honoured, whichever answer carries it. The engine keeps to the same. */
+  retryAfterCapSeconds: 3_600,
+  /** How long a busy home is left alone that names no whole seconds. */
+  busyDefaultSeconds: 5,
   /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
   offerTimeMs: 15_000,
   /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */
@@ -234,9 +238,21 @@ export function isResultCode(text: string): boolean {
   return /^refused:[a-z][A-Za-z0-9]{0,47}$/.test(text);
 }
 /**
+ * An answer's `Retry-After` in whole seconds, from 1 to an hour. One that isn't whole seconds (a date) counts on a busy answer
+ * (429 or 503) as five, and on any other as none.
+ * @internal
+ */
+export function retryAfterSeconds(answer: HomeAnswer): number | undefined {
+  const text = answer.headers.find(h => h.name.toLowerCase() === 'retry-after')?.value.trim();
+  if (text === undefined) return undefined;
+  if (/^[0-9]+$/.test(text)) return Math.min(Math.max(Number(text), 1), HomeLimits.retryAfterCapSeconds);
+  return answer.status === 429 || answer.status === 503 ? HomeLimits.busyDefaultSeconds : undefined;
+}
+
+/**
  * The one thing a session reads from a home's error answer: its `result`, only when valid (`isResultCode`), from a JSON
  * body of at most 64 KiB; every other byte of the body is dropped, never echoed. With it, `Retry-After` in whole seconds
- * (1 to 86,400). Undefined for a success, or an answer that carries neither.
+ * (`retryAfterSeconds`). Undefined for a success, or an answer that carries neither.
  */
 export function homeRefusal(answer: HomeAnswer): HomeRefusal | undefined {
   if (answer.status < 400) return undefined;
@@ -248,8 +264,7 @@ export function homeRefusal(answer: HomeAnswer): HomeRefusal | undefined {
       if (typeof result === 'string' && isResultCode(result)) code = result;
     } catch { /* not JSON: no result */ }
   }
-  const header = answer.headers.find(h => h.name.toLowerCase() === 'retry-after')?.value.trim();
-  const retry = header !== undefined && /^[0-9]{1,6}$/.test(header) && Number(header) >= 1 && Number(header) <= 86_400 ? Number(header) : undefined;
+  const retry = retryAfterSeconds(answer);
   if (code === undefined && retry === undefined) return undefined;
   return { status: answer.status, ...(code !== undefined ? { code } : {}), ...(retry !== undefined ? { retryAfterSeconds: retry } : {}) };
 }

@@ -827,11 +827,43 @@ fn a_busy_home_ends_the_pass_and_names_when_to_try_again() {
         "{retry} is 30 s after {at}, jittered"
     );
     assert_eq!(notebooks(&e), 0);
+    // A pass begun before then asks nothing.
+    sim.requests.clear();
+    let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry - 1);
+    assert!(f.is_empty() && sim.requests.is_empty(), "{f:?} {:?}", sim.requests);
     // Once that time has passed, the home is asked again and serves everything.
     let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry);
     assert!(f.is_empty(), "{f:?}");
     assert_eq!(e.exchange_retry_at(&w.s.home), None);
     assert_eq!(notebooks(&e), 4);
+}
+
+/// Only a home that names a result says that it can't sign its head. A proxy's page on that answer is a busy home.
+#[test]
+fn a_busy_page_for_the_head_ends_the_pass() {
+    struct Page<'a>(&'a mut SimHome, &'static str);
+    impl Wire for Page<'_> {
+        fn call(&mut self, _: &Host, req: &Request, _: i64) -> Response {
+            self.0.requests.push(req.url.clone());
+            Response {
+                status: 503,
+                headers: vec![("Retry-After".into(), self.1.into())],
+                body: b"<html>Service Unavailable</html>".to_vec(),
+            }
+        }
+    }
+    // A date is no whole seconds: that is five.
+    for (says, seconds) in [("20", 20), ("Sun, 27 Dec 2026 12:00:00 GMT", 5)] {
+        let w = world(1);
+        let (mut e, src) = w.reader();
+        let mut sim = w.s.sim.clone();
+        sim.requests.clear();
+        let at = NOW + 1_000;
+        sync_pass(&mut e, &src, &w.s.home, &mut Page(&mut sim, says), &w.host, at);
+        assert_eq!(sim.requests.len(), 1, "{:?}", sim.requests);
+        let retry = e.exchange_retry_at(&w.s.home).expect("a time to try again") - at;
+        assert!((seconds * 1_000..=seconds * 1_250).contains(&retry), "{retry}");
+    }
 }
 
 /// A home that can't sign its head says so (503, `Retry-After`, a named result). Waiting may not mend that, as at a fork,

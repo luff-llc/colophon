@@ -209,17 +209,19 @@ actor SessionWorker {
         var until: Date
         /// No other home can be asked before then.
         var everyHome: Bool
-        /// The exchange asked a home something. False when it only found them all still waited for.
-        var asked: Bool
+        /// A home that was asked something failed. False when the only thing amiss is one still waited for since an earlier
+        /// exchange.
+        var failed: Bool
     }
-    private func homeWait(among homes: [String], asked: Bool) -> HomeWait? {
+    private func homeWait(among homes: [String], failed: Bool) -> HomeWait? {
         let times = homes.compactMap { retry[$0]?.until }.filter { $0 > now }
-        return times.min().map { HomeWait(until: $0, everyHome: times.count == homes.count, asked: asked) }
+        return times.min().map { HomeWait(until: $0, everyHome: times.count == homes.count, failed: failed) }
     }
     private func waiting(for home: String) -> Bool { retry[home].map { now < $0.until } ?? false }
 
     private func deferred(_ home: String, in result: inout ExchangeResult) -> Bool {
         guard waiting(for: home), let entry = retry[home] else { return false }
+        if !result.issues.contains(entry.issue) { result.waited.insert(result.issues.count) }
         result.record(entry.issue)
         result.deferred = true
         if entry.denied { result.unauthorized = true }
@@ -4632,6 +4634,16 @@ actor SessionWorker {
         var deferred = false
         /// Set while a home that asked for time is waited for.
         var wait: HomeWait?
+        /// Which of `issues` only repeat what a home said in an earlier exchange, still waited for.
+        var waited = Set<Int>()
+        /// A home asked for time in this exchange.
+        var paused = false
+        /// This exchange asked a home something and that went wrong, whatever is still waited for.
+        var askedFailed: Bool {
+            let amiss: [SyncBearing] = [.fails, .unavailable, .unauthorized]
+            return paused || failed || faults.contains { amiss.contains($0.bearing) }
+                || issues.enumerated().contains { !waited.contains($0.offset) && amiss.contains($0.element.problem.bearing) }
+        }
         /// A home refused to say what it has, so the pass did not read all of it.
         var readRefused = false
         /// The faults of the last pass with each home. Each pass reads the home anew, so what an earlier one left open and
@@ -4752,7 +4764,6 @@ actor SessionWorker {
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         let awaitingApproval = (try? await engine.run { try $0.me() }.kind) == .unknown
         result.noHomeHere = !homes.isEmpty && homes.allSatisfy { transport(for: $0) == nil }
-        var asked = false
         for home in homes {
             guard let configured = transport(for: home) else { continue }
             // The home asked for time (`Retry-After`): it is not contacted again before then.
@@ -4763,7 +4774,6 @@ actor SessionWorker {
                 result.issues.append(HomeIssue(home: home.id, problem: .insecureEndpoint(configured.endpoint.absoluteString)))
                 continue
             }
-            asked = true
             // The pass starts from fresh local state: the folder as listed now, the time now.
             let laterHome = folderRead
             var passInputs: Set<MediumEntry>?
@@ -4934,7 +4944,7 @@ actor SessionWorker {
                             } else if wait != nil || refusal.isHomeUnavailable {
                                 if let wait {
                                     pause(issue, seconds: wait)
-                                    result.deferred = true
+                                    result.deferred = true; result.paused = true
                                 }
                                 result.record(issue)
                                 if !optionalPeer { abandon = true; break homeLoop }
@@ -4984,20 +4994,20 @@ actor SessionWorker {
                         let issue = busyIssue ?? HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: seconds))
                         result.record(issue)
                         pause(issue, until: until)
-                        result.deferred = true
+                        result.deferred = true; result.paused = true
                         abandon = true; break homeLoop
                     }
                     if let busyIssue {
                         // It can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
                         result.record(busyIssue)
-                        result.deferred = true
+                        result.deferred = true; result.paused = true
                     }
                     if let (issue, wait) = pendingRefusal {
                         let denied = report.faults.contains { $0.kind == .unauthorized }
                         result.record(issue)
                         if let wait {
                             pause(issue, seconds: wait, denied: denied)
-                            result.deferred = true
+                            result.deferred = true; result.paused = true
                         }
                         if denied || wait != nil { abandon = true; break homeLoop }
                     }
@@ -5031,7 +5041,7 @@ actor SessionWorker {
         faults = result.faults
         issues = result.issues
         result.owesRefresh = deferredHint
-        result.wait = homeWait(among: homes.filter { transport(for: $0) != nil }.map(\.id), asked: asked)
+        result.wait = homeWait(among: homes.filter { transport(for: $0) != nil }.map(\.id), failed: result.askedFailed)
         return result
     }
 

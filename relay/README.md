@@ -215,7 +215,7 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | Scheduler tick | `COLOPHON_RELAY_TICK_MS` or `tickMs` | `2000` |
 | Other homes | config `resolve`: `{"https://other.example/v1/libraries/acct": "http://10.0.0.7:8787/v1/libraries/acct"}` (the endpoint an account names, to the URL to reach it) | the endpoint itself |
 | Request rate | `limits.requestsPerMinute` (per address) | `1200` |
-| Admission | config `admission` (relay/admission.js): a member's call whose signature fails is refused 403 `badSignature` before the module runs; calls are budgeted per key (`perKeyPerMinute`, `perKeyBurst`) and per signer, a member with all its links and agents (`perSignerPerMinute`, `perSignerBurst`), over which 429 `refused:window`; at most `maxInFlight` requests run at once and `maxQueue` wait at most `queueMs`, past which 503 with a jittered `Retry-After` (`retryJitterS`). History uploads, pending objects, long polls and the stream upgrade take no turn. `{"enabled": false}` turns it off | `3000`, `600`, `6000`, `1200`, `32`, `2048`, `5000`, `9` |
+| Admission | config `admission` (relay/admission.js): a member's call whose signature fails is refused 403 `badSignature` before the module runs; calls are budgeted per key (`perKeyPerMinute`, `perKeyBurst`) and per signer, a member with all its links and agents (`perSignerPerMinute`, `perSignerBurst`), over which 429 `refused:window`; at most `maxInFlight` requests run at once and `maxQueue` wait at most `queueMs`, past which 503 with a jittered `Retry-After` (`retryJitterS`). History uploads, pending objects and the stream upgrade take no turn, and a request gives its turn back while its body arrives or its long poll waits. `{"enabled": false}` turns it off | `3000`, `600`, `6000`, `1200`, `32`, `2048`, `5000`, `9` |
 | Slot quota | `limits.slotBytes` (`COLOPHON_SLOT_BYTES` in the container): the most bytes of data one slot may hold. At a home slot only data counts (records under `ops/` and `history/`, live values under `state/`, blob chunks), and a data write over it answers 507 `{"result":"refused:overQuota"}`; the account's history, and everything the module stores, is never refused, and reads never are. A hosted home should set it | `0`: none |
 | History quota | `limits.historyBytes` (`COLOPHON_SLOT_HISTORY_BYTES`): the most bytes of a home slot's history and the module's other files (authority entries, transitions, vetoes, receipts, heads). A history upload, pending objects, a forwarded head that would pass it answers 507 `{"result":"refused:historyQuota"}`, checked before anything commits; what the home appends itself, and every read, is never refused. Real account histories are far smaller: the default is a ceiling against abuse, not a plan limit | `67108864` (64 MiB); `0`: none |
 | Disk reserve | `limits.diskReserveBytes` (`COLOPHON_DISK_RESERVE_BYTES` in the container): free space on the data directory's file system kept back for the account's history and the home's own upkeep, the smaller of this and a tenth of the file system. Below it every data write (records, live values, blob chunks, notice routes, join requests) answers 507 `{"result":"refused:diskFull"}` with `Retry-After: 60`, before its body is read or anything is stored; history uploads, pending objects and forwarded heads are still taken until less than a sixteenth of the reserve is free, and then refused the same way, with a message saying that nothing was stored. See "A full disk" | `536870912` (512 MiB); `0`: no check |
@@ -715,11 +715,14 @@ A pending POST takes up to 16 objects within 10 MiB (`limits.pendingBodyBytes`).
 accept up to 64 KiB and notice-route registration accepts up to 4 KiB. Stream ticket requests
 and WebSocket upgrades take no HTTP body.
 
-The relay reserves each upload's declared length until its handler finishes. The process
-defaults to 10 MiB of concurrent uploads (`limits.inFlightBodyBytes`) and four concurrent
-uploads per client address (`limits.bodyRequestsPerAddress`). A request larger than the
-whole budget receives 413. A request that would exceed the available capacity receives 503
-with `Retry-After`. Protected record PUTs require a call declaring a body
+The relay counts an upload's bytes as they arrive, until its handler finishes; a declared length
+takes no room. The process defaults to 10 MiB of uploads at once for data, and as much again for
+the history (`authority`, `pending`), so neither keeps the other out (`limits.inFlightBodyBytes`),
+and to four at once of each kind per client address (`limits.bodyRequestsPerAddress`). A request
+larger than the whole budget receives 413. When there is no room, the address that holds the most
+gives way with what is still arriving, and that upload receives 503 with `Retry-After`; an upload
+that would itself hold the most is refused the same way. One that sends nothing for ten seconds
+receives 408 (`limits.bodyIdleMs`). Protected record PUTs require a call declaring a body
 digest before the relay buffers the upload. The module checks the digest against the received
 bytes under the slot lock. Each home slot defaults to 1,200 requests per minute per address and
 65,536 replay rows.

@@ -84,7 +84,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     @Volatile private var syncOn = false
     @Volatile private var dueOn = false
     private var plannedDue: Long? = null
-    private var syncFailures = 0
+    @Volatile internal var syncFailures = 0
+        private set
     /** Every home of this library is on a live stream, so none is polled: it says when something changed. */
     @Volatile internal var homesLive = false
         set(value) {
@@ -949,8 +950,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         return facade {
             if (!syncOn || phase.isStopped) { syncFailures = 0; return@facade JobNext.Idle }
             val wait = homeWait
-            // An exchange that only found every home still waited for asked nothing, so nothing failed.
-            if (ok) syncFailures = 0 else if (wait?.asked != false) syncFailures++
+            // A home still waited for is no failure of this exchange, whether the others were all in order or there is none.
+            if (ok) syncFailures = 0 else if (wait?.failed != false) syncFailures++
             when {
                 ok && homesLive -> JobNext.Idle
                 ok -> JobNext.After(duties.pollIntervalMs)
@@ -1075,13 +1076,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         /**
          * The wait before the exchange that follows a failed one: a backoff, twice as long each time up to a minute, and never
          * before the time a home asked for. The backoff still grows under it, so a home that says "in two seconds" for an hour
-         * is not asked every two seconds. While another home can be asked, its next poll comes no later for the busy one.
+         * is not asked every two seconds. While another home can be asked, its next poll comes no later for the busy one,
+         * however often that failed.
          */
         internal fun retrySync(failures: Int, jitter: Double, wait: SessionWorker.HomeWait?, nowMs: Long, pollMs: Long): Long {
             val backoff = (minOf(60.0, Math.pow(2.0, maxOf(0, failures - 1).toDouble())) * jitter * 1000).toLong()
             if (wait == null) return backoff
-            val left = wait.untilMs - nowMs
-            return maxOf(backoff, if (wait.everyHome) left else minOf(left, pollMs))
+            val next = maxOf(backoff, wait.untilMs - nowMs)
+            return if (wait.everyHome) next else minOf(next, pollMs)
         }
 
         /** The most commands one batch [perform] takes. A longer import is split into batches of at most this many. */

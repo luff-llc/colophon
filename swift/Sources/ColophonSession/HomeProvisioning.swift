@@ -61,7 +61,7 @@ public struct HomeProvisioning: Sendable {
                 result = text
             }
             let retry = headers.first { ($0.key as? String)?.lowercased() == "retry-after" }?.value as? String
-            retryAfterSeconds = retry.flatMap { Int($0.trimmingCharacters(in: .whitespaces)) }.flatMap { (1...86_400).contains($0) ? $0 : nil }
+            retryAfterSeconds = retry.flatMap { HomeRefusal.seconds($0, status: UInt32(clamping: status ?? 0)) }
         }
     }
 

@@ -207,7 +207,14 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(refusal?.code == "refused:closed" && refusal?.retryAfterSeconds == 30)
         #expect(HomeRefusal(status: 410, headers: [], body: refusalBody("refused:<x>")) == nil, "an invalid result is not read")
         #expect(HomeRefusal(status: 200, headers: [], body: refusalBody("refused:closed")) == nil)
-        #expect(HomeRefusal(status: 429, headers: [Header(name: "retry-after", value: "Tue, 1 Dec")], body: Data())?.retryAfterSeconds == nil)
+        func waits(_ status: UInt32, _ value: String) -> Int? {
+            HomeRefusal(status: status, headers: [Header(name: "Retry-After", value: value)], body: Data())?.retryAfterSeconds
+        }
+        for (value, seconds) in [("0", 1), ("30", 30), ("3600", 3_600), ("172800", 3_600), ("999999999999999999999", 3_600)] {
+            #expect(waits(403, value) == seconds, "\(value)")
+        }
+        let date = "Sun, 27 Dec 2026 12:00:00 GMT"
+        #expect(waits(403, date) == nil && waits(429, date) == 5 && waits(503, date) == 5)
     }
 
     /// Each reserved name, and one no version defines, refuses one request (a write), shows its name, and leaves the
@@ -295,16 +302,46 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(home.requestLog.count == sent)
     }
 
+    /// One busy home does not slow the exchange with another: only a home that was asked and failed counts.
+    @Test func aHealthyHomeKeepsItsPaceBesideABusyOne() async throws {
+        let homes = [SimHome(base: "https://first.example"), SimHome(base: "https://second.example")]
+        let device = Device(homes: homes.map { home in
+            HomeConfiguration(endpoint: URL(string: home.base + "/")!, request: { account in
+                home.setAccount(account)
+                return try home.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5000)
+            }, transport: home)
+        }, createWithoutHome: false, headQuorum: 1)
+        await device.session.create()
+        defer { device.session.stopSync() }
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        homes[0].answer = { _ in HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "120")], body: Data()) }
+        _ = await device.session.syncPass()
+        // The session's own loop runs too, so the failures are compared and not counted.
+        let failures = device.session.syncFailures, asked = homes[0].requestLog.count
+        for _ in 0..<3 {
+            let before = homes[1].requestLog.count
+            guard case let .after(delay, _) = await device.session.syncPass() else { Issue.record("no next time"); return }
+            #expect(delay <= .seconds(60), "\(delay)")
+            #expect(homes[1].requestLog.count > before)
+        }
+        #expect(homes[0].requestLog.count == asked)
+        #expect(device.session.syncFailures == failures)
+    }
+
     @Test func theWaitAfterAFailureKeepsTheBackoffABusyHomesTimeAndTheOtherHomesPoll() {
-        func wait(_ failures: Int, _ time: Duration?, everyHome: Bool = true, brought: Bool = false) -> Duration {
-            ColophonSession.retrySync(failures: failures, jitter: 1, wait: time.map { ($0, everyHome) }, brought: brought, poll: .seconds(60))
+        func wait(_ failures: Int, _ time: Duration?, everyHome: Bool = true, following: Duration? = nil, poll: Duration = .seconds(60)) -> Duration {
+            ColophonSession.retrySync(failures: failures, jitter: 1, wait: time.map { ($0, everyHome) }, following: following, poll: poll)
         }
         #expect(wait(1, nil) == .seconds(1))
         #expect(wait(20, nil) == .seconds(60))
         #expect(wait(1, .seconds(120)) == .seconds(120))
         #expect(wait(1, .seconds(120), everyHome: false) == .seconds(60))
-        #expect(wait(1, .seconds(120), everyHome: false, brought: true) == .seconds(1))
+        #expect(wait(1, .seconds(120), everyHome: false, following: .seconds(4)) == .seconds(4))
         #expect(wait(6, .seconds(2)) == .seconds(32))
+        // However often the busy one failed, the other is asked at its poll.
+        #expect(wait(6, .seconds(2), everyHome: false, poll: .seconds(20)) == .seconds(20))
+        #expect(wait(20, .seconds(2), everyHome: false, poll: .seconds(20)) == .seconds(20))
+        #expect(wait(0, .seconds(2), everyHome: false) == .seconds(2))
     }
 
     @Test(arguments: [403, 422] as [UInt32]) func authorityUploadHonoursRetryAfter(status: UInt32) async throws {

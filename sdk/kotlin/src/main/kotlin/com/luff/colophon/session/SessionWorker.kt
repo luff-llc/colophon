@@ -175,17 +175,17 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val untilMs: Long,
         /** No other home can be asked before then. */
         val everyHome: Boolean,
-        /** The exchange asked a home something. False when it only found them all still waited for. */
-        val asked: Boolean)
-    private fun homeWait(homes: List<String>, asked: Boolean): HomeWait? {
+        /** A home that was asked something failed. False when the only thing amiss is one still waited for since an earlier exchange. */
+        val failed: Boolean)
+    private fun homeWait(homes: List<String>, failed: Boolean): HomeWait? {
         val times = homes.mapNotNull { pending(it)?.until }
-        return times.minOrNull()?.let { HomeWait(it, times.size == homes.size, asked) }
+        return times.minOrNull()?.let { HomeWait(it, times.size == homes.size, failed) }
     }
     private fun pending(home: String) = retry[home]?.takeIf { nowMs < it.until }
     private fun deferred(home: String, result: ExchangeResult): Boolean {
         val entry = pending(home) ?: return false
+        result.waited.add(result.issues.size)
         result.issues.add(entry.issue)
-        result.unavailable = true
         if (entry.denied) result.unauthorized = true
         return true
     }
@@ -2089,7 +2089,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val failed: Boolean get() = any(SyncBearing.FAILS) ||
             standing.filter { it.fault.kind == ExchangeFaultKind.CURSOR_RESET }.groupBy { it.home }.values.any { it.size > 1 }
         /** A home will answer later. */
-        val offline: Boolean get() = unavailable || any(SyncBearing.UNAVAILABLE)
+        val offline: Boolean get() = unavailable || waited.isNotEmpty() || any(SyncBearing.UNAVAILABLE)
+        /** Which of [issues] only repeat what a home said in an earlier exchange, still waited for. */
+        val waited = HashSet<Int>()
+        /** This exchange asked a home something and that went wrong, whatever is still waited for. */
+        val askedFailed: Boolean get() {
+            val amiss = setOf(SyncBearing.FAILS, SyncBearing.UNAVAILABLE, SyncBearing.UNAUTHORIZED)
+            return unavailable || failed || faults.any { it.bearing in amiss } ||
+                issues.withIndex().any { (i, issue) -> i !in waited && issue.problem.bearing in amiss }
+        }
         /** Nothing went wrong, and it is no sync all the same: a home said no to something, or something is left for the next one. */
         val leftOpen: Boolean get() = noHomeHere || any(SyncBearing.REFUSED) ||
             (standing.map { it.bearing } + issues.map { it.problem.bearing }).any { it == SyncBearing.LEAVES_OPEN }
@@ -2119,7 +2127,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
         val awaitingApproval = runCatching { engine.run { it.me() }.kind == StandingKind.UNKNOWN }.getOrDefault(false)
         result.noHomeHere = homes.isNotEmpty() && homes.all { transportFor(it) == null }
-        var asked = false
         for (home in homes) {
             val configured = transportFor(home) ?: continue
             if (deferred(home.id, result)) continue
@@ -2128,7 +2135,6 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                 result.issues.add(HomeIssue(home.id, HomeProblem.InsecureEndpoint(configured.endpoint)))
                 continue
             }
-            asked = true
             // The pass starts from fresh local state.
             var passInputs = gated {
                 val at = nowMs
@@ -2348,7 +2354,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             if (abandon && !result.unauthorized) result.unavailable = true
             if (abandon || problem != null) abortPass(engine, home.id)
         }
-        result.wait = homeWait(homes.filter { transportFor(it) != null }.map { it.id }, asked)
+        result.wait = homeWait(homes.filter { transportFor(it) != null }.map { it.id }, result.askedFailed)
         result
     }
 

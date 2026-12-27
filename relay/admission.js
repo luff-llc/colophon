@@ -19,11 +19,12 @@
 //    early only when that member's own budget is spent, which costs that member nothing.
 //    Over either: 429 `refused:window` (0.5 §12.4: a store MAY rate-limit keys) with Retry-After.
 // 3. Turns. At most `maxInFlight` requests run at once; the rest wait in arrival order, at most
-//    `maxQueue` of them and at most `queueMs` each. Past either: 503 with a jittered Retry-After,
+//    `maxQueue` of them and at most `queueMs` each. Past either: 503 with a jittered Retry-After
+//    and no `result` (a result says something about the library, this only about the moment),
 //    so a crowd that is turned away does not come back in one wave. History uploads and pending
-//    objects (`authority`, `pending`: key changes, which must always get through) and long polls
-//    take no turn. A turn is for the module's time, so nobody holds one while a body arrives
-//    (`whileReading`): a few slow uploads would otherwise keep every other library out.
+//    objects (`authority`, `pending`: key changes, which must always get through) take no turn. A
+//    turn is for the module's time, so nobody holds one while a body arrives or a long poll
+//    waits (`withoutTurn`): a few slow uploads would otherwise keep every other library out.
 import { createHash } from 'node:crypto';
 
 export const ADMISSION_DEFAULTS = Object.freeze({
@@ -136,7 +137,7 @@ export class Admission {
   /** Admit one request to home slot `slot` (budgets are per slot: a key and a signer belong to
    * one library).  Resolves with `done(status)`, to be called once when the
    * request has been answered; throws an HttpError (403, 429, 503) when it is refused here. */
-  async admit(req, section, url, slot = '') {
+  async admit(req, section, slot = '') {
     if (!this.o.enabled) return () => {};
     const { HttpError } = this;
     const now = Date.now();
@@ -166,7 +167,7 @@ export class Admission {
         signer = `${slot}\0${parsed.signer}`;
       }
     }
-    const queued = !UNQUEUED.has(section) && !(section === 'changes' && url.searchParams.has('wait'));
+    const queued = !UNQUEUED.has(section);
     const turn = { held: false };
     if (queued) { await this.turn(req); turn.held = true; this.turns.set(req, turn); }
     this.counters.admitted += 1;
@@ -181,34 +182,35 @@ export class Admission {
     };
   }
 
-  /** Read a request's body (`read`) without its turn, and take a turn again once it is here. */
-  async whileReading(req, read) {
+  /** Wait for something outside the module (a body, a change) without the request's turn, and take a turn again after.
+   * That one is never refused: what was sent would have to be sent again. The bodies held bound how many wait so. */
+  async withoutTurn(req, wait) {
     const turn = this.turns.get(req);
-    if (!turn?.held) return read();
+    if (!turn?.held) return wait();
     turn.held = false;
     this.next();
-    const body = await read();
-    await this.turn(req);
+    const found = await wait();
+    await this.turn(req, false);
     turn.held = true;
-    return body;
+    return found;
   }
 
-  turn(req) {
+  turn(req, shed = true) {
     if (this.running < this.o.maxInFlight) { this.running += 1; return Promise.resolve(); }
-    if (this.waiting.length >= this.o.maxQueue) {
+    if (shed && this.waiting.length >= this.o.maxQueue) {
       this.counters.shed += 1;
       req.resume();
-      return Promise.reject(new this.HttpError(503, 'The home is busy', { 'retry-after': this.retryAfter() }, { result: 'unavailable' }));
+      return Promise.reject(new this.HttpError(503, 'The home is busy', { 'retry-after': this.retryAfter() }));
     }
     this.counters.queued += 1;
     return new Promise((resolve, reject) => {
       const entry = { resolve, reject, timer: null };
-      entry.timer = setTimeout(() => {
+      if (shed) entry.timer = setTimeout(() => {
         const i = this.waiting.indexOf(entry);
         if (i >= 0) this.waiting.splice(i, 1);
         this.counters.shed += 1;
         req.resume();
-        reject(new this.HttpError(503, 'The home is busy', { 'retry-after': this.retryAfter() }, { result: 'unavailable' }));
+        reject(new this.HttpError(503, 'The home is busy', { 'retry-after': this.retryAfter() }));
       }, this.o.queueMs);
       this.waiting.push(entry);
     });

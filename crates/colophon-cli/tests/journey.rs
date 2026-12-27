@@ -1304,6 +1304,31 @@ impl Rig {
     }
 }
 
+/// A busy home is left alone for the time the engine names: what the home asked for and up to a quarter more, an hour (and a
+/// minute) at most, and five seconds when it names no whole seconds.
+#[test]
+fn a_busy_home_is_left_alone_for_the_time_the_engine_names() {
+    for (says, least, most) in [("120", 120, 150), ("172800", 3_600, 3_660), ("Sun, 27 Dec 2026 12:00:00 GMT", 5, 7)] {
+        let rig = Rig::new();
+        rig.joined("patient", "write");
+        rig.later(5 * SEC);
+        let sync = ["--as", "patient", "sync"];
+        let busy = || Box::new(Fixed(503, vec![("Retry-After".into(), says.into())], ""));
+        let e = rig.run_with(busy(), &sync).unwrap_err();
+        assert_eq!(e.exit_code(), 4, "{e}");
+        let until = rig.ok(&["status"])["members"][0]["backoffUntilMs"].as_i64().unwrap();
+        let wait = until - rig.clock.get();
+        assert!((least * SEC..=most * SEC).contains(&wait), "{says}: {wait}");
+        // Before then nothing is sent, and at that time it is asked again.
+        rig.sent.borrow_mut().clear();
+        rig.clock.set(until - 1);
+        assert!(rig.cli(&sync).is_err());
+        assert!(rig.sent.borrow().is_empty(), "{:?}", rig.sent.borrow());
+        rig.clock.set(until);
+        rig.ok(&sync);
+    }
+}
+
 #[test]
 fn a_record_the_home_answers_404_to_is_not_published() {
     let rig = Rig::new();

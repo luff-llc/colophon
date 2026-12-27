@@ -216,7 +216,9 @@ class HomeRefusalTest {
         assertEquals("refused:closed", r.code); assertEquals(30, r.retryAfterSeconds)
         assertNull(HomeRefusal.of(410, listOf(), refusalBody("refused:<x>")), "an invalid result is not read")
         assertNull(HomeRefusal.of(200, listOf(), refusalBody("refused:closed")))
-        assertNull(HomeRefusal.of(429, listOf(Header("retry-after", "Tue, 1 Dec")), ByteArray(0)))
+        fun waits(status: Int, value: String) = HomeRefusal.of(status, listOf(Header("Retry-After", value)), ByteArray(0))?.retryAfterSeconds
+        assertEquals(listOf<Int?>(1, 30, 3_600, 3_600, 3_600), listOf("0", "30", "3600", "172800", "999999999999999999999").map { waits(403, it) })
+        assertEquals(listOf(null, 5, 5), listOf(403, 429, 503).map { waits(it, "Sun, 27 Dec 2026 12:00:00 GMT") })
     }
 
     /** One relay-backed device whose transport the test can make answer instead of the home. */
@@ -329,14 +331,49 @@ class HomeRefusalTest {
         } finally { device.close(); w.relay.stop() }
     }
 
+    /** One busy home does not slow the exchange with another: only a home that was asked and failed counts. */
+    @Test fun aHealthyHomeKeepsItsPaceBesideABusyOne() = runBlocking<Unit> {
+        val relays = listOf("one", "two").map { RelayHome("https://$it.test/v1/accounts/kotlin-busy") }
+        val sent = relays.map { AtomicInteger() }
+        var busy = false
+        val homes = relays.mapIndexed { i, relay ->
+            val inner = relay.transport()
+            HomeConfiguration("${relay.base}/", request = { account -> relay.start(account, relays - relay); relay.memberRequest(account) },
+                transport = HomeTransport { request ->
+                    sent[i].incrementAndGet()
+                    if (busy && i == 0) HttpAnswer(503u, listOf(Header("Retry-After", "120")), ByteArray(0)) else inner.send(request)
+                })
+        }
+        val device = Device(homes = homes, createWithoutHome = false, history = HistoryAccess.EVERYONE, headQuorum = 1)
+        try {
+            device.session.create()
+            assertTrue((1..40).any { device.session.syncNow().also { ok -> if (!ok) delay(150) } }, device.describe())
+            busy = true
+            device.session.syncPass()
+            assertEquals(1, device.session.syncFailures)
+            repeat(3) {
+                val before = sent.map { it.get() }
+                val next = device.session.syncPass() as JobNext.After
+                assertEquals(before[0], sent[0].get())
+                assertTrue(sent[1].get() > before[1])
+                assertEquals(1, device.session.syncFailures)
+                assertTrue(next.delayMs <= 60_000, "$next")
+            }
+        } finally { device.close(); relays.forEach { it.stop() } }
+    }
+
     @Test fun theWaitAfterAFailureKeepsTheBackoffABusyHomesTimeAndTheOtherHomesPoll() {
-        fun wait(failures: Int, inMs: Long?, everyHome: Boolean = true) =
-            ColophonSession.retrySync(failures, 1.0, inMs?.let { SessionWorker.HomeWait(1_000 + it, everyHome, true) }, 1_000, 60_000)
+        fun wait(failures: Int, inMs: Long?, everyHome: Boolean = true, pollMs: Long = 60_000) =
+            ColophonSession.retrySync(failures, 1.0, inMs?.let { SessionWorker.HomeWait(1_000 + it, everyHome, true) }, 1_000, pollMs)
         assertEquals(1_000, wait(1, null))
         assertEquals(60_000, wait(20, null))
         assertEquals(120_000, wait(1, 120_000))
         assertEquals(60_000, wait(1, 120_000, everyHome = false))
         assertEquals(32_000, wait(6, 2_000))
+        // However often the busy one failed, the other is asked at its poll.
+        assertEquals(20_000, wait(6, 2_000, everyHome = false, pollMs = 20_000))
+        assertEquals(20_000, wait(20, 2_000, everyHome = false, pollMs = 20_000))
+        assertEquals(2_000, wait(0, 2_000, everyHome = false))
     }
 
     /**

@@ -13,7 +13,7 @@ use colophon_core::model::Outcome;
 use colophon_core::v05::account::{
     CallResult, Changes, EpochSecret, PendingAction, Standing, ToolCall, ToolLedgerState,
 };
-use colophon_core::v05::engine::exchange::{verified_pending_path, Fault, Method, Step};
+use colophon_core::v05::engine::exchange::{BUSY_LONGEST_MS, verified_pending_path, Fault, Method, Step};
 use colophon_core::v05::encoding::bounds::AUTHORITY_BODY;
 use colophon_core::v05::engine::offer::OfferEnd;
 use colophon_core::v05::engine::{paths, Engine, EngineOptions, RecordSource};
@@ -1780,10 +1780,16 @@ impl Session {
                         }
                     };
                     moved |= r.method != Method::Get && (200..300).contains(&answer.status);
-                    let wait = matches!(answer.status, 429 | 503)
+                    let busy = matches!(answer.status, 429 | 503)
                         .then(|| retry_after(&answer).unwrap_or(5));
                     let refusal = home_result(&answer);
-                    if let Err(error) = self.advance_exchange_clock(env.now()) {
+                    // The engine counts a busy home's time from its own clock, so that is set first.
+                    let told = if busy.is_some() {
+                        self.engine.advance(env.now()).map(drop).map_err(CliError::from)
+                    } else {
+                        self.advance_exchange_clock(env.now())
+                    };
+                    if let Err(error) = told {
                         self.abort(home);
                         return Err(error);
                     }
@@ -1843,12 +1849,21 @@ impl Session {
                             out.failure = out_of_it.or_else(|| failure_of(f)).or(out.failure.take());
                         }
                     }
-                    if let Some(secs) = wait {
+                    if let Some(secs) = busy {
                         self.abort(home);
-                        self.state.backoff_until_ms = Some(env.now() + secs as i64 * 1000);
+                        let now = env.now();
+                        // The engine names the time for a busy home, spread so that devices told the same don't return
+                        // together. Its clock never goes back, so it can be ahead: never longer than any home is waited for.
+                        let until = self
+                            .engine
+                            .exchange_retry_at(home)
+                            .unwrap_or(now + secs as i64 * 1000)
+                            .clamp(now + 1, now + BUSY_LONGEST_MS);
+                        self.state.backoff_until_ms = Some(until);
                         let _ = self.persist();
                         let why = refusal.as_deref().and_then(crate::words::reason);
-                        return Err(CliError::wait(why.unwrap_or(ASKED_TO_WAIT), env.now(), secs));
+                        let secs = ((until - now) as u64).div_ceil(1000);
+                        return Err(CliError::wait(why.unwrap_or(ASKED_TO_WAIT), now, secs));
                     }
                 }
             }

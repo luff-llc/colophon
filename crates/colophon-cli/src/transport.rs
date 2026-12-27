@@ -2,7 +2,7 @@
 //! transport only sends it and reads the answer within bounds. TLS is the platform's
 //! (`native-tls`). No cookies, no redirect followed (the engine reports a 3xx), one deadline
 //! for the whole request.
-use colophon_core::v05::engine::exchange::{Method, Response};
+use colophon_core::v05::engine::exchange::{retry_after_s, Method, Response};
 use std::io::Read;
 use std::time::{Duration, Instant};
 
@@ -420,13 +420,9 @@ pub fn host_of(url: &str) -> String {
     }
 }
 
-/// A `Retry-After` in whole seconds (1 to 86,400), when the answer has one.
+/// A `Retry-After` in whole seconds, when the answer has one: at least 1, and an hour at most, as the engine honours it.
 pub fn retry_after(r: &Response) -> Option<u64> {
-    r.headers
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
-        .and_then(|(_, v)| v.trim().parse::<u64>().ok())
-        .filter(|s| (1..=86_400).contains(s))
+    retry_after_s(r).and_then(|s| u64::try_from(s).ok())
 }
 
 /// A home that answered 429 or 503: busy, and when to try again (its `Retry-After`, or 5 s).
@@ -496,7 +492,8 @@ mod tests {
             retry_after(&r(429, vec![("Retry-After", "30")], "")),
             Some(30)
         );
-        assert_eq!(retry_after(&r(429, vec![("retry-after", "0")], "")), None);
+        assert_eq!(retry_after(&r(429, vec![("retry-after", "0")], "")), Some(1));
+        assert_eq!(retry_after(&r(429, vec![("retry-after", "172800")], "")), Some(3_600));
         assert_eq!(
             retry_after(&r(429, vec![("Retry-After", "soon")], "")),
             None

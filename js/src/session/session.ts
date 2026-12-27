@@ -871,8 +871,8 @@ export class ColophonSession {
     this.homeWait = undefined;
     const ok = this.phase.kind === 'locked' ? true : await this.syncNow(signal);
     const wait = this.homeWait as HomeWait | undefined;
-    // An exchange that only found every home still waited for asked nothing, so nothing failed.
-    if (ok) this.syncFailures = 0; else if (wait?.asked !== false) this.syncFailures++;
+    // A home still waited for is no failure of this exchange, whether the others were all in order or there is none.
+    if (ok) this.syncFailures = 0; else if (wait?.failed !== false) this.syncFailures++;
     // Stopped or locked: nothing to repeat. Only an event asks again, and a stopped pass returns without contacting a home.
     if (this.phase.kind === 'stopped' || this.phase.kind === 'locked') return undefined;
     return { afterMs: ok ? this.duties.pollIntervalMs : retrySync(this.syncFailures, 0.5 + Math.random() / 2, wait, this.duties.pollIntervalMs) };

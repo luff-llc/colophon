@@ -33,8 +33,9 @@ export const DEFAULT_LIMITS = Object.freeze({
   // Home slots only (not published at GET {base}):
   authorityBodyBytes: 4 * 1024 * 1024,
   pendingBodyBytes: 10 * 1024 * 1024,
-  inFlightBodyBytes: 10 * 1024 * 1024,
-  bodyRequestsPerAddress: 4,
+  inFlightBodyBytes: 10 * 1024 * 1024, // for data, and as much again for the history
+  bodyIdleMs: 10_000, // an upload that sends nothing for this long is given up
+  bodyRequestsPerAddress: 4, // of each kind
   replayRows: 65536, // replay rows per slot, shared out per principal by the home module
   requestsPerMinute: 1200, // per address; 0 = unlimited
   // Forwarding to the account's other homes (§13.1), bounded in memory and in concurrency:
@@ -43,7 +44,7 @@ export const DEFAULT_LIMITS = Object.freeze({
   forwardPasses: 64, // passes running at once for the whole home
 });
 /** Limits that are the home's own business, not published at `GET {base}`. */
-const UNPUBLISHED = ['slotBytes', 'historyBytes', 'diskReserveBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'inFlightBodyBytes', 'bodyRequestsPerAddress', 'replayRows', 'requestsPerMinute', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
+const UNPUBLISHED = ['slotBytes', 'historyBytes', 'diskReserveBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'inFlightBodyBytes', 'bodyIdleMs', 'bodyRequestsPerAddress', 'replayRows', 'requestsPerMinute', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
 
 const SLOT = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** A released slot's directory, renamed aside before it is removed (never a slot name: slots
@@ -505,55 +506,95 @@ async function writeDurable(file, bytes, tmpDir) {
   await syncDir(path.dirname(file));
 }
 
-// A body remains reserved while its handler waits for the slot lock and stores it.
-let inFlightBytes = 0;
+// Bodies in memory, counted as their bytes arrive and until the handler has settled: a length that is only declared
+// takes no room from anyone. The account's history (`authority`, `pending`: anyone may send it, without a call) has
+// its own room, so neither kind can keep the other out.
+const bodyPools = { data: { bytes: 0, whole: 0, uploads: new Set() }, history: { bytes: 0, whole: 0, uploads: new Set() } };
 const bodyRequests = new Map();
-const bodyReservations = new WeakMap();
+const bodyUploads = new WeakMap();
 
 function releaseBody(req) {
-  const reservation = bodyReservations.get(req);
-  if (!reservation) return;
-  bodyReservations.delete(req);
-  inFlightBytes -= reservation.length;
-  const count = bodyRequests.get(reservation.address) - 1;
-  if (count) bodyRequests.set(reservation.address, count);
-  else bodyRequests.delete(reservation.address);
+  const upload = bodyUploads.get(req);
+  if (!upload) return;
+  bodyUploads.delete(req);
+  upload.drop();
+  const count = bodyRequests.get(upload.counted) - 1;
+  if (count) bodyRequests.set(upload.counted, count);
+  else bodyRequests.delete(upload.counted);
 }
 
-function receiveBody(req, max, limits, address) {
+/** Room for `need` more bytes of `upload`. When there is none, the address that holds the most gives way with what of
+ * it is still arriving, as long as it holds more than this one would. */
+function makeRoom(pool, upload, need, limit) {
+  while (pool.bytes + need > limit) {
+    const held = new Map();
+    for (const u of pool.uploads) held.set(u.address, (held.get(u.address) ?? 0) + u.bytes);
+    const mine = (held.get(upload.address) ?? 0) + need;
+    let most = null;
+    for (const u of pool.uploads) {
+      if (u.whole || !u.bytes || held.get(u.address) <= mine) continue;
+      if (!most || held.get(u.address) > held.get(most.address) || (u.address === most.address && u.bytes > most.bytes)) most = u;
+    }
+    if (!most) return false;
+    most.refuse(uploadsFull());
+  }
+  return true;
+}
+const uploadsFull = () => new HttpError(503, 'Upload capacity exhausted', { 'retry-after': '1', connection: 'close' });
+
+function receiveBody(req, max, limits, address, kind = 'data') {
   const declared = req.headers['content-length'];
   if (declared === undefined) throw new HttpError(411, 'Content-Length is required', { connection: 'close' });
   if (!/^\d+$/.test(declared)) throw new HttpError(400, 'Invalid Content-Length', { connection: 'close' });
-  const length = Number(declared);
-  if (length > Math.min(max, limits.inFlightBodyBytes)) {
+  const length = Number(declared), limit = limits.inFlightBodyBytes, pool = bodyPools[kind];
+  if (length > Math.min(max, limit)) {
     throw new HttpError(413, 'Record exceeds the relay limit', { connection: 'close' });
   }
   if (req.destroyed) throw new HttpError(400, 'Upload interrupted');
-  const count = bodyRequests.get(address) ?? 0;
-  if (inFlightBytes + length > limits.inFlightBodyBytes || count >= limits.bodyRequestsPerAddress) {
-    throw new HttpError(503, 'Upload capacity exhausted', { 'retry-after': '1', connection: 'close' });
-  }
-  inFlightBytes += length;
-  bodyRequests.set(address, count + 1);
-  bodyReservations.set(req, { length, address });
+  const counted = `${kind} ${address}`, count = bodyRequests.get(counted) ?? 0;
+  // A body that is all here stays until it is stored, so its room is not to be had.
+  if (pool.whole + length > limit || count >= limits.bodyRequestsPerAddress) throw uploadsFull();
+  bodyRequests.set(counted, count + 1);
   return new Promise((resolve, reject) => {
-    const body = Buffer.allocUnsafe(length);
-    let size = 0;
-    req.on('data', (chunk) => {
-      if (size + chunk.length > length) {
-        reject(new HttpError(400, 'Body exceeds Content-Length'));
+    let chunks = [], over = false;
+    const upload = { address, counted, bytes: 0, whole: false,
+      drop() {
+        clearTimeout(idle); chunks = [];
+        pool.bytes -= upload.bytes; if (upload.whole) pool.whole -= upload.bytes;
+        upload.bytes = 0; pool.uploads.delete(upload);
+      },
+      refuse(error) {
+        if (over) return;
+        over = true; upload.drop();
+        req.off('data', take); req.pause();
+        reject(error);
+      } };
+    const idle = setTimeout(() => upload.refuse(new HttpError(408, 'The upload stopped arriving', { connection: 'close' })), limits.bodyIdleMs);
+    idle.unref?.();
+    const take = (chunk) => {
+      if (upload.bytes + chunk.length > length) {
+        upload.refuse(new HttpError(400, 'Body exceeds Content-Length'));
         req.destroy();
         return;
       }
-      chunk.copy(body, size);
-      size += chunk.length;
-    });
+      if (!makeRoom(pool, upload, chunk.length, limit)) { upload.refuse(uploadsFull()); return; }
+      idle.refresh();
+      chunks.push(chunk); upload.bytes += chunk.length; pool.bytes += chunk.length;
+    };
+    pool.uploads.add(upload);
+    bodyUploads.set(req, upload);
+    req.on('data', take);
     req.on('end', () => {
-      if (size !== length) reject(new HttpError(400, 'Body length does not match Content-Length'));
-      else resolve(body);
+      if (over) return;
+      if (upload.bytes !== length) { upload.refuse(new HttpError(400, 'Body length does not match Content-Length')); return; }
+      over = true; clearTimeout(idle);
+      upload.whole = true; pool.whole += upload.bytes;
+      const body = Buffer.concat(chunks, length);
+      chunks = [];
+      resolve(body);
     });
-    req.on('aborted', () => reject(new HttpError(400, 'Upload interrupted')));
-    req.on('error', reject);
+    req.on('aborted', () => upload.refuse(new HttpError(400, 'Upload interrupted')));
+    req.on('error', (error) => upload.refuse(error));
   });
 }
 
@@ -620,14 +661,14 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (hook) await hook(point);
   };
   const effective = { ...DEFAULT_LIMITS, ...limits };
-  const readBody = (req, max) => admission.whileReading(req, async () => receiveBody(req, max, effective, clientAddress(req)));
+  const readBody = (req, max, kind) => admission.withoutTurn(req, async () => receiveBody(req, max, effective, clientAddress(req), kind));
   function readBatchBody(req, url) {
     if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
     if (url.search) throw new HttpError(400, 'Record URLs take no query');
     if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
     return readBody(req, 64 * 1024);
   }
-  for (const k of ['inFlightBodyBytes', 'bodyRequestsPerAddress', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses']) {
+  for (const k of ['inFlightBodyBytes', 'bodyIdleMs', 'bodyRequestsPerAddress', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses']) {
     if (!Number.isSafeInteger(effective[k]) || effective[k] < 1) throw new Error(`limits.${k} must be a positive integer`);
   }
   if (!Number.isSafeInteger(effective.historyBytes) || effective.historyBytes < 0) throw new Error('limits.historyBytes must be a whole number of bytes (0: none)');
@@ -752,7 +793,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
             clock, resolve, tracing, sender, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
-            deps: { HttpError, send, readBody, readBatchBody, whileReading: (req, read) => admission.whileReading(req, read), serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding, disk,
+            deps: { HttpError, send, readBody, readBatchBody, withoutTurn: (req, wait) => admission.withoutTurn(req, wait), serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding, disk,
               // A paid slot's kinds of data (its provisioning row's `by.kinds`); undefined is every kind.
               kinds: () => table.get(name)?.by?.kinds },
             limits: { ...effective, requestsPerMinute: effective.requestsPerMinute ?? 0 },
@@ -1464,7 +1505,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (closing || s.closing) throw relayClosing();
     enter(s); work.slot = s;
     if (s.home) {
-      const done = await admission.admit(req, section, url, name);
+      const done = await admission.admit(req, section, name);
       let handled;
       try { handled = await s.home.handle(req, res, url, section, recordPath, work); } catch (error) {
         done(error instanceof HttpError ? error.status : 500);
@@ -1631,7 +1672,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       if (s.closing) throw relayClosing();
       const waiting = s.waitForEntry(deadline - Date.now(), res, namespaces);
       await reach('changes waiting'); // a test hook (traced builds only)
-      await waiting;
+      await admission.withoutTurn(req, () => waiting);
       if (res.destroyed) return undefined;
       if (s.releasing) throw notProvisioned(); // woken by a release
       if (s.closing) throw relayClosing(); // woken by shutdown: retry elsewhere or later
@@ -1719,7 +1760,13 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       else rest.push(name);
     }
     heads.sort((a, b) => (a.issued === b.issued ? 0 : a.issued < b.issued ? -1 : 1));
-    return { order: [...heads.map((h) => h.name), ...rest], heads: heads.length, rest };
+    // One of the rest after every three heads: a home that always has heads due records entries too.
+    const order = []; let left = 0;
+    for (const [i, h] of heads.entries()) {
+      order.push(h.name);
+      if (i % 3 === 2 && left < rest.length) order.push(rest[left++]);
+    }
+    return { order: [...order, ...rest.slice(left)], rest };
   };
   const tickAll = async ({ budgetMs = Infinity } = {}) => {
     const names = [...homeSlots.keys()];
@@ -1731,7 +1778,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     }
     const begun = performance.now();
     const start = tickRound % names.length;
-    const { order, heads, rest } = tickOrder([...names.slice(start), ...names.slice(0, start)]);
+    const { order, rest } = tickOrder([...names.slice(start), ...names.slice(0, start)]);
     const running = new Set();
     let reached = 0;
     while (reached < order.length && performance.now() - begun < budgetMs) {
@@ -1743,7 +1790,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     }
     // The next pass starts from the first slot of the rest this one did not reach (the slots
     // whose head may be due come first in every pass anyway).
-    const restReached = Math.max(0, reached - heads);
+    const others = new Set(rest);
+    const restReached = order.slice(0, reached).filter((name) => others.has(name)).length;
     if (restReached > 0) tickRound = restReached < rest.length ? names.indexOf(rest[restReached]) : start + names.length;
     await Promise.all(running);
   };

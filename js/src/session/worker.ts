@@ -117,18 +117,20 @@ export interface HomeWait {
   inMs: number;
   /** No other home can be asked before then. */
   everyHome: boolean;
-  /** The exchange asked a home something. False when it only found them all still waited for. */
-  asked: boolean;
+  /** A home that was asked something failed. False when the only thing amiss is one still waited for since an earlier exchange. */
+  failed: boolean;
 }
 
 /**
  * The wait before the exchange that follows a failed one: a backoff, twice as long each time up to a minute, and never before
  * the time a home asked for. The backoff still grows under it, so a home that says "in two seconds" for an hour is not asked
- * every two seconds. While another home can be asked, its next poll comes no later for the busy one.
+ * every two seconds. While another home can be asked, its next poll comes no later for the busy one, however often that failed.
  */
 export function retrySync(failures: number, jitter: number, wait: HomeWait | undefined, pollMs: number): number {
   const backoff = Math.min(60, 2 ** Math.max(0, failures - 1)) * jitter * 1000;
-  return wait ? Math.max(backoff, wait.everyHome ? wait.inMs : Math.min(wait.inMs, pollMs)) : backoff;
+  if (!wait) return backoff;
+  const next = Math.max(backoff, wait.inMs);
+  return wait.everyHome ? next : Math.min(next, pollMs);
 }
 
 /** Each lock a key that changes the library opens, as the keys it takes together. */
@@ -2129,6 +2131,9 @@ export class SessionWorker {
     const signal = this.waiting(caller);
     await this.gated(async () => { if (!this.engine) await this.reconcile(signal); });
     const result: ExchangeResult = { passes: 0, faults: [], issues: [], changed: false, unauthorized: false, failed: false };
+    const note = (home: string, problem: HomeProblem) => {
+      if (!result.issues.some(i => i.home === home && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push({ home, problem });
+    };
     const record = (home: string, problem: HomeProblem) => {
       switch (problem.kind) {
         case 'offline': case 'tooSlow': case 'homeUnavailable':
@@ -2137,17 +2142,20 @@ export class SessionWorker {
         case 'redirected': case 'insecureEndpoint': case 'callNotBound':
           result.failed = true; break;
       }
-      if (!result.issues.some(i => i.home === home && JSON.stringify(i.problem) === JSON.stringify(problem))) result.issues.push({ home, problem });
+      note(home, problem);
     };
     const pause = (home: string, seconds: number, problem: HomeProblem, denied = false) => {
       result.homeUnavailable = true;
       this.retry.set(home, { until: this.nowMs + seconds * 1000, problem, denied });
     };
+    // Homes still waited for since an earlier exchange. They are kept apart from what this one finds until its end.
+    let waitedFor = false;
+    let waitedDenied = false;
     const deferred = (home: string) => {
       const entry = this.retryFor(home);
       if (!entry) return;
-      result.homeUnavailable = true;
-      if (entry.denied) result.unauthorized = true;
+      waitedFor = true;
+      if (entry.denied) waitedDenied = true;
       return entry.problem;
     };
     // No HTTP reply. Only an anonymous peer head can be skipped this way, never an owner's final read.
@@ -2159,15 +2167,13 @@ export class SessionWorker {
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
     try { awaitingApproval = plain<Standing>(engine.run(e => e.me())).kind === glue.StandingKind.Unknown; } catch { /* not known */ }
-    let asked = false;
     for (const home of homes) {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
       if (!configured) continue;
       const waiting = deferred(home.id);
-      if (waiting) { record(home.id, waiting); continue; }
+      if (waiting) { note(home.id, waiting); continue; }
       if (!configured.isAllowed) { record(home.id, { kind: 'insecureEndpoint', url: configured.endpoint }); continue; }
-      asked = true;
       // The pass starts from fresh local state.
       await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
@@ -2243,7 +2249,7 @@ export class SessionWorker {
             const outgoing: HomeRequest = { method: methodName(request.method), url: request.url, headers: request.headers, body: request.body };
             let answer: HomeAnswer;
             try {
-              if (delayed) { record(destination, delayed); answer = noPeerHead; }
+              if (delayed) { note(destination, delayed); answer = noPeerHead; }
               else answer = await raceAbort(target.transport.send(outgoing, sending), sending);
             } catch (error) {
               throwIfAborted(signal);
@@ -2369,7 +2375,10 @@ export class SessionWorker {
     const now = this.nowMs;
     const reachable = homes.filter(h => this.transportFor(h));
     const waits = reachable.map(h => this.retry.get(h.id)?.until ?? 0).filter(until => until > now);
-    if (waits.length > 0) result.wait = { inMs: Math.min(...waits) - now, everyHome: waits.length === reachable.length, asked };
+    const failed = result.unauthorized || result.failed || result.homeUnavailable === true;
+    if (waits.length > 0) result.wait = { inMs: Math.min(...waits) - now, everyHome: waits.length === reachable.length, failed };
+    if (waitedFor) result.homeUnavailable = true;
+    if (waitedDenied) result.unauthorized = true;
     return result;
   }
 

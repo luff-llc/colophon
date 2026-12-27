@@ -571,9 +571,7 @@ impl State {
             check_receipt_with(self, receipt, last, self.last_issued(), home).is_ok()
         })
     }
-    /// Whether the library closed into another one: its homes sign no more heads, so a call for anything but its
-    /// history stays `unavailable`.
-    pub fn combined_frozen(&self) -> bool {
+    pub(crate) fn combined_frozen(&self) -> bool {
         self.combined_into.is_some() && self.frozen_law()
     }
 

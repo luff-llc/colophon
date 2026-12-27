@@ -811,7 +811,7 @@ export class HomeSlot {
     return !(this.headWake !== null && this.headWake !== undefined && now < this.headWake);
   }
 
-  /** After a call was refused `unavailable` (with no fresh head from a current home the module
+  /** After a call was refused because this home's head is due (with too few fresh heads the module
    * verifies no call): settle this slot now, ahead of the scheduler's round, so the caller's retry
    * finds a fresh head. Not awaited: the refusal may be judged under the slot's lock, and the
    * settle queues behind it. Only when the head may be due (a settle that left the head fresh
@@ -1111,11 +1111,11 @@ export class HomeSlot {
         this.readers?.note(r);
         return r;
       }
-      if (r.result === 'unavailable') this.kickHead(now);
+      if (r.retryAfter && r.result === 'unavailable') this.kickHead(now);
       switch (r.status) {
         case 401: throw new HttpError(401, 'A Colophon call is required', { 'www-authenticate': 'Colophon' });
         case 403: throw new HttpError(403, 'Forbidden', {}, { result: r.result, ...(r.why ? { why: r.why } : {}) });
-        case 503: throw new HttpError(503, 'The home is unavailable', { 'retry-after': String(r.retryAfter ?? 2) }, { result: r.result });
+        case 503: throw new HttpError(503, 'The home is unavailable', r.retryAfter ? { 'retry-after': String(r.retryAfter) } : {}, { result: r.result });
         case 429: throw new HttpError(429, 'Too many requests', { 'retry-after': String(r.retryAfter ?? 60) }, { result: r.result });
         case 405: throw new HttpError(405, 'Method not allowed', { allow: r.allow });
         case 400: throw new HttpError(400, r.error ?? 'Bad request');
@@ -1167,7 +1167,7 @@ export class HomeSlot {
 
   /** `carriesNoBody`, without a turn while a body that came in pieces has yet to say whether it is empty. */
   noBody(req) {
-    const wait = req.headers['transfer-encoding'] && this.deps.whileReading;
+    const wait = req.headers['transfer-encoding'] && this.deps.withoutTurn;
     return wait ? wait(req, () => carriesNoBody(req)) : carriesNoBody(req);
   }
 
@@ -1266,7 +1266,7 @@ export class HomeSlot {
     if (!section) return false;
     if (section === 'head') { await this.serveOwnHead(res); return true; }
     if (section === 'authority') {
-      const body = await readBody(req, this.limits.authorityBodyBytes);
+      const body = await readBody(req, this.limits.authorityBodyBytes, 'history');
       // A test marker (traced builds only): the upload holds the slot's lock. The provisioning
       // door holds the operator slot's lock from a grant's verification to its durable write,
       // so an upload (a revocation) to that slot is ordered before or after it, never between.
@@ -1278,7 +1278,7 @@ export class HomeSlot {
       return true;
     }
     if (section === 'pending') {
-      const body = await readBody(req, this.limits.pendingBodyBytes);
+      const body = await readBody(req, this.limits.pendingBodyBytes, 'history');
       await this.lock(() => this.postPending(res, body));
       return true;
     }
@@ -1506,8 +1506,8 @@ export class HomeSlot {
     const { HttpError, send } = this.deps;
     const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body) });
     if (!check.allowed) {
-      // A stopped home passes: the writer comes back later, it is not told its record is bad.
-      if (check.code === 'unavailable') throw new HttpError(503, 'The library is unavailable', { 'retry-after': '5' }, { result: 'unavailable' });
+      // A stopped home says nothing about the record, and has no time to name: it works again once it is updated.
+      if (check.code === 'unavailable') throw new HttpError(503, 'The library is unavailable', {}, { result: 'unavailable' });
       send(res, 422, { result: check.code, ...(check.why ? { why: check.why } : {}) }); return;
     }
     const conditional = req.headers['if-none-match'];

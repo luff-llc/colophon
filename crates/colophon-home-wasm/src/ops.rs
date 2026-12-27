@@ -666,7 +666,7 @@ fn access(req: &Value) -> R<Value> {
         return Ok(json!({"allowed": true, "via": "public"}));
     }
     if v.stopped {
-        return Ok(json!({"allowed": false, "status": 503, "result": "unavailable", "retryAfter": 5}));
+        return Ok(json!({"allowed": false, "status": 503, "result": "unavailable"}));
     }
     let Some(call_text) = call_text else {
         return answer(401);
@@ -720,8 +720,11 @@ fn access(req: &Value) -> R<Value> {
         },
         writes,
     };
-    // What no wait changes: a call for another library, and a library closed into another, whose homes sign no more heads.
-    let passes = call.call().account == account_view.account().as_str() && !v.state.combined_frozen();
+    // The one refusal that passes by itself: this home's own head is due, and with it the call can be judged.
+    let head_due = v.fork.is_none()
+        && call.call().account == account_view.account().as_str()
+        && call.call().as_of.0 <= v.state.history().len() as u64
+        && account_view.lacks_only_head_of(&l.slot.home, now_ms);
     // A batch reaches no further than single-record reads: the call's conditions must hold for
     // each path as a single GET of it would carry them, or the whole batch is refused.
     let verified = match &batch {
@@ -732,9 +735,9 @@ fn access(req: &Value) -> R<Value> {
     };
     let vc = match verified {
         Ok(vc) => vc,
-        // `unavailable` passes (the history or a fresh head is not held yet): the caller is told
-        // to come back, not refused.
-        Err(f) if f.code() == "unavailable" && passes => {
+        // The caller is told to come back, not refused. Any other `unavailable` stays a refusal: a
+        // device told to wait ends its pass, and would never read in the history why it waits.
+        Err(f) if f.code() == "unavailable" && head_due => {
             return Ok(json!({"allowed": false, "status": 503, "result": "unavailable", "retryAfter": 2}))
         }
         Err(f) => return refused_call(&f),

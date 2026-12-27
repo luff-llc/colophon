@@ -51,9 +51,13 @@ public enum HomeLimits {
     /// The longest a busy home that asked for `asked` seconds is left alone. The engine names the time within it: the seconds
     /// asked for (5 without any, an hour at most), and up to a quarter more, a minute at most.
     static func longestWait(asked: Int?) -> TimeInterval {
-        let seconds = Double(min(asked ?? 5, 3_600))
+        let seconds = Double(min(asked ?? busyDefaultSeconds, retryAfterCapSeconds))
         return seconds + min(seconds / 4, 60)
     }
+    /// The longest any `Retry-After` is honoured, whichever answer carries it. The engine keeps to the same.
+    static let retryAfterCapSeconds = 3_600
+    /// How long a busy home is left alone that names no whole seconds.
+    static let busyDefaultSeconds = 5
     /// The longest a change of the library waits for the homes to take it before it is kept here and sent later.
     public static let offerTime: Duration = .seconds(15)
     /// How long what this device does by itself is not done again after the homes refused it, if the library stays as it is.
@@ -202,7 +206,7 @@ public enum HomeProblem: Error, Equatable, Sendable {
 /// allows (`ok`, `malformed`, `badSignature`, `newerFormat`, `unavailable`, or `refused:<reason>` with a reason of a
 /// lower-case letter then letters and digits, at most 48 characters), from a JSON body of at most 64 KiB. Every other byte
 /// of the body is dropped, never echoed: a hostile home could put record or call bytes there. With it, `Retry-After` in
-/// whole seconds (1 to 86,400).
+/// whole seconds (from 1 to an hour).
 public struct HomeRefusal: Equatable, Sendable {
     public static let named: Set<String> = ["ok", "malformed", "badSignature", "newerFormat", "unavailable"]
     public let status: UInt32
@@ -215,7 +219,7 @@ public struct HomeRefusal: Equatable, Sendable {
     public init?(status: UInt32, headers: [Header], body: Data) {
         guard status >= 400 else { return nil }
         let code = Self.result(of: body)
-        let retry = headers.first { $0.name.lowercased() == "retry-after" }.flatMap { Self.seconds($0.value) }
+        let retry = headers.first { $0.name.lowercased() == "retry-after" }.flatMap { Self.seconds($0.value, status: status) }
         guard code != nil || retry != nil else { return nil }
         self.status = status; self.code = code; self.retryAfterSeconds = retry
     }
@@ -231,10 +235,13 @@ public struct HomeRefusal: Equatable, Sendable {
               let result = object["result"] as? String, isValid(result) else { return nil }
         return result
     }
-    static func seconds(_ text: String) -> Int? {
+    /// One that isn't whole seconds (a date) counts on a busy answer (429 or 503) as five, and on any other as none.
+    static func seconds(_ text: String, status: UInt32) -> Int? {
         let t = text.trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty, t.count <= 6, t.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(t), (1...86_400).contains(n) else { return nil }
-        return n
+        guard !t.isEmpty, t.utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }) else {
+            return status == 429 || status == 503 ? HomeLimits.busyDefaultSeconds : nil
+        }
+        return min(max(Int(t) ?? HomeLimits.retryAfterCapSeconds, 1), HomeLimits.retryAfterCapSeconds)
     }
 }
 

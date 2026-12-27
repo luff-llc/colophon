@@ -502,6 +502,14 @@ struct Home {
     /// Where this engine got no further though the home has more.
     cannot_follow: Option<Stopped>,
 }
+impl Home {
+    /// The time it asked to be left alone until, while that is ahead. One further ahead than any
+    /// home can ask for is from before a clock correction, and counts no more.
+    fn busy_at(&self, now: i64) -> Option<i64> {
+        self.busy_until
+            .filter(|at| (1..=BUSY_LONGEST_MS).contains(&at.saturating_sub(now)))
+    }
+}
 impl Default for Home {
     fn default() -> Self {
         Self {
@@ -962,10 +970,17 @@ impl<S: RecordSource> Engine<S> {
             .first()
             .map(|e| base_of(e))
             .ok_or_else(|| malformed("the home names no endpoint"))?;
+        let now = self.account.now_ms();
         loop {
             let h = self.exchange.homes.entry(home.to_string()).or_default();
             if h.inflight.is_some() {
                 return Ok(Step::Waiting);
+            }
+            // It asked for time, so it is asked nothing before then, whichever pass this is.
+            if h.busy_at(now).is_some() {
+                h.awaiting = None;
+                h.provided = None;
+                h.halted = true;
             }
             if let Some((ticket, item)) = h.awaiting.take() {
                 if h.provided.as_ref().is_some_and(|(t, _)| *t == ticket) {
@@ -2606,10 +2621,10 @@ impl<S: RecordSource> Engine<S> {
         // kept, and the host is handed the time to try again (`exchange_retry_at`).
         // A head the home says it cannot sign yet (a 503 for `/head` that names a result, as at a
         // fork) does not end the pass: it goes on to the history, which is how a device learns
-        // why. A busy home answers the next request busy too, and that ends it.
+        // why. Any other body, as a proxy's page, is no such word: that home is busy.
         let busy = if matches!(tag, Tag::Head | Tag::RefreshHead)
             && response.status == 503
-            && !response.body.is_empty()
+            && names_a_result(&response.body)
         {
             None
         } else {
@@ -3679,7 +3694,7 @@ impl<S: RecordSource> Engine<S> {
                 .map_or(0, |d| d.delay_seconds);
             let delay_seconds = previous.saturating_mul(2).clamp(5, 3600);
             // Cool the refused authority upload. Reads and independent writes still run.
-            let retry_after = authority_retry_after(r);
+            let retry_after = retry_after_s(r).unwrap_or(0);
             h.deferred_authority = Some(DeferredAuthority {
                 seq: entry.seq,
                 digest: entry.env.digest,
@@ -4440,17 +4455,16 @@ impl<S: RecordSource> Engine<S> {
 
     /// When `home` may be asked again, when it answered a request of a pass busy (429, or 503
     /// with `Retry-After`) and that time is still ahead: the engine's clock, in ms. The home's
-    /// `Retry-After` (whole seconds; 5 s for a 429 without one), capped at an hour, plus up to a
-    /// quarter more (at most a minute) so devices told the same do not return together. The pass
-    /// that met it was ended there; a host runs the next pass with this home at this time, not
-    /// sooner and not only at its next poll.
+    /// `Retry-After` ([`retry_after_s`]; 5 s when it names no whole seconds), plus up to a quarter
+    /// more (at most a minute) so devices told the same do not return together. The pass that met
+    /// it was ended there, and one begun before this time asks nothing: a host runs the next pass
+    /// with this home at this time, not only at its next poll.
     pub fn exchange_retry_at(&self, home: &str) -> Option<i64> {
         let now = self.account.now_ms();
         self.exchange
             .homes
             .get(home)
-            .and_then(|h| h.busy_until)
-            .filter(|at| *at > now)
+            .and_then(|h| h.busy_at(now))
     }
 
     /// Whether `home` serves batch record reads, as far as this session has learned: `None`
@@ -4796,32 +4810,39 @@ fn header<'a>(response: &'a Response, name: &str) -> Option<&'a str> {
         .map(|(_, value)| value.trim())
 }
 
-/// A 429 without `Retry-After` waits this long.
+/// A busy home that names no whole seconds is left alone this long.
 const BUSY_DEFAULT_S: i64 = 5;
-/// The longest a busy home's `Retry-After` is honoured.
-const BUSY_CAP_S: i64 = 3_600;
+/// The longest any `Retry-After` is honoured, whichever answer carries it.
+pub const RETRY_AFTER_CAP_S: i64 = 3_600;
 const BUSY_JITTER_CAP_MS: i64 = 60_000;
+/// The longest a busy home is left alone: the cap, and the most that is added to it.
+pub const BUSY_LONGEST_MS: i64 = RETRY_AFTER_CAP_S * 1_000 + BUSY_JITTER_CAP_MS;
 
-/// How long a busy answer asks the device to wait, in ms: a 429 (its `Retry-After`, or 5 s) or a
-/// 503 with a `Retry-After` in whole seconds, from 1 s to an hour. Any other answer is not busy;
-/// a bare 503 stays a single request's fault.
-fn busy_delay_ms(response: &Response) -> Option<i64> {
-    let asked = header(response, "Retry-After")
-        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .map(|v| v.parse::<i64>().unwrap_or(BUSY_CAP_S).clamp(1, BUSY_CAP_S));
-    match response.status {
-        429 => Some(asked.unwrap_or(BUSY_DEFAULT_S)),
-        503 => asked,
-        _ => None,
-    }
-    .map(|s| s * 1_000)
-}
-
-fn authority_retry_after(response: &Response) -> i64 {
+/// The `Retry-After` of any answer in whole seconds, from 1 to an hour, or `None` when it has none
+/// or one that isn't whole seconds (a date).
+pub fn retry_after_s(response: &Response) -> Option<i64> {
     header(response, "Retry-After")
         .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
-        .map(|v| v.parse::<i64>().unwrap_or(86_400).min(86_400))
-        .unwrap_or(0)
+        .map(|v| {
+            v.parse::<i64>()
+                .unwrap_or(RETRY_AFTER_CAP_S)
+                .clamp(1, RETRY_AFTER_CAP_S)
+        })
+}
+
+/// How long a busy answer asks the device to wait, in ms: a 429, or a 503 with a `Retry-After`. Any
+/// other answer is not busy; a bare 503 stays a single request's fault.
+fn busy_delay_ms(response: &Response) -> Option<i64> {
+    let busy = response.status == 429
+        || response.status == 503 && header(response, "Retry-After").is_some();
+    busy.then(|| retry_after_s(response).unwrap_or(BUSY_DEFAULT_S) * 1_000)
+}
+
+/// Whether an error answer's body carries a result (`{"result":"unavailable"}`).
+fn names_a_result(body: &[u8]) -> bool {
+    body.len() <= 64 * 1024
+        && serde_json::from_slice::<Value>(body)
+            .is_ok_and(|v| v.get("result").is_some_and(Value::is_string))
 }
 
 #[cfg(test)]
@@ -4829,19 +4850,20 @@ mod intake_tests {
     use super::*;
 
     #[test]
-    fn authority_retry_after_is_capped_and_a_backward_clock_can_retry() {
+    fn a_retry_after_is_capped_and_a_backward_clock_can_retry() {
         let response = |value: &str| Response {
             status: 422,
             headers: vec![("Retry-After".into(), value.into())],
             body: Vec::new(),
         };
-        assert_eq!(authority_retry_after(&response("172800")), 86_400);
+        assert_eq!(retry_after_s(&response("172800")), Some(3_600));
         assert_eq!(
-            authority_retry_after(&response("999999999999999999999")),
-            86_400
+            retry_after_s(&response("999999999999999999999")),
+            Some(3_600)
         );
-        assert_eq!(authority_retry_after(&response("120")), 120);
-        assert_eq!(authority_retry_after(&response("-1")), 0);
+        assert_eq!(retry_after_s(&response("120")), Some(120));
+        assert_eq!(retry_after_s(&response("0")), Some(1));
+        assert_eq!(retry_after_s(&response("-1")), None);
         let deferred = DeferredAuthority {
             seq: 3,
             digest: String::new(),
@@ -4876,7 +4898,11 @@ mod intake_tests {
             Some(3_600_000)
         );
         assert_eq!(busy_delay_ms(&response(503, None)), None);
-        assert_eq!(busy_delay_ms(&response(503, Some("-1"))), None);
+        assert_eq!(busy_delay_ms(&response(503, Some("-1"))), Some(5_000));
+        assert_eq!(
+            busy_delay_ms(&response(503, Some("Sun, 27 Dec 2026 12:00:00 GMT"))),
+            Some(5_000)
+        );
         assert_eq!(busy_delay_ms(&response(429, None)), Some(5_000));
         assert_eq!(busy_delay_ms(&response(429, Some("12"))), Some(12_000));
         assert_eq!(busy_delay_ms(&response(403, Some("12"))), None);
