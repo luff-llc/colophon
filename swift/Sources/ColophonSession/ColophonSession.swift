@@ -1534,7 +1534,8 @@ import Observation
                 }
             }
             syncsThatBrought = syncBrought ? syncsThatBrought + 1 : 0
-            if syncBrought {
+            // With more to read the next exchange is due anyway, at the pace chosen for that.
+            if syncBrought, !moreToRead {
                 let next = Self.nextSync(after: syncsThatBrought, shortest: followingSync)
                 let soonest = min(next, again ?? next)
                 return JobNext.after(homesLive ? soonest : min(soonest, duties.pollInterval, livePollCeiling ?? soonest), inBackground: true)
