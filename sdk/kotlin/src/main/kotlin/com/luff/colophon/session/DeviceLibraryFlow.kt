@@ -498,10 +498,12 @@ class DeviceLibraryFlow(
     /**
      * The one screen that asks about the two libraries, with every word on it, once [LibraryJourney.plan] is there. The app says
      * what it calls them and what they hold; [because] is what [LibraryToMerge.find] gave. `Combine` is [bringIn], `Not now`
-     * [continueWithoutCombining], `Undo` [reviewTakeOut] and [takeOutAgain]. [until]: when a waiting one goes on, mid-sentence.
+     * [continueWithoutCombining], `Undo` [reviewTakeOut] and [takeOutAgain]. [asked]: the person came for
+     * this, from the app's settings, so what they turned down before is offered again. [until]: when a waiting one goes on, mid-sentence.
      */
     fun mergeOffer(earlier: NamedLibrary, kept: NamedLibrary, because: LibraryToMerge.Because = LibraryToMerge.Because.THIS_DEVICE,
-                   apps: List<String> = emptyList(), until: String? = null): MergeOffer? = journeys.offer(because, earlier, kept, apps, until)
+                   apps: List<String> = emptyList(), asked: Boolean = false, until: String? = null): MergeOffer? =
+        journeys.offer(because, earlier, kept, apps, asked, until)
     /** Bring Them In, from the plan on screen: brings the records in, or first asks the kept library to allow it. */
     suspend fun bringIn() = journeyStep { journeys.bringIn(atTheQuestion = state.value is LibraryFlowState.OtherLibrary) }
     /** Not Now, or Stop on This Device while a permission waits: the app keeps its earlier library and doesn't ask again on launch. */

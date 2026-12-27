@@ -72,6 +72,8 @@ export interface OfferNames {
   because: KeptBecause;
   /** The apps here that go on with the kept one. */
   apps?: string[];
+  /** The person came for this, from the page's settings: what they turned down before is offered again. */
+  asked?: boolean;
   /** When a waiting one goes on, mid-sentence ("tomorrow at 9:14"). */
   when?: string;
 }

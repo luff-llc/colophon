@@ -1710,7 +1710,7 @@ fn the_newest_change_stands_whichever_library_it_came_from() {
     let preview = rig.owner(&bring).unwrap();
     assert_eq!(preview.value["merge"], json!({"inBoth": 9, "newestHere": 5, "newestThere": 1, "fromEach": 1,
         "queuesJoined": 1, "toPick": 0}), "{:#}", preview.value);
-    assert_eq!(preview.value["stillInUse"], json!({"reading.books": 1}));
+    assert_eq!(preview.value["stillInUse"], json!({"reading.books": {"deleteBook": 1}}));
     assert!(preview.text.unwrap().contains("9 things are in both libraries. The newest change of each stands"));
     let done = rig.owner(&[&bring[..], &["--yes", "--review", preview.value["review"].as_str().unwrap()]].concat()).unwrap();
     assert_eq!((done.exit, &done.value["ok"]), (0, &json!(true)), "as approved: {:#}", done.value);

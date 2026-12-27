@@ -114,6 +114,7 @@ public struct MergeOffer: Decodable, Equatable, Sendable {
         var kept: NamedLibrary
         var because: LibraryToMerge.Because
         var apps: [String]
+        var asked: Bool
         var until: String?
     }
 
@@ -122,7 +123,7 @@ public struct MergeOffer: Decodable, Equatable, Sendable {
         func object(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }
         var question: [String: Any] = [
             "earlier": try object(names.earlier), "kept": try object(names.kept),
-            "because": names.because.rawValue, "apps": names.apps,
+            "because": names.because.rawValue, "apps": names.apps, "asked": names.asked,
             "plan": try JSONSerialization.jsonObject(with: Data(plan.written.json.utf8)),
             "needsCatalog": plan.needsCatalogForItems, "nowMs": UInt64(max(0, now.timeIntervalSince1970 * 1000)),
             "decisions": ["bringing": record?.bringing == true, "broughtIn": record?.broughtIn == true] as [String: Any],

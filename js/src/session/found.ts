@@ -54,7 +54,7 @@ export interface MergeOffer {
 export interface MergeOfferFacts {
   earlier: NamedLibrary; kept: NamedLibrary; because: KeptBecause; apps: string[];
   /** The plan as the engine wrote it, and the rest as `device_journey_step` takes it. */
-  plan: unknown; decisions: unknown; keys: unknown; importRequest: unknown; needsCatalog: boolean; nowMs: number; when?: string;
+  plan: unknown; decisions: unknown; keys: unknown; importRequest: unknown; needsCatalog: boolean; asked?: boolean; nowMs: number; when?: string;
 }
 
 /** The pairs worth asking about, the library to keep already chosen. Empty when nobody needs to be asked. */

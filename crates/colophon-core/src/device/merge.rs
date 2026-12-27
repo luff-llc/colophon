@@ -186,6 +186,9 @@ pub struct OfferFacts {
     /// Who holds the kept library's keys.
     #[serde(default)]
     pub keys: JourneyFacts,
+    /// The person came for this, from the app's settings: what they turned down before is offered again.
+    #[serde(default)]
+    pub asked: bool,
     /// Milliseconds since the Unix epoch.
     pub now_ms: u64,
     /// When a waiting one goes on, mid-sentence ("tomorrow at 9:14").
@@ -314,10 +317,13 @@ pub fn offer(facts: &OfferFacts) -> Offer {
             let pick = (merge.to_pick > 0).then_some("Pick");
             went(&mut out, Form::Done, "Your libraries are together".into(), line, pick.or(Some("Done")), Some("Undo"));
             out.rules.clear();
+            out.details.clear();
         }
         JourneyStep::Bringing => {
             went(&mut out, Form::Working, "Putting them together".into(),
                 "You can go on using the app. If it closes, this goes on the next time you open it.".into(), None, None);
+            out.rules.clear();
+            out.details.clear();
         }
         JourneyStep::Waiting { finish_on, .. } => {
             let when = facts.when.as_deref().map(|when| format!(" {when}")).unwrap_or_default();
@@ -328,10 +334,10 @@ pub fn offer(facts: &OfferFacts) -> Offer {
             };
             went(&mut out, Form::Waiting, "Your libraries come together soon".into(), line, None, Some("Take it back"));
         }
-        // Nothing the kept one lacks, or decided: nobody needs to be asked.
-        JourneyStep::NotNow | JourneyStep::Separate => quiet(&mut out),
+        // Decided, or nothing the kept one lacks: nobody needs to be asked.
+        JourneyStep::NotNow | JourneyStep::Separate if !facts.asked => quiet(&mut out),
         _ if plan.everything_in || !brings && behind == 0 => quiet(&mut out),
-        JourneyStep::Found | JourneyStep::Approval { .. } => {
+        JourneyStep::Found | JourneyStep::Approval { .. } | JourneyStep::NotNow | JourneyStep::Separate => {
             // Whose yes it takes is said before the person gives theirs.
             let next = at(&Decisions { choice: Some(PairChoice::BringIn), ..facts.decisions.clone() });
             if let JourneyStep::Approval { route: ApprovalRoute::AnotherDevice { names }, .. } = next {
@@ -479,7 +485,7 @@ mod tests {
             apps: vec!["Taupe".into(), "Tawny".into()], plan, import_request: None, needs_catalog: false,
             decisions: Decisions { brought_in, ..Decisions::default() },
             keys: JourneyFacts { passkey_is_key: devices.is_empty(), key_devices: devices.iter().map(|d| d.to_string()).collect(), ..JourneyFacts::default() },
-            now_ms: 1, when: None }
+            asked: false, now_ms: 1, when: None }
     }
 
     #[test]
@@ -496,7 +502,7 @@ mod tests {
 
     #[test]
     fn what_both_have_is_counted_in_the_details() {
-        let plan = json!({"review": "r", "operations": {"n": {"a": 3}}, "alreadyImported": 0, "stillInUse": {"n": 1},
+        let plan = json!({"review": "r", "operations": {"n": {"a": 3}}, "alreadyImported": 0, "stillInUse": {"n": {"a": 1}},
             "cantBringHere": {"m": {"a": 2}},
             "merge": {"inBoth": 9, "newestHere": 5, "newestThere": 1, "fromEach": 1, "queuesJoined": 1, "toPick": 2}});
         let shown = offer(&facts(plan.clone(), false, &[]));
@@ -510,6 +516,19 @@ mod tests {
         }
         let done = offer(&facts(plan, true, &[]));
         assert_eq!((done.form, done.primary.as_deref(), done.secondary.as_deref()), (Form::Done, Some("Pick"), Some("Undo")));
+        assert!(done.rules.is_empty() && done.details.is_empty(), "what would change is said before, not after");
+    }
+
+    #[test]
+    fn what_was_turned_down_is_offered_only_to_who_comes_for_it() {
+        let plan = json!({"review": "r", "operations": {"n": {"a": 3}}, "alreadyImported": 0});
+        for choice in [PairChoice::NotNow, PairChoice::Separate] {
+            let mut facts = facts(plan.clone(), false, &[]);
+            facts.decisions.choice = Some(choice);
+            assert_eq!(offer(&facts).form, Form::Quiet, "{choice:?}");
+            facts.asked = true;
+            assert_eq!((offer(&facts).form, offer(&facts).primary.as_deref()), (Form::OneTap, Some("Combine")), "{choice:?}");
+        }
     }
 
     #[test]

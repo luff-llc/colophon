@@ -80,12 +80,12 @@ data class MergeOffer(
         internal fun of(
             plan: CombinePlan, decisions: PairDecisions, because: LibraryToMerge.Because, earlier: NamedLibrary, kept: NamedLibrary,
             apps: List<String> = emptyList(), thisDeviceIsKey: Boolean = false, passkeyIsKey: Boolean = false, keyDevices: List<String> = emptyList(),
-            nowMs: Long, until: String? = null,
+            nowMs: Long, asked: Boolean = false, until: String? = null,
         ): MergeOffer {
             val request = plan.importRequest
             val answer = Json.obj(deviceMergeOffer(Json.write(mapOf(
                 "earlier" to earlier.fields(), "kept" to kept.fields(), "because" to because.wire, "apps" to apps, "plan" to plan.json,
-                "needsCatalog" to plan.needsCatalog, "nowMs" to nowMs, "when" to until,
+                "needsCatalog" to plan.needsCatalog, "nowMs" to nowMs, "asked" to asked, "when" to until,
                 "importRequest" to request?.let { mapOf("state" to it.state.wire, "dueMs" to it.dueMs) },
                 "decisions" to mapOf("choice" to decisions.choice?.wire, "bringing" to decisions.bringing, "broughtIn" to decisions.broughtIn),
                 "keys" to mapOf("thisDeviceIsKey" to thisDeviceIsKey, "passkeyIsKey" to passkeyIsKey, "keyDevices" to keyDevices),

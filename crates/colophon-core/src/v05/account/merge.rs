@@ -98,13 +98,23 @@ impl Account {
         merge
     }
 
-    /// The things in `spaces` that this library holds other than from `source`, by namespace and ID.
+    /// The things in `spaces` that this library holds other than from `source`, by namespace and ID, but for those it
+    /// removed itself.
     pub(super) fn used_here(&self, source: &str, spaces: BTreeSet<&str>) -> BTreeSet<(String, String)> {
-        spaces.into_iter()
-            .flat_map(|ns| self.library_writes(ns).into_iter().map(move |write| (ns, write)))
-            .filter(|(_, write)| whose(write).0 != Some(source))
-            .filter_map(|(ns, write)| Some((ns.to_owned(), write.op.payload["id"].as_str()?.to_owned())))
-            .collect()
+        let mut used = BTreeSet::new();
+        for ns in spaces {
+            let module = self.modules().module(ns);
+            for write in self.library_writes(ns).iter().filter(|write| whose(write).0 != Some(source)) {
+                let Some(id) = write.op.payload["id"].as_str() else { continue };
+                let thing = (ns.to_owned(), id.to_owned());
+                if module.is_some_and(|m| m.removes(&write.op.kind)) {
+                    used.remove(&thing);
+                } else {
+                    used.insert(thing);
+                }
+            }
+        }
+        used
     }
 
     /// What to bring in after the records of the library `source`, so that the newest change stands wherever both say

@@ -286,10 +286,10 @@ internal class LibraryJourneyFlow(
 
     private var lastFacts: KeptFacts? = null
     /** The one screen that asks about the two libraries, with every word on it. Null before both were read. */
-    fun offer(because: LibraryToMerge.Because, earlier: NamedLibrary, kept: NamedLibrary, apps: List<String>, until: String?): MergeOffer? {
+    fun offer(because: LibraryToMerge.Because, earlier: NamedLibrary, kept: NamedLibrary, apps: List<String>, asked: Boolean, until: String?): MergeOffer? {
         val plan = _journey.value?.plan ?: return null
         val facts = lastFacts ?: return null
-        return MergeOffer.of(plan, decided, because, earlier, kept, apps, facts.thisDeviceIsKey, facts.passkeyIsKey, facts.keyDevices, settings.now(), until)
+        return MergeOffer.of(plan, decided, because, earlier, kept, apps, facts.thisDeviceIsKey, facts.passkeyIsKey, facts.keyDevices, settings.now(), asked, until)
     }
 
     /** What the bring-in would do now, from both libraries, and the step that puts the person on. */

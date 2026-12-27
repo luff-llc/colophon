@@ -1270,9 +1270,9 @@ pub struct CombinePlan {
     /// The first fields on which the two disagree, with what will stand.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub differences: Vec<crate::merge::Difference>,
-    /// Records the other library had removed and this one still uses: they stay, by namespace.
+    /// Records the other library had removed and this one still uses: they stay, by namespace and kind.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub still_in_use: BTreeMap<String, usize>,
+    pub still_in_use: BTreeMap<String, BTreeMap<String, usize>>,
     /// Changes the current reader cannot carry out.
     pub blockers: Vec<String>,
     /// Record-level import decisions.
@@ -2745,6 +2745,7 @@ impl Account {
         for ns in self.d.auth.namespaces().iter().filter(|ns| into.d.folded.contains_key(*ns)) {
             idle.insert(ns.clone(), (self.idle(ns)?, into.idle(ns)?));
         }
+        let used = into.used_here(self.id().as_str(), operations.iter().map(|op| op.namespace.as_str()).collect());
         for op in operations {
             if let Some(reason) = op.omission {
                 require(
@@ -2754,7 +2755,8 @@ impl Account {
                 continue;
             }
             let arrived = into.import_operation(&op, &revisions)?.is_none();
-            if !arrived && own_say(&op.namespace) {
+            // A removal of what the kept library still uses was left out, and said so before.
+            if !arrived && (own_say(&op.namespace) || into.keeps_in_use(&used, &op)) {
                 continue;
             }
             require(arrived, &format!("the kept library is missing a source operation: {} in {}", op.kind, op.namespace))?;
@@ -3003,15 +3005,12 @@ impl Account {
         // What had no result there, as a declined suggestion, has none to bring.
         source.retain(|op| op.omission.is_none());
         // Nothing that is in use here goes because it was removed there.
-        let mut still_in_use = BTreeMap::<String, usize>::new();
+        let mut still_in_use = BTreeMap::<String, BTreeMap<String, usize>>::new();
         let used = into.used_here(from.id().as_str(), source.iter().map(|op| op.namespace.as_str()).collect());
         source.retain(|op| {
-            let stays = !op.declared
-                && into.modules().module(&op.namespace).is_some_and(|m| m.removes(&op.kind))
-                && op.payload["id"].as_str().is_some_and(|id| used.contains(&(op.namespace.clone(), id.to_owned())))
-                && is_new(op);
+            let stays = into.keeps_in_use(&used, op) && is_new(op);
             if stays {
-                *still_in_use.entry(op.namespace.clone()).or_default() += 1;
+                *still_in_use.entry(op.namespace.clone()).or_default().entry(op.kind.clone()).or_default() += 1;
             }
             !stays
         });
@@ -3160,6 +3159,13 @@ impl Account {
             batches: prepared.writes,
             operations: prepared.written,
         })
+    }
+
+    /// Whether `op` removes a thing that is among `used` ([`Account::used_here`]), which stays then.
+    fn keeps_in_use(&self, used: &BTreeSet<(String, String)>, op: &VerifiedOperation) -> bool {
+        !op.declared
+            && self.modules().module(&op.namespace).is_some_and(|m| m.removes(&op.kind))
+            && op.payload["id"].as_str().is_some_and(|id| used.contains(&(op.namespace.clone(), id.to_owned())))
     }
 
     pub(super) fn permits_bring_in_batch(&self, namespace: &str, batch: &ImportBatch) -> bool {

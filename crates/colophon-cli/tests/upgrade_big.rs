@@ -1365,9 +1365,18 @@ fn lost(found: &mut Found, what: &str, was: &Seen, now: &Seen, said: &Value) {
 
 /// What the tool says did not come in, by part and kind, for either reason.
 fn left_out(tool: &Value) -> Value {
+    counted(tool, &["cantBringHere", "noEffectHere"])
+}
+
+/// That, and the removals of things that the kept library still uses. They don't keep the old library open.
+fn not_brought(tool: &Value) -> Value {
+    counted(tool, &["cantBringHere", "noEffectHere", "stillInUse"])
+}
+
+fn counted(tool: &Value, whys: &[&str]) -> Value {
     let mut all = json!({});
-    for why in ["cantBringHere", "noEffectHere"] {
-        for (ns, kinds) in tool[why].as_object().into_iter().flatten() {
+    for why in whys {
+        for (ns, kinds) in tool[*why].as_object().into_iter().flatten() {
             for (kind, n) in kinds.as_object().unwrap() {
                 all[ns][kind] = json!(all[ns][kind].as_u64().unwrap_or(0) + n.as_u64().unwrap());
             }
@@ -1418,7 +1427,7 @@ fn named(found: &mut Found, what: &str, [mine, other, after]: [&Seen; 3], said: 
             || conflicts.contains(id.trim_matches(['"', ']']).rsplit('"').next().unwrap());
         if at.contains('/') && !["conflicts", "invalid"].contains(&part) && !shared
             // A record whose changes were all left out, which the tool counts.
-            && !(now.is_null() && count(&left_out(tool)[&ns]) > 0) {
+            && !(now.is_null() && count(&not_brought(tool)[&ns]) > 0) {
             found.add(format!("{sort} changed, though the other library has no such record"), || format!("    {id}\n{both}"));
         }
         if all.len() < 20 && !text.contains(id) {
@@ -1535,7 +1544,7 @@ fn journey(seed: u64, samples: &[Sample; 3]) {
 
     // All that either wrote is there, but for what the rehearsal says can't come.
     lost(&mut found, "the first library after the bring-in", &now, &after, &Value::Null);
-    lost(&mut found, "the second library after the bring-in", &other, &after, &left_out(&rehearsed));
+    lost(&mut found, "the second library after the bring-in", &other, &after, &not_brought(&rehearsed));
     assert_eq!(rehearsed["unansweredSuggestions"].as_u64().unwrap_or(0) as usize, other.pending, "seed {seed}: {rehearsed:#}");
     for tool in [&rehearsed, &preview] {
         named(&mut found, "the first library after the bring-in", [&now, &other, &after], &tool["changedRecords"], tool);

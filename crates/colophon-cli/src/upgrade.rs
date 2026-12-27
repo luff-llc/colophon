@@ -444,6 +444,7 @@ pub(crate) fn merge_text(v: &Value) -> String {
         out.push_str(&format!("\n{kept} texts were changed in both libraries. Both versions are kept for you to pick from."));
     }
     for (ns, n) in v["stillInUse"].as_object().into_iter().flatten() {
+        let n: u64 = n.as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum();
         out.push_str(&format!("\n{ns}: {n} things were removed there and are in use here, so they stay."));
     }
     for (field, what) in [

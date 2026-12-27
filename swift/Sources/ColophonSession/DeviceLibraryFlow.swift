@@ -1142,11 +1142,12 @@ import os
     /// The one screen that asks about the two libraries, with every word on it, once both were read
     /// (`previewCombineAside`). The app says what it calls them and what they hold; `because` is what
     /// `LibraryToMerge.find` gave. Its first button is `bringIn`, `Not now` is `continueWithoutCombining`, and `Undo` is
-    /// `removeImported`. `until`: when a waiting one goes on, mid-sentence.
+    /// `removeImported`. `asked`: the person came for this, from the app's settings, so what they turned down before is
+    /// offered again. `until`: when a waiting one goes on, mid-sentence.
     public func mergeOffer(earlier: NamedLibrary, kept: NamedLibrary, because: LibraryToMerge.Because = .thisDevice,
-                           apps: [String] = [], until: String? = nil) -> MergeOffer? {
+                           apps: [String] = [], asked: Bool = false, until: String? = nil) -> MergeOffer? {
         guard let pair = journey?.pair, let plan = journey?.plan, let facts = lastKeptFacts else { return nil }
-        return try? MergeOffer.make(.init(earlier: earlier, kept: kept, because: because, apps: apps, until: until),
+        return try? MergeOffer.make(.init(earlier: earlier, kept: kept, because: because, apps: apps, asked: asked, until: until),
                                     plan: plan, record: decisions(pair), facts: facts, now: settings.now())
     }
 
