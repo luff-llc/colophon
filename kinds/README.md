@@ -7,6 +7,8 @@ never an app.
 
 | Namespace | File | What it holds |
 | --- | --- | --- |
+| `body.plans` | [body.plans.kinds.json](body.plans.kinds.json) | `exercise`: an exercise the person added (`name`, `measure`, `muscles`, `equipment`, `note`). Built-in exercises have no record. `plan`: a workout to do again: `name`, `note`, `position` (its place in the list, lowest first), `archived`, and its exercises in `items`. `planExercise`: one exercise of a plan, added, changed or taken out after the plan was made ([below](#workouts-and-plans)). An app's part |
+| `body.workouts` | [body.workouts.kinds.json](body.workouts.kinds.json) | `workout`: one workout someone did: `activity`, `title`, `note`, `started` and `finished`, `day` and `utcOffset` (the clock it was done on), `seconds`, the `plan` it came from, the `device` it was written on, a one-line `summary`, and what was done in `exercises`. `workoutExercise` and `workoutSet`: one exercise or one set added, changed or taken out later ([below](#workouts-and-plans)). An app's part |
 | `library` | [library.kinds.json](library.kinds.json) | `app`: an app that has used the library (name, publisher, `link`: a URL template with `{namespace}`, `{kind}`, `{id}` and `{anchor}`, the anchor as base64url JSON). `default`: the app that opens a namespace's records and is its only writer on a device; the record `id` is the namespace name and `app` is an `app` record id. Only the owner's own devices (controller-linked members) write either. An app suggests its own record or itself as a default, and that counts once such a device accepts it. Nobody else's answer counts, though an app may take back its own suggestion |
 | `library.devices` | [library.devices.kinds.json](library.devices.kinds.json) | What each device decided, signed by that device and read only from records it authored: `pair` (ID `pair:<member>:<earlier library>:<kept library>`) holds the person's `choice` (`notNow`, `separate`, `bringIn`), `bringing`, `broughtIn` and `working` (`earlier` or `kept`: the side Keep Them Separate took) for a pair of libraries; `nudge` (ID `nudge:<member>`) holds the passkey nudge's `count` and `lastMs`. Replaces the app files that held them |
 | `library.names` | [library.names.kinds.json](library.names.kinds.json) | One `names` record with ID `names` maps account, controller and member IDs to display labels. The v2 writer rule requires a controller-linked member. |
@@ -18,7 +20,47 @@ never an app.
 
 A part marked **an app's part** is never declared by default. It is added when an app that keeps it first opens the
 library (`DeviceLibraryFlow.openParts` in Swift; the Kotlin SDK does it when an app that lists it makes the library, and
-when a device that asks for it is let in), or by its owner with `colophon namespace add NAME`.
+when a device that asks for it is let in), or by its owner with `colophon namespace add body.workouts`.
+
+## Workouts and plans
+
+`workout.exercises` and `plan.items` are JSON. A reader ignores fields it doesn't know and keeps them when it writes.
+Every number is a whole number: weights in **grams**, distances in **metres**, times in **seconds**. Never pounds,
+kilometres or decimals; an app shows the person's own units.
+
+```json
+{"v": 1, "items": [
+  {"exercise": "bench-press", "name": "Bench Press", "measure": "weightReps", "group": 1, "note": "Slow down",
+   "sets": [
+    {"type": "warmup", "grams": 40000, "reps": 10},
+    {"grams": 82500, "reps": 5, "effort": 85, "at": "2026-12-20T09:14:00Z"}
+   ]}
+]}
+```
+
+A workout and a plan are saved whole once: `exercises` and `items` are written with the record's first write and never again.
+Every later change is a record of its own, folded over that first list by every reader, so two devices that change the same
+workout keep both changes:
+
+- `workoutSet` (`id` is `<workout>.<item>.<set>`): the whole set in `numbers`, or `removed`.
+- `workoutExercise` (`<workout>.<item>`) and `planExercise` (`<plan>.<item>`): the exercise, its `note`, `group` (0 for none) and,
+  in a plan, its `sets` and `rest` (-1 for the app's own).
+- `item` and `set` are keys: whole numbers that name an exercise in its record and a set in its exercise. One saved without a
+  `key` in the first list has the key -1 minus its place in it, so the first is -1.
+- `place` orders a list, smallest first, then by key. The first list stands at 0, 1024, 2048 and so on.
+
+- `exercise`: a built-in exercise's id (`bench-press`) or the id of an `exercise` record. `name` is what it was called then.
+- `measure`: which fields a set uses. `weightReps` (`grams`, `reps`), `bodyReps` (`reps`, and `grams` for weight added),
+  `assistedReps` (`reps`, and `grams` for the help given), `reps`, `time` (`seconds`), `weightTime` (`grams`, `seconds`),
+  `distanceTime` (`metres`, `seconds`), `weightDistance` (`grams`, `metres`).
+- `group`: exercises with the same number are done as a superset. Optional, as is `note`.
+- A set's `type` is `warmup`, `drop` or `failure`; a set without one is a working set. In a workout, `effort` is tenths of
+  RPE (85 is 8.5) and `at` is when the set was done.
+- A plan's item may say `rest` in seconds. Its sets say what to aim for: `reps`, or `reps` to `repsTo` for a range, with
+  `grams`, `seconds` or `metres`.
+- `activity` is one of `strength`, `run`, `walk`, `hike`, `ride`, `swim`, `row`, `elliptical`, `stairs`, `yoga`,
+  `pilates`, `mobility`, `climb`, `ski`, `skate`, `dance`, `ball`, `racket`, `fight`, `interval`, `class`, `other`.
+- A new record's `id` is a lower-case UUID. `removed: true` hides a record; skip it when reading.
 
 ## Rules
 

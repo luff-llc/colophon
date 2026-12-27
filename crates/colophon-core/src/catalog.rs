@@ -45,13 +45,21 @@ pub const TRANSLATIONS: CatalogNamespace = CatalogNamespace {
 pub const LIBRARY: &str = "library";
 
 /// Parts a library declares only when an app that keeps them first opens it, or the owner adds
-/// them (`colophon namespace add NAME`). Never by default: a new part changes the
+/// them (`colophon namespace add body.workouts`). Never by default: a new part changes the
 /// library's rules, and no library should get one from an update to an app that doesn't use it.
 /// One name a line, in order, so that apps can be added side by side.
-pub const APP_PARTS: &[&str] = &[];
+pub const APP_PARTS: &[&str] = &["body.plans", "body.workouts"];
 
 /// Every catalog namespace.
-pub const ALL: [CatalogNamespace; 8] = [
+pub const ALL: [CatalogNamespace; 10] = [
+    CatalogNamespace {
+        namespace: "body.plans",
+        kinds_json: include_str!("../../../kinds/body.plans.kinds.json"),
+    },
+    CatalogNamespace {
+        namespace: "body.workouts",
+        kinds_json: include_str!("../../../kinds/body.workouts.kinds.json"),
+    },
     CatalogNamespace {
         namespace: "connections",
         kinds_json: include_str!("../../../kinds/connections.kinds.json"),

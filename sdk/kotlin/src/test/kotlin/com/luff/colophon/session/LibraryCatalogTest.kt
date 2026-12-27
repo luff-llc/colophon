@@ -2,7 +2,9 @@ package com.luff.colophon.session
 
 import com.luff.colophon.ControllerRole
 import com.luff.colophon.books.BOOKS
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Test
 import java.io.File
 import kotlin.test.assertEquals
@@ -146,5 +148,50 @@ class LibraryCatalogTest {
             assertEquals(removed + 1, entries())
             assertEquals("Once", again.session.libraryApp("reader")?.name)
         } finally { again.close() }
+    }
+
+    @Test fun anAppThatListsThemWritesThemInTheLibraryItMakes() = runBlocking<Unit> {
+        val d = Device(namespaces = listOf("body.plans", "body.workouts"), libraryNamespaces = listOf("body.plans", "body.workouts", "notes"))
+        try {
+            d.session.create()
+            assertEquals(SessionPhase.Ready, d.session.phase, d.describe())
+            keepsAPlan(d.session)
+        } finally { d.close() }
+    }
+
+    @Test fun lettingInADeviceThatAsksForThemDeclaresThem() = runBlocking<Unit> {
+        val notes = Device(namespaces = listOf("notes"))
+        val workouts = Device(medium = notes.medium, owner = notes.owner, namespaces = listOf("body.plans"))
+        try {
+            notes.session.create()
+            workouts.session.restore(); approveByScan(workouts.session, notes.session); workouts.session.refresh()
+            assertEquals(SessionPhase.Ready, workouts.session.phase, workouts.describe())
+            keepsAPlan(workouts.session)
+        } finally { workouts.close(); notes.close() }
+    }
+
+    /** A workout app opens a library another app made, on a device that holds the library's key. */
+    @Test fun anAppOpensItsOwnPartsInALibraryAnotherAppMade() = runBlocking<Unit> {
+        assertTrue(LibraryCatalog.defaultNamespaces.none { it.namespace in LibraryCatalog.appParts })
+        val notes = Device(namespaces = listOf("notes"))
+        try {
+            notes.session.create()
+            notes.session.ensureCatalog()
+            assertTrue("body.plans" !in assertNotNull(notes.session.state.value.members.single().grant).namespaces, "never by default")
+        } finally { notes.close() }
+        val workouts = Device(medium = notes.medium, member = notes.member, owner = notes.owner, namespaces = listOf("body.plans"), secrets = notes.secrets, dir = notes.dir)
+        try {
+            workouts.session.restore()
+            workouts.session.ensureCatalogSoon()
+            withTimeout(10_000) { workouts.session.state.first { s -> s.members.any { "body.plans" in (it.grant?.writable ?: listOf()) } } }
+            keepsAPlan(workouts.session)
+        } finally { workouts.close() }
+    }
+
+    private suspend fun keepsAPlan(session: ColophonSession) {
+        val id = "3f0d2c52-6a0e-4a57-9d58-0c1f5a7f1b11"
+        session.perform(DomainCommand("body.plans", "plan", Json.write(mapOf("id" to id, "name" to "Push", "items" to mapOf("v" to 1, "items" to emptyList<Any>())))),
+            session.observedRevision)
+        assertTrue(session.query("body.plans", "list", """{"kind":"plan"}""").contains(id))
     }
 }

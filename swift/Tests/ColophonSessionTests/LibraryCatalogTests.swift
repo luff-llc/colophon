@@ -157,6 +157,22 @@ import ColophonKit
         try await put("done")
     }
 
+    @Test func theDefaultCatalogLeavesOutThePartsOnlySomeAppsKeep() async throws {
+        let defaults = Set(LibraryCatalog.defaultNamespaces.map(\.namespace))
+        #expect(defaults.isDisjoint(with: LibraryCatalog.appParts))
+        let parts = LibraryCatalog.parts(["body.workouts", "body.plans", "unknown"]).map(\.namespace)
+        #expect(parts == ["body.plans", "body.workouts"])
+
+        let device = Device(namespaces: ["reading.saved"])
+        await device.session.create()
+        try #require(device.session.phase == .ready)
+        try await device.session.ensureCatalog()
+        let declared = try await device.session.declaredNamespaces()
+        #expect(declared.isDisjoint(with: LibraryCatalog.appParts))
+        #expect(!device.session.hasOpened("body.workouts"))
+        #expect(device.session.hasOpened("reading.saved"))
+    }
+
     @Test func aPasskeyOwnerIsNeverAsked() async throws {
         let passkey = TestPasskey()
         let device = Device(namespaces: ["reading.saved"], ownerKey: passkey)

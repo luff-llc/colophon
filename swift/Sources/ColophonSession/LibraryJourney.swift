@@ -162,6 +162,8 @@ public enum LibraryJourneyWords {
     public static func collection(_ namespace: String, count: Int? = nil) -> String {
         let one = count == 1
         return switch namespace {
+        case "body.plans": one ? "workout plan" : "workout plans"
+        case "body.workouts": one ? "workout" : "workouts"
         case "listening.podcasts": one ? "podcast" : "podcasts"
         case "notes": one ? "note" : "notes"
         case "reading.books": one ? "book" : "books"
@@ -192,6 +194,8 @@ public enum LibraryJourneyWords {
     /// out. Nil when the collection names none of them, so the caller can say what it can instead.
     public static func things(_ namespace: String, _ categories: [String: Int]) -> String? {
         let words: [(String, String, String)] = switch namespace {
+        case "body.plans": [("plan", "plan", "plans"), ("exercise", "exercise", "exercises")]
+        case "body.workouts": [("workout", "workout", "workouts")]
         case "listening.podcasts": [("show", "show", "shows"), ("episode", "episode", "episodes"),
                                     ("playlist", "playlist", "playlists"), ("note", "note", "notes")]
         case "reading.books": [("book", "book", "books"), ("note", "note", "notes")]

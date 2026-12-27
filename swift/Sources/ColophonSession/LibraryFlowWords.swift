@@ -35,6 +35,8 @@ public struct LibraryFlowWords: Sendable, Equatable {
     /// The same for the parts with a name of their own here, and nil for any other.
     static func knownPart(_ namespace: String) -> String? {
         switch namespace {
+        case "body.plans": "workout plans"
+        case "body.workouts": "workouts"
         case "listening.podcasts": "podcasts"
         case "reading.saved": "saved articles"
         case "reading.books": "books"

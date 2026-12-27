@@ -207,6 +207,7 @@
 - **Parts only some apps keep.** A library doesn't have such a part until an app that keeps it opens it: `DeviceLibraryFlow.openParts` in Swift adds it and answers with what is needed when this device can't (`PartsAccess`), and the Kotlin SDK declares it when an app that lists it makes the library or is let in. Other apps' updates never add one.
 - **An app that comes second to a device can open its own part (Swift).** Once a library's rules listed one app on a device's key, a later app given a new part was still refused there, and its library showed as closed. `openParts` signs the key's access and the app's entry as one change.
 - **Changes for a part that isn't open yet wait (Swift).** The outbox refused them for good; it now keeps them until the part opens.
+- **Workouts and workout plans are shared kinds** (`body.workouts`, `body.plans`; `kinds/README.md`), both parts an app opens itself.
 
 ## 0.7.0 (10 December 2026)
 
