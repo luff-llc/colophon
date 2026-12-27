@@ -142,6 +142,8 @@ import os
     @ObservationIgnored var allowedReview: UUID?
     /// The change `leavingBehind` asks about, to run again when the person goes ahead.
     @ObservationIgnored var changeLeavingBehind: (@MainActor () async -> Void)?
+    /// What stays undone when they don't, for a change whose first part is made.
+    @ObservationIgnored var undoneLeavingBehind: (@MainActor () -> LibraryNotice?)?
 
     struct HeldKey: Equatable {
         let note: PendingLibraryKey
@@ -4634,9 +4636,11 @@ import os
         isWorking = true
         notice = nil
         // A question left open was about an earlier change.
-        keepEveryone()
+        let undone = dropQuestion()
         defer { isWorking = false }
         try await action(session)
+        // `action` may have seen to it. Nothing covers what it says itself.
+        if notice == nil, leavingBehind == nil, let left = undone?() { notice = left }
     }
 
     /// The kind of each failure, in every build. Its detail goes to the developer's console in debug builds only.

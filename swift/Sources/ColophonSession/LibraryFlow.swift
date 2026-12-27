@@ -446,6 +446,9 @@ public struct LibraryNotice: Sendable, Equatable, Identifiable {
         case keyRemovedWithMore(name: String)
         /// The device `name` was removed, and a key with its name stays: it may be the device's.
         case deviceMayHoldKey(name: String)
+        /// The device `device` was removed, and its key, `key` in Keys, is still one of the library's: the second step failed or
+        /// was called off, or it is the last key that changes keys (`isLastOwner`). It can still change the library.
+        case removedDeviceKeyStays(device: String, key: String, isLastOwner: Bool)
         /// The change still waits: until `until`, when a home recorded it.
         case changeWaiting(until: Date?)
         /// Finishing the change would take back what someone wrote while it waited, or put out someone let in since: it
@@ -499,6 +502,8 @@ public struct LibraryKey: Sendable, Equatable, Identifiable {
     public var removingAt: Date?
     /// The change that removes it does more than that: it is finished from the list of waiting changes (`LibraryFlow.finishChange`), not by removing the key again.
     public var isRemovedWithMore = false
+    /// The device this key was made for is no longer in the library, and the key still is: it can still change it.
+    public var isOfRemovedDevice = false
     public init(id: String, kind: Kind, name: String, made: Date?, lastUsed: Date?, changesKeys: Bool, isLastOwner: Bool) {
         self.id = id; self.kind = kind; self.name = name; self.made = made; self.lastUsed = lastUsed
         self.changesKeys = changesKeys; self.isLastOwner = isLastOwner

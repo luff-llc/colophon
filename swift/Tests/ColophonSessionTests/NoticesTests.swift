@@ -180,6 +180,32 @@ import Testing
         #expect(!session.libraryKeys.contains { ["Tablet", "Watch"].contains($0.label) })
     }
 
+    /// The home has a change from an offer and a later one only from a sync. The next is offered to it all the same before
+    /// this device keeps it, and so is one made right after another.
+    @Test func aChangeIsOfferedFirstWhateverToldThatTheHomeHasTheOnesBefore() async throws {
+        let (device, _, simHome) = try await deviceWithALaptop()
+        let home = try #require(simHome), session = device.session
+        try #require(await session.syncNow())
+        func add(_ label: String) async throws { try await session.addController(SoftwareKeys(), label: label, roles: [.approve]) }
+        func isRefused(_ label: String) async {
+            home.answer = { $0.method == .post && $0.url.hasSuffix("/authority") ? HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notGranted")) : nil }
+            await #expect(throws: SessionError.changeRefused("refused:notGranted")) { try await add(label) }
+            home.answer = nil
+            #expect(!session.libraryKeys.contains { $0.label == label }, "\(label) was kept")
+        }
+        try await add("First")
+        await isRefused("Right after")
+        // A sync takes the home further than the offer did.
+        home.online = false
+        try await add("Kept")
+        home.online = true
+        try #require(await session.syncNow())
+        await isRefused("After the sync")
+        #expect(["First", "Kept"].allSatisfy { label in session.libraryKeys.contains { $0.label == label } })
+        #expect(await session.syncNow())
+        #expect(await session.homesHaveAll())
+    }
+
     /// The permission this app asked for to bring items in is not shown as a change. It doesn't keep the others from being
     /// stopped, and is stopped with them: the person is told before, and it can be asked for again. A request file someone
     /// else left in the library's folder hides nothing.
