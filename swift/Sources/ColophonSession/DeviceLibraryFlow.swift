@@ -4289,7 +4289,7 @@ import os
 
     @discardableResult public func openKeptLibrary() async -> LibraryState {
         guard !isWorking, let successor = combinedInto, let source = session, let from = source.libraryID,
-              let target = Self.parseAddress("\(successor.into) \(successor.address)", allowingLoopbackHTTP: allowsLoopbackHome) else {
+              let target = Self.recordedPlace(of: successor.into, at: successor.address, allowingLoopbackHTTP: allowsLoopbackHome) else {
             if !isWorking { notice = LibraryNotice(kind: .couldNotFinish) }
             return state
         }

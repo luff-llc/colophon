@@ -400,7 +400,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
             return "\(capitalThisDevice) can’t finish this change, so it stays waiting. Finish it on another device that can change your library’s keys."
         case .becameKey: return "\(capitalThisDevice) is a key of your library now. Add a passkey so your library opens anywhere."
         case .homeNeedsSecondKey: return "Add a passkey before a second home. With one key, a home that stops working could never be removed."
-        case .homeAddressInvalid: return "That address can’t be used. Enter the home’s address, starting with https://."
+        case .homeAddressInvalid: return "No home can have that address. It is https:// and a name of letters, digits, dots and hyphens, or an IPv4 address written in full, such as https://home.example.org."
         case .homeNeedsUpdate(let name):
             return "\(name.isEmpty ? "Your library’s home" : "“\(name)”") needs an update first. Until then it couldn’t read your library, so nothing changed."
         case .homeRefused: return "That home didn’t accept the request. Check the address and setup code."

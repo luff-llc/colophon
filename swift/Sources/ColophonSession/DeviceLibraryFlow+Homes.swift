@@ -30,10 +30,10 @@ extension DeviceLibraryFlow {
 
     // MARK: Homes
 
-    public func addHome(address: URL, setupCode: String?) async {
+    public func addHome(address: String, setupCode: String?) async {
         await manage { [self] session in
             guard let account = session.libraryID else { throw SessionError.notReady }
-            guard HomeLimits.isAllowed(address, allowingLoopbackHTTP: allowsLoopbackHome), let host = address.host(), !host.isEmpty else {
+            guard let typed = Self.typedHome(address, allowingLoopbackHTTP: allowsLoopbackHome), let host = typed.host(), !host.isEmpty else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return
             }
@@ -42,17 +42,16 @@ extension DeviceLibraryFlow {
                 notice = LibraryNotice(kind: .homeNeedsSecondKey)
                 return
             }
-            var parts = URLComponents()
-            // An address has one spelling: a lowercase host, and no port where https already says it.
-            parts.scheme = address.scheme?.lowercased(); parts.host = host.lowercased()
-            parts.port = parts.scheme == "https" && address.port == 443 ? nil : address.port
-            guard let origin = parts.url else {
+            // By its text: `host()` gives an IPv6 address without its brackets.
+            let text = typed.absoluteString
+            let end = text.range(of: "://").flatMap { text[$0.upperBound...].firstIndex(of: "/") } ?? text.endIndex
+            guard let origin = URL(string: String(text[..<end])) else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
                 return
             }
             let provisioning = HomeProvisioning(origin: origin, bearerToken: setupCode)
             let homeAddress = provisioning.libraries.appendingPathComponent(account)
-            guard !homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else { return }
+            guard !homes.contains(where: { Self.place($0.address.absoluteString) == Self.place(homeAddress.absoluteString) }) else { return }
             let configuration = HomeConfiguration(endpoint: homeAddress, label: host, request: { requested in
                 guard requested == account else { throw SessionError.destinationChanged }
                 return try await provisioning.request(account: requested, home: homeAddress)
@@ -73,7 +72,7 @@ extension DeviceLibraryFlow {
             }
             let synced = await session.sync() == .synced
             // Waiting only when the library does not yet name the home as current (a change that waits out the delay).
-            guard outcome == .done || homes.contains(where: { SessionWorker.base($0.address.absoluteString) == SessionWorker.base(homeAddress.absoluteString) }) else {
+            guard outcome == .done || homes.contains(where: { Self.place($0.address.absoluteString) == Self.place(homeAddress.absoluteString) }) else {
                 notice = LibraryNotice(kind: .keyPending)
                 return
             }

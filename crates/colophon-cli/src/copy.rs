@@ -3,7 +3,7 @@ use crate::commands::Reply;
 use crate::dir::{list_members, lock, select_member, MemberDir, KEY_FILE};
 use crate::error::{CliError, CliResult};
 use crate::host::{Env, Session};
-use crate::owner::{split_home, DEVICE, OWNER};
+use crate::owner::{new_home, split_home, DEVICE, OWNER};
 use crate::transport::{home_result, HttpRequest};
 use colophon_core::v05::account::{imports::{LINKS_PAST, WRITER_ONLY}, CopyPlan};
 use crate::combine::other_copies;
@@ -50,8 +50,8 @@ pub(crate) fn cli(env: &mut Env, rest: &[String]) -> CliResult<Reply> {
     )
 }
 
-fn allowed(address: &str) -> CliResult<(String, Option<String>)> {
-    let (origin, slot) = split_home(address)?;
+pub(crate) fn allowed(address: &str) -> CliResult<(String, Option<String>)> {
+    let (origin, slot) = new_home(address)?;
     let staging = std::env::var("COLOPHON_STAGING_PREFIX").ok();
     colophon_core::v05::account::check_expiring_home(address, staging.as_deref())
         .map_err(|error| CliError::Usage(error.detail().into()))?;
