@@ -99,6 +99,378 @@ import ColophonHosts
         #expect(session.staysOpen)
     }
 
+    /// Off until the person turns it on, and one switch for every app of the group on the device.
+    @Test func followingAlongIsOffUntilThePersonTurnsItOn() async throws {
+        let fixture = try Fixture()
+        let app = fixture.app("Player")
+        let player = fixture.flow(app, named: "Player")
+        let reader = fixture.flow(fixture.app("Reader"), named: "Reader")
+        await player.start()
+        let session = try #require(player.session)
+        defer { session.stopSync() }
+        // An app that tells nothing has no switch to turn.
+        player.setFollowAlong(true)
+        #expect(player.followAlong == nil)
+        player.offerFollowAlong()
+        reader.offerFollowAlong()
+        #expect(player.followAlong == false)
+        #expect(reader.followAlong == false)
+        player.setFollowAlong(true)
+        reader.readFollowAlong()
+        #expect(reader.followAlong == true)
+        reader.setFollowAlong(false)
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        // This app still has its library open while the device is in another one, where the person turned it on: their
+        // word was for the agents of that one.
+        let here = try #require(session.libraryID)
+        let device = try #require(try app.keychain.account())
+        try app.keychain.setAccount(DeviceAccount(account: "another", home: nil, homeLabel: ""))
+        try app.keychain.setFollowsAlong(true)
+        #expect(try app.keychain.followsAlong())
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        // Turned on here, it is for the library this app shows.
+        player.setFollowAlong(true)
+        #expect(player.followAlong == true)
+        #expect(try app.keychain.followsAlong(in: here))
+        #expect(try !app.keychain.followsAlong())
+        player.setFollowAlong(false)
+        try app.keychain.setAccount(device)
+        // Leaving takes it along: the next library on this device starts with it off.
+        player.setFollowAlong(true)
+        try app.keychain.forget()
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+    }
+
+    /// Turned off is off, also when the keychain can't let go of it yet.
+    @Test func turnedOffIsNotReadBackAsOn() async throws {
+        let fixture = try Fixture()
+        let items = FaultyKeychainItems()
+        var app = fixture.app("Player")
+        app.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: items)
+        let player = fixture.flow(app, named: "Player")
+        await player.start()
+        let session = try #require(player.session)
+        defer { session.stopSync() }
+        player.offerFollowAlong()
+        player.setFollowAlong(true)
+        #expect(player.followAlong == true)
+        items.fail("followAlong", .unremovable)
+        player.setFollowAlong(false)
+        #expect(player.followAlong == false)
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        // It is taken away as soon as that works, for the other apps too.
+        items.fail("none", .gone)
+        player.readFollowAlong()
+        #expect(player.followAlong == false)
+        #expect(try app.keychain.followsAlong() == false)
+    }
+
+    /// An episode suggests a book: Taupe adds it to a collection it doesn't open. The change lands in the one library, the
+    /// open session stays the same, and a device that may not change the collection adds nothing.
+    @Test func anAppAddsToACollectionItDoesNotOpen() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Adder")
+        app.deviceNamespaces = ["reading.saved", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "reading.books", "notes"]
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let context = session.context
+        func book(_ id: String) throws -> DomainCommand {
+            try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": id, "title": "Middlemarch", "creator": "George Eliot"])
+        }
+        let first = await flow.add(try book("one"))
+        #expect(first == .added)
+        // The second is signed after the first, which this device's key wrote from another session.
+        let second = await flow.add(try book("two"))
+        #expect(second == .added)
+        #expect(session.context == context)
+        #expect(flow.session === session)
+        await flow.adding?.value
+        let counts = try await session.worker.operationCounts()
+        #expect(counts["reading.books"] == 2)
+
+        let refused = await flow.add(try DomainCommand(namespace: "notes", kind: "putNotebook", payload: ["id": "n"]))
+        #expect(refused == .needsAccess(canAllow: true))
+        let absent = await flow.add(try DomainCommand(namespace: "example.absent", kind: "thing", payload: ["id": "n"]))
+        #expect(absent == .unavailable)
+    }
+
+    /// The questions the SDK asked in a test, and the answer the person gives.
+    @MainActor private final class Asked {
+        var questions: [PersonQuestion] = []
+        var answer = false
+    }
+
+    /// `askingPerson` is the app's request, never the person's answer: the SDK asks, and only their yes changes what the device
+    /// may do. What the app didn't declare, and the library's own records, are refused without a question.
+    @Test func onlyThePersonLetsAnAppAddWhereItHasNoAccess() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Asker")
+        app.libraryNamespaces = ["reading.saved", "reading.books", "notes", "library.names"]
+        let flow = fixture.flow(app, named: "Reader")
+        let asked = Asked()
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            return asked.answer
+        }
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        await flow.keepEverydayUse(session)
+        func book(_ id: String) throws -> DomainCommand {
+            try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": id, "title": "Middlemarch", "creator": "George Eliot"])
+        }
+        func written() async throws -> Int {
+            await flow.adding?.value
+            return try await session.worker.operationCounts()["reading.books"] ?? 0
+        }
+
+        let unasked = await flow.add(try book("one"))
+        #expect(unasked == .needsAccess(canAllow: true))
+        #expect(asked.questions.isEmpty)
+        let no = await flow.add(try book("one"), askingPerson: true)
+        #expect(no == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 1)
+        #expect(asked.questions.first?.title == "Let This iPhone Change Your Books?")
+        #expect(asked.questions.first?.message.contains("Reader wants to add to your books") == true)
+        #expect(asked.questions.first?.message.contains("stays after this") == true)
+        #expect(try await written() == 0)
+        let still = await flow.add(try book("one"))
+        #expect(still == .needsAccess(canAllow: true))
+
+        for space in ["library.names", "library", "library.devices", "listening.podcasts"] {
+            let outcome = await flow.add(try DomainCommand(namespace: space, kind: "names", payload: ["id": "names"]), askingPerson: true)
+            #expect(outcome == .unavailable, "\(space)")
+        }
+        #expect(asked.questions.count == 1)
+
+        func access() async throws -> AccountGrant {
+            await flow.adding?.value
+            await session.refresh()
+            return try #require(session.members.first { $0.id == session.memberID }?.grant)
+        }
+        let before = try await access()
+        #expect(!before.namespaces.contains("reading.books"))
+        asked.answer = true
+        let yes = await flow.add(try book("one"), askingPerson: true)
+        #expect(yes == .added)
+        // What the yes gave: that collection, and nothing else.
+        let after = try await access()
+        #expect(Set(after.namespaces) == Set(before.namespaces).union(["reading.books"]))
+        #expect(Set(after.readable) == Set(before.readable).union(["reading.books"]))
+        #expect(Set(after.writable) == Set(before.writable).union(["reading.books"]))
+        #expect(after.proposalOnly == before.proposalOnly && after.expires == before.expires && after.writeBudget == before.writeBudget)
+        #expect(after.import == before.import)
+        #expect(asked.questions.count == 2)
+        #expect(try await written() == 1)
+        // The access stays, as the question said: nobody is asked again.
+        let later = await flow.add(try book("two"))
+        #expect(later == .added)
+        #expect(asked.questions.count == 2)
+        // That yes was for books alone.
+        asked.answer = false
+        let other = try DomainCommand(namespace: "notes", kind: "putNotebook", payload: ["id": "n"])
+        #expect(await flow.add(other) == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 2)
+        #expect(await flow.add(other, askingPerson: true) == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 3)
+        #expect(asked.questions.last?.title == "Let This iPhone Change Your Notes?")
+    }
+
+    /// `.failed` means the person agreed or needn't be asked: what goes wrong before that is `.unavailable`, and a question
+    /// that can't be shown is no answer.
+    @Test func aFailureBeforeThePersonIsAskedIsNotAFailedAdd() async throws {
+        let fixture = try Fixture()
+        let items = FaultyKeychainItems()
+        var app = fixture.app("Early")
+        app.keychain = DeviceKeychain(accessGroup: "test.library-flow", backend: .software, items: items)
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        let flow = fixture.flow(app, named: "Reader")
+        let asked = Asked()
+        asked.answer = true
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let book = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one", "title": "Emma", "creator": "Jane Austen"])
+
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            throw CancellationError()
+        }
+        #expect(await flow.add(book, askingPerson: true) == .needsAccess(canAllow: true))
+        #expect(asked.questions.count == 1)
+
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            return asked.answer
+        }
+        items.fail("owner", .unreadable)
+        #expect(await flow.add(book, askingPerson: true) == .unavailable)
+        #expect(asked.questions.count == 1)
+        // What this device may give itself is looked at again after the yes: here its key went while the question was there.
+        items.fail("none", .gone)
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            items.fail("owner", .gone)
+            return true
+        }
+        #expect(await flow.add(book, askingPerson: true) == .needsAccess(canAllow: false))
+        #expect(asked.questions.count == 2)
+        items.fail("none", .gone)
+        flow.asksPerson = { question in
+            asked.questions.append(question)
+            return asked.answer
+        }
+        // The yes, then a change the library refuses: that is a failed add, and the access stays.
+        let refused = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one"])
+        let first = await flow.add(refused, askingPerson: true)
+        #expect(first == .failed)
+        #expect(asked.questions.count == 3)
+        // Also when the yes came while the app's entry was still being written, as here, right after opening.
+        let second = await flow.add(book)
+        #expect(second == .added, "\(flow.everydayUseWhyNot ?? "")")
+        #expect(asked.questions.count == 3)
+    }
+
+    /// A change of access that fails leaves no key of the library in the session.
+    @Test func theLibrarysKeyIsLetGoWhenTheChangeOfAccessFails() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Widener")
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        let keychain = app.keychain, keys = keychain.ownerKeys
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        await flow.keepEverydayUse(session)
+        try await session.holdWrites()
+        await #expect(throws: (any Error).self) {
+            try await DeviceLibraryFlow.widen(to: "reading.books", in: session, for: "Reader", with: keys)
+        }
+        #expect(await session.worker.holdsLibraryOwner == false)
+        // The probe looks at the key the session signs with: it sees one that stayed.
+        await session.worker.useLibraryOwner(keys)
+        #expect(await session.worker.holdsLibraryOwner)
+        await session.worker.useLibraryOwner(NoOwnerHere())
+        await session.releaseWrites()
+
+        // The key got the collection and the app's entry didn't: the next yes makes up for it.
+        await session.worker.useLibraryOwner(keys)
+        try await session.ensureCatalog([CatalogNamespace(namespace: "reading.books", kindsJSON: "[]")])
+        await session.worker.useLibraryOwner(NoOwnerHere())
+        func grant() throws -> AccountGrant { try #require(session.members.first { $0.id == session.memberID }?.grant) }
+        let half = try grant()
+        #expect(half.namespaces.contains("reading.books") && !half.writable.contains("reading.books"))
+        let more = try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: keychain)
+        #expect(more)
+        try await DeviceLibraryFlow.widen(to: "reading.books", in: session, for: "Reader", with: keys)
+        #expect(await session.worker.holdsLibraryOwner == false)
+        #expect(try grant().writable.contains("reading.books"))
+        // Nothing is left to give.
+        let nothing = try await DeviceLibraryFlow.canWiden(to: "reading.books", in: session, for: "Reader", keychain: keychain)
+        #expect(!nothing)
+    }
+
+    /// A bring-in doesn't wait for a question nobody answers: it goes away and nothing is added.
+    @Test func anUnansweredQuestionEndsWhenTheAppStopsWriting() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Waiter")
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        let flow = fixture.flow(app, named: "Reader")
+        flow.asksPerson = { _ in
+            try await Task.sleep(for: .seconds(600))
+            return true
+        }
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let command = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one", "title": "Emma", "creator": "Jane Austen"])
+        let adding = Task { await flow.add(command, askingPerson: true) }
+        while flow.askingPerson == nil { try await Task.sleep(for: .milliseconds(10)) }
+        await flow.finishAdding()
+        let outcome = await adding.value
+        #expect(outcome == .needsAccess(canAllow: true))
+    }
+
+    /// The last word of a collection's name can be another collection's: one this version has no name for is named whole.
+    @Test func theQuestionNamesACollectionItDoesNotKnowWhole() {
+        let question = DeviceLibraryFlow.question("example.other.books", app: "Reader", device: "iPhone")
+        #expect(question.title == "Let This iPhone Change Your Collection “example.other.books”?")
+        #expect(question.message.contains("add to your collection “example.other.books”."))
+        #expect(LibraryFlowWords.part("example.other.books") == "books")
+    }
+
+    @Test func anAppAddsOnlyToWhatItDeclared() {
+        let declared = ["reading.books", "library", "library.names", "colophon.x", "librarything"]
+        #expect(DeviceLibraryFlow.canAdd(to: "reading.books", declared: declared))
+        #expect(DeviceLibraryFlow.canAdd(to: "librarything", declared: declared))
+        for space in ["library", "library.names", "colophon.x", "notes"] {
+            #expect(!DeviceLibraryFlow.canAdd(to: space, declared: declared), "\(space)")
+        }
+    }
+
+    /// An app whose entry was written before its key was given more (a section added and granted later) is kept in step
+    /// at the next open through `app.access`: a second `app.add` would be refused. The entry only grows, and the key
+    /// then writes the new section as everyday use.
+    @Test func anExistingEntryFollowsTheKeysWiderAccess() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("Maker"), named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let member = try #require(session.memberID)
+        let nonce = flow.settings.appName.lowercased()
+        await flow.keepEverydayUse(session)
+        let before = try #require(try await session.worker.lawApp(nonce: nonce))
+        #expect(before.scope["kitchen"] == nil)
+        #expect(!session.everydayNamespaces.contains("kitchen"))
+
+        // A section added later and granted to this key (what `namespace add` and `access --write` do for a member).
+        let kitchen = CatalogNamespace(namespace: "kitchen", kindsJSON: #"[{"fields":{"name":{"max":200,"type":"string"}},"maxBytes":2048,"merge":"fields","name":"item","required":["name"],"version":1}]"#)
+        try await session.ensureCatalog([kitchen])
+        _ = await session.syncNow()
+        let grant = try #require(session.members.first { $0.id == member }?.grant)
+        // The key was given kitchen, but it runs the app and so may do only what the app's entry says: not yet that.
+        #expect(grant.declaredWritable.contains("kitchen") && !grant.writable.contains("kitchen"))
+        let whole = before.scope.merging(["kitchen": "write"]) { $1 }
+        #expect(try await session.worker.lawApp(nonce: nonce)?.scope["kitchen"] == nil)
+
+        // What the next open does once the app is past its guards (an app that lists kitchen among its collections).
+        let kept = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName)
+        #expect(kept == true, "\(flow.everydayUseWhyNot ?? "")")
+        let after = try #require(try await session.worker.lawApp(nonce: nonce))
+        #expect(after.account == before.account)
+        #expect(after.scope == whole)
+        #expect(session.members.first { $0.id == member }?.grant?.writable.contains("kitchen") == true)
+        #expect(session.staysOpen)
+
+        // In step already: nothing more is written.
+        let head = try await session.acceptedAuthorityHead().sequence
+        let again = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName)
+        #expect(again == true)
+        #expect(try await session.acceptedAuthorityHead().sequence == head)
+        // Taking the section out again asks for a home, which this library has none of: what was written there could be lost.
+        // That an entry an owner narrowed stays narrowed is the core's (`v05_engine_app_entry`).
+        await #expect(throws: SessionError.self) {
+            try await session.performAct("app.access", arguments: DeviceLibraryFlow.everydayAccessArguments(account: after.account, scope: before.scope))
+        }
+        #expect(try await session.worker.lawApp(nonce: nonce)?.scope == whole)
+        // An app with no entry on this key yet gets nil: app.add comes next.
+        let none = try await flow.keepEverydayEntryInStep(session, app: "Other")
+        #expect(none == nil)
+    }
+
+    @Test func everydayAccessArgumentsNameTheAccountAndItsScope() throws {
+        let data = try DeviceLibraryFlow.everydayAccessArguments(account: "a1", scope: ["kitchen": "write"])
+        #expect(String(decoding: data, as: UTF8.self) == #"{"account":"a1","scope":{"kitchen":"write"}}"#)
+    }
+
     @Test func everydayUseKeepsTheKeysWholeAccess() throws {
         let grant = AccountGrant(namespaces: ["listening.podcasts", "notes", "library"], declaredWritable: [], limited: false,
                                  readable: ["listening.podcasts", "notes", "library"], writable: ["listening.podcasts", "library"],
@@ -401,7 +773,18 @@ import ColophonHosts
         let full = try await complete.previewCombineAside(pair)
         #expect(full.canBringIn)
         #expect(full.itemsThatCannotBeCarried.isEmpty)
+        // The app shows its earlier library while the rest comes in: the kept one takes its place in one step, and what
+        // the person has open never gives way to a launch or lock screen.
+        let earlierSession = try #require(complete.session)
+        #expect(complete.continuedLibrary == nil)
+        let watch = FlowWatch(complete)
         await complete.combineAside(pair)
+        #expect(watch.notOpen.isEmpty, "the content went away: \(watch.notOpen)")
+        #expect(watch.sessions == [ObjectIdentifier(earlierSession), ObjectIdentifier(try #require(complete.session))],
+                "one library, then the other, once")
+        #expect(complete.session?.libraryID == destination)
+        #expect(complete.continuedLibrary == left)
+        #expect(earlierSession.phase == .locked && !earlierSession.holdsWrites)
         let ready = try await complete.previewCombineAside(pair)
         try #require(ready.canCloseSource)
         if interrupt {
@@ -2354,7 +2737,15 @@ import ColophonHosts
         await flow.refuse(refused)
         #expect(!flow.devices.contains { $0.id == refused.id })
         let asking = try #require(await flow.read(code: code, from: .camera))
-        await flow.allow(asking)
+        // While something else runs, nothing is saved, and it says so.
+        flow.isWorking = true
+        let allowedWhileBusy = await flow.allow(asking)
+        flow.isWorking = false
+        #expect(!allowedWhileBusy)
+        #expect(flow.notice?.kind == .couldNotFinish)
+        #expect(!flow.devices.contains { $0.id == asking.id })
+        let allowed = await flow.allow(asking)
+        #expect(allowed)
         #expect(flow.devices.contains { $0.id == asking.id && !$0.isThisDevice })
         await session.lock()
     }
@@ -4557,6 +4948,25 @@ import ColophonHosts
         #expect(arrived.libraryID == keptID)
         #expect(try await arrived.view(namespace: "reading.saved").range(of: Data("Saved before".utf8)) != nil)
         await arrived.lock()
+    }
+
+    /// What an app built on the flow sees change: each session it is handed, and every moment its content would go.
+    @MainActor final class FlowWatch {
+        private(set) var sessions: [ObjectIdentifier] = []
+        private(set) var notOpen: [String] = []
+        private let flow: DeviceLibraryFlow
+
+        init(_ flow: DeviceLibraryFlow) { self.flow = flow; look() }
+
+        private func look() {
+            withObservationTracking {
+                if case .open = flow.state {} else { notOpen.append("\(flow.state)") }
+                if flow.session?.phase == .locked { notOpen.append("locked") }
+                if let id = flow.session.map(ObjectIdentifier.init), sessions.last != id { sessions.append(id) }
+            } onChange: { [weak self] in
+                Task { @MainActor in self?.look() }
+            }
+        }
     }
 
     actor FlowHome: HomeTransport {

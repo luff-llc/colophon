@@ -852,7 +852,10 @@ impl<S: RecordSource> Engine<S> {
             let at = usize::try_from(b.head.0).ok().and_then(|seq| seq.checked_sub(1));
             let stands = at.and_then(|at| account.branch_digests().get(at)) == Some(&b.head.1);
             if stands {
-                account.import_folds(folds);
+                // Its part is not the one to keep: the next save seals what is folded now in its place.
+                for refused in account.import_folds(folds) {
+                    fold_parts.remove(&refused);
+                }
             } else {
                 mode = OpenMode::Invalidated("another device's change stands, so records open cold".into());
                 fold_parts.clear();

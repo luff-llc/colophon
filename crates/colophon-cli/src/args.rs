@@ -30,7 +30,8 @@ keeping a library (in its own --dir):
                       another time, or never); with no terminal to ask on it needs --yes. <request> may be the ID
                       `requests` shows for a device waiting at the library's home:
                       compare its check with the one the device shows, or pass that
-                      one with --check (with --yes it is needed)
+                      one with --check (with --yes it is needed). A dry run of an ID asks the
+                      home for that request with one signed read, and signs nothing else
   requests            the devices waiting at the library's home to be let in, with what each
                       asks for, when it asked and when its request ends
   requests decline <id>
@@ -143,6 +144,12 @@ keeping a library (in its own --dir):
   inbox [--since <cursor>] [--watch]
                       messages to this key or to everyone; --watch prints each as it comes,
                       looking less often while nothing arrives
+  follow              keep a live connection to the library's home and keep what the person is
+                      doing now ready for `now`; prints a JSON line when it changes, and runs
+                      until stopped. It holds its key, so give it one of its own
+  now [--context]     what the person is doing now, from the running `follow`, at once and with
+                      no network; --context prints plain text for an agent's prompt, and nothing
+                      when nothing is going on
   read <part> [<query> [<json>]]
                       the part as this key reads it, or one of its queries
   sign --audience <https URL or urn:> --purpose <p> [--args <json>]
@@ -192,6 +199,11 @@ keeping a library (in its own --dir):
                       a book's editions and covers in outside catalogues (Open Library; Google
                       Books with COLOPHON_GOOGLE_BOOKS_KEY), ranked sure/likely/unsure; only the
                       title, author and ISBN are sent; needs no library
+  books suggest --title <t> --author <a> --from <namespace>:<record id> --label <label>
+       [--url <url>] [--from-kind <kind>] [--isbn <i>] [--id <book id>] [--propose] [--dry-run]
+                      add a book suggested by an episode (listening.podcasts) or a saved item
+                      (reading.saved) as a candidate, \"Suggested by <label>\"; the person keeps it
+                      (setPlan wantToRead) or dismisses it (deleteBook) in their app
   lookup covers [--dry-run] [--check] [--limit N]
                       fill blank covers (and blank ISBN, year, pages) from sure or likely
                       matches, never replacing a value; --check lists filled covers that look
@@ -525,6 +537,27 @@ pub enum Command {
     Version,
 }
 
+impl Command {
+    /// Whether the command was given `--dry-run`. Every command that takes the flag reads it from its
+    /// own options; one of the others that starts to take it says so here, which the compiler asks for.
+    pub fn is_dry_run(&self) -> bool {
+        match self {
+            Command::Ext { rest, .. } => rest.iter().any(|a| a == "--dry-run"),
+            Command::Join { .. }
+            | Command::Status
+            | Command::Tools
+            | Command::Call { .. }
+            | Command::Sync
+            | Command::Log { .. }
+            | Command::Migrate { .. }
+            | Command::Leave { .. }
+            | Command::Mcp
+            | Command::Help
+            | Command::Version => false,
+        }
+    }
+}
+
 /// The parsed command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
@@ -638,9 +671,9 @@ pub fn parse(argv: &[String]) -> CliResult<Args> {
         "call" | "query" => parse_call(&mut c, name == "query")?,
         "create" | "copy" | "combine" | "upgrade" | "request" | "approve" | "members" | "revoke" | "access" | "keys"
         | "proposals" | "changes" | "conflicts" | "purchases" | "address" | "accept" | "decline" | "import" | "namespace" | "namespaces" | "kinds" | "module"
-        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "rename" | "tier" | "say" | "inbox" | "requests"
+        | "home" | "homes" | "write" | "fill" | "read" | "law" | "lookup" | "books" | "rename" | "tier" | "say" | "inbox" | "requests"
         | "sign" | "session" | "check" | "cosign" | "mcp-pairings" | "mcp-approve" | "mcp-deny" | "mcp-revoke" | "mcp-code"
-        | "mcp-status" | "agent" => Command::Ext {
+        | "mcp-status" | "agent" | "follow" | "now" => Command::Ext {
             name: name.clone(),
             rest: c.items[c.at..].to_vec(),
         },
@@ -868,6 +901,25 @@ pub fn read_limited(r: impl std::io::Read, limit: u64) -> CliResult<String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    /// Every command that names `--dry-run` in the help runs as a preview, whatever else it is given.
+    #[test]
+    fn a_dry_run_is_seen_in_every_command_that_takes_it() {
+        let mut commands = 0;
+        let mut name = "";
+        for line in USAGE.lines() {
+            let word = line.trim_start().split(' ').next().unwrap_or_default();
+            if line.len() - line.trim_start().len() == 2 {
+                name = word;
+            }
+            if line.contains("[--dry-run]") || line.contains("| --dry-run") {
+                assert!(p(&[name, "x", "--dry-run"]).unwrap().command.is_dry_run(), "{name}");
+                assert!(!p(&[name, "x"]).unwrap().command.is_dry_run(), "{name}");
+                commands += 1;
+            }
+        }
+        assert!(commands >= 12, "{commands} commands take it");
+    }
 
     fn p(s: &[&str]) -> CliResult<Args> {
         parse(&s.iter().map(|x| x.to_string()).collect::<Vec<_>>())

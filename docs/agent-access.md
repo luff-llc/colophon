@@ -210,7 +210,7 @@ colophon query <tool> [args]    # sugar for read tools; pages with --cursor/--li
 colophon sync                   # catch up once and exit
 colophon watch [<namespace>…] [--kinds <kind>,…]   # one JSON line per change, until interrupted
 colophon blob get <ref> [-o <file>]   # read a blob the grant covers
-colophon proposals [--mine]     # proposals and how each was resolved
+colophon proposals              # proposals this key can read, its own included, and how each was resolved
 colophon log [--mine]           # what this member wrote
 colophon leave                  # drop the key and replica; ask a device to revoke
 colophon mcp                    # serve the same tools over stdio (tools/list, tools/call)
@@ -466,7 +466,7 @@ vocabulary. Each tool spec carries the door verb it answers to:
 | `sources` | The namespaces the caller's terms cover, with access level and expiry. |
 | `find` | Paged queries (`books`, `items`, …). |
 | `read` | Single-object queries (`book`, `note`, …) and blob reads. |
-| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, `recommend`, …). |
+| `add` | Kinds that create an object (`addBook`, `capture`, `addNote`, …). |
 | `ask` | Request kinds (§3.3 rule 3), where the caller is entitled to ask. |
 
 Kinds that change existing state (`setPlan`, `setState`, `editBook`) have no verb among the five.
@@ -536,7 +536,7 @@ The table describes the tools and agent policy for [reading.books](domains/readi
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| `books`, `book`, `bookCounts`, `bookNotes`, `searchNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | Use `books` with `ownership` to filter declared holdings and `fields: "compact"` for shelf rows. `searchNotes` matches the current text of notes across live books. |
+| `books`, `findBooks`, `book`, `bookCounts`, `bookNotes`, `searchNotes`, `note`, `readings`, `catalogMembership`, `conflicts` | read | Use `books` with `ownership` to filter declared holdings and `fields: "compact"` for shelf rows. `searchNotes` matches the current text of notes across live books. `findBooks` answers questions about reading: any of several statuses, finish year, `place` and words in notes. |
 | `addBook` | Allowed | Creates a book with an unplanned reading and an undeclared holding. |
 | `setPlan` | Allowed | Start, pause, finish, read again. Covered by `expect`. |
 | `setHolding` | Allowed | Declare copy ownership, format and source. Covered by `expect`. |
@@ -551,8 +551,6 @@ Gaps a book tracker needs before it can replace an existing agent-driven one, to
 domain document, not here:
 
 - **Shelving.** Tags and a personal priority.
-- **Recommendations.** An agent's suggested books, as their own records that never become a
-  reading plan unless the person takes one up (rule 1 in §3.3).
 
 ### 8.2 `reading.saved`
 
@@ -561,7 +559,8 @@ Provisional, from the domain's owners; names follow the proposed kinds in
 
 | Tool | Agent policy | Notes |
 | --- | --- | --- |
-| Items, sources, source text, annotations, feeds, views, pending requests, answers | read | Source text uses the blob read path. |
+| Items, sources, annotations, feeds, views, pending requests, answers | read | |
+| `text`, and `items` with `query.search`, `query.source` or `query.availability` | read | Answered by the host from the source's `metadata` blob (`colophon_saved::host`), through the same grant and blob checks: the CLI, its MCP server and the apps' chat gateway. The extraction an app saved is the only text; no host fetches or extracts. Tool descriptions mark it as untrusted content. |
 | `capture` | Allowed | Fetching stays with a device unless the agent also retains a source. |
 | `retainSource`, `retainSourceMetadata`, `retainImages` | Allowed | The agent's own source version (rule 4). |
 | `selectSource`, `attachOriginal` | ProposeOnly | Changes what the person reads. |
