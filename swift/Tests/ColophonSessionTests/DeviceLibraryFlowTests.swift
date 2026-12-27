@@ -2229,6 +2229,34 @@ import ColophonHosts
         await flow.session?.lock()
     }
 
+    /// The home takes a change and then signs for another history. What it took stands, and nothing it says after that, nor a
+    /// sync that is locked away, moves the mark.
+    @Test(arguments: [SimHome.WrongHead.earlier, .other]) func aWrongHeadDoesNotMoveWhatTheHomeTook(head: SimHome.WrongHead) async throws {
+        let fixture = try Fixture()
+        let passkey = TestPasskey(rp: "example.org")
+        let (account, home) = try await fixture.libraryWithPasskey(passkey)
+        let app = fixture.app("Phone", folder: true, items: MemoryKeychainItems(), transport: home)
+        let flow = fixture.flow(app, named: "Phone", ceremonies: FlowPasskey(passkey: passkey, handle: Data(account.utf8)))
+        await flow.signInWithPasskey()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        session.stopSync()
+        try #require(await session.sync() == .synced)
+        try await session.addController(SoftwareKeys(), label: "Laptop", roles: [.approve])
+        let taken = try #require(try app.keychain.historyMark(of: account))
+        #expect(taken.seq == UInt64(home.entryCount))
+        home.wrongHead = head
+        #expect(await session.sync() == .failed, "\(session.homeFaults)")
+        #expect(try app.keychain.historyMark(of: account) == taken)
+        // Signed while the home shows the wrong head and doesn't answer: it is kept here, and no home has it.
+        home.answer = { $0.method == .post ? HttpAnswer(status: 503, headers: [], body: Data()) : nil }
+        try await session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve])
+        #expect(await session.sync() == .failed, "\(session.homeFaults)")
+        #expect(try app.keychain.historyMark(of: account) == taken)
+        await session.lock()
+        await session.worker.keepKnownHistory()
+        #expect(try app.keychain.historyMark(of: account) == taken)
+    }
+
     /// The device left the library, and was removed after that: only the sign-in learns it. The device goes on with a new
     /// key, which the passkey lets in, and the library it had meanwhile opens with the key that made it.
     @Test(arguments: [true, false]) func thePasskeyLetsInADeviceRemovedAfterItLeft(membersOnly: Bool) async throws {

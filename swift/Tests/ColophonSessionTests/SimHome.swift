@@ -89,7 +89,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
     enum WrongHead: Sendable { case earlier, other }
     var wrongHead: WrongHead?
     private func headEnvelope() -> Data? {
-        guard let last = entries.keys.max(), case let seq = wrongHead == .earlier ? last - 1 : min(last, showsUpTo ?? last), let entry = entries[seq], let account,
+        guard let last = entries.keys.max(), case let seq = wrongHead == .earlier ? max(last, 1) - 1 : min(last, showsUpTo ?? last), let entry = entries[seq], let account,
               let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let body = object["body"] as? String,
               let decoded = Data(base64Encoded: body) else { return nil }
         let head: [String: Any] = ["protocol": "colophon/head/5", "account": account, "authority": ["seq": seq, "digest": Self.hex(wrongHead == .other ? decoded + Data([32]) : decoded)],

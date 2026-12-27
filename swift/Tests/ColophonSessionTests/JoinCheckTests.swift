@@ -183,6 +183,23 @@ import Testing
         return waiting
     }
 
+    /// A home that can't read the change yet doesn't have it, and reports no fault: the person hears that it wasn't sent.
+    @Test func lettingInSaysWhenTheHomeDidNotTakeIt() async throws {
+        let world = try await World()
+        let (asking, _) = try await world.meet()
+        let confirmed = try #require(await world.owner.confirmCheck(of: asking))
+        world.home.answer = { request in
+            guard request.method == .post, request.url.hasSuffix("/authority") else { return nil }
+            return HttpAnswer(status: 422, headers: [], body: refusalBody("newerFormat"))
+        }
+        await world.owner.allow(confirmed)
+        let session = try #require(world.owner.session)
+        #expect(session.members.contains { $0.id == asking.id && $0.revokedAt == nil }, "\(String(describing: world.owner.notice))")
+        #expect(session.homeFaults.isEmpty, "\(session.homeFaults)")
+        #expect(world.owner.notice?.kind == .letInNotSent(name: "iPhone"))
+        await world.lock()
+    }
+
     /// By short code: allowed only after They Match, and then the library opens on the joining device.
     @Test func aShortCodeLetsInOnceBothDevicesShowTheSame() async throws {
         let world = try await World()
