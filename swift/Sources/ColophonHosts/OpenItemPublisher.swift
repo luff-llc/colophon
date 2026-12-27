@@ -29,6 +29,10 @@ public struct OpenItem: Sendable, Equatable {
 /// last value until then, so the app never asks. When the app has another session open (`Library.session`), of another
 /// library or of the same one opened again, call `show(_:on:)` again for what is open there: what was shown before
 /// belongs to the earlier one. As soon as `LibraryFlow.session` is the new one will do; the app needn't wait for the stream.
+///
+/// In `listening.podcasts` this cell also says that the device may be followed: an agent is told what plays on a device only
+/// while that device is here. An app whose devices hand playback over (`NowPlayingSession`) makes one for that part and
+/// sets `staysHere` while its player holds an episode. `NowPlayingPublisher` has its own (`NowPlayingPublisher.open`).
 @MainActor public final class OpenItemPublisher {
     static let cellName = "open"
     /// §S13: said again this often, and dropped by the others after three times as long.
@@ -44,6 +48,12 @@ public struct OpenItem: Sendable, Equatable {
     struct Shown { let screen: AnyHashable; let item: OpenItem; let since: ContinuousClock.Instant; let of: Of? }
     /// A session without keeping it. One that is gone is still not the next one.
     struct Of { weak var session: ColophonSession? }
+
+    /// While true, this device is in the cell also when nothing is open here: whoever follows may be told what it plays.
+    /// Like everything else here it is said only while the person lets agents follow along.
+    public var staysHere = false {
+        didSet { if staysHere, !oldValue { wake() } }
+    }
 
     private let part: String
     private let label: String
@@ -72,8 +82,8 @@ public struct OpenItem: Sendable, Equatable {
         open = { [weak library] in library?.openSession }
         library.onFollowAlong { [weak self] session, stream in self?.follow(session, stream) }
     }
-    /// For tests: a session and its stream, without a `Library`.
-    init(part: String, label: String, allowed: @escaping @MainActor () -> Bool = { true }, open: @escaping @MainActor () -> ColophonSession? = { nil }) {
+    /// Without a `Library`: another publisher, or a test, tells it the session and its stream (`follow`).
+    package init(part: String, label: String, allowed: @escaping @MainActor () -> Bool = { true }, open: @escaping @MainActor () -> ColophonSession? = { nil }) {
         self.part = part; self.label = label; self.allowed = allowed; self.open = open
     }
 
@@ -94,7 +104,7 @@ public struct OpenItem: Sendable, Equatable {
         if shown.last?.item != last { wake() }
     }
 
-    func follow(_ session: ColophonSession?, _ stream: HomeStreamHost?) {
+    package func follow(_ session: ColophonSession?, _ stream: HomeStreamHost?) {
         let saying = running
         saying?.cancel()
         running = nil
@@ -121,12 +131,12 @@ public struct OpenItem: Sendable, Equatable {
     private func wake() {
         changed = true
         pause?.cancel()
-        guard running == nil, let home, saidOpen || !shown.isEmpty else { return }
+        guard running == nil, let home, saidOpen || staysHere || !shown.isEmpty else { return }
         running = Task { await run(home.session, home.stream) }
     }
 
     /// Joins the cell when there is something to say, says it at each change (once a second at most), again right after joining
-    /// and every `repeatEvery`, and ends once it has said that nothing is open.
+    /// and every `repeatEvery`, and ends once it has said that nothing is open and needn't stay.
     private func run(_ session: ColophonSession, _ stream: HomeStreamHost) async {
         var failures = 0, again = 0
         while !Task.isCancelled {
@@ -188,9 +198,10 @@ public struct OpenItem: Sendable, Equatable {
         return String(decoding: try JSONSerialization.data(withJSONObject: policy, options: [.sortedKeys]), as: UTF8.self)
     }
 
-    /// What to say now: what is open, that nothing is, or nil when the others already know that nothing is.
+    /// What to say now: what is open, that nothing is, or nil when the others already know that nothing is and this device
+    /// needn't stay here.
     private func payload() -> Data? {
-        guard let top = shown.last else { return saidOpen ? Self.encode(label: label, item: nil, openFor: .zero) : nil }
+        guard let top = shown.last else { return saidOpen || staysHere ? Self.encode(label: label, item: nil, openFor: .zero) : nil }
         // One that fits in no frame (its ID is too long) isn't told, nor is what was open before it left standing.
         return Self.encode(label: label, item: top.item, openFor: clock.now - top.since) ?? Self.encode(label: label, item: nil, openFor: .zero)
     }

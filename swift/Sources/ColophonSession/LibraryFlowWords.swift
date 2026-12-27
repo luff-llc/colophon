@@ -742,7 +742,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
     public enum FollowAlong {
         public static let title = "Let Agents Follow Along"
         public static func footer(device: String) -> String {
-            "Agents you’ve let in know what you play or open in your apps on this \(device) as it happens. Each one still sees only the parts of your library it can read. Nothing about it is kept in your library."
+            "Agents you’ve let in know what you play or open in your apps on this \(device) as it happens. Each one still sees only the parts of your library it can read. Nothing about it is kept in your library. Off, they aren’t told, but one you’ve let in could still find out what plays while your devices share playback. To rule that out, remove its access."
         }
     }
     public static let noAccess = "No other apps or agents can use your library."

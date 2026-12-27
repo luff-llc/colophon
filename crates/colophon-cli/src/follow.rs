@@ -3,9 +3,13 @@
 //! It holds one connection to the library's home (`colophon_core::v05::engine::stream`), so a
 //! change is read within a moment of reaching the home, and joins the podcasts' now-playing cell
 //! (`spec/colophon-0.6-sessions.md` §S12) as a listener, so it hears an episode start, pause and
-//! move without waiting for a saved position. For every other part its key may read it joins the
+//! move without waiting for a saved position. For every part its key may read it joins the
 //! `open` cell (§S13), where an app says what it has open. It never takes a cell's role and writes no
 //! record. What it knows goes to one private file, which `colophon now` reads.
+//!
+//! The now-playing cell is the person's devices' own: they hand playback over in it whether or not
+//! anyone follows. What a device plays is told here only while that device is present in the
+//! podcasts' `open` cell, which it is only while the person lets agents follow along on it.
 //!
 //! What it may see is what its key was let in to read, no more. When that access ends, it empties
 //! the file and stops.
@@ -33,8 +37,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const PODCASTS: &str = now_playing::NAMESPACE;
-/// The cell of every other part, where an app says what it has open.
+/// Every part's cell where an app says what it has open.
 const OPEN: &str = "open";
+/// A cell of a part.
+type Place = (String, &'static str);
+/// Where the devices say what plays.
+fn player() -> Place {
+    (PODCASTS.to_string(), now_playing::CELL)
+}
 /// An app says it again every 20 s, and it is dropped after this silence (§S13).
 const OPEN_TIMEOUT_MS: u64 = 60_000;
 /// How many open things are kept, the closed ones included.
@@ -90,9 +100,8 @@ impl Clocks {
     }
 }
 
-/// This key's seat in one part's cell.
+/// This key's seat in one cell.
 struct Seat {
-    cell: &'static str,
     endpoint: Endpoint,
     /// The home passes the cell's frames on to this connection.
     subscribed: bool,
@@ -101,8 +110,8 @@ struct Seat {
     made_wall: i64,
     holder: Option<String>,
     pinged: Option<u64>,
-    /// The player's anchor, and when it was heard on this clock.
-    anchor: Option<(Anchor, u64)>,
+    /// The player's anchor, when it was heard on this clock, and who held the role then.
+    anchor: Option<(Anchor, u64, String)>,
     /// Each member's clock against ours, with its error and when it was measured.
     offsets: BTreeMap<String, (i64, u64, u64)>,
 }
@@ -133,14 +142,18 @@ struct Follow {
     clocks: Clocks,
     stream: HomeStream,
     socket: Option<Socket>,
-    /// By part: what plays in the podcasts, what is open in the others.
-    seats: BTreeMap<String, Seat>,
+    /// What plays, and what is open in each part.
+    seats: BTreeMap<Place, Seat>,
     transcript: Transcript,
     /// The episode whose transcript was looked for since the library last changed.
     looked: Option<String>,
     shown: Snapshot,
     /// What plays as the cell last told it, kept when the player goes quiet.
     live: Option<Playing>,
+    /// The device that told it.
+    live_on: Option<String>,
+    /// The devices that may be followed in the podcasts, with when each last said so (§S13).
+    followed: BTreeMap<String, i64>,
     /// The latest saved position of any episode.
     saved: Option<Playing>,
     recent: Vec<Recent>,
@@ -208,6 +221,8 @@ pub(crate) fn run(env: &mut Env, wanted: Option<&str>) -> CliResult<Reply> {
         looked: None,
         shown: Snapshot::default(),
         live: None,
+        live_on: None,
+        followed: BTreeMap::new(),
         saved: None,
         recent: Vec::new(),
         open: BTreeMap::new(),
@@ -552,26 +567,22 @@ impl Follow {
         for event in events {
             match event {
                 StreamEvent::Connected { .. } => {
-                    let cells: Vec<_> = self
-                        .seats
-                        .iter()
-                        .map(|(p, s)| (p.clone(), s.cell))
-                        .collect();
-                    for (part, cell) in cells {
+                    for (part, cell) in self.seats.keys().cloned().collect::<Vec<_>>() {
                         let text = self.stream.subscribe(&part, cell, None)?;
                         self.send(env, text)?;
                     }
                 }
                 StreamEvent::Ack(v) if v["type"] == "subscribed" => {
-                    let part = v["namespace"].as_str().unwrap_or_default();
-                    if let Some(seat) = self.seats.get_mut(part).filter(|s| v["cell"] == s.cell) {
-                        seat.subscribed = true;
-                        self.cell(env, part, |e, c, k| e.link_up(c, k))?;
+                    if let Some(at) = place_of(&v) {
+                        if let Some(seat) = self.seats.get_mut(&at) {
+                            seat.subscribed = true;
+                            self.cell(env, &at, |e, c, k| e.link_up(c, k))?;
+                        }
                     }
                 }
                 StreamEvent::Session(text) => {
-                    if let Some((part, frame)) = frame_of(&text) {
-                        self.cell(env, &part, |e, c, k| e.receive(frame.as_bytes(), c, k))?;
+                    if let Some((at, frame)) = frame_of(&text) {
+                        self.cell(env, &at, |e, c, k| e.receive(frame.as_bytes(), c, k))?;
                     }
                 }
                 // The home ended this key's stream: the exchange says why, and stops us if its
@@ -585,28 +596,33 @@ impl Follow {
 
     // --- The cells --------------------------------------------------------------------------
 
-    /// Take this key's seat in the cell of every part it may read.
+    /// Take this key's seat in the cells of every part it may read.
     fn sit_all(&mut self, env: &mut Env) -> CliResult<()> {
-        self.seats.retain(|part, _| self.parts.contains(part));
+        self.seats.retain(|(part, _), _| self.parts.contains(part));
         self.open.retain(|(part, _), _| self.parts.contains(part));
         if !self.parts.iter().any(|p| p == PODCASTS) {
             self.live = None;
+            self.live_on = None;
+            self.followed.clear();
             self.saved = None;
             self.transcript = Transcript::default();
         }
         for part in self.parts.clone() {
-            self.sit(env, &part)?;
+            if part == PODCASTS {
+                self.sit(env, &player())?;
+            }
+            self.sit(env, &(part, OPEN))?;
         }
         Ok(())
     }
 
-    /// Take a seat in a part's cell: at the start, and again whenever the library's authority moves, a
+    /// Take a seat in a cell: at the start, and again whenever the library's authority moves, a
     /// day passes or the clocks jump. A listener has nothing to hand over, so a new seat is simpler
     /// than mending the old one; the app answers it within a round trip.
-    fn sit(&mut self, env: &mut Env, part: &str) -> CliResult<()> {
-        let subscribed = self.seats.remove(part).is_some_and(|s| s.subscribed);
-        let plays = part == PODCASTS;
-        let cell = if plays { now_playing::CELL } else { OPEN };
+    fn sit(&mut self, env: &mut Env, at: &Place) -> CliResult<()> {
+        let subscribed = self.seats.remove(at).is_some_and(|s| s.subscribed);
+        let (part, cell) = (at.0.as_str(), at.1);
+        let plays = cell == now_playing::CELL;
         let clock = self.clocks.both(env);
         let account = self.session.engine.account();
         let head = account.head();
@@ -651,9 +667,8 @@ impl Follow {
             .finish_delegation(&body, &signature, clock)
             .map_err(refused)?;
         self.seats.insert(
-            part.to_string(),
+            at.clone(),
             Seat {
-                cell,
                 endpoint,
                 subscribed,
                 head,
@@ -664,11 +679,11 @@ impl Follow {
                 offsets: BTreeMap::new(),
             },
         );
-        self.cell(env, part, |e, c, k| {
+        self.cell(env, at, |e, c, k| {
             e.command(Command::Join { state: None }, c, k)
         })?;
         if subscribed {
-            self.cell(env, part, |e, c, k| e.link_up(c, k))?;
+            self.cell(env, at, |e, c, k| e.link_up(c, k))?;
         } else if self.stream.status() == StreamStatus::Live {
             let text = self.stream.subscribe(part, cell, None)?;
             self.send(env, text)?;
@@ -677,13 +692,13 @@ impl Follow {
     }
 
     fn unlink(&mut self, env: &mut Env) -> CliResult<()> {
-        for part in self.seats.keys().cloned().collect::<Vec<_>>() {
+        for at in self.seats.keys().cloned().collect::<Vec<_>>() {
             if self
                 .seats
-                .get_mut(&part)
+                .get_mut(&at)
                 .is_some_and(|s| std::mem::take(&mut s.subscribed))
             {
-                self.cell(env, &part, |e, c, k| e.link_down(c, k))?;
+                self.cell(env, &at, |e, c, k| e.link_down(c, k))?;
             }
         }
         Ok(())
@@ -693,18 +708,19 @@ impl Follow {
         self.check_time(env)?;
         let clock = self.clocks.both(env);
         let head = self.session.engine.account().head();
-        for part in self.seats.keys().cloned().collect::<Vec<_>>() {
-            let Some(seat) = self.seats.get(&part) else {
+        self.expire(clock.wall_ms);
+        for at in self.seats.keys().cloned().collect::<Vec<_>>() {
+            let Some(seat) = self.seats.get(&at) else {
                 continue;
             };
             if clock.wall_ms - seat.made_wall >= RENEW_MS || seat.head != head {
-                self.sit(env, &part)?;
+                self.sit(env, &at)?;
             } else if seat
                 .endpoint
                 .next_deadline()
                 .is_some_and(|d| clock.mono_ms >= d)
             {
-                self.cell(env, &part, |e, c, k| e.tick(c, k))?;
+                self.cell(env, &at, |e, c, k| e.tick(c, k))?;
             }
         }
         self.ping(env)
@@ -713,7 +729,7 @@ impl Follow {
     /// Measure the player's clock, now and then: its anchors are stamped on it.
     fn ping(&mut self, env: &mut Env) -> CliResult<()> {
         let now = self.clocks.mono().unsigned_abs();
-        let Some(seat) = self.seats.get_mut(PODCASTS) else {
+        let Some(seat) = self.seats.get_mut(&player()) else {
             return Ok(());
         };
         if !seat.subscribed || seat.pinged.is_some_and(|p| now - p < PING_MS) {
@@ -723,16 +739,16 @@ impl Follow {
             return Ok(());
         };
         seat.pinged = Some(now);
-        self.cell(env, PODCASTS, |e, c, k| {
+        self.cell(env, &player(), |e, c, k| {
             e.command(Command::Ping { to }, c, k)
         })
     }
 
-    /// Give a part's endpoint one input and carry out what it answers, in order.
+    /// Give a cell's endpoint one input and carry out what it answers, in order.
     fn cell(
         &mut self,
         env: &mut Env,
-        part: &str,
+        at: &Place,
         input: impl FnOnce(
             &mut Endpoint,
             Clock,
@@ -740,14 +756,15 @@ impl Follow {
         ) -> Step,
     ) -> CliResult<()> {
         let clock = self.clocks.both(env);
+        let (part, plays) = (at.0.as_str(), at.1 == now_playing::CELL);
         let epochs = self.session.engine.account().session_epochs(part);
-        let Some(seat) = self.seats.get_mut(part) else {
+        let Some(seat) = self.seats.get_mut(at) else {
             return Ok(());
         };
         let step = input(&mut seat.endpoint, clock, &epochs);
         for effect in step.effects {
             match effect {
-                Effect::Persist { claim, released } if part == PODCASTS => {
+                Effect::Persist { claim, released } if plays => {
                     let kept = serde_json::to_vec(&Persisted { claim, released })
                         .map_err(|e| CliError::local(e.to_string()))?;
                     self.dir.write_atomic(CLAIM, &kept)?;
@@ -758,19 +775,22 @@ impl Follow {
                         .ok()
                         .and_then(|f| self.stream.session_frame(f, None).ok());
                     if let Some(text) =
-                        text.filter(|_| self.seats.get(part).is_some_and(|s| s.subscribed))
+                        text.filter(|_| self.seats.get(at).is_some_and(|s| s.subscribed))
                     {
                         self.send(env, text)?;
                     }
                 }
-                Effect::Event(e) if part == PODCASTS => self.told(env, e, clock)?,
+                Effect::Event(e) if plays => self.told(env, e, clock)?,
                 Effect::Event(Event::PresenceChanged { member, payload }) => {
                     self.opened(
                         part,
-                        member,
+                        member.clone(),
                         payload.as_ref().map(|p| p.0.as_slice()),
                         clock.wall_ms,
                     );
+                    if part == PODCASTS {
+                        self.lets_follow(member, payload.is_some(), clock);
+                    }
                 }
                 Effect::Event(_) | Effect::Persist { .. } | Effect::Unsent { .. } => {}
             }
@@ -792,7 +812,7 @@ impl Follow {
             Event::Snapshot { claim, .. } | Event::Message { claim, .. } if !self.is_persons(&claim.holder) => return Ok(()),
             event => event,
         };
-        let Some(seat) = self.seats.get_mut(PODCASTS) else {
+        let Some(seat) = self.seats.get_mut(&player()) else {
             return Ok(());
         };
         match event {
@@ -804,13 +824,14 @@ impl Follow {
                 seat.pinged = None;
                 seat.holder = holder;
                 if seat.holder.is_none() {
-                    self.quiet(env);
+                    self.quiet(env.now());
                 }
+                self.place(clock);
                 self.ping(env)
             }
             // Its player stopped answering: it may have lost its network, or the app was closed.
             Event::HolderLapsed { .. } => {
-                self.quiet(env);
+                self.quiet(env.now());
                 Ok(())
             }
             Event::Snapshot {
@@ -824,8 +845,8 @@ impl Follow {
                 ..
             } => {
                 if let Ok(anchor) = Anchor::decode(&value.0) {
+                    seat.anchor = Some((anchor, clock.mono_ms, claim.holder.clone()));
                     seat.holder = Some(claim.holder);
-                    seat.anchor = Some((anchor, clock.mono_ms));
                     self.place(clock);
                 }
                 self.ping(env)
@@ -846,16 +867,44 @@ impl Follow {
         }
     }
 
+    /// A device said in the podcasts' `open` cell that it may be followed, whatever it has open there, or left it. It is
+    /// there only while the person lets agents follow along on that device (§S13).
+    fn lets_follow(&mut self, member: String, here: bool, clock: Clock) {
+        if !here {
+            self.followed.remove(&member);
+            self.unfollowed(clock.wall_ms);
+        } else if self.is_persons(&member) && self.followed.insert(member, clock.wall_ms).is_none() {
+            // It may have played all along.
+            self.place(clock);
+        }
+    }
+
+    /// What was told live by a device that may not be followed any more stands still.
+    fn unfollowed(&mut self, now: i64) {
+        if !self.live_on.as_ref().is_some_and(|by| self.followed.contains_key(by)) {
+            self.still(now);
+        }
+    }
+
     /// Work out where the player's anchor puts playback now, on this computer's clock.
     fn place(&mut self, clock: Clock) {
-        let Some(seat) = self.seats.get(PODCASTS) else {
+        let Some(seat) = self.seats.get(&player()) else {
             return;
         };
-        let Some((anchor, heard)) = &seat.anchor else {
+        let Some(holder) = seat.holder.clone() else {
+            return;
+        };
+        // Handed to a device that nobody may follow: what the one before it told stands still.
+        if !self.followed.contains_key(&holder) {
+            self.still(clock.wall_ms);
+            return;
+        }
+        // What the one before it said is not this one's.
+        let Some((anchor, heard, _)) = seat.anchor.as_ref().filter(|(.., by)| *by == holder) else {
             return;
         };
         let signed = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
-        let offset = seat.holder.as_ref().and_then(|h| seat.offsets.get(h));
+        let offset = seat.offsets.get(&holder);
         // Until its clock is measured (one round trip), it was true when it arrived.
         let (now, against) = match offset {
             Some((offset, error, at)) => (
@@ -884,19 +933,25 @@ impl Follow {
             at_ms: clock.wall_ms,
             ..was
         });
+        self.live_on = Some(holder);
         if !same {
             self.describe();
         }
     }
 
     /// The player is gone: playback stands where it last was.
-    fn quiet(&mut self, env: &Env) {
-        if let Some(seat) = self.seats.get_mut(PODCASTS) {
+    fn quiet(&mut self, now: i64) {
+        if let Some(seat) = self.seats.get_mut(&player()) {
             seat.anchor = None;
         }
+        self.still(now);
+    }
+
+    /// Nothing is told live any more.
+    fn still(&mut self, now: i64) {
         if let Some(l) = self.live.as_mut().filter(|l| l.live) {
-            l.position_ms = l.position_at(env.now());
-            l.at_ms = env.now();
+            l.position_ms = l.position_at(now);
+            l.at_ms = now;
             l.live = false;
             l.playing = false;
         }
@@ -927,14 +982,20 @@ impl Follow {
         }
     }
 
-    /// What is open, the latest first, then what was. A device that went quiet has left.
-    fn opens(&mut self, now: i64) -> Vec<Open> {
+    /// A device that went quiet has left.
+    fn expire(&mut self, now: i64) {
         for (open, heard) in self.open.values_mut() {
             if open.live && now - *heard > OPEN_TIMEOUT_MS.cast_signed() + 5_000 {
                 open.live = false;
                 open.at_ms = *heard;
             }
         }
+        self.followed.retain(|_, heard| now - *heard <= OPEN_TIMEOUT_MS.cast_signed() + 5_000);
+        self.unfollowed(now);
+    }
+
+    /// What is open, the latest first, then what was.
+    fn opens(&self) -> Vec<Open> {
         let mut all: Vec<Open> = self.open.values().map(|(o, _)| o.clone()).collect();
         all.sort_by_key(|o| std::cmp::Reverse((o.live, o.at_ms)));
         all.truncate(OPENS);
@@ -1139,7 +1200,7 @@ impl Follow {
     /// changed on standard output.
     fn show(&mut self, env: &mut Env) -> CliResult<()> {
         let now = env.now();
-        let open = self.opens(now);
+        let open = self.opens();
         // The player's word wins while it lasts; after that, whichever is later.
         let playing = match (&self.live, &self.saved) {
             (Some(l), _) if l.live => Some(l),
@@ -1271,7 +1332,7 @@ fn words(bytes: &[u8]) -> Vec<(i64, String)> {
 
 /// The part a home's `session` message is about and the sealed frame inside it, byte for byte:
 /// written out again it might not be the bytes its sender signed.
-fn frame_of(message: &str) -> Option<(String, String)> {
+fn frame_of(message: &str) -> Option<(Place, String)> {
     #[derive(serde::Deserialize)]
     struct Carried<'a> {
         #[serde(borrow)]
@@ -1281,10 +1342,16 @@ fn frame_of(message: &str) -> Option<(String, String)> {
         .ok()?
         .frame
         .get();
-    let part = serde_json::from_str::<Value>(frame).ok()?["namespace"]
-        .as_str()?
-        .to_string();
-    Some((part, frame.to_string()))
+    let at = place_of(&serde_json::from_str::<Value>(frame).ok()?)?;
+    Some((at, frame.to_string()))
+}
+
+/// The cell an answer or a frame of the home names, when it is one followed here.
+fn place_of(named: &Value) -> Option<Place> {
+    let cell = [now_playing::CELL, OPEN]
+        .into_iter()
+        .find(|c| named["cell"] == *c)?;
+    Some((named["namespace"].as_str()?.to_string(), cell))
 }
 
 /// A TCP connection to a WebSocket URL's host, within a bounded time.

@@ -46,6 +46,36 @@ import ColophonSession
         try await b.when("B hears it leave") { last("gone") }
     }
 
+    /// A device that plays stays in the cell with nothing open, and leaves it at once when the person turns following off.
+    @Test func aDeviceThatStaysIsHereWithNothingOpen() async throws {
+        let (relay, a, b) = try await world()
+        defer { a.close(); b.close(); relay.stop() }
+        try await a.startStream(); try await b.startStream()
+        try await a.when("A's stream is live") { await a.stream.live }
+        try await b.when("B's stream is live") { await b.stream.live }
+        let heard = OSAllocatedUnfairLock<[String]>(initialState: [])
+        var options = CellHostOptions(account: try ColophonHostAccount(session: b.device.session), carrier: b.stream,
+                                      namespace: "listening.podcasts", cell: OpenItemPublisher.cellName, store: MemoryClaimStore())
+        options.policy = try OpenItemPublisher.policy()
+        let listener = try await CellSession.join(options)
+        defer { listener.close() }
+        let token = listener.events { event in
+            guard case .presenceChanged(_, let payload) = event else { return }
+            heard.withLock { $0.append(payload.map { String(decoding: $0, as: UTF8.self) } ?? "gone") }
+        }
+        defer { token.cancel() }
+        let phone = OpenItemPublisher(part: "listening.podcasts", label: "Phone")
+        phone.follow(a.device.session, a.stream)
+        phone.staysHere = true
+        try await b.when("B hears that A is here") { heard.withLock { $0.last == #"{"label":"Phone"}"# } }
+        phone.show(OpenItem(id: "one", title: "One"), on: "page")
+        try await b.when("B hears what is open") { heard.withLock { $0.last?.contains(#""id":"one""#) == true } }
+        phone.close("page")
+        try await b.when("B hears that A is still here") { heard.withLock { $0.last == #"{"label":"Phone"}"# } }
+        phone.follow(nil, nil)
+        try await b.when("B hears it leave") { heard.withLock { $0.last == "gone" } }
+    }
+
     /// Another app on the device turned the switch off and nobody told this one: it reads it before it says anything.
     @Test func nothingIsSaidOnceTheSwitchIsOff() async throws {
         let (relay, a, b) = try await world()

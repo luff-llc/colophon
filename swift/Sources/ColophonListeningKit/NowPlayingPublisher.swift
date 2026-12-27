@@ -11,8 +11,13 @@ import Foundation
 ///
 /// A device that plays keeps the role: another one that starts meanwhile plays too, and is published once this one
 /// pauses and it reports again. Handing playback over (Continue Here) is `NowPlayingSession.requestPlayback()`'s, for an
-/// app that acts on its answer; such an app uses `NowPlayingSession` in place of this.
+/// app that acts on its answer. Such an app doesn't make one of these: its `NowPlayingSession` says what plays, and an
+/// `OpenItemPublisher` for `listening.podcasts` with `staysHere` says that agents may follow this device.
 @MainActor public final class NowPlayingPublisher {
+    /// Says in the podcasts' `open` cell that this device may be followed, while its player holds an episode. An app that
+    /// also tells which episode a screen shows does so here, not with a second publisher for the same part.
+    public let open: OpenItemPublisher
+
     private let label: String
     private let folder: URL
     /// The switch as the device has it now: another app here can have turned it off.
@@ -39,26 +44,34 @@ import Foundation
         self.label = label; self.folder = folder
         allowed = { [weak library] in library?.stillFollowsAlong() ?? false }
         lookEvery = .seconds(20)
+        open = OpenItemPublisher(part: Self.part, label: label, allowed: allowed, open: { [weak library] in library?.openSession })
         library.onFollowAlong { [weak self] session, stream in self?.follow(session, stream) }
     }
     /// For tests: a session and its stream, without a `Library`.
     init(label: String, folder: URL, lookEvery: Duration = .seconds(20), allowed: @escaping @MainActor () -> Bool = { true }) {
         self.label = label; self.folder = folder; self.lookEvery = lookEvery; self.allowed = allowed
+        open = OpenItemPublisher(part: Self.part, label: label, allowed: allowed)
     }
+
+    private static let part = "listening.podcasts"
 
     /// What the player does now; nil when it holds no episode any more.
     public func update(_ report: NowPlayingPlayback?) {
         if let report {
             latest = (report, clock.now)
+            // Like the player's cell, joined at the first play.
+            if report.playing { open.staysHere = true }
         } else if var last = latest?.report {
             last.positionMs = position(of: latest!)
             last.playing = false
             latest = (last, clock.now)
         }
+        if report == nil { open.staysHere = false }
         tell()
     }
 
     func follow(_ session: ColophonSession?, _ stream: HomeStreamHost?) {
+        open.follow(session, stream)
         generation += 1
         work?.cancel()
         let earlier = work ?? ending

@@ -103,6 +103,7 @@ swift.property NowPlayingProjection.capped: let capped: Bool
 swift.property NowPlayingProjection.elapsedMs: let elapsedMs: Int64
 swift.property NowPlayingProjection.errorBoundMs: let errorBoundMs: Int64
 swift.property NowPlayingProjection.positionMs: let positionMs: Int64
+swift.property NowPlayingPublisher.open: @MainActor let open: OpenItemPublisher
 swift.property NowPlayingSession.handoffPolicy: @MainActor var handoffPolicy: NowPlayingHandoffPolicy { get set }
 swift.property NowPlayingSession.keptAnchor: @MainActor var keptAnchor: Data? { get }
 swift.property NowPlayingSession.member: nonisolated let member: String
