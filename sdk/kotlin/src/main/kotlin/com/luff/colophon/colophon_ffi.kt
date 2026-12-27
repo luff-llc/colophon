@@ -1081,9 +1081,15 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_everything(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_next(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_only(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_only_sent_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call(
     ): Int
@@ -1836,9 +1842,15 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_check_unused(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_everything(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_homes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_next(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_only(`ptr`: Long,`home`: RustBuffer.ByValue,`records`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
+    external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_only_sent_json(`ptr`: Long,`home`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_exchange_provide_call(`ptr`: Long,`home`: RustBuffer.ByValue,`ticket`: Long,`call`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Unit
@@ -3085,10 +3097,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() and 0xFFFF) != 32684) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_everything() and 0xFFFF) != 64833) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() and 0xFFFF) != 19345) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_next() and 0xFFFF) != 23008) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_only() and 0xFFFF) != 4977) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_only_sent_json() and 0xFFFF) != 41421) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() and 0xFFFF) != 55178) {
@@ -5853,6 +5874,11 @@ public interface AccountEngineInterface {
     fun `exchangeCheckUnused`(`home`: kotlin.String)
     
     /**
+     * The passes with `home` send everything again.
+     */
+    fun `exchangeEverything`(`home`: kotlin.String)
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     fun `exchangeHomes`(): List<Home>
@@ -5862,6 +5888,17 @@ public interface AccountEngineInterface {
      * call, a request to wait for, or done.
      */
     fun `exchangeNext`(`home`: kotlin.String): ExchangeStep
+    
+    /**
+     * Send `home` only these records of this device's, by operation ID, until `exchange_everything`. Refused while a
+     * pass with it is under way.
+     */
+    fun `exchangeOnly`(`home`: kotlin.String, `records`: List<kotlin.String>)
+    
+    /**
+     * What became of each listed record: `[{"id", "state", "code"?, "why"?, "needs", "names", "retryAfterSeconds"?}]`.
+     */
+    fun `exchangeOnlySentJson`(`home`: kotlin.String): kotlin.String
     
     /**
      * Give the call the host built for a `NeedCall` step. It is bound to that ticket.
@@ -7787,6 +7824,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * The passes with `home` send everything again.
+     */
+    @Throws(AccountException::class)override fun `exchangeEverything`(`home`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_everything(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     @Throws(AccountException::class)override fun `exchangeHomes`(): List<Home> {
@@ -7812,6 +7866,43 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_next(
+        it,
+        
+        FfiConverterString.lower(`home`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Send `home` only these records of this device's, by operation ID, until `exchange_everything`. Refused while a
+     * pass with it is under way.
+     */
+    @Throws(AccountException::class)override fun `exchangeOnly`(`home`: kotlin.String, `records`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_only(
+        it,
+        
+        FfiConverterString.lower(`home`),
+        FfiConverterSequenceString.lower(`records`),_status)
+}
+    }
+    
+    
+
+    
+    /**
+     * What became of each listed record: `[{"id", "state", "code"?, "why"?, "needs", "names", "retryAfterSeconds"?}]`.
+     */
+    @Throws(AccountException::class)override fun `exchangeOnlySentJson`(`home`: kotlin.String): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_exchange_only_sent_json(
         it,
         
         FfiConverterString.lower(`home`),_status)
