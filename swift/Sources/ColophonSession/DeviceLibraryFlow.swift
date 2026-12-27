@@ -197,6 +197,11 @@ import os
     var app: DeviceApp
     /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
     @ObservationIgnored var adding: Task<Void, Never>?
+    /// What an earlier `add` left unsent is being sent, or waits its turn to be (`sendAdded`); how often in a row a home
+    /// didn't take it, and when to try again.
+    @ObservationIgnored var sendsAdded = false
+    @ObservationIgnored var addedRefusals = 0
+    @ObservationIgnored var addedAgain: ContinuousClock.Instant?
     /// The question `add(_:askingPerson:)` has on screen, and how it is asked: always by the SDK, except in a test.
     @ObservationIgnored var askingPerson: Task<Bool, any Error>?
     @ObservationIgnored var finishesAdding = false
@@ -3455,6 +3460,7 @@ import os
         let at = settings.now().addingTimeInterval(min(0, last.timeIntervalSinceNow))
         try? AtomicFile.write(JSONEncoder().encode(SyncedRecord(account: account, at: at)), to: syncedFile)
         if let pair = asideLibraries, pair.kept == account { replayWaitingChoice(pair) }
+        sendAdded()
     }
 
     /// After a bring-in the next launch waits for the home again: what the device holds just changed.

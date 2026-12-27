@@ -405,9 +405,9 @@ import ColophonHosts
         await session.worker.useLibraryOwner(NoOwnerHere())
         await session.releaseWrites()
 
-        // The key got the collection and the app's entry didn't: the next yes makes up for it.
+        // The key got the collection from an app without an entry, and this app's entry didn't: the next yes makes up for it.
         await session.worker.useLibraryOwner(keys)
-        try await session.ensureCatalog([CatalogNamespace(namespace: "reading.books", kindsJSON: "[]")])
+        try await session.ensureCatalog([CatalogNamespace(namespace: "reading.books", kindsJSON: "[]")], for: "Other")
         await session.worker.useLibraryOwner(NoOwnerHere())
         func grant() throws -> AccountGrant { try #require(session.members.first { $0.id == session.memberID }?.grant) }
         let half = try grant()
@@ -478,7 +478,7 @@ import ColophonHosts
 
         // A section added later and granted to this key (what `namespace add` and `access --write` do for a member).
         let kitchen = CatalogNamespace(namespace: "kitchen", kindsJSON: #"[{"fields":{"name":{"max":200,"type":"string"}},"maxBytes":2048,"merge":"fields","name":"item","required":["name"],"version":1}]"#)
-        try await session.ensureCatalog([kitchen])
+        try await session.ensureCatalog([kitchen], for: "Other")
         _ = await session.syncNow()
         let grant = try #require(session.members.first { $0.id == member }?.grant)
         // The key was given kitchen, but it runs the app and so may do only what the app's entry says: not yet that.
