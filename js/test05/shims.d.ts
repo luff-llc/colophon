@@ -32,7 +32,7 @@ interface BunSubprocess { exited: Promise<number>; kill(signal?: string | number
 interface BunServer { port: number | undefined; stop(force?: boolean): Promise<void> }
 declare const Bun: {
   spawn(command: string[], options?: Record<string, unknown>): BunSubprocess;
-  spawnSync(command: string[], options?: Record<string, unknown>): { exitCode: number; stderr: { toString(): string } };
+  spawnSync(command: string[], options?: Record<string, unknown>): { exitCode: number; stdout: { toString(): string }; stderr: { toString(): string } };
   serve(options: { port: number; hostname: string; idleTimeout?: number; tls?: unknown; fetch(request: Request): Response | Promise<Response> }): BunServer;
   build(options: Record<string, unknown>): Promise<{ success: boolean; logs: unknown[] }>;
   file(path: string): Blob;
