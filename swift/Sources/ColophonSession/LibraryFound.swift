@@ -124,6 +124,9 @@ public struct MergeOffer: Decodable, Equatable, Sendable {
         var question: [String: Any] = [
             "earlier": try object(names.earlier), "kept": try object(names.kept),
             "because": names.because.rawValue, "apps": names.apps, "asked": names.asked,
+            // What `combineAside` won't do by itself after a wait: the person sees the review again.
+            "confirmAgain": plan.itemsPresentInBoth > 0 || plan.conflictsExpected != 0
+                || !plan.itemsThatCannotBeCarried.isEmpty || plan.needsCatalogForItems,
             "plan": try JSONSerialization.jsonObject(with: Data(plan.written.json.utf8)),
             "needsCatalog": plan.needsCatalogForItems, "nowMs": UInt64(max(0, now.timeIntervalSince1970 * 1000)),
             "decisions": ["bringing": record?.bringing == true, "broughtIn": record?.broughtIn == true] as [String: Any],

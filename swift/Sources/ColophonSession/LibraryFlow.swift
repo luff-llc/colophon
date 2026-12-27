@@ -919,6 +919,8 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// Where the person is in bringing another library's records in, and which library the app opens. Nil when this
     /// device has no other library's records for this app.
     var journey: LibraryJourney? { get }
+    /// The other apps on this device that use the kept library, by name.
+    var appsInKeptLibrary: [String] { get }
     /// The one screen that asks about the two libraries, with every word on it, once both were read. Nil before that.
     func mergeOffer(earlier: NamedLibrary, kept: NamedLibrary, because: LibraryToMerge.Because, apps: [String],
                     asked: Bool, until: String?) -> MergeOffer?
@@ -1176,6 +1178,7 @@ public extension LibraryFlow {
     func previewRemoveImported(_ pair: LibraryPair) async throws -> [String: Int] { throw SessionError.notReady }
     func removeImported(_ pair: LibraryPair) async throws { throw SessionError.notReady }
     func finishReturn(_ pair: LibraryPair) async throws { throw SessionError.notReady }
+    var appsInKeptLibrary: [String] { [] }
     func mergeOffer(earlier: NamedLibrary, kept: NamedLibrary, because: LibraryToMerge.Because, apps: [String],
                     asked: Bool, until: String?) -> MergeOffer? { nil }
     func continueWithoutCombining() async {}

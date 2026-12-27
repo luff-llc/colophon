@@ -1139,6 +1139,12 @@ import os
         journey?.failure = nil
     }
 
+    /// The other apps on this device that use the kept library, by name: what its note here says.
+    public var appsInKeptLibrary: [String] {
+        guard let kept = journey?.pair.kept, let note = try? originalApp.keychain.selected(), note.account == kept else { return [] }
+        return note.apps.filter { $0 != settings.appName }
+    }
+
     /// The one screen that asks about the two libraries, with every word on it, once both were read
     /// (`previewCombineAside`). The app says what it calls them and what they hold; `because` is what
     /// `LibraryToMerge.find` gave. Its first button is `bringIn`, `Not Now` is `continueWithoutCombining`, and `Undo` is
