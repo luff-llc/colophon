@@ -14,6 +14,7 @@ mod kinds;
 mod recording;
 pub mod records;
 mod rules;
+pub mod second;
 pub mod limits;
 
 use crate::kit::*;
