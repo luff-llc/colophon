@@ -717,6 +717,8 @@ struct Recordings {
 pub struct State {
     homes: BTreeMap<String, Home>,
     next_ticket: u64,
+    /// The history it was last settled under which records' clocks count; none when a home listed more since.
+    counted_at: Option<u64>,
     intake_skipped: bool,
     recordings: Recordings,
     /// Entries signed here that count once the home has recorded them, the next one first, by
@@ -781,6 +783,11 @@ fn clock_key(path: &str) -> Option<(String, ClockKey)> {
         paths::Kind::Op { author, namespace, clock, id } => Some((namespace, (clock, author, id))),
         _ => None,
     }
+}
+
+/// The path of the record that stands there.
+fn clock_path(ns: &str, (clock, author, id): &ClockKey) -> String {
+    format!("ops/{author}/{ns}/{clock:012}-{id}.json")
 }
 
 /// Whether a home may still record this entry: at most 300 s after it was issued.
@@ -1973,13 +1980,27 @@ impl<S: RecordSource> Engine<S> {
         };
         let mut paths = self.local_paths(blobs);
         paths.retain(|p| !remote.contains_key(p));
-        let of_others = if blobs { BTreeMap::new() } else { self.by_others(endpoint, &mut paths) };
+        let mut of_others = if blobs { BTreeMap::new() } else { self.by_others(endpoint, &mut paths) };
         let push = |engine: &mut Self, p: String| engine.plan_push_path(home, endpoint, p, blobs, (prefix.as_ref(), &held, &chunks));
         let stays: Vec<String> = paths.into_iter().filter_map(|p| (!push(self, p.clone())).then_some(p)).collect();
-        for p in self.built_on(home, endpoint, of_others, &stays) {
-            // Noted before it is sent: the app may stop before it hears that the home has it.
-            if push(self, p.clone()) {
-                self.home_mut(home).built_on.insert(p);
+        self.note_at_home(home, endpoint, &mut of_others, &stays);
+        // Where one can't go now, a lower one within the bound may do.
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            for (ns, key) in self.built_on(&of_others) {
+                let p = clock_path(&ns, &key);
+                let goes = push(self, p.clone());
+                if goes {
+                    // Noted before it is sent: the app may stop before it hears that the home has it.
+                    self.home_mut(home).built_on.insert(p);
+                }
+                if let Some(section) = of_others.get_mut(&ns) {
+                    section.lacks.remove(&key);
+                    if !goes {
+                        section.stays.insert(key);
+                        again = true;
+                    }
+                }
             }
         }
         Ok(())
@@ -2052,6 +2073,28 @@ impl<S: RecordSource> Engine<S> {
         true
     }
 
+    /// Settle anew which records' clocks don't count here ([`Account::uncounted_now`]). A session that hands in all it
+    /// holds, others' records too, counts everything.
+    pub(super) fn settle_uncounted(&mut self, changes: &mut Changes) -> Result<()> {
+        let auth = self.account.record_authority();
+        let sends_all = match self.account.identity() {
+            Identity::Member(me) => auth.member(me).is_some_and(|m| {
+                self.exchange_homes().iter().flat_map(|home| &home.endpoints).any(|at| m.terms.allows(at, HOME_WRITE))
+            }),
+            _ => true,
+        };
+        let uncounted = if sends_all {
+            BTreeSet::new()
+        } else {
+            self.account.uncounted_now(&|path| self.exchange.homes.values().any(|h| h.remote.contains_key(path)))
+        };
+        self.exchange.counted_at = Some(self.account.head().0);
+        if let Some(changed) = self.account.leave_uncounted(uncounted)? {
+            super::absorb(changes, changed);
+        }
+        Ok(())
+    }
+
     /// Take the records that others signed out of `lacking`, the paths that a home of a 1.0 library lacks, where this
     /// device needn't hand them in: their writers do that, or never do. What a device wrote and never sent under a key
     /// that is out waits for its person.
@@ -2075,11 +2118,11 @@ impl<S: RecordSource> Engine<S> {
         out
     }
 
-    /// The paths of the records in `sections` that this device hands in although others signed them: the fewest that its
-    /// own there are measured from. `stays`: its own that don't go in this pass.
-    fn built_on(&self, home: &str, endpoint: &str, mut sections: BTreeMap<String, AtHome>, stays: &[String]) -> Vec<String> {
+    /// Note in `sections` what else tells how the clocks stand at a home. `stays`: this device's own records that don't go
+    /// in this pass.
+    fn note_at_home(&self, home: &str, endpoint: &str, sections: &mut BTreeMap<String, AtHome>, stays: &[String]) {
         if sections.is_empty() {
-            return Vec::new();
+            return;
         }
         let me = self.account.identity().id();
         for (ns, key) in stays.iter().filter_map(|path| clock_key(path)) {
@@ -2089,7 +2132,9 @@ impl<S: RecordSource> Engine<S> {
         }
         let h = &self.exchange.homes[home];
         let here = |path: &String| self.ix.have.contains_key(path) || self.ix.listing.contains(path);
-        for (ns, key) in h.remote.keys().filter(|path| !here(path)).filter_map(|path| clock_key(path)) {
+        // What was read and not kept has no clock that counts, and neither has what a stranger signed.
+        let to_read = |(path, sha): &(&String, &String)| !here(path) && !h.junk.contains(*sha) && self.account.knows_record_author(path);
+        for (ns, key) in h.remote.iter().filter(to_read).filter_map(|(path, _)| clock_key(path)) {
             if let Some(section) = sections.get_mut(&ns) {
                 section.unread.insert(key);
             }
@@ -2100,11 +2145,17 @@ impl<S: RecordSource> Engine<S> {
                 section.live.insert((head.generation, head.author.clone(), head.id.clone()));
             }
         }
-        let needed = sections.iter().flat_map(|(ns, section)| {
-            let keys = self.account.built_on(ns, me, section).into_iter();
-            keys.map(move |(clock, author, id)| format!("ops/{author}/{ns}/{clock:012}-{id}.json"))
-        });
-        needed.collect()
+    }
+
+    /// The records in `sections` that this device hands in although others signed them: the fewest that its own there are
+    /// measured from. Never one whose clock doesn't count here ([`Self::settle_uncounted`]).
+    fn built_on(&self, sections: &BTreeMap<String, AtHome>) -> Vec<(String, ClockKey)> {
+        let me = self.account.identity().id();
+        let keys = |(ns, section): (&String, &AtHome)| {
+            let ns = ns.clone();
+            self.account.built_on(&ns, me, section).into_iter().map(move |key| (ns.clone(), key))
+        };
+        sections.iter().flat_map(keys).collect()
     }
 
     /// Whether the home said that it takes no more today of what this record is: one by a writer who may
@@ -2618,6 +2669,11 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut report = answered?;
         self.store_unsaved_branch(&mut report);
+        // Once all the home says it has is known, and once the history says who is out.
+        let listing = self.exchange.homes.get(home).is_some_and(|h| h.queue.iter().any(|(tag, ..)| matches!(tag, Tag::Changes)));
+        if self.exchange.counted_at != Some(self.account.head().0) && !listing {
+            self.settle_uncounted(&mut report.changes)?;
+        }
         Ok(report)
     }
 
@@ -4267,8 +4323,12 @@ impl<S: RecordSource> Engine<S> {
         if cursor.is_some() {
             h.changes_cursor = cursor.clone();
         }
+        let full = h.pass_pages >= MAX_CHANGE_PAGES || h.pass_entries >= MAX_CHANGE_ENTRIES;
+        if fresh > 0 {
+            self.exchange.counted_at = None;
+        }
         if more {
-            if h.pass_pages >= MAX_CHANGE_PAGES || h.pass_entries >= MAX_CHANGE_ENTRIES {
+            if full {
                 report.faults.push(Fault::More {
                     home: home.into(),
                     feed: "changes".into(),

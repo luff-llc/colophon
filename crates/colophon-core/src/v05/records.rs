@@ -724,6 +724,8 @@ struct RevokeInfo {
 #[derive(Clone, Debug)]
 pub struct RecordAuthority {
     modules: crate::domain::ModuleRegistry,
+    /// The paths of records held whose clocks don't count here, as no home has them.
+    uncounted: std::sync::Arc<BTreeSet<String>>,
     state: State,
     authority_seq: u64,
     fork_seq: Option<u64>,
@@ -758,6 +760,16 @@ impl RecordAuthority {
     pub fn with_modules(mut self, modules: crate::domain::ModuleRegistry) -> Self {
         self.modules = modules;
         self
+    }
+
+    /// Judge as if the clocks of the records at these paths counted for nothing.
+    pub(crate) fn leaving_uncounted(mut self, uncounted: std::sync::Arc<BTreeSet<String>>) -> Self {
+        self.uncounted = uncounted;
+        self
+    }
+
+    pub(crate) fn uncounted(&self) -> &std::sync::Arc<BTreeSet<String>> {
+        &self.uncounted
     }
 
     /// Whether the law lets this record's author write it at the record's own date, as
@@ -1058,6 +1070,7 @@ impl RecordAuthority {
         let before = state.asks_before().map(|seq| (seq, std::sync::OnceLock::new())).collect();
         Ok(Self {
             modules: Default::default(),
+            uncounted: Default::default(),
             authority_seq: verdict.branch.len() as u64,
             state,
             fork_seq,
@@ -2107,7 +2120,8 @@ fn judge_candidate(
             st.highest.insert(hd.namespace.clone(), highest_clock.max(hd.clock));
         }
     };
-    if auth.state().is_v1() && hd.authority >= member.granted_seq {
+    let left_out = auth.uncounted.contains(&c.path);
+    if auth.state().is_v1() && hd.authority >= member.granted_seq && !left_out {
         count(&mut j);
     }
     let needed = match hd.level {
@@ -2218,7 +2232,7 @@ fn judge_candidate(
         Admission::Admitted => {
             // Step 8: reserve, and count the clock, whatever opening finds.
             j.reserved = true;
-            if j.reach == Reach::None {
+            if j.reach == Reach::None && !left_out {
                 count(&mut j);
             }
             st.reserved

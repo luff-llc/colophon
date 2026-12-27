@@ -278,6 +278,18 @@ pub(crate) struct DurableIndex {
     writes: BTreeMap<String, u64>,
 }
 impl DurableIndex {
+    /// An index of nothing but the clocks of `keys` in `ns`, each where it is within the bound.
+    pub(crate) fn of_clocks(ns: &str, keys: BTreeSet<ClockKey>) -> Self {
+        let mut highest = 0_u64;
+        let counted = keys.into_iter().filter(|key| {
+            let counts = key.0 <= highest.saturating_add(CLOCK_AHEAD);
+            if counts {
+                highest = key.0;
+            }
+            counts
+        }).collect();
+        Self { counted: BTreeMap::from([(ns.to_owned(), counted)]), ..Self::default() }
+    }
     /// The index of a whole judgement.
     pub(crate) fn of(judgement: &Judgement) -> Self {
         let mut x = Self::default();
