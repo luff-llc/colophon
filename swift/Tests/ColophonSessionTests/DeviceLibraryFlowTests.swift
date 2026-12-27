@@ -201,6 +201,51 @@ import ColophonHosts
         #expect(absent == .unavailable)
     }
 
+    /// What `add` made while no home took it arrives with a later sync of the app's own library, without another `add`.
+    enum NotTaken: CaseIterable, Sendable { case offline, refused, offlineAndRelaunched }
+    @Test(arguments: NotTaken.allCases) func whatNoHomeTookOfAnAddArrivesLater(_ how: NotTaken) async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Adder", folder: true, transport: fixture.home)
+        app.deviceNamespaces = ["reading.saved", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "reading.books"]
+        try await fixture.createHostedLibrary(in: app)
+        let home = fixture.home
+        func books() -> [String] { home.holds(prefix: "ops/").filter { $0.contains("/reading.books/") } }
+        var flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        var session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        session.stopSync()
+        await session.drainSync()
+        try #require(await session.sync() == .synced, "\(session.homeIssues) \(session.homeFaults)")
+
+        if how == .refused {
+            home.answer = { request in
+                guard request.method == .put, request.url.contains("/reading.books/") else { return nil }
+                return HttpAnswer(status: 507, headers: [], body: Data())
+            }
+        } else { home.online = false }
+        let added = await flow.add(try DomainCommand(namespace: "reading.books", kind: "addBook",
+                                                    payload: ["id": "one", "title": "Middlemarch", "creator": "George Eliot"]))
+        #expect(added == .added)
+        await flow.adding?.value
+        #expect(books().isEmpty)
+
+        home.answer = nil
+        home.online = true
+        if how == .offlineAndRelaunched {
+            await session.lock()
+            flow = fixture.flow(app, named: "Reader")
+            await flow.start()
+            session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+            session.stopSync()
+            await session.drainSync()
+        }
+        #expect(await session.sync() == .synced, "\(session.homeIssues) \(session.homeFaults)")
+        await flow.adding?.value
+        #expect(books().count == 1)
+        await session.lock()
+    }
+
     /// The questions the SDK asked in a test, and the answer the person gives.
     @MainActor private final class Asked {
         var questions: [PersonQuestion] = []
@@ -464,6 +509,33 @@ import ColophonHosts
         // An app with no entry on this key yet gets nil: app.add comes next.
         let none = try await flow.keepEverydayEntryInStep(session, app: "Other")
         #expect(none == nil)
+    }
+
+    /// A section the app itself adds is in its entry from the first moment. In between, an earlier version of an app would
+    /// take the key's wider access for one it lost.
+    @Test func anEntryGrowsInOneStepWithTheKeysAccess() async throws {
+        let fixture = try Fixture()
+        let flow = fixture.flow(fixture.app("Maker"), named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let nonce = flow.settings.appName.lowercased()
+        await flow.keepEverydayUse(session)
+        let before = try #require(try await session.worker.lawApp(nonce: nonce))
+        let kitchen = CatalogNamespace(namespace: "kitchen", kindsJSON: #"[{"fields":{"name":{"max":200,"type":"string"}},"maxBytes":2048,"merge":"fields","name":"item","required":["name"],"version":1}]"#)
+        try await session.ensureCatalog([kitchen])
+        let grant = try #require(session.members.first { $0.id == session.memberID }?.grant)
+        #expect(grant.writable.contains("kitchen"))
+        let after = try #require(try await session.worker.lawApp(nonce: nonce))
+        #expect(after.account == before.account)
+        #expect(after.scope == before.scope.merging(["kitchen": "write"]) { $1 })
+        #expect(after.widen == nil)
+        // Nothing is left to do, now or at the next open.
+        let head = try await session.acceptedAuthorityHead().sequence
+        try await session.ensureCatalog([kitchen])
+        let kept = try await flow.keepEverydayEntryInStep(session, app: flow.settings.appName)
+        #expect(kept == true)
+        #expect(try await session.acceptedAuthorityHead().sequence == head)
     }
 
     /// What a person gives back only grows the entry: a level the key lost stays, a wider one is taken.
