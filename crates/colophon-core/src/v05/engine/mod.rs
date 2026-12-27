@@ -833,7 +833,10 @@ impl<S: RecordSource> Engine<S> {
                     options.waiting,
                     &options.modules,
                 )?;
-                // What another engine on these files took back.
+                // What another engine on these files took back, or heard that the home has after all.
+                for had in account.had_after_all(&heads) {
+                    account.note_late(&had, false)?;
+                }
                 for late in account.proven_late(&heads) {
                     account.note_late(&late, true)?;
                 }
@@ -1157,7 +1160,12 @@ impl<S: RecordSource> Engine<S> {
                         let n = now();
                         n.is_some() && n != h.version
                     });
-                    if new || changed || self.ix.unread.contains(p) {
+                    // With no version to go by, its bytes say it: another engine on these files writes it too.
+                    let other = || {
+                        now().is_none()
+                            && self.source.read(p).is_ok_and(|bytes| self.ix.have.get(p).is_none_or(|h| h.sha != sha(&bytes)))
+                    };
+                    if new || changed || self.ix.unread.contains(p) || other() {
                         todo.push(p.clone());
                     }
                 }
@@ -1367,10 +1375,7 @@ impl<S: RecordSource> Engine<S> {
                 self.note_local_intake(intake, &c);
                 absorb(&mut total, c);
             }
-            // What another engine on these files took back.
-            for late in self.account.proven_late(&std::mem::take(&mut heads)) {
-                self.take_back(&late, &mut total)?;
-            }
+            self.heed_heads(&std::mem::take(&mut heads), &mut total)?;
             if chunk.is_none() {
                 break;
             }

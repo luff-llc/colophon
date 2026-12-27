@@ -3,8 +3,12 @@
 //! A home takes an entry only within [`WINDOW`] of its date. So a head that this home signed later than that, and that
 //! stops at the entry before, proves two things at once: the home did not have the entry then, and it will not take it
 //! any more. No refusal proves either: it is not signed, and says nothing of which entry was refused.
+//!
+//! A head of that home that covers the entry says the opposite, and weighs more: then the home had it, and one that
+//! signs a shorter history later went back. (A home that saw an entry in time and could not read it yet takes it later
+//! than that. It doesn't call such an entry late, so nobody asks it for this proof.)
 use super::home::{verify_branch, WINDOW};
-use super::{parse_entry, verify_history, Entry, Objects, Persisted, State, Verdict};
+use super::{parse_entry, verify_history, CombinedLibrary, Entry, Objects, Persisted, State, Verdict};
 use crate::v05::encoding::{bounds, parse_date};
 use crate::v05::heads::{verify_head, HeadContext};
 use crate::v05::signature::RawEnvelope;
@@ -17,8 +21,8 @@ pub(crate) struct Late {
     pub home: String,
 }
 
-/// The entries of `objects` that one of `heads` proves came too late. Only the first of a chain is named: what goes on
-/// from it falls with it.
+/// The entries of `objects` that one of `heads` proves came too late, and that no head here says the home had. Only the
+/// first of a chain is named: what goes on from it falls with it.
 pub(crate) fn late_by_heads(objects: &Objects, persisted: &Persisted, heads: &[Vec<u8>], now_ms: i64) -> Vec<Late> {
     if heads.is_empty() {
         return Vec::new();
@@ -30,7 +34,7 @@ pub(crate) fn late_by_heads(objects: &Objects, persisted: &Persisted, heads: &[V
         let Some((covers, issued)) = claims(head) else { continue };
         let late: Vec<&Entry> = entries
             .iter()
-            .filter(|e| e.previous.as_deref() == Some(&covers) && has_a_time(e) && e.issued.saturating_add(WINDOW) < issued)
+            .filter(|e| e.previous.as_deref() == Some(&covers) && out_of_time(e, issued))
             .collect();
         if late.is_empty() {
             continue;
@@ -38,19 +42,44 @@ pub(crate) fn late_by_heads(objects: &Objects, persisted: &Persisted, heads: &[V
         // The heads held speak for the history that stands.
         let before = Objects { heads: Vec::new(), ..objects.clone() };
         let Ok(state) = verify_branch(&before, persisted, &covers, now_ms) else { continue };
-        let homes = state.current_home_keys(now_ms);
-        let ctx = HeadContext { account: state.account(), history: state.history(), homes: &homes, now_ms };
-        let Ok(head) = verify_head(head, ctx) else { continue };
-        if !decides(&state, &homes, head.by()) {
+        let Some(by) = signed_by_home(head, &state, issued, now_ms) else { continue };
+        if !decides(&state, &state.current_home_keys(issued), &by) || state.combined_into.is_some() {
             continue;
         }
         for e in late {
-            if !out.iter().any(|l| l.digest == e.env.digest) {
-                out.push(Late { seq: e.seq, digest: e.env.digest.clone(), home: head.by().to_owned() });
+            let said = || heads.iter().chain(&objects.heads);
+            if !out.iter().any(|l| l.digest == e.env.digest) && !said().any(|h| covers_entry(h, e, &by, &entries, &before, now_ms)) {
+                out.push(Late { seq: e.seq, digest: e.env.digest.clone(), home: by.clone() });
             }
         }
     }
     out
+}
+
+/// Who signed `head`, a home of this library as of `state` when it did. A membership that has ended since changes nothing
+/// in what it said.
+fn signed_by_home(head: &[u8], state: &State, issued: i64, now_ms: i64) -> Option<String> {
+    let homes = state.current_home_keys(issued);
+    let ctx = HeadContext { account: state.account(), history: state.history(), homes: &homes, now_ms };
+    Some(verify_head(head, ctx).ok()?.by().to_owned())
+}
+
+/// Whether `head` is by `home` and covers `e`: that home had it.
+fn covers_entry(head: &[u8], e: &Entry, home: &str, entries: &[Entry], before: &Objects, now_ms: i64) -> bool {
+    let Some((covers, issued)) = claims(head) else { return false };
+    let mut at = entries.iter().find(|x| x.env.digest == covers);
+    // Each step goes to a lower seq, so this ends.
+    while let Some(x) = at.filter(|x| x.seq > e.seq) {
+        at = entries.iter().find(|y| y.seq < x.seq && Some(&y.env.digest) == x.previous.as_ref());
+    }
+    at.is_some_and(|x| x.env.digest == e.env.digest)
+        && verify_branch(before, &Persisted::default(), &covers, now_ms)
+            .is_ok_and(|state| signed_by_home(head, &state, issued, now_ms).as_deref() == Some(home))
+}
+
+/// Whether a head issued at `issued` came after the last time a home takes `e`.
+pub(crate) fn out_of_time(e: &Entry, issued: i64) -> bool {
+    has_a_time(e) && e.issued.saturating_add(WINDOW) < issued
 }
 
 /// [`verify_history`] for whoever reads a device's own files and nothing else: a change that the device took back,
@@ -72,10 +101,11 @@ fn proven(objects: &Objects, heads: &[Vec<u8>], now_ms: i64) -> Persisted {
     persisted
 }
 
-/// Whether a home looks at the date of `e` when it takes it. It doesn't for an enactment, which nobody dates freely,
-/// and what a home records itself carries the date it has there.
+/// Whether a home looks at the date of `e` when it takes it. It doesn't for an enactment, which nobody dates freely, nor
+/// for what combines a library with another, which has to survive an interruption (with what follows it, see the
+/// caller); and what a home records itself carries the date it has there.
 fn has_a_time(e: &Entry) -> bool {
-    e.env.primary.is_some() && !(e.is_v1() && e.is_enactment())
+    e.env.primary.is_some() && !(e.is_v1() && e.is_enactment()) && e.kind != CombinedLibrary::KIND
 }
 
 /// Whether `home` is the one whose answer settles what the library took: its first home, or its only one.
@@ -87,8 +117,8 @@ fn decides(state: &State, homes: &[(String, Vec<u8>)], home: &str) -> bool {
     }
 }
 
-/// The entry a head says it covers, and its date.
-fn claims(head: &[u8]) -> Option<(String, i64)> {
+/// The entry a head says it covers, and its date. Not verified.
+pub(crate) fn claims(head: &[u8]) -> Option<(String, i64)> {
     let env = RawEnvelope::parse(head, bounds::HEAD_BODY, false).ok()?;
     let covers = env.value["authority"]["digest"].as_str()?.to_owned();
     Some((covers, parse_date(env.value["issued"].as_str()?)?))

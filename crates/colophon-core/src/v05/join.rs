@@ -139,7 +139,7 @@ pub enum AtHead {
 }
 
 /// Verify a bounded history, including any signed recordings needed to replay its laws.
-fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::Verdict, Objects)> {
+fn verified(entries: Vec<Vec<u8>>, heads: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::Verdict, Objects)> {
     let mut bytes = 0usize;
     for e in &entries {
         require(
@@ -162,6 +162,7 @@ fn verified(entries: Vec<Vec<u8>>, now_ms: i64) -> Result<(crate::v05::history::
     let mut objects = Objects {
         entries,
         pending,
+        heads,
         ..Default::default()
     };
     let verdict = verify_history(&objects, &Persisted::default(), now_ms);
@@ -316,7 +317,7 @@ pub(crate) fn accept_at_head(
     allow_combined: bool,
 ) -> Result<AcceptedAtHead> {
     use crate::v05::heads::{verify_head, HeadContext};
-    let (verdict, objects) = verified(entries, now_ms)?;
+    let (verdict, objects) = verified(entries, Vec::new(), now_ms)?;
     let state = verdict
         .state
         .as_ref()
@@ -644,7 +645,8 @@ pub fn current_webauthn_controller(
     let held = Objects { entries, pending, ..Objects::default() };
     let Objects { mut entries, pending, .. } = crate::v05::history::late::without_late(held, &heads, now_ms);
     entries.extend(pending);
-    let (verdict, _) = verified(entries, now_ms)?;
+    // The heads choose between two entries at one place as well.
+    let (verdict, _) = verified(entries, heads, now_ms)?;
     let state = verdict
         .state
         .as_ref()
@@ -715,7 +717,7 @@ mod tests {
             Some("malformed")
         );
         let entry = vec![b'{'; MAX_ENTRY_BYTES + 1];
-        let err = verified(vec![entry], 0).err().map(|e| e.code());
+        let err = verified(vec![entry], Vec::new(), 0).err().map(|e| e.code());
         assert_eq!(err.as_deref(), Some("malformed"));
     }
 

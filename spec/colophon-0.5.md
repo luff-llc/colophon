@@ -2677,8 +2677,10 @@ it. What 0.5 requires is that people learn of pending changes from syncing:
   second and says that it came too late. The device goes on from the entry before it. Without such a
   head it waits. It never does this for an entry that the home may have had, as far as it can tell: one
   that this home served or covered with a head, or that was there when the device began without a saved
-  state. A home that lacks one of those went back. The head is kept at `heads/{home}.json`, so that whoever opens the
-  same files goes on from the same entry. Only a head of the home that decides which covers the entry
+  state. A home that lacks one of those went back. The device keeps the deciding home's furthest head at
+  `heads/{home}.json`, and in its place the head that proves an entry late, so that whoever opens the same files
+  knows what the home had, though another engine heard it, and goes on from the same entry. A head there that covers
+  the entry outweighs a later one that doesn't. Only a head of the home that decides which covers the entry
   brings it back; another home's word, or the entry alone, does not. This is what one device does with
   what it holds. It changes nothing in what a reader accepts.
 - **What is written after a removal that came second.** A record cites a seq, not an entry, so where

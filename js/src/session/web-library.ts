@@ -760,7 +760,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     const lost = () => lostChange(session, flowWords);
     const lostActions = (): WebLibraryAction[] => {
       const { answer, again } = lost();
-      return [...(answer ? [action(answer.label, () => { void answer.run(); }, 'plain', 'library.changesLost.answer')] : []),
+      return [...(answer ? [action(answer.label, () => { void answer.run().catch(() => { /* the notice stays, and the status says why */ }); }, 'plain', 'library.changesLost.answer')] : []),
         ...(again ? [action(again.label, () => { void again.run().catch(() => { /* the status says why nothing goes out */ }); }, 'plain', 'library.changesLost.again')] : [])];
     };
     const act = (gateAction: GateAction): (() => void) | undefined => {

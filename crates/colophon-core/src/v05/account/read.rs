@@ -106,6 +106,14 @@ pub struct MemberInfo {
     pub granted_by: Vec<String>,
 }
 
+/// Whether `home` is the one of `homes` whose answer settles what the library took: its first home, or its only one.
+pub(crate) fn decides(homes: &[HomeInfo], home: &str) -> bool {
+    match homes.iter().find(|h| h.primary) {
+        Some(first) => first.id == home,
+        None => homes.len() == 1 && homes[0].id == home,
+    }
+}
+
 /// A home (§13.1).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HomeInfo {

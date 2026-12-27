@@ -14,7 +14,7 @@ use super::action::PendingAction;
 use super::unlock::EpochAgreement;
 use super::{Account, Identity};
 use crate::v05::history::home::verify_branch;
-use crate::v05::history::late::{late_by_heads, Late};
+use crate::v05::history::late::{late_by_heads, out_of_time, Late};
 use crate::v05::history::{parse_entry, Entry, Objects, State};
 use crate::v05::records::{EpochKeys, OperationHeader, Outcome, RecordAuthority};
 use crate::v05::{suggest, Failure, Result};
@@ -186,6 +186,43 @@ impl Account {
         late.into_iter().filter(|l| !self.persisted.is_late(&l.digest) && !had(l)).map(|l| l.digest).collect()
     }
 
+    /// The entries held as too late that one of these `heads`, by the home that decides, covers after all.
+    pub(crate) fn had_after_all(&self, heads: &[Vec<u8>]) -> Vec<String> {
+        if heads.is_empty() || !self.persisted.has_late() {
+            return Vec::new();
+        }
+        let homes = self.authority_exchange_homes();
+        let had = |digest: &String| {
+            heads.iter().any(|head| {
+                let by = crate::v05::heads::head_by(head).filter(|by| super::decides(&homes, by));
+                by.is_some_and(|by| self.stands_by_late(&by, digest, &[], std::slice::from_ref(head)).unwrap_or(false))
+            })
+        };
+        self.late_entries().into_iter().filter(had).collect()
+    }
+
+    /// Whether a head that covers `digest`, issued at `issued`, proves that an entry held as too late is that, and one
+    /// issued at `known` doesn't.
+    pub(crate) fn proves_more(&self, digest: &str, issued: i64, known: i64) -> bool {
+        self.persisted.has_late()
+            && self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok()).any(|e| {
+                self.persisted.is_late(&e.env.digest)
+                    && e.previous.as_deref() == Some(digest)
+                    && out_of_time(&e, issued)
+                    && !out_of_time(&e, known)
+            })
+    }
+
+    /// Whether anything is held as too late.
+    pub(crate) fn has_late(&self) -> bool {
+        self.persisted.has_late()
+    }
+
+    /// Whether `digest` is held as too late.
+    pub(crate) fn holds_late(&self, digest: &str) -> bool {
+        self.persisted.is_late(digest)
+    }
+
     /// The home that decides may have the history up to `seq`.
     pub(crate) fn note_recorded(&mut self, seq: u64) {
         self.persisted.note_recorded(seq);
@@ -197,13 +234,6 @@ impl Account {
         if self.persisted.recorded().is_none() {
             self.persisted.note_recorded(self.head().0);
         }
-    }
-
-    /// Whether an entry held as too late for the home has its place after `after` and up to `to`.
-    pub(crate) fn late_between(&self, after: u64, to: u64) -> bool {
-        self.persisted.has_late()
-            && self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok())
-                .any(|e| e.seq > after && e.seq <= to && self.persisted.is_late(&e.env.digest))
     }
 
     /// Whether an entry at `seq` is held that is not the one that stands.

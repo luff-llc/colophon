@@ -28,9 +28,10 @@ use crate::blobs::BlobRead;
 use super::offer::HomeHolds;
 use super::{paths, Engine, Have, RecordSource};
 use crate::v05::account::intake::{receipt, Intake};
-use crate::v05::account::{Changes, HeldRecords, Identity, Incoming};
+use crate::v05::account::{decides, Changes, HeldRecords, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
+use crate::v05::history::late::claims;
 use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Principal};
 use crate::v05::readers::{self, Asks, Listed};
 use crate::v05::records::{HeldRecord, OperationHeader};
@@ -444,8 +445,8 @@ struct Home {
     split: Option<Split>,
     /// The seq and digest of the history entry this pass's latest head covers, when the account accepted it.
     accepted_head: Option<(u64, String)>,
-    /// It turned out to have an entry it had called late, and no head that says so is kept beside the files yet.
-    brought_back: bool,
+    /// Up to where the head kept beside the files says that this home has the history, as last read or written here.
+    kept_seq: u64,
     /// The request in flight, and whether it carried a call (for the 401 retry).
     last_item: Option<Queued>,
     carried_call: bool,
@@ -530,7 +531,7 @@ impl Default for Home {
             ahead: None,
             split: None,
             accepted_head: None,
-            brought_back: false,
+            kept_seq: 0,
             last_item: None,
             carried_call: false,
             pass_pages: 0,
@@ -770,14 +771,6 @@ impl State {
 /// Whether a home may still record this entry: at most 300 s after it was issued.
 fn recordable(entry: &[u8], now_ms: i64) -> bool {
     parse_entry(entry).is_ok_and(|e| now_ms <= e.issued.saturating_add(300_000))
-}
-
-/// Whether `home` is the one of `homes` whose answer settles what the library took: its first home, or its only one.
-fn decides(homes: &[crate::v05::account::HomeInfo], home: &str) -> bool {
-    match homes.iter().find(|h| h.primary) {
-        Some(first) => first.id == home,
-        None => homes.len() == 1 && homes[0].id == home,
-    }
 }
 
 /// The history entry a home's head says it covers, not verified here.
@@ -2792,7 +2785,6 @@ impl<S: RecordSource> Engine<S> {
             }
             if let Some(changes) = self.account.note_late(&digest, false)? {
                 super::absorb(&mut report.changes, changes);
-                self.home_mut(home).brought_back = true;
             }
         }
         let now = self.account.now_ms();
@@ -2800,13 +2792,10 @@ impl<S: RecordSource> Engine<S> {
             [head] => claimed_head(head),
             _ => None,
         };
-        // The first time a home covers the place of an entry it had called late: the head kept beside the files, which
-        // says that it doesn't, has had its time.
-        let (known, back) = (self.home_mut(home).acked, self.home_mut(home).brought_back);
-        let decided = claimed.as_ref().filter(|(seq, _)| back || self.account.late_between(known, *seq));
-        let decided = decided.and_then(|_| objects.heads.first().cloned());
+        let head = claimed.as_ref().and_then(|_| objects.heads.first().cloned());
         let faults_before = report.faults.len();
-        let served = objects.entries.iter().filter_map(|bytes| Some(parse_entry(bytes).ok()?.seq)).max();
+        let served: BTreeSet<String> =
+            objects.entries.iter().filter_map(|bytes| Some(parse_entry(bytes).ok()?.env.digest)).collect();
         let mut pending = objects.pending.clone();
         // Store dependencies first so an interrupted host write can be reopened safely.
         pending.sort_by_key(|bytes| receipt(bytes).is_ok());
@@ -2820,8 +2809,11 @@ impl<S: RecordSource> Engine<S> {
             false,
         )?;
         let pending_grew = pending_before != self.account.objects().pending.len();
-        if let Some(seq) = served.filter(|_| decides(&self.exchange_homes(), home)) {
-            self.account.note_recorded(seq.min(self.account.head().0));
+        // Only what came to stand: a home can serve anything, and a later place is not this entry's.
+        let stands = (!served.is_empty()).then(|| self.account.branch_digests().iter().rposition(|digest| served.contains(digest)));
+        let stands = stands.flatten();
+        if let Some(at) = stands.filter(|_| decides(&self.exchange_homes(), home)) {
+            self.account.note_recorded(at as u64 + 1);
         }
         self.note_intake(&intake, &c, pending_grew);
         self.note_receipts(&pending);
@@ -2860,9 +2852,8 @@ impl<S: RecordSource> Engine<S> {
             && claimed.is_some()
         {
             self.home_mut(home).accepted_head = claimed;
-            if let Some(head) = decided {
-                self.home_mut(home).brought_back = false;
-                self.keep_head(home, head, report);
+            if let Some(head) = head.filter(|_| decides(&self.exchange_homes(), home)) {
+                self.keep_furthest(home, head, report);
             }
         }
         super::absorb(&mut report.changes, c);
@@ -3221,7 +3212,52 @@ impl<S: RecordSource> Engine<S> {
         self.ix.listing.insert(path.clone());
         let have = Have { sha: super::sha(&head), version: None };
         self.ix.have.insert(path.clone(), have);
+        report.store.retain(|(stored, _)| stored != &path);
         report.store.push((path, head));
+    }
+
+    /// The head file at `path` as it is now, whichever engine wrote it last. `None` where there is none: a host is never
+    /// asked for a file that isn't listed.
+    fn head_beside(&self, path: &str) -> Option<crate::Result<Vec<u8>>> {
+        self.ix.listing.contains(path).then(|| self.source.read(path))
+    }
+
+    /// Keep this `head` of the home that decides if it says more than the one beside the files: that the home has more of
+    /// the history, or, of a change that came too late, that it doesn't have it. So another engine on these files knows
+    /// what the home had, though it was told to this one, and a write that was lost is made up for.
+    fn keep_furthest(&mut self, home: &str, head: Vec<u8>, report: &mut Report) {
+        let Some((seq, digest)) = claimed_head(&head) else { return };
+        if self.home_mut(home).kept_seq >= seq && !self.account.has_late() {
+            return;
+        }
+        let path = format!("{}/{home}.json", paths::HEADS);
+        let stored = report.store.iter().find(|(stored, _)| stored == &path).map(|(_, bytes)| bytes.clone());
+        let kept = match stored {
+            Some(stored) => Some(stored),
+            None => match self.head_beside(&path) {
+                Some(Ok(kept)) => Some(kept),
+                // It is there and can't be read now: the next pass looks again.
+                Some(Err(_)) => return,
+                None => None,
+            },
+        };
+        let known = kept.as_deref().and_then(|kept| {
+            let (seq, digest) = claimed_head(kept)?;
+            Some((seq, digest, claims(kept)?.1))
+        });
+        if let Some((known_seq, known_digest, known_issued)) = known {
+            let beside = usize::try_from(known_seq).ok().and_then(|n| self.account.branch_digests().get(n.checked_sub(1)?));
+            // It speaks of entries that lost, which nobody needs to hear any more, unless the home had them after all.
+            let lost = beside.is_some_and(|d| *d != known_digest) && !self.account.holds_late(&known_digest);
+            let issued = claims(&head).map_or(0, |(_, issued)| issued);
+            let more = known_digest == digest && self.account.proves_more(&digest, issued, known_issued);
+            if seq <= known_seq && !lost && !more {
+                self.home_mut(home).kept_seq = known_seq;
+                return;
+            }
+        }
+        self.home_mut(home).kept_seq = seq;
+        self.keep_head(home, head, report);
     }
 
     // Each home may serve only its own displaced recording. Advancing
@@ -3615,8 +3651,10 @@ impl<S: RecordSource> Engine<S> {
                     self.defer_authority(home, r, report);
                     return Ok(());
                 }
-                let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
-                if code == "refused:late" {
+                let late = code == "refused:late";
+                // Of a late one the home may have taken those before it, so only its own word says which it is.
+                let entry = self.refused_authority(home, r).filter(|(_, named)| *named || !late).map(|(entry, _)| entry);
+                if late {
                     // It took what it could before the one it refused, and says neither which that is nor how far it came.
                     self.enqueue(home, Tag::HeadAfterLate, Method::Get, "/head".into(), vec![], vec![]);
                 }
@@ -3648,12 +3686,33 @@ impl<S: RecordSource> Engine<S> {
     /// did not happen: the library goes on from the entry before it, and the person is told as of a
     /// change that came second. The head stays with the files, so whoever opens them sees the same.
     fn set_late_aside(&mut self, home: &str, head: Vec<u8>, report: &mut Report) -> Result<()> {
-        let late = self.account.proven_late(std::slice::from_ref(&head));
+        if crate::v05::heads::head_by(&head).as_deref() != Some(home) {
+            return Ok(());
+        }
+        // Another engine on these files may have heard since that the home has it.
+        let mut heads = vec![head.clone()];
+        heads.extend(self.head_beside(&format!("{}/{home}.json", paths::HEADS)).and_then(crate::Result::ok));
+        let late = self.account.proven_late(&heads);
         for digest in &late {
             self.take_back(digest, &mut report.changes)?;
         }
         if !late.is_empty() {
-            self.keep_head(home, head, report);
+            self.keep_furthest(home, head, report);
+        }
+        Ok(())
+    }
+
+    /// What the heads read from the files say of changes that came too late: another engine on these files took one back,
+    /// or heard that the home has it after all.
+    pub(super) fn heed_heads(&mut self, heads: &[Vec<u8>], total: &mut Changes) -> Result<()> {
+        for digest in self.account.had_after_all(heads) {
+            if let Some(changes) = self.account.note_late(&digest, false)? {
+                self.note_intake(&Intake::default(), &changes, false);
+                super::absorb(total, changes);
+            }
+        }
+        for digest in self.account.proven_late(heads) {
+            self.take_back(&digest, total)?;
         }
         Ok(())
     }

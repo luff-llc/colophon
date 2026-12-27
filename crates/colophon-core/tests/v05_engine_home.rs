@@ -828,6 +828,155 @@ fn a_home_that_went_back_takes_no_change_back() {
     assert_eq!((kept.account().head(), kept.late_changes().len()), (before, 0));
 }
 
+/// Another engine writes `file` as this one uploads.
+struct Meanwhile<'a> {
+    inner: &'a mut dyn Wire,
+    src: &'a MemSource,
+    file: (&'a str, &'a [u8]),
+}
+impl Wire for Meanwhile<'_> {
+    fn call(&mut self, host: &Host, req: &Request, now_ms: i64) -> Response {
+        if req.method == Method::Post {
+            self.src.put(self.file.0, self.file.1.to_vec());
+        }
+        self.inner.call(host, req, now_ms)
+    }
+}
+
+/// What one engine on a device's files heard from the home, the others know: a copy of the home from before a change takes
+/// nothing back that another engine brought there.
+#[test]
+fn a_home_that_went_back_takes_nothing_back_that_another_engine_sent() {
+    for seen in [true, false] {
+        let mut w = world();
+        let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+        let (f, _) = w.pass('l', Mode::Honest, NOW);
+        assert!(f.is_empty(), "{f:?}");
+        let frozen = w.s.sim.clone();
+        let src = w.laptop_src.clone();
+        let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+        let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+        engine_finish(&mut owner, &w.host, &src, action);
+        // The other engine reads the entry before the home has it, or with the home's word on it.
+        if !seen {
+            w.laptop.refresh(src.listing()).unwrap();
+        }
+        let path = format!("heads/{home}.json");
+        let old = src.get(&path).unwrap();
+        assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 1_000), []);
+        let made = owner.account().head();
+        assert_eq!(w.s.sim.head_seq(), made.0, "the home has it");
+        let word = src.get(&path).filter(|word| *word != old).expect("the home's word that it has it");
+        if !seen {
+            src.put(&path, old);
+        }
+        if seen {
+            w.laptop.refresh(src.listing()).unwrap();
+        }
+        assert_eq!(w.laptop.account().head(), made);
+        let now = NOW + 600_000;
+        for at in [now, now + 1_000] {
+            let mut stale = Wrapped { inner: &mut w.s.sim, mode: Mode::Stale(Box::new(frozen.clone())), seen: vec![] };
+            // The word comes while this engine syncs, between what it read of the files and the refusal.
+            let mut meanwhile = Meanwhile { inner: &mut stale, src: &src, file: (&path, &word) };
+            let faults = sync_pass(&mut w.laptop, &src, &home, &mut meanwhile, &w.host, at);
+            assert!(!faults.is_empty() && (!seen || faults == [Fault::Rollback { home: home.clone() }]), "{seen} {faults:?}");
+            assert_eq!((w.laptop.account().head(), w.laptop.late_changes()), (made.clone(), vec![]), "{seen}");
+        }
+        let anew = controller_engine(&w.s.f, &w.host, &src, &d, now + 2_000);
+        assert_eq!((anew.account().head(), anew.late_changes()), (made.clone(), vec![]), "{seen}");
+        assert_eq!(w.pass('l', Mode::Honest, now + 3_000).0, [], "the home itself");
+    }
+}
+
+/// The app stopped between saving its state and writing the home's word: the next sync writes it, so whoever opens the
+/// files goes on from the same change, and the owner can make it again.
+#[test]
+fn a_lost_write_of_the_homes_word_is_made_up_for() {
+    let mut w = world();
+    let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    let (before, path) = (owner.account().head(), format!("heads/{home}.json"));
+    let kept = src.get(&path).expect("the home's word on how far it has the library");
+    let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    engine_finish(&mut owner, &w.host, &src, action);
+    let now = NOW + 600_000;
+    let faults = sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, now);
+    // Which one it refused, the home doesn't say.
+    assert_eq!(faults, [Fault::Refused { home: home.clone(), what: "authority".into(), code: "refused:late".into() }]);
+    assert_eq!((owner.account().head(), owner.late_changes().len()), (before.clone(), 1));
+    assert_ne!(src.get(&path), Some(kept.clone()));
+    let options = || EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
+    let me = || colophon_core::v05::account::Identity::Controller(d.clone());
+    let saved = owner.save([7; 32]).unwrap();
+    src.put(&path, kept);
+    let mut again = Engine::open(src.clone(), src.listing(), me(), options(), Some(&saved), now).unwrap();
+    again.load().unwrap();
+    assert_eq!(sync_pass(&mut again, &src, &home, &mut w.s.sim, &w.host, now + 1_000), []);
+    let mut anew = controller_engine(&w.s.f, &w.host, &src, &d, now + 2_000);
+    assert_eq!((anew.account().head(), anew.late_changes()), (before.clone(), again.late_changes()));
+    let action = anew.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    engine_finish(&mut anew, &w.host, &src, action);
+    assert_eq!(sync_pass(&mut anew, &src, &home, &mut w.s.sim, &w.host, now + 3_000), []);
+    assert_eq!(w.s.sim.head_seq(), before.0 + 1);
+}
+
+/// Whoever reads the files alone comes to the same as the engine: when a change came too late, once it is made again, and
+/// long after.
+#[test]
+fn the_files_alone_say_what_came_too_late() {
+    use colophon_core::v05::history::{late::verify_device_history, Objects};
+    use colophon_core::v05::join::current_webauthn_controller;
+    let mut w = world();
+    let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let of = |prefix: &str| -> Vec<Vec<u8>> {
+        let mut listing: Vec<_> = src.listing().into_iter().filter(|p| p.starts_with(prefix)).collect();
+        listing.sort();
+        listing.iter().filter_map(|p| src.get(p)).collect()
+    };
+    let reads = |now: i64| {
+        let pending = [of("transitions/"), of("vetoes/"), of("receipts/")].concat();
+        let held = Objects { entries: of("authority/"), pending, heads: of("heads/"), ..Default::default() };
+        verify_device_history(&held, now).branch
+    };
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    let before = owner.account().head();
+    // It takes the passkey out, which a reader of the files looks for by its id.
+    let passkey = |now: i64| {
+        let files = [of("authority/"), of("receipts/"), of("heads/")].concat();
+        current_webauthn_controller(files, &w.s.f.p, now).unwrap().is_some()
+    };
+    let removes = |owner: &Engine<MemSource>, seed| {
+        owner.account().begin_act("key.remove", &json!({"key": w.s.f.p}), vec![], std::slice::from_ref(&d), Some(seed)).unwrap()
+    };
+    let action = removes(&owner, w.host.fresh());
+    engine_finish(&mut owner, &w.host, &src, action);
+    assert!(!passkey(NOW));
+    let mut now = NOW + 600_000;
+    let faults = sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, now);
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!((reads(now).len() as u64, owner.account().head()), (before.0, before));
+    assert!(passkey(now), "it did not happen");
+    now += 1_000;
+    owner.advance(now).unwrap();
+    let action = removes(&owner, w.host.fresh());
+    engine_finish(&mut owner, &w.host, &src, action);
+    for synced in [false, true] {
+        if synced {
+            assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, now), []);
+        }
+        for at in [now, now + 365 * 24 * 3_600_000] {
+            assert_eq!(reads(at).last(), Some(&owner.account().head().1), "{synced}");
+            assert!(!passkey(at), "{synced}");
+        }
+    }
+}
+
 /// A home that called a change late and serves it all the same has it, so it happened.
 #[test]
 fn a_change_called_late_that_the_home_has_stands() {
