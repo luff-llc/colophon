@@ -1141,7 +1141,7 @@ import os
 
     /// The one screen that asks about the two libraries, with every word on it, once both were read
     /// (`previewCombineAside`). The app says what it calls them and what they hold; `because` is what
-    /// `LibraryToMerge.find` gave. Its first button is `bringIn`, `Not now` is `continueWithoutCombining`, and `Undo` is
+    /// `LibraryToMerge.find` gave. Its first button is `bringIn`, `Not Now` is `continueWithoutCombining`, and `Undo` is
     /// `removeImported`. `asked`: the person came for this, from the app's settings, so what they turned down before is
     /// offered again. `until`: when a waiting one goes on, mid-sentence.
     public func mergeOffer(earlier: NamedLibrary, kept: NamedLibrary, because: LibraryToMerge.Because = .thisDevice,

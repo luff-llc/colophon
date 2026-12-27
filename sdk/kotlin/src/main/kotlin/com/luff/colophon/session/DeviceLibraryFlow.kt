@@ -497,7 +497,7 @@ class DeviceLibraryFlow(
     suspend fun reviewBringIn(): CombinePlan? = journeyStep { journeys.review() }
     /**
      * The one screen that asks about the two libraries, with every word on it, once [LibraryJourney.plan] is there. The app says
-     * what it calls them and what they hold; [because] is what [LibraryToMerge.find] gave. `Combine` is [bringIn], `Not now`
+     * what it calls them and what they hold; [because] is what [LibraryToMerge.find] gave. `Combine` is [bringIn], `Not Now`
      * [continueWithoutCombining], `Undo` [reviewTakeOut] and [takeOutAgain]. [asked]: the person came for
      * this, from the app's settings, so what they turned down before is offered again. [until]: when a waiting one goes on, mid-sentence.
      */

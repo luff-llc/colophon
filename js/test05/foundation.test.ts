@@ -319,7 +319,7 @@ test('two libraries are found, asked about once, and the newest change of each t
     equal(journey.offer(names), undefined, 'nothing is known before a look');
     let state = await journey.check();
     const offer = journey.offer(names)!;
-    expect([offer.form, offer.primary, offer.secondary]).toEqual(['oneTap', 'Combine', 'Not now']);
+    expect([offer.form, offer.primary, offer.secondary]).toEqual(['oneTap', 'Combine', 'Not Now']);
     expect(state.plan!.merge).toEqual({ inBoth: 3, newestHere: 1, newestThere: 1, fromEach: 0, queuesJoined: 0, toPick: 0 });
     state = await journey.bringIn(state.plan!);
     equal(state.failure, undefined, JSON.stringify(state));

@@ -244,12 +244,32 @@ fn things(n: usize, one: &str, many: &str) -> String {
     if n == 1 { format!("1 {one}") } else { format!("{n} {many}") }
 }
 
-fn list(names: &[String]) -> String {
+fn joined(names: &[String], word: &str) -> String {
     match names {
         [] => String::new(),
         [one] => one.clone(),
-        [most @ .., last] => format!("{} and {last}", most.join(", ")),
+        [most @ .., last] => format!("{} {word} {last}", most.join(", ")),
     }
+}
+
+fn list(names: &[String]) -> String {
+    joined(names, "and")
+}
+
+/// Devices of which one is enough.
+fn any(names: &[String]) -> String {
+    joined(names, "or")
+}
+
+/// The changes that can't come along.
+fn stays(n: usize, earlier: &str) -> String {
+    if n == 1 { format!("1 change can’t move yet. It stays in {earlier}.") } else { format!("{n} changes can’t move yet. They stay in {earlier}.") }
+}
+
+/// The texts of which both versions are kept.
+fn choose(n: usize) -> String {
+    if n == 1 { "You changed 1 text in both, so choose which version to keep.".into() }
+    else { format!("You changed {n} texts in both, so choose which versions to keep.") }
 }
 
 /// How many the plan counts under `field`, over every part and kind.
@@ -272,29 +292,27 @@ pub fn offer(facts: &OfferFacts) -> Offer {
     let step = at(&facts.decisions);
     let brings = facts.plan["operations"].as_object().is_some_and(|spaces| !spaces.is_empty());
     let behind = total(&facts.plan, "cantBringHere");
-    let holds = |one: &Named| one.holds.as_ref().map(|holds| format!("{} has {holds}.", one.name));
+    let brought = facts.earlier.holds.as_deref().unwrap_or("everything");
+    let beside = facts.kept.holds.as_ref().map(|holds| format!(", with your {holds}")).unwrap_or_default();
     let mut out = Offer {
         step: step.clone(),
         form: Form::OneTap,
-        title: "Put your two libraries together?".into(),
-        line: [holds(&facts.earlier), holds(&facts.kept)].into_iter().flatten().collect::<Vec<_>>().join(" "),
+        title: "Combine your two libraries?".into(),
+        line: format!("This brings {brought} from {earlier} into {kept}{beside}."),
         primary: Some("Combine".into()),
-        secondary: Some("Not now".into()),
+        secondary: Some("Not Now".into()),
         rules: vec![
-            "Everything in both is kept.".into(),
-            "If something is in both, the newest change is used.".into(),
+            format!("Nothing is deleted. {earlier} stays as it is."),
+            "If both have the same thing, you keep your latest change.".into(),
         ],
         details: details(facts, &merge, behind),
-        separate: Some("Keep them separate".into()),
+        separate: Some("Keep Them Separate".into()),
         to_pick: merge.to_pick,
     };
-    if out.line.is_empty() {
-        out.line = format!("{earlier} and {kept} each have their own.");
-    }
     if merge.to_pick > 0 {
-        out.rules.push("If a text was changed in both, you get both and pick.".into());
+        out.rules.push("If you changed the same text in both, both versions are kept until you choose one.".into());
     }
-    out.rules.push("You can undo it.".into());
+    out.rules.push("You can undo this later.".into());
     let went = |out: &mut Offer, form, title: String, line: String, primary: Option<&str>, secondary: Option<&str>| {
         *out = Offer {
             form,
@@ -308,31 +326,33 @@ pub fn offer(facts: &OfferFacts) -> Offer {
     };
     match step {
         JourneyStep::BroughtIn => {
-            let line = if merge.to_pick > 0 {
-                format!("Everything is in {kept}. {} changed in both, so you can pick the one to keep.",
-                    things(merge.to_pick, "text was", "texts were"))
+            let mut line = if behind > 0 {
+                format!("What could move from {earlier} is now in {kept}. {}", stays(behind, earlier))
             } else {
-                format!("Everything from {earlier} is in {kept}.")
+                format!("Everything from {earlier} is now in {kept}.")
             };
-            let pick = (merge.to_pick > 0).then_some("Pick");
-            went(&mut out, Form::Done, "Your libraries are together".into(), line, pick.or(Some("Done")), Some("Undo"));
+            if merge.to_pick > 0 {
+                line.push_str(&format!(" {}", choose(merge.to_pick)));
+            }
+            let pick = (merge.to_pick > 0).then_some("Choose");
+            went(&mut out, Form::Done, "Your libraries are combined".into(), line, pick.or(Some("Done")), Some("Undo"));
             out.rules.clear();
             out.details.clear();
         }
         JourneyStep::Bringing => {
-            went(&mut out, Form::Working, "Putting them together".into(),
-                "You can go on using the app. If it closes, this goes on the next time you open it.".into(), None, None);
+            went(&mut out, Form::Working, "Combining your libraries…".into(),
+                "You can keep using the app. If you close it, this continues the next time you open it.".into(), None, None);
             out.rules.clear();
             out.details.clear();
         }
         JourneyStep::Waiting { finish_on, .. } => {
-            let when = facts.when.as_deref().map(|when| format!(" {when}")).unwrap_or_default();
-            let line = if finish_on.is_empty() {
-                format!("It goes on by itself{when}. You can take it back until then.")
-            } else {
-                format!("Open the app on {} to finish{when}. You can take it back until then.", list(&finish_on))
+            let line = match (finish_on.is_empty(), facts.when.as_deref()) {
+                (true, Some(when)) => format!("This finishes by itself {when}. You can stop it until then."),
+                (true, None) => "This finishes by itself. You can stop it until then.".into(),
+                (false, Some(when)) => format!("From {when}, open the app on {} to finish. You can stop it until then.", any(&finish_on)),
+                (false, None) => format!("To finish, open the app on {}. You can stop it until then.", any(&finish_on)),
             };
-            went(&mut out, Form::Waiting, "Your libraries come together soon".into(), line, None, Some("Take it back"));
+            went(&mut out, Form::Waiting, "Your libraries will combine soon".into(), line, None, Some("Stop Combining"));
         }
         // Decided, or nothing the kept one lacks: nobody needs to be asked.
         JourneyStep::NotNow | JourneyStep::Separate if !facts.asked => quiet(&mut out),
@@ -343,7 +363,7 @@ pub fn offer(facts: &OfferFacts) -> Offer {
             if let JourneyStep::Approval { route: ApprovalRoute::AnotherDevice { names }, .. } = next {
                 out.form = Form::AskDevice;
                 if !names.is_empty() {
-                    out.line = format!("{} You say yes on {}.", out.line, list(&names));
+                    out.line = format!("{} You’ll also approve it on {}.", out.line, any(&names));
                 }
             }
         }
@@ -370,55 +390,54 @@ fn details(facts: &OfferFacts, merge: &Summary, behind: usize) -> Vec<String> {
     let (earlier, kept) = (&facts.earlier.name, &facts.kept.name);
     let mut out = Vec::new();
     let why = match facts.because {
-        KeptBecause::Successor => format!("{earlier} already names it as the one to go on with"),
-        KeptBecause::Newer => "it is the newer kind".into(),
+        KeptBecause::Successor => format!("it was already set to replace {earlier}"),
+        KeptBecause::Newer => "it’s in the newer format".into(),
         KeptBecause::MoreApps => "more of your apps use it".into(),
         KeptBecause::ThisDevice => "this device already uses it".into(),
-        KeptBecause::HoldsMore => "it has more in it".into(),
+        KeptBecause::HoldsMore => "it holds more".into(),
         KeptBecause::ChangedLast => "you used it last".into(),
     };
-    out.push(format!("{kept} is the one that stays, because {why}."));
+    out.push(format!("You keep using {kept}, because {why}."));
     if !facts.apps.is_empty() {
-        out.push(format!("{} will use it from then on.", list(&facts.apps)));
+        out.push(format!("{} will {}open {kept}.", list(&facts.apps), if facts.apps.len() > 2 { "all " } else { "" }));
     }
     if merge.in_both == 0 {
-        out.push("Nothing is in both, so nothing has to give way.".into());
+        out.push("Nothing is in both, so nothing is replaced.".into());
     } else {
         let mut line = format!("{} in both.", things(merge.in_both, "thing is", "things are"));
         let parts: Vec<_> = [
-            (merge.newest_here, format!("the newer version from {kept}")),
-            (merge.newest_there, format!("the newer version from {earlier}")),
-            (merge.from_each, "the newer parts of each".into()),
-        ].into_iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{n} {} {what}", if n == 1 { "gets" } else { "get" })).collect();
-        if parts.is_empty() {
-            if merge.to_pick == 0 {
-                line.push_str(" They are the same in each.");
-            }
-        } else {
-            line.push_str(&format!(" {}.", list(&parts)));
-            let same = merge.in_both.saturating_sub(merge.newest_here + merge.newest_there + merge.from_each + merge.to_pick);
-            if same > 0 {
-                line.push_str(if same == 1 { " The other one is the same in each." } else { " The rest are the same in each." });
-            }
+            (merge.newest_here, format!("in {kept}")),
+            (merge.newest_there, format!("in {earlier}")),
+            (merge.from_each, "partly in each".into()),
+        ].into_iter().filter(|(n, _)| *n > 0).map(|(n, place)| format!("{place} for {n}")).collect();
+        let changed = merge.newest_here + merge.newest_there + merge.from_each;
+        let same = merge.in_both.saturating_sub(changed + merge.to_pick);
+        if !parts.is_empty() {
+            line.push_str(&format!(" Your latest change is {}.", list(&parts)));
+        }
+        if same == merge.in_both {
+            line.push_str(if same == 1 { " It’s the same in each." } else { " They’re the same in each." });
+        } else if same > 0 {
+            line.push_str(if same == 1 { " The other one is the same in each." } else { " The rest are the same in each." });
         }
         out.push(line);
     }
     if merge.queues_joined > 0 {
-        out.push("Your two queues become one: the newer first, then the rest of the other.".into());
+        out.push("Your two queues become one, starting with the one you changed last.".into());
     }
     if merge.to_pick > 0 {
-        out.push(format!("{} changed in both. You get both versions and pick.", things(merge.to_pick, "text was", "texts were")));
+        out.push(if merge.to_pick == 1 { "You changed 1 text in both. You’ll choose which version to keep.".into() }
+            else { format!("You changed {} texts in both. You’ll choose which versions to keep.", merge.to_pick) });
     }
     let used = total(&facts.plan, "stillInUse");
     if used > 0 {
-        out.push(format!("{} removed in {earlier} but still used in {kept}, so {}.", things(used, "thing was", "things were"),
+        out.push(format!("You removed {} from {earlier} that {kept} still uses, so {}.", things(used, "thing", "things"),
             if used == 1 { "it stays" } else { "they stay" }));
     }
     if behind > 0 {
-        out.push(format!("{} move yet, and {} in {earlier}.", things(behind, "change can't", "changes can't"),
-            if behind == 1 { "stays" } else { "stay" }));
+        out.push(stays(behind, earlier));
     }
-    out.push(format!("{earlier} is not deleted. You can close it later."));
+    out.push(format!("When you no longer need {earlier}, you can close it."));
     out
 }
 
@@ -493,11 +512,11 @@ mod tests {
         let plan = json!({"review": "r", "operations": {"n": {"a": 3}}, "alreadyImported": 0,
             "merge": {"inBoth": 0, "newestHere": 0, "newestThere": 0, "fromEach": 0, "queuesJoined": 0, "toPick": 0}});
         let shown = offer(&facts(plan, false, &[]));
-        assert_eq!((shown.form, shown.primary.as_deref(), shown.secondary.as_deref()), (Form::OneTap, Some("Combine"), Some("Not now")));
-        assert_eq!(shown.line, "Podcasts has 14 shows. Home has 4,055 books.");
-        assert_eq!(shown.rules, ["Everything in both is kept.", "If something is in both, the newest change is used.", "You can undo it."]);
-        assert_eq!(shown.details, ["Home is the one that stays, because more of your apps use it.", "Taupe and Tawny will use it from then on.",
-            "Nothing is in both, so nothing has to give way.", "Podcasts is not deleted. You can close it later."]);
+        assert_eq!((shown.form, shown.primary.as_deref(), shown.secondary.as_deref()), (Form::OneTap, Some("Combine"), Some("Not Now")));
+        assert_eq!(shown.line, "This brings 14 shows from Podcasts into Home, with your 4,055 books.");
+        assert_eq!(shown.rules, ["Nothing is deleted. Podcasts stays as it is.", "If both have the same thing, you keep your latest change.", "You can undo this later."]);
+        assert_eq!(shown.details, ["You keep using Home, because more of your apps use it.", "Taupe and Tawny will open Home.",
+            "Nothing is in both, so nothing is replaced.", "When you no longer need Podcasts, you can close it."]);
     }
 
     #[test]
@@ -507,15 +526,15 @@ mod tests {
             "merge": {"inBoth": 9, "newestHere": 5, "newestThere": 1, "fromEach": 1, "queuesJoined": 1, "toPick": 2}});
         let shown = offer(&facts(plan.clone(), false, &[]));
         assert!(!shown.details.join(" ").contains("the same in each"));
-        assert_eq!(shown.rules[2], "If a text was changed in both, you get both and pick.");
+        assert_eq!(shown.rules[2], "If you changed the same text in both, both versions are kept until you choose one.");
         let details = shown.details.join("\n");
-        for line in ["9 things are in both. 5 get the newer version from Home, 1 gets the newer version from Podcasts and 1 gets the newer parts of each.",
-            "Your two queues become one", "2 texts were changed in both.", "1 thing was removed in Podcasts but still used in Home, so it stays.",
-            "2 changes can't move yet, and stay in Podcasts."] {
+        for line in ["9 things are in both. Your latest change is in Home for 5, in Podcasts for 1 and partly in each for 1.",
+            "Your two queues become one", "You changed 2 texts in both.", "You removed 1 thing from Podcasts that Home still uses, so it stays.",
+            "2 changes can’t move yet. They stay in Podcasts."] {
             assert!(details.contains(line), "{line}\n---\n{details}");
         }
         let done = offer(&facts(plan, true, &[]));
-        assert_eq!((done.form, done.primary.as_deref(), done.secondary.as_deref()), (Form::Done, Some("Pick"), Some("Undo")));
+        assert_eq!((done.form, done.primary.as_deref(), done.secondary.as_deref()), (Form::Done, Some("Choose"), Some("Undo")));
         assert!(done.rules.is_empty() && done.details.is_empty(), "what would change is said before, not after");
     }
 
@@ -544,7 +563,7 @@ mod tests {
         // Not let in yet: this device's plan says why.
         let plan = json!({"review": "r", "operations": {"n": {"a": 3}}, "alreadyImported": 0, "blockers": ["access"]});
         let shown = offer(&facts(plan.clone(), false, &["MacBook"]));
-        assert_eq!((shown.form, shown.line.as_str()), (Form::AskDevice, "Podcasts has 14 shows. Home has 4,055 books. You say yes on MacBook."));
+        assert_eq!((shown.form, shown.line.as_str()), (Form::AskDevice, "This brings 14 shows from Podcasts into Home, with your 4,055 books. You’ll also approve it on MacBook."));
         assert_eq!(offer(&facts(plan, false, &[])).form, Form::OneTap);
     }
 }
