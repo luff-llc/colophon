@@ -28,7 +28,7 @@ public struct OpenItem: Sendable, Equatable {
 /// `close(_:)` when it goes. It says nothing until the person turns following on (`LibraryFlow.followAlong`), and keeps the
 /// last value until then, so the app never asks. When the app has another session open (`Library.session`), of another
 /// library or of the same one opened again, call `show(_:on:)` again for what is open there: what was shown before
-/// belongs to the earlier one.
+/// belongs to the earlier one. As soon as `LibraryFlow.session` is the new one will do; the app needn't wait for the stream.
 @MainActor public final class OpenItemPublisher {
     static let cellName = "open"
     /// §S13: said again this often, and dropped by the others after three times as long.
@@ -40,17 +40,21 @@ public struct OpenItem: Sendable, Equatable {
     /// they have answered each other's hellos (§S3), so what is said right behind the first hello is lost.
     static let repeatsAfterJoining = 2
 
-    struct Shown { let screen: AnyHashable; let item: OpenItem; let since: ContinuousClock.Instant }
+    /// `of` is the session that was open when it was shown, or nil when none was.
+    struct Shown { let screen: AnyHashable; let item: OpenItem; let since: ContinuousClock.Instant; let of: Of? }
+    /// A session without keeping it. One that is gone is still not the next one.
+    struct Of { weak var session: ColophonSession? }
 
     private let part: String
     private let label: String
     private let clock = ContinuousClock()
     /// The switch as the device has it now, read before anything is said: another app here can have turned it off.
     private let allowed: @MainActor () -> Bool
+    /// The session the app has open now. This publisher hears of a new one a moment later (`follow`).
+    private let open: @MainActor () -> ColophonSession?
     private var home: (session: ColophonSession, stream: HomeStreamHost)?
     /// The session last told: what is open belongs to it.
-    private struct Earlier { weak var session: ColophonSession? }
-    private var earlier: Earlier?
+    private var earlier: Of?
     /// What the app's screens show, the one shown or changed last at the end.
     private(set) var shown: [Shown] = []
     private var cell: CellSession?
@@ -65,11 +69,12 @@ public struct OpenItem: Sendable, Equatable {
     public init(library: Library, part: String, label: String) {
         self.part = part; self.label = label
         allowed = { [weak library] in library?.stillFollowsAlong() ?? false }
+        open = { [weak library] in library?.openSession }
         library.onFollowAlong { [weak self] session, stream in self?.follow(session, stream) }
     }
     /// For tests: a session and its stream, without a `Library`.
-    init(part: String, label: String, allowed: @escaping @MainActor () -> Bool = { true }) {
-        self.part = part; self.label = label; self.allowed = allowed
+    init(part: String, label: String, allowed: @escaping @MainActor () -> Bool = { true }, open: @escaping @MainActor () -> ColophonSession? = { nil }) {
+        self.part = part; self.label = label; self.allowed = allowed; self.open = open
     }
 
     /// `screen` (any value that names it) shows `item`. Of several screens the one shown or changed last is what is told.
@@ -77,7 +82,8 @@ public struct OpenItem: Sendable, Equatable {
         let last = shown.last
         let was = shown.first { $0.screen == screen }
         shown.removeAll { $0.screen == screen }
-        shown.append(Shown(screen: screen, item: item, since: was?.item.id == item.id ? was?.since ?? clock.now : clock.now))
+        shown.append(Shown(screen: screen, item: item, since: was?.item.id == item.id ? was?.since ?? clock.now : clock.now,
+                           of: open().map { Of(session: $0) }))
         if last?.item != item { wake() }
     }
 
@@ -100,9 +106,13 @@ public struct OpenItem: Sendable, Equatable {
         cell = nil
         saidOpen = false
         if let session {
-            // Another session: what is open came from the one before, and that one's readers may not be this one's.
-            if let earlier, earlier.session !== session { shown = [] }
-            earlier = Earlier(session: session)
+            // What was shown for another session goes: that one's readers may not be this one's. What the app already showed
+            // for this one stays, and before the first session so does what was shown while none was open.
+            if earlier?.session !== session {
+                let first = earlier == nil
+                shown.removeAll { $0.of.map { $0.session !== session } ?? !first }
+            }
+            earlier = Of(session: session)
         }
         home = session.flatMap { session in stream.map { (session, $0) } }
         wake()
