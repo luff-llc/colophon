@@ -114,11 +114,15 @@ extension DeviceLibraryFlow {
     }
 
     /// The device `key` was made for, when it was removed from the library: by the rule that says which key goes with a device.
+    /// A key that names no device was there before that one left. A device let in again is another entry, so its earlier key
+    /// still counts as the removed one's.
     private func removedDevice(of key: Controller, in session: ColophonSession) -> AccountMember? {
         guard key.form != .webauthn, !key.provisional else { return nil }
         let keys = session.libraryKeys.filter { $0.form != .webauthn && !$0.provisional }
-        return session.members.first {
-            $0.kind == .device && $0.revokedAt != nil && !$0.provisional && deviceKey(of: $0, among: keys, in: session).id == key.id
+        return session.members.first { member in
+            guard member.kind == .device, !member.provisional, let left = member.revokedAt, key.holder != nil || key.addedSeq < left,
+                  !session.members.contains(where: { $0.id == member.id && $0.revokedAt == nil }) else { return false }
+            return deviceKey(of: member, among: keys, in: session).id == key.id
         }
     }
 

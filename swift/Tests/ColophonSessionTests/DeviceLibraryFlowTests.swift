@@ -3017,6 +3017,9 @@ import ColophonHosts
         #expect(stays()?.isOfRemovedDevice == true)
         await flow.removeKey(key)
         #expect(flow.notice == nil && stays() == nil, "\(String(describing: flow.notice))")
+        // A later key of that name was never the removed device's.
+        try await session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        #expect(session.libraryKeys.contains { $0.label == "Tablet" } && !flow.keys.contains(where: \.isOfRemovedDevice))
         await session.lock()
     }
 
