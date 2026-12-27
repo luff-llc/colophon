@@ -124,7 +124,7 @@ fn ways_in(out: &mut Out) {
     let mut c = library("A key the law brought in gets its own way into the vault", WAYS);
     let b = approves(&*B, "Owner");
     let first = with(&KEY_MATERIAL["slot"], json!({"controllers": [A.id]}));
-    let good = ring(&c, &[b.clone()], json!([first, way(&B, "Second owner")]));
+    let good = ring(&c, std::slice::from_ref(&b), json!([first, way(&B, "Second owner")]));
     let edit = |at: &str, value: Value| {
         let mut ring = good.clone();
         *ring.pointer_mut(at).unwrap() = value;
@@ -154,21 +154,21 @@ fn ways_in(out: &mut Out) {
     let env = plain(&c, "keyring", json!({"keyring": good}), sg![A, B], 125);
     c.accept(env);
     // A label may change, and nothing else of a way that is there.
-    let renamed = ring(&c, &[b.clone()], json!([way(&B, "Laptop"), first]));
+    let renamed = ring(&c, std::slice::from_ref(&b), json!([way(&B, "Laptop"), first]));
     let env = plain(&c, "keyring", json!({"keyring": renamed}), sg![A, B], 130);
     c.accept(env);
     // The founding key stays in the keyring when the law drops it, and its way in goes.
     let l = c.next(json!({"use": key(&*B), "sensitive": key(&*B), "amend": key(&*B), "grants": []}));
     c.amend(&l, sg![A, B], 140);
-    c.refuse(plain(&c, "keyring", json!({"keyring": ring(&c, &[b.clone()], json!([way(&B, "Laptop"), first]))}), sg![B], 149), "malformed");
+    c.refuse(plain(&c, "keyring", json!({"keyring": ring(&c, std::slice::from_ref(&b), json!([way(&B, "Laptop"), first]))}), sg![B], 149), "malformed");
     let mut more = way(&B, "Again");
     more["sealed"] = previous();
-    let env = plain(&c, "keyring", json!({"keyring": ring(&c, &[b.clone()], json!([way(&B, "Laptop"), more]))}), sg![B], 150);
+    let env = plain(&c, "keyring", json!({"keyring": ring(&c, std::slice::from_ref(&b), json!([way(&B, "Laptop"), more]))}), sg![B], 150);
     c.accept(env);
     let env = plain(&c, "vault", replaces(json!([way(&B, "New")])), sg![B], 160);
     c.accept(env);
     // The keyring to repeat has the new vault from here on.
-    let mut now = ring(&c, &[b.clone()], json!([way(&B, "New")]));
+    let mut now = ring(&c, std::slice::from_ref(&b), json!([way(&B, "New")]));
     c.refuse(plain(&c, "keyring", json!({"keyring": now}), sg![B], 170), "malformed");
     now["vault"] = next_vault();
     let env = plain(&c, "keyring", json!({"keyring": now}), sg![B], 170);

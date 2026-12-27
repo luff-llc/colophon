@@ -161,7 +161,6 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     let descriptor = host.raw_controller(&desk, "Front desk", &["approve"]);
     owner.amend(&host, &law, vec![descriptor], &[hours()], start);
 
-    let me = f.d.clone();
     let mut n = 0;
     // One record of the app's, at the home and then on the laptop.
     let mut written = |host: &mut Host, laptop: &mut Device, at: i64| {

@@ -334,6 +334,7 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
     /// An app from before 1.0 goes on past such an entry, so one library reads the same in all of them.
