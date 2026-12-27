@@ -2,7 +2,8 @@
 //! podcasts and saved articles hears a phone start, pause and change an episode, with what was just
 //! said in it, and open and close an article;
 //! reads a note a moment after it is written; picks up again after the home restarts; and knows
-//! nothing any more once its access is removed.
+//! nothing any more once its access is removed. Two devices hand playback over in the same cell
+//! while the agent follows, and it hears only the one that may be followed.
 //!
 //! It needs `bun` and the home module's wasm build, so it runs only when asked:
 //!
@@ -28,11 +29,12 @@ use colophon_core::v05::engine::stream::{
 use colophon_core::v05::records::Level;
 use colophon_core::v06::session::codec::{CellId, EpochKeys};
 use colophon_core::v06::session::endpoint::{Clock, Effect, Endpoint, Step};
-use colophon_core::v06::session::{Bytes, Command, Id, Policy};
+use colophon_core::v06::session::{Bytes, Command, Event, Id, Policy};
 use colophon_listening::now_playing::{Anchor, CELL, NAMESPACE};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn run(root: &Path, port: u16, argv: &[&str]) -> CliResult<Value> {
@@ -106,6 +108,14 @@ fn find(root: &Path, name: &str) -> Option<PathBuf> {
 /// The part where the phone says what it has open.
 const SAVED: &str = "reading.saved";
 
+/// A cell of a part.
+type Place = (&'static str, &'static str);
+const PLAYER: Place = (NAMESPACE, CELL);
+/// Where the phone says that it may be followed.
+const FOLLOWED: Place = (NAMESPACE, "open");
+const ARTICLE: Place = (SAVED, "open");
+const PLACES: [Place; 3] = [PLAYER, FOLLOWED, ARTICLE];
+
 /// What the phone is told to do.
 enum Tap {
     /// Say what is open in the saved articles (sessions §S13).
@@ -116,7 +126,15 @@ enum Tap {
     Write(&'static str, Value),
     /// Give the role up.
     Release,
+    /// Turn Let Agents Follow Along on or off.
+    Follow(bool),
+    /// Continue here what another device plays.
+    Ask,
 }
+
+/// What the player of a phone does: the episode, where it was put and whether it moves; none when it isn't this one's
+/// turn.
+type Player = Arc<Mutex<Option<(String, u64, bool)>>>;
 
 /// A phone that plays: the least a player does with the public core, over the same relay.
 struct Phone {
@@ -125,11 +143,14 @@ struct Phone {
     s: Session,
     stream: HomeStream,
     socket: Option<tungstenite::WebSocket<std::net::TcpStream>>,
-    /// In the now-playing cell, and in the saved articles' `open` cell.
-    seats: Vec<(&'static str, &'static str, Endpoint)>,
+    seats: Vec<(Place, Endpoint)>,
     start: Instant,
     joined: usize,
     holding: bool,
+    player: Player,
+    /// Let Agents Follow Along is on, and how often and when that was last said.
+    follow: bool,
+    said: (u32, u64),
 }
 
 impl Phone {
@@ -151,7 +172,7 @@ impl Phone {
             mono_ms: start.elapsed().as_millis() as u64,
             wall_ms: env.now(),
         };
-        let seats = [(NAMESPACE, CELL), (SAVED, "open")]
+        let seats = PLACES
             .into_iter()
             .map(|(part, cell)| {
                 let view = s.engine.account().session_account(clock.wall_ms);
@@ -159,8 +180,8 @@ impl Phone {
                     CellId::new(&s.member.account, part, cell),
                     s.id(),
                     // What is open is said every 20 s and dropped after 60 (sessions §S13).
-                    match part {
-                        SAVED => Policy { presence_timeout_ms: 60_000, ..Policy::default() },
+                    match cell {
+                        "open" => Policy { presence_timeout_ms: 60_000, ..Policy::default() },
                         _ => Policy::default(),
                     },
                     None,
@@ -175,7 +196,7 @@ impl Phone {
                     .unwrap();
                 let signature = s.sign_raw(&body).unwrap();
                 seat.finish_delegation(&body, &signature, clock).unwrap();
-                (part, cell, seat)
+                ((part, cell), seat)
             })
             .collect();
         Self {
@@ -188,6 +209,9 @@ impl Phone {
             start,
             joined: 0,
             holding: false,
+            player: Player::default(),
+            follow: true,
+            said: (0, 0),
         }
     }
 
@@ -195,25 +219,69 @@ impl Phone {
         self.start.elapsed().as_millis() as u64
     }
 
-    fn cell(&mut self, part: &str, f: impl FnOnce(&mut Endpoint, Clock, &dyn EpochKeys) -> Step) {
+    fn cell(&mut self, at: Place, f: impl FnOnce(&mut Endpoint, Clock, &dyn EpochKeys) -> Step) {
         let clock = Clock {
             mono_ms: self.mono(),
             wall_ms: self.env.now(),
         };
-        let epochs = self.s.engine.account().session_epochs(part);
-        let Some((_, _, seat)) = self.seats.iter_mut().find(|(p, ..)| *p == part) else {
+        let epochs = self.s.engine.account().session_epochs(at.0);
+        let Some((_, seat)) = self.seats.iter_mut().find(|(p, _)| *p == at) else {
             return;
         };
         for e in f(seat, clock, &epochs).effects {
-            if let Effect::Send { bytes, .. } = e {
-                if let Ok(t) = self
-                    .stream
-                    .session_frame(std::str::from_utf8(&bytes).unwrap(), None)
-                {
-                    self.send(t);
+            match e {
+                Effect::Send { bytes, .. } => {
+                    if let Ok(t) = self
+                        .stream
+                        .session_frame(std::str::from_utf8(&bytes).unwrap(), None)
+                    {
+                        self.send(t);
+                    }
                 }
+                Effect::Event(event) if at == PLAYER => self.role(event),
+                _ => {}
             }
         }
+    }
+
+    fn publish(&mut self, anchor: &Anchor) {
+        let (id, payload) = (Id(fresh().unwrap()[..16].try_into().unwrap()), Bytes(anchor.encode()));
+        self.cell(PLAYER, |e, c, k| e.command(Command::Publish { id, payload }, c, k));
+    }
+
+    /// Hand playback over as §S12 has it: the one asked stops, says where and passes; the other goes on from there.
+    fn role(&mut self, event: Event) {
+        match event {
+            Event::AskReceived { from } => {
+                let Some((episode, at, _)) = self.player.lock().unwrap().take() else { return };
+                let stopped = Anchor::new(&episode, "sea", at, 1_000, false, self.mono()).unwrap();
+                self.publish(&stopped);
+                let snapshot = Bytes(stopped.encode());
+                self.cell(PLAYER, |e, c, k| e.command(Command::Pass { to: from, snapshot }, c, k));
+                self.holding = false;
+            }
+            // What this phone's own take brings is what it plays already.
+            Event::BecameHolder { snapshot, .. } if self.player.lock().unwrap().is_none() => {
+                let passed = Anchor::decode(&snapshot.0).unwrap();
+                self.holding = true;
+                *self.player.lock().unwrap() = Some((passed.episode().into(), passed.position_ms(), true));
+                let goes_on = Anchor::new(passed.episode(), "sea", passed.position_ms(), 1_000, true, self.mono()).unwrap();
+                self.publish(&goes_on);
+            }
+            _ => {}
+        }
+    }
+
+    /// Say in the podcasts' `open` cell that this phone may be followed: three times at once, then every 20 s (§S13).
+    fn say_followed(&mut self) {
+        let (times, at) = self.said;
+        let wait = if times < 3 { 1_000 } else { 20_000 };
+        if !self.follow || self.joined < self.seats.len() || times > 0 && self.mono() - at < wait {
+            return;
+        }
+        self.said = (times + 1, self.mono());
+        let payload = Bytes(br#"{"label":"Phone"}"#.to_vec());
+        self.cell(FOLLOWED, |e, c, k| e.command(Command::Presence { payload }, c, k));
     }
 
     fn send(&mut self, t: String) {
@@ -226,28 +294,25 @@ impl Phone {
         for e in events {
             match e {
                 StreamEvent::Connected { .. } => {
-                    for (part, cell) in [(NAMESPACE, CELL), (SAVED, "open")] {
+                    for (part, cell) in PLACES {
                         let t = self.stream.subscribe(part, cell, None).unwrap();
                         self.send(t);
                     }
                 }
                 StreamEvent::Ack(v) => {
-                    let part = v["namespace"].as_str().unwrap().to_string();
+                    let at = place(&v);
                     if self.joined < self.seats.len() {
                         self.joined += 1;
-                        self.cell(&part, |e, c, k| {
+                        self.cell(at, |e, c, k| {
                             e.command(Command::Join { state: None }, c, k)
                         });
                     }
-                    self.cell(&part, |e, c, k| e.link_up(c, k));
+                    self.cell(at, |e, c, k| e.link_up(c, k));
                 }
                 StreamEvent::Session(t) => {
                     let frame = serde_json::from_str::<Value>(&t).unwrap()["frame"].clone();
-                    let (part, frame) = (
-                        frame["namespace"].as_str().unwrap().to_string(),
-                        frame.to_string(),
-                    );
-                    self.cell(&part, |e, c, k| e.receive(frame.as_bytes(), c, k));
+                    let (at, frame) = (place(&frame), frame.to_string());
+                    self.cell(at, |e, c, k| e.receive(frame.as_bytes(), c, k));
                 }
                 _ => {}
             }
@@ -255,6 +320,7 @@ impl Phone {
     }
 
     fn step(&mut self) {
+        self.say_followed();
         let now = self.mono() as i64;
         match self.stream.next(now) {
             StreamStep::Wake => {
@@ -320,17 +386,17 @@ impl Phone {
             Some(Err(_) | Ok(tungstenite::Message::Close(_))) => {
                 self.socket = None;
                 self.stream.on_closed(None, now);
-                for part in [NAMESPACE, SAVED] {
-                    self.cell(part, |e, c, k| e.link_down(c, k));
+                for at in PLACES {
+                    self.cell(at, |e, c, k| e.link_down(c, k));
                 }
             }
             Some(Ok(_)) => {}
             None => std::thread::sleep(Duration::from_millis(5)),
         }
         for i in 0..self.seats.len() {
-            let (part, _, seat) = &self.seats[i];
+            let (at, seat) = &self.seats[i];
             if seat.next_deadline().is_some_and(|d| self.mono() >= d) {
-                self.cell(part, |e, c, k| e.tick(c, k));
+                self.cell(*at, |e, c, k| e.tick(c, k));
             }
         }
     }
@@ -389,27 +455,35 @@ impl Phone {
                 Ok(Tap::Play(episode, at, playing)) => {
                     let anchor =
                         Anchor::new(episode, "sea", at, 1_000, playing, self.mono()).unwrap();
-                    let state = Bytes(anchor.encode());
+                    *self.player.lock().unwrap() = Some((episode.into(), at, playing));
                     if std::mem::replace(&mut self.holding, true) {
-                        let id = Id(fresh().unwrap()[..16].try_into().unwrap());
-                        self.cell(NAMESPACE, |e, c, k| {
-                            e.command(Command::Publish { id, payload: state }, c, k)
-                        });
+                        self.publish(&anchor);
                     } else {
-                        self.cell(NAMESPACE, |e, c, k| {
+                        let state = Bytes(anchor.encode());
+                        self.cell(PLAYER, |e, c, k| {
                             e.command(Command::Take { state: Some(state) }, c, k)
                         });
                     }
                 }
                 Ok(Tap::Open(told)) => {
                     let payload = Bytes(told.to_string().into_bytes());
-                    self.cell(SAVED, |e, c, k| {
+                    self.cell(ARTICLE, |e, c, k| {
                         e.command(Command::Presence { payload }, c, k)
                     });
                 }
                 Ok(Tap::Release) => {
                     self.holding = false;
-                    self.cell(NAMESPACE, |e, c, k| e.command(Command::Release, c, k));
+                    self.cell(PLAYER, |e, c, k| e.command(Command::Release, c, k));
+                }
+                Ok(Tap::Ask) => self.cell(PLAYER, |e, c, k| e.command(Command::Ask, c, k)),
+                Ok(Tap::Follow(on)) => {
+                    self.follow = on;
+                    self.said = (0, 0);
+                    // Said goodbye to at once, and joined again for the next time.
+                    if !on {
+                        self.cell(FOLLOWED, |e, c, k| e.command(Command::Leave, c, k));
+                        self.cell(FOLLOWED, |e, c, k| e.command(Command::Join { state: None }, c, k));
+                    }
                 }
                 Ok(Tap::Write(kind, payload)) => {
                     self.write(kind, payload);
@@ -422,6 +496,132 @@ impl Phone {
     }
 }
 
+fn place(named: &Value) -> Place {
+    PLACES.into_iter().find(|(part, cell)| named["namespace"] == *part && named["cell"] == *cell).unwrap()
+}
+
+/// A library at the relay's home, with the owner's folder.
+struct Library {
+    port: u16,
+    owner: PathBuf,
+    account: String,
+}
+
+impl Library {
+    fn create(owner: &Path, port: u16) -> Self {
+        // Both tests set it to the same.
+        std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
+        let made = run(owner, port, &["create", "--home", ORIGIN]).unwrap();
+        Self { port, owner: owner.into(), account: made["account"].as_str().unwrap().into() }
+    }
+
+    /// Let a new key in, and its member's ID.
+    fn let_in(&self, dir: &Path, role: &str, label: &str, access: &str, parts: &str) -> String {
+        let home = format!("{ORIGIN}/v1/libraries/{}", self.account);
+        let asked = run(
+            dir,
+            self.port,
+            &["request", "--account", &self.account, "--home", &home, "--role", role, "--label", label, access, parts],
+        )
+        .unwrap();
+        run(&self.owner, self.port, &["approve", asked["request"].as_str().unwrap(), "--yes"]).unwrap();
+        asked["memberId"].as_str().unwrap().to_string()
+    }
+}
+
+/// Two devices hand playback over in the cell an agent listens to. What each needs is its own: the handoff goes by the
+/// role and never asks who follows, and the agent is told what a device plays only while that device lets agents follow.
+#[test]
+#[ignore = "needs bun and the home module's wasm build: see the file's header"]
+fn following_and_handing_off_share_one_cell() {
+    let tag = colophon_cli::dir::hex(&fresh().unwrap()[..6]);
+    let tmp = std::env::temp_dir().join(format!("colophon-follow-handoff-{tag}"));
+    let relay = start(&tmp.join("relay"));
+    let p = relay.port;
+    let library = Library::create(&tmp.join("owner"), p);
+    let agent = tmp.join("agent");
+    let agent_id = library.let_in(&agent, "agent", "Follows along", "--read", NAMESPACE);
+    // Everyone is in before a device opens: these read who else is in only once.
+    for name in ["phone", "tablet"] {
+        library.let_in(&tmp.join(name), "device", name, "--write", "listening.podcasts,reading.saved");
+    }
+    let device = |name: &str, follow: bool| {
+        let root = tmp.join(name);
+        let (player, (tap, taps), (up, is_up)) = (Player::default(), channel(), channel());
+        let shared = player.clone();
+        let thread = std::thread::spawn(move || {
+            let mut device = Phone::open(&root, p);
+            (device.player, device.follow) = (shared, follow);
+            device.live(&taps, &up);
+        });
+        is_up.recv_timeout(Duration::from_secs(20)).expect("the device is live");
+        (tap, player, thread)
+    };
+    let root = agent.clone();
+    let follow = std::thread::spawn(move || run(&root, p, &["follow"]).map_err(|e| e.reason().to_string()));
+    let began = Instant::now();
+    while !run(&agent, p, &["now"]).is_ok_and(|v| v["connected"] == true) {
+        assert!(began.elapsed() < Duration::from_secs(20), "follow never connected");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let (phone, on_phone, phone_thread) = device("phone", true);
+    let (tablet, on_tablet, tablet_thread) = device("tablet", false);
+    let playing = || run(&agent, p, &["now"]).unwrap()["playing"].clone();
+    let live = |episode: &str| {
+        let v = playing();
+        v["live"] == true && v["playing"] == true && v["episode"] == episode
+    };
+    let wait = |what: &str, when: &dyn Fn() -> bool| {
+        let since = Instant::now();
+        while !when() {
+            assert!(since.elapsed() < Duration::from_secs(25), "{what}: still {}, phone {on_phone:?}, tablet {on_tablet:?}", playing());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        println!("MEASURED {what}: {} ms", since.elapsed().as_millis());
+    };
+    let plays = |player: &Player, episode: &str, from: u64| player.lock().unwrap().as_ref() == Some(&(episode.into(), from, true));
+    let stopped = |player: &Player| player.lock().unwrap().is_none();
+
+    phone.send(Tap::Play("tides", 600_000, true)).unwrap();
+    wait("the agent hears the phone", &|| live("tides"));
+
+    // Continue on the tablet, where nobody may follow: the phone stops, the tablet goes on from there, and the agent is
+    // told that nothing it may know of plays, now or when the tablet moves on.
+    tablet.send(Tap::Ask).unwrap();
+    wait("the tablet goes on", &|| stopped(&on_phone) && plays(&on_tablet, "tides", 600_000));
+    wait("the agent hears no more", &|| playing()["live"] == false);
+    tablet.send(Tap::Play("reefs", 5_000, true)).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let v = playing();
+    assert!(v["live"] == false && v["episode"] == "tides", "{v}");
+    assert!(!std::fs::read_to_string(find(&agent, "now.json").unwrap()).unwrap().contains("reefs"));
+
+    // The person lets agents follow on the tablet too: what plays there already is told.
+    tablet.send(Tap::Follow(true)).unwrap();
+    wait("the agent hears the tablet", &|| live("reefs"));
+
+    // Back to the phone, followed all the way.
+    phone.send(Tap::Ask).unwrap();
+    wait("the phone goes on", &|| stopped(&on_tablet) && plays(&on_phone, "reefs", 5_000));
+    wait("the agent hears the phone again", &|| live("reefs"));
+
+    // Turned off on the phone while it plays: the agent hears no more, and the phone plays on and still hands over.
+    phone.send(Tap::Follow(false)).unwrap();
+    wait("the agent hears no more", &|| playing()["live"] == false);
+    assert!(plays(&on_phone, "reefs", 5_000));
+    tablet.send(Tap::Ask).unwrap();
+    wait("the tablet goes on again", &|| stopped(&on_phone) && plays(&on_tablet, "reefs", 5_000));
+    wait("the agent hears the tablet again", &|| live("reefs"));
+
+    run(&library.owner, p, &["revoke", &agent_id]).unwrap();
+    assert_eq!(follow.join().unwrap(), Err("revoked".to_string()));
+    drop((phone, tablet));
+    phone_thread.join().unwrap();
+    tablet_thread.join().unwrap();
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 #[test]
 #[ignore = "needs bun and the home module's wasm build: see the file's header"]
 fn an_agent_follows_what_plays() {
@@ -431,34 +631,8 @@ fn an_agent_follows_what_plays() {
     let p = relay.port;
     let (owner, phone, agent): (PathBuf, PathBuf, PathBuf) =
         (tmp.join("owner"), tmp.join("phone"), tmp.join("agent"));
-    std::env::set_var("COLOPHON_PROVISION_TOKEN", TOKEN);
-    let made = run(&owner, p, &["create", "--home", ORIGIN]);
-    std::env::remove_var("COLOPHON_PROVISION_TOKEN");
-    let account = made.unwrap()["account"].as_str().unwrap().to_string();
-    let home = format!("{ORIGIN}/v1/libraries/{account}");
-    let let_in = |dir: &Path, role: &str, label: &str, access: &str, parts: &str| {
-        let asked = run(
-            dir,
-            p,
-            &[
-                "request",
-                "--account",
-                &account,
-                "--home",
-                &home,
-                "--role",
-                role,
-                "--label",
-                label,
-                access,
-                parts,
-            ],
-        )
-        .unwrap();
-        let line = asked["request"].as_str().unwrap().to_string();
-        run(&owner, p, &["approve", &line, "--yes"]).unwrap();
-        asked["memberId"].as_str().unwrap().to_string()
-    };
+    let library = Library::create(&owner, p);
+    let let_in = |dir: &Path, role: &str, label: &str, access: &str, parts: &str| library.let_in(dir, role, label, access, parts);
     let_in(
         &phone,
         "device",

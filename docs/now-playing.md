@@ -94,8 +94,23 @@ article, a book or a note, `close(_:)` when it goes ([§S13](../spec/colophon-0.
 When the person turns it off while something plays, it says that it stopped here and gives the role up, so nobody takes the
 last "playing" for live.
 
-`Library.onHomeStream` is not behind that switch. A `NowPlayingSession` over it is heard by every member that may read
-`listening.podcasts`, agents included, so an app that shows the switch opens one only while `followAlong` is true.
+**Handing over and being followed.** Both use this one cell. Handing over needs the role: a claim that is kept, a player that
+stops when asked, and an answer to every ask. It goes on whatever the switch says. Being followed needs none of that, only that
+an agent may be told, which is the person's to say for each device. So an app that hands playback over makes no
+`NowPlayingPublisher`. Beside its `NowPlayingSession` it makes one publisher that says the device may be followed:
+
+```swift
+let followed = OpenItemPublisher(library: library, part: "listening.podcasts", label: deviceName)
+followed.staysHere = true    // while the player holds an episode; false once it holds none
+```
+
+It keeps to the switch by itself, and it is said in the podcasts' `open` cell ([§S13](../spec/colophon-0.6-sessions.md#s13-cell-namespaceopen)).
+`colophon follow` tells an agent what plays only while the device that plays is there. When playback goes to a device where the
+switch is off, the agent hears that it stopped being told, not where it went on. `NowPlayingPublisher` says the same by itself.
+
+This keeps `colophon follow` to the switch, not every program. `Library.onHomeStream` is not behind it, and a
+`NowPlayingSession` over it is heard by every member that may read `listening.podcasts`, agents included. Only removing an
+agent's key keeps another program that holds it from listening.
 
 ## 2. The anchor and presence
 

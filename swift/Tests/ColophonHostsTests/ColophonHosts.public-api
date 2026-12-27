@@ -264,6 +264,7 @@ swift.property OpenItem.place: var place: String?
 swift.property OpenItem.progress: var progress: Double?
 swift.property OpenItem.text: var text: String?
 swift.property OpenItem.title: var title: String
+swift.property OpenItemPublisher.staysHere: @MainActor var staysHere: Bool { get set }
 swift.property SQLiteClaimStore.name: let name: String
 swift.property SendFence.isOpen: var isOpen: Bool { get }
 swift.property SessionCellHost.Stats.calls: var calls: Int

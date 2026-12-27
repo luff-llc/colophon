@@ -182,8 +182,9 @@ public final class Library: Sendable {
     ///
     /// This stream isn't behind the person's follow-along switch: what an app says in a cell of its own over it
     /// (`NowPlayingSession`, to hand playback over between the person's devices) is heard by every member that may read
-    /// that part, agents included. An app that shows the switch joins such a cell only while `LibraryFlow.followAlong` is
-    /// true; one that only says what plays uses `NowPlayingPublisher`, which keeps to it.
+    /// that part, agents included. Handing over goes on whatever the switch says; `colophon follow` tells an agent what
+    /// plays only for a device that also says it may be followed (`OpenItemPublisher.staysHere`), which keeps to the
+    /// switch. Another program that holds an agent's key can hear the cell all the same, until the key is removed.
     @MainActor public func onHomeStream(_ handler: @escaping @MainActor (ColophonSession?, HomeStreamHost?) -> Void) {
         host.onHomeStream = handler
     }

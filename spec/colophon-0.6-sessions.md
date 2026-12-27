@@ -622,3 +622,16 @@ It takes this from devices and apps only: an agent has nothing open in front of 
 - `text` holds only words already saved in that namespace: whoever may join the cell may read them there.
 - A member sends nothing here, until the person has turned following on for that device. It is off by default.
 - A reader takes a member whose presence is dropped (§S6, §S10) as having closed what it had open.
+
+**What a device plays (`listening.podcasts/open`).** The cell of §S12 belongs to the devices that play: they join it to
+hand playback over, whether or not the person lets anyone follow. It says who plays, not who may be told. In this
+namespace, therefore, the presence says that too:
+
+- A device whose holder's anchors may be told to an agent keeps its presence here, also without `open`, while its player
+  holds an episode. It leaves the cell when the person turns following off, and nothing in §S12 changes for it.
+- A reader that tells an agent what plays does so only while the holder of §S12 is present here. When the role passes to
+  a member that isn't, or the holder leaves, it says no more than what was last told.
+- Neither cell waits for the other. An `ask` is answered by the role alone, and a member here needs none.
+
+This binds a reader that keeps these rules. It hides nothing: every member that may read `listening.podcasts` holds the
+keys of both cells, and only removing its access keeps it out.

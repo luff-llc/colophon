@@ -399,7 +399,9 @@ What the agent is told goes to the model it runs on, like everything else in you
 
 How soon a play or a pause shows depends on the app that plays. One that publishes what plays
 (`NowPlayingPublisher` in ColophonListeningKit) or what is open (`OpenItemPublisher` in
-ColophonHosts) is heard at once. For any other, `follow` shows the place it last saved and says
+ColophonHosts) is heard at once. An app that also hands playback over between devices is heard while the
+device that plays says it may be followed (`OpenItemPublisher.staysHere`): with Let Agents Follow
+Along off there, the handoff works and nothing is told. For any other, `follow` shows the place it last saved and says
 that whether it still plays isn't known. A home without live connections is looked at every two
 minutes instead, and tells only what was saved.
 

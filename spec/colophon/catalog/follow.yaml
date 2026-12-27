@@ -14,6 +14,8 @@
       result: "`colophon now` names it, how far through it the person is and the words in front of them, until it closes"
     - trigger: The person turns Let Agents Follow Along on or off
       result: Every app of the group on that device starts or stops saying what it does; nothing is said while it is off
+    - trigger: Playback is handed to another device of the person's
+      result: The handoff goes on whatever the switch says; the agent is told what plays there only if that device may be followed too
     - trigger: An app only saves its place
       result: The last saved place is shown, with a line that whether it still plays isn't known
     - trigger: The person sends their agent a message
@@ -33,11 +35,11 @@
     cli:
       status: implemented
       source: [crates/colophon-cli/src/follow.rs#run, crates/colophon-cli/src/now.rs#context]
-      tests: [crates/colophon-cli/tests/follow_relay.rs#an_agent_follows_what_plays]
+      tests: [crates/colophon-cli/tests/follow_relay.rs#an_agent_follows_what_plays, crates/colophon-cli/tests/follow_relay.rs#following_and_handing_off_share_one_cell]
     swift:
       status: partial
       source: [swift/Sources/ColophonListeningKit/NowPlayingPublisher.swift#NowPlayingPublisher, swift/Sources/ColophonHosts/OpenItemPublisher.swift#OpenItemPublisher, swift/Sources/ColophonHosts/Library.swift#onFollowAlong, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#setFollowAlong]
-      tests: [swift/Tests/ColophonHostsTests/NowPlayingPublisherTests.swift#whatPlaysIsHeardAndTheOneThatPlaysKeepsTheRole, swift/Tests/ColophonHostsTests/OpenItemPublisherTests.swift#whatIsOpenIsHeardUntilItCloses, swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#followingAlongIsOffUntilThePersonTurnsItOn]
+      tests: [swift/Tests/ColophonHostsTests/NowPlayingPublisherTests.swift#whatPlaysIsHeardAndTheOneThatPlaysKeepsTheRole, swift/Tests/ColophonHostsTests/NowPlayingPublisherTests.swift#aDeviceIsFollowedWhileItHandsPlaybackOver, swift/Tests/ColophonHostsTests/OpenItemPublisherTests.swift#aDeviceThatStaysIsHereWithNothingOpen, swift/Tests/ColophonHostsTests/OpenItemPublisherTests.swift#whatIsOpenIsHeardUntilItCloses, swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#followingAlongIsOffUntilThePersonTurnsItOn]
     kotlin: {status: missing, source: [], tests: []}
     js: {status: missing, source: [], tests: []}
   acceptance:
@@ -47,6 +49,9 @@
     - given: The same, and a phone with the switch on
       when: The person opens an article, reads on and closes it
       then: "`colophon now` names it, then the new place, then that it was closed"
+    - given: Two devices that hand playback over, the switch on only on the first, and an agent that follows
+      when: The person continues on the second device
+      then: The first stops, the second goes on from there, and the agent is told nothing that plays on the second
     - given: A device where the switch was never turned on
       when: The person plays or opens something
       then: Nothing is sent
