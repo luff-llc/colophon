@@ -1165,6 +1165,12 @@ export class HomeSlot {
     }
   }
 
+  /** `carriesNoBody`, without a turn while a body that came in pieces has yet to say whether it is empty. */
+  noBody(req) {
+    const wait = req.headers['transfer-encoding'] && this.deps.whileReading;
+    return wait ? wait(req, () => carriesNoBody(req)) : carriesNoBody(req);
+  }
+
   /** `work` is the relay's record of this request: an allowed read of a record gets its `kind`. */
   async handle(req, res, url, section, rest, work) {
     const { HttpError, send, readBody, clampInt } = this.deps;
@@ -1210,7 +1216,7 @@ export class HomeSlot {
       if (rest === undefined) throw new HttpError(426, 'WebSocket upgrade required', { upgrade: 'websocket' });
       if (rest !== 'ticket' || req.url.includes('?')) throw new HttpError(404, 'Not found');
       if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
-      if (!await carriesNoBody(req)) throw new HttpError(400, 'A ticket request takes no body', { connection: 'close' });
+      if (!await this.noBody(req)) throw new HttpError(400, 'A ticket request takes no body', { connection: 'close' });
       // Mint under the lock: the standing the module judged is the committed state's.
       await this.lock(async () => {
         const allowed = await this.access(req, section, rest, null, Buffer.alloc(0));
@@ -1383,7 +1389,7 @@ export class HomeSlot {
     const { HttpError, send, readBody, isJsonType } = this.deps;
     const posting = req.method === 'POST' && id === undefined;
     let body;
-    if ((req.method === 'GET' || req.method === 'DELETE') && !await carriesNoBody(req)) {
+    if ((req.method === 'GET' || req.method === 'DELETE') && !await this.noBody(req)) {
       throw new HttpError(400, 'This request takes no body', { connection: 'close' });
     }
     if (posting) {
@@ -1439,7 +1445,7 @@ export class HomeSlot {
       if (!isJsonType(req.headers['content-type'])) throw new HttpError(415, 'Content-Type must be application/json');
       await this.refuseIfDiskLow('data');
       body = await readBody(req, JOIN_REQUEST_BYTES);
-    } else if (!await carriesNoBody(req)) {
+    } else if (!await this.noBody(req)) {
       throw new HttpError(400, 'This request takes no body', { connection: 'close' });
     }
     await this.lock(async () => {
@@ -1469,7 +1475,7 @@ export class HomeSlot {
    * library's own keys and devices, with a call. */
   async handleReaders(req, res, rest) {
     const { HttpError, send } = this.deps;
-    if (!await carriesNoBody(req)) throw new HttpError(400, 'This request takes no body', { connection: 'close' });
+    if (!await this.noBody(req)) throw new HttpError(400, 'This request takes no body', { connection: 'close' });
     await this.lock(async () => {
       const allowed = await this.access(req, 'readers', rest ?? null, null, Buffer.alloc(0));
       try { send(res, 200, this.readers.list(), { 'cache-control': 'no-store' }); }

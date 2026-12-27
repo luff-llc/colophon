@@ -22,7 +22,8 @@
 //    `maxQueue` of them and at most `queueMs` each. Past either: 503 with a jittered Retry-After,
 //    so a crowd that is turned away does not come back in one wave. History uploads and pending
 //    objects (`authority`, `pending`: key changes, which must always get through) and long polls
-//    take no turn.
+//    take no turn. A turn is for the module's time, so nobody holds one while a body arrives
+//    (`whileReading`): a few slow uploads would otherwise keep every other library out.
 import { createHash } from 'node:crypto';
 
 export const ADMISSION_DEFAULTS = Object.freeze({
@@ -115,6 +116,7 @@ export class Admission {
     this.verifiers = new Map(); // keyId -> CryptoKey (least recently used dropped past 4,096)
     this.running = 0;
     this.waiting = []; // { resolve, reject, timer }
+    this.turns = new WeakMap(); // request -> { held }, for a request that takes turns
     this.counters = { admitted: 0, badSignature: 0, keyLimited: 0, signerLimited: 0, shed: 0, queued: 0 };
   }
 
@@ -165,16 +167,30 @@ export class Admission {
       }
     }
     const queued = !UNQUEUED.has(section) && !(section === 'changes' && url.searchParams.has('wait'));
-    if (queued) await this.turn(req);
+    const turn = { held: false };
+    if (queued) { await this.turn(req); turn.held = true; this.turns.set(req, turn); }
     this.counters.admitted += 1;
     let ended = false;
     return (status) => {
       if (ended) return;
       ended = true;
-      if (queued) this.next();
+      this.turns.delete(req);
+      if (turn.held) this.next();
       // Only a call the module allowed is charged to its signer.
       if (signer && status < 400) this.bySigner.get(signer, Date.now()).tokens -= 1;
     };
+  }
+
+  /** Read a request's body (`read`) without its turn, and take a turn again once it is here. */
+  async whileReading(req, read) {
+    const turn = this.turns.get(req);
+    if (!turn?.held) return read();
+    turn.held = false;
+    this.next();
+    const body = await read();
+    await this.turn(req);
+    turn.held = true;
+    return body;
   }
 
   turn(req) {

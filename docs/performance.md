@@ -74,6 +74,7 @@ built again for each type.
 
 Without its names a stack trace shows `wasm-function[123]`. The module cargo leaves in the target
 directory keeps them.
+
 # A home under a crowd (5 December 2026)
 
 The load driver (`relay/test/load/rush.js`, fixture from the ignored test `write_load_fixture`)

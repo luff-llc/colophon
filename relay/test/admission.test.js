@@ -2,8 +2,19 @@
 // key and per signer, turns and shedding. Unit tests on the class, with real P-256 signatures.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Admission, admissionOptions, parseCall } from '../admission.js';
+import { startRelay } from '../relay.js';
+
+const target = process.env.CARGO_TARGET_DIR ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '../../target');
+const wasm = process.env.COLOPHON_HOME_WASM ?? path.join(target, 'wasm32-unknown-unknown/release/colophon_home_wasm.wasm');
+if (!existsSync(wasm) && process.env.CI) throw new Error(`CI: the home module is missing (${wasm}); run scripts/test-home.sh, which builds it`);
 
 class HttpError extends Error {
   constructor(status, message, headers = {}, body) { super(message); this.status = status; this.headers = headers; this.body = body; }
@@ -119,4 +130,43 @@ test('done is idempotent', async () => {
   const done = await a.admit(req(), 'records', url);
   done(200); done(200);
   assert.equal(a.stats().running, 0);
+});
+
+test('a body gives its turn away while it arrives and takes one again when it is here', async () => {
+  const a = new Admission({ maxInFlight: 1, queueMs: 20 }, HttpError);
+  const slow = req(); let arrive;
+  const done = await a.admit(slow, 'requests', url);
+  const body = a.whileReading(slow, () => new Promise((resolve) => { arrive = resolve; }));
+  const other = await a.admit(req(), 'head', url);
+  arrive('body');
+  await assert.rejects(body, { status: 503 }, 'the turn is taken: it waited as any other');
+  done(503);
+  assert.equal(a.stats().running, 1, 'what holds no turn gives none back');
+  other(200);
+  assert.equal(a.stats().running, 0);
+});
+
+// Asking to join is open to anyone, so anyone can send its body a byte at a time, or in pieces that never end.
+test('slow uploads to one library keep no other library waiting', { skip: existsSync(wasm) ? false : `build the module first (${wasm})` }, async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'colophon-admission-'));
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const slot = (name, digit) => ({ home: true, base: `https://${name}.example`, account: digit.repeat(64) });
+  const running = await startRelay({ port: 0, dataDir: dir, tickMs: 0, libraries: { a: slot('a', 'a'), b: slot('b', 'b') },
+    home: { wasm, key: await crypto.subtle.exportKey('jwk', pair.privateKey) }, admission: { maxInFlight: 2, queueMs: 200 } });
+  const sockets = [];
+  const open = (head) => new Promise((resolve, reject) => {
+    const socket = net.connect(running.port, '127.0.0.1', () => { socket.write(`${head}\r\nHost: a\r\n`); resolve(socket); });
+    socket.on('error', reject); socket.resume(); sockets.push(socket);
+  });
+  const head = () => fetch(`http://127.0.0.1:${running.port}/v1/libraries/b/head`);
+  try {
+    assert.equal((await head()).status, 404, 'a home that is not appointed yet');
+    for (let i = 0; i < 2; i++) (await open('POST /v1/libraries/a/requests HTTP/1.1')).write('Content-Type: application/json\r\nContent-Length: 100\r\n\r\n{');
+    for (let i = 0; i < 2; i++) (await open('GET /v1/libraries/a/requests HTTP/1.1')).write('Transfer-Encoding: chunked\r\n\r\n');
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    assert.equal((await head()).status, 404, 'not 503');
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await running.close(); await rm(dir, { recursive: true, force: true });
+  }
 });

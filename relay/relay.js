@@ -620,7 +620,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
     if (hook) await hook(point);
   };
   const effective = { ...DEFAULT_LIMITS, ...limits };
-  const readBody = (req, max) => receiveBody(req, max, effective, clientAddress(req));
+  const readBody = (req, max) => admission.whileReading(req, async () => receiveBody(req, max, effective, clientAddress(req)));
   function readBatchBody(req, url) {
     if (req.method !== 'POST') throw new HttpError(405, 'Method not allowed', { allow: 'POST' });
     if (url.search) throw new HttpError(400, 'Record URLs take no query');
@@ -752,7 +752,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
           s.home = new HomeSlot({
             slot: s, wasm: homeModule, key: homeKey, base: homeSlots.get(name).base, account: homeSlots.get(name).account,
             clock, resolve, tracing, sender, stream: streamOptions(streamOptionsIn), scheduled: tickMs > 0,
-            deps: { HttpError, send, readBody, readBatchBody, serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding, disk,
+            deps: { HttpError, send, readBody, readBatchBody, whileReading: (req, read) => admission.whileReading(req, read), serveBatch, clampInt, clientAddress, isJsonType, reach, firstChanges, serveChanges, serveRecord, forwarding, disk,
               // A paid slot's kinds of data (its provisioning row's `by.kinds`); undefined is every kind.
               kinds: () => table.get(name)?.by?.kinds },
             limits: { ...effective, requestsPerMinute: effective.requestsPerMinute ?? 0 },
