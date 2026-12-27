@@ -456,7 +456,7 @@ struct Home {
     pend_entries: usize,
     /// Receipts (by SHA-256 hex) already submitted to this home.
     sent_receipts: BTreeSet<String>,
-    /// Records by others that this device gave the home because its own are measured from them. Nobody sent those as a
+    /// Records by others that this device sends the home because its own are measured from them. Nobody sent those as a
     /// change, so they don't count as sent ([`State::at_a_home`]).
     built_on: BTreeSet<String>,
     /// Writers of whose records without effect the home takes no more until then ([`AccountEngine::spares`]).
@@ -629,7 +629,7 @@ pub struct SavedHome {
     /// What the home said it reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reads: Option<u32>,
-    /// Records by others that this device gave it because its own are measured from them.
+    /// Records by others that this device sends it because its own are measured from them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     built_on: BTreeSet<String>,
 }
@@ -1977,7 +1977,10 @@ impl<S: RecordSource> Engine<S> {
         let push = |engine: &mut Self, p: String| engine.plan_push_path(home, endpoint, p, blobs, (prefix.as_ref(), &held, &chunks));
         let stays: Vec<String> = paths.into_iter().filter_map(|p| (!push(self, p.clone())).then_some(p)).collect();
         for p in self.built_on(home, endpoint, of_others, &stays) {
-            push(self, p);
+            // Noted before it is sent: the app may stop before it hears that the home has it.
+            if push(self, p.clone()) {
+                self.home_mut(home).built_on.insert(p);
+            }
         }
         Ok(())
     }
@@ -4596,14 +4599,7 @@ impl<S: RecordSource> Engine<S> {
                 } else {
                     sha.to_string()
                 };
-                // 201: it had no such record. Of a member's own none is noted.
-                let others = matches!(self.account.identity(), Identity::Member(me)
-                    if clock_key(path).is_some_and(|(_, key)| key.1 != *me));
-                let h = self.home_mut(home);
-                h.remote.insert(path.to_string(), digest);
-                if r.status == 201 && others {
-                    h.built_on.insert(path.to_string());
-                }
+                self.home_mut(home).remote.insert(path.to_string(), digest);
             }
             412 if live => report.faults.push(Fault::Race {
                 home: home.into(),
