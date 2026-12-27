@@ -224,7 +224,7 @@ Heat is qualitative static analysis.
 The suite already caches some projections: 0.3 should preserve that behavior while removing
 whole-state copies across FFI. Legacy Android/Apple journal is a separate input format.
 
-## Proposed 0.3 design (24 kinds)
+## Proposed 0.3 design (25 kinds)
 
 Clean commands, v1. All payload unknown fields are retained per README; controls never become
 metadata. App/device-only gates remain for content installation, destructive actions, graph
@@ -252,6 +252,7 @@ validates bytes and current authorization. A missing blob is never a blank artic
 | `setAnswerVisibility` | `id,answer:ID,parents:Rev[],hidden:Bool` | DAG of reversible visibility; concurrent choices retained with conflict status. |
 | `reviseConnection` | `id,connection:ID,parents:Rev[],source,target:Endpoint,relation:enum,reason,retracted:Bool` | Immutable revision DAG with concurrent heads retained. An endpoint is `{item,source,annotation?}` for exact evidence or `{kind:"item",item}` for the occurrence itself. |
 | `setMagazineSubscription` | `id,publication:ID,status:enum,plan:enum;accessUntil:Instant?,expect:Rev?` | Per-publication CAS; retain full competing values instead of 0.1 generation tie-winner. No access credential. |
+| `setQueue` | `items:ID[],expect:Rev\|null;resolves:Rev[]?` | The one listening queue, in order: ≤200 unique item IDs, replaced whole at its exact revision (`null` before the first). A stale order changes nothing and is set aside, as an alternative with object and component `queue`; the newest 20 are kept. An order made with those in view names them in `resolves` (≤20), and they are gone once it takes effect: the app shows the person both, merges or drops, and writes once. An ID may name an item this copy does not have yet. There is one queue for the library, and whoever may write here replaces it for everyone. Agents and servers only suggest it (`proposeOnly`; one signed all the same is left out of the fold), and the first one is a person's (`firstIsYours`); what an agent's order names in `resolves` stays. Refused until every app on the library is known to read it (reading level 8, [older-builds.md](../older-builds.md)). |
 | `retainSourceMetadata` | `id,item,kind:readerMetadata\|externalExcerpt,value:JSON,raw:Blob` | Typed source-only record, immutable raw provenance; item has no original until explicit attach. Value validated with declared model version. |
 | `attachOriginal` | `item,metadata:ID,manifest:SourceManifest,expect:Rev,expectActivity:Rev` | Exact metadata/source/activity; reviewed source transition; no invented annotation anchors. |
 | `retainImages` | `item,source:ID,assets:ImageAsset[],coverage:ImageCoverage,expect:Rev` | Atomic source-head check, immutable source candidates and bounded blobs; unavailable download status separate. |
@@ -330,6 +331,7 @@ values retrieved only by single-record queries. Any head array too large returns
 | `connections(item?:ID,includeRetracted:Bool=false,cursor?,limit?)` | Page `{id,source,target,relation,reasonPreview,retracted,heads,conflicted}` | Connections list/history, touched/ID |
 | `connection(id,revision?:Rev)` | `{current:ConnectionRevision?,heads,headCount,conflicted}` | Full reason, endpoints and extensions. A revision ID or operation ID selects a specific revision. Without a revision, `current` is null when heads conflict. |
 | `subscriptions(publication?:ID,cursor?,limit?)` | Page `{publication,status,plan,accessUntil?,revision,alternativeCount}` | Magazine subscription panels; publication/ID |
+| `queue()` | `{revision,items:[{id,title,url?}]}`, in queue order | Up Next, whole and never paged; deleted and unknown items are left out, and stay in the record until the next `setQueue`. Orders set aside: `conflicts(object:"queue",component:"queue")`; an item may have the ID `queue` too, so name the component |
 | `conflicts(object:ID,component?:Text,cursor?,limit?)` | Page `{operation,reason,expected?,found?,candidate,attribution,historical}` | Item/source/view/connection/subscription alternatives and migration diagnostics |
 
 Long content text is read through a host `sourcePassages(source,cursor,limit≤100)` or PDF-page

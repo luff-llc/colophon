@@ -151,6 +151,10 @@ pub(super) fn payload(op: &AdmittedOperation) -> Result<()> {
                 "emptyTagTargets",
             )?;
         }
+        "setQueue" => {
+            unique(&p["items"], "")?;
+            unique(&p["resolves"], "")?;
+        }
         "followFeed" | "organizeFeed" => {
             for path in arr(&p["folders"]) {
                 ensure(
