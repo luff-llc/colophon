@@ -2,9 +2,11 @@
 #![allow(clippy::unwrap_used, clippy::too_many_arguments)]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
+use colophon_core::v05::encoding::digest;
 use colophon_core::v05::engine::exchange::only::{RecordSend, SendState};
 use colophon_core::v05::engine::exchange::{Fault, Method, Request, Response, Step};
 use colophon_core::v05::engine::Engine;
+use colophon_core::v05::records::OperationHeader;
 use serde_json::{json, Value};
 use support::*;
 
@@ -189,6 +191,9 @@ fn an_earlier_one_that_waits_is_named_and_none_goes() {
     let two = w.follow("two");
     let three = w.follow("three");
     let apart = w.save("apart");
+    // How a record names the one before, which tells it apart also where its clock doesn't.
+    let header = |id: &str| OperationHeader::parse(&w.src.get(&w.path(id)).unwrap()).unwrap().0;
+    assert_eq!(header(&two).previous, Some(digest(&header(&one).body)));
     w.only(&[&three, &apart]);
     assert_eq!(w.pass(), (vec![], vec![]));
     assert_eq!(w.state(&three), stays("earlier", &[&one, &two]));

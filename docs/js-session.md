@@ -227,9 +227,10 @@ runs `sendOnly` refuses.
   next one written is held back again. There is no call that gives such a record up.
 - **`sent` is the home's word that it took the record**, not that anyone read it. `sentWithoutEffect` is kept apart: the home
   keeps the record and the library's rules give it none. After `noAnswer` the home may have it; send it again.
-- **The stop is the caller's to keep.** Restoring or joining the library again starts the background
-  exchange, and a stream host sends everything at each wake. And while nothing but `sendOnly` runs, a change of the library that waits for its home
-  is not recorded, and lapses five minutes after it was made: run `syncNow` when there is one.
+- **The stop is the caller's to keep.** Restoring or joining the library again starts the background exchange, and a stream
+  host sends everything at each wake. A host account of your own, not from `accountOf`, says so with `listens`, or
+  `sendOnly` can't know of it. And while nothing but `sendOnly` runs, a change of the library that waits for its home is not
+  recorded, and lapses five minutes after it was made: run `syncNow` when there is one.
 - `names` lists records it speaks of that still wait here, such as the suggestion that an answer answers.
 
 **However a pass ends that is not `Done`, it ends in `exchange_abort`:** a transport failure, an engine error, a bound,
