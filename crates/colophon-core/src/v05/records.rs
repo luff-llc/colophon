@@ -388,7 +388,7 @@ pub struct NamespaceView {
     pub fork_seq: Option<u64>,
     /// The current epoch of the namespace at the cited seq.
     pub epoch_at_cited: u64,
-    /// The highest earlier admitted clock in the namespace.
+    /// The highest clock the bound of 1,024 is measured from ([`Reach`]).
     pub highest_clock: u64,
 }
 /// An admission decision before opening (§11.5 steps 1–8).
@@ -476,6 +476,9 @@ pub(crate) fn may_resolve(
                 == Admission::Admitted)
 }
 
+/// How far above the highest clock before it that counts a record's may be (§11.4).
+pub(crate) const CLOCK_AHEAD: u64 = 1_024;
+
 /// §11.5 steps 1–8, in order, after the signature, binding, format and path checks.
 pub fn admit(header: &OperationHeader, author: &AuthorView, ns: &NamespaceView) -> Admission {
     let needed = match header.level {
@@ -509,7 +512,7 @@ pub fn admit(header: &OperationHeader, author: &AuthorView, ns: &NamespaceView) 
     if header.epoch != ns.epoch_at_cited {
         return Admission::Refused(Reason::WrongEpoch);
     }
-    if header.clock > ns.highest_clock.saturating_add(1_024) {
+    if header.clock > ns.highest_clock.saturating_add(CLOCK_AHEAD) {
         return Admission::Refused(Reason::ClockJump);
     }
     if author.writes_left == Some(0) {
@@ -721,6 +724,8 @@ struct RevokeInfo {
 #[derive(Clone, Debug)]
 pub struct RecordAuthority {
     modules: crate::domain::ModuleRegistry,
+    /// The paths of records held whose clocks don't count here, as no home has them.
+    uncounted: std::sync::Arc<BTreeSet<String>>,
     state: State,
     authority_seq: u64,
     fork_seq: Option<u64>,
@@ -757,6 +762,16 @@ impl RecordAuthority {
         self
     }
 
+    /// Judge as if the clocks of the records at these paths counted for nothing.
+    pub(crate) fn leaving_uncounted(mut self, uncounted: std::sync::Arc<BTreeSet<String>>) -> Self {
+        self.uncounted = uncounted;
+        self
+    }
+
+    pub(crate) fn uncounted(&self) -> &std::sync::Arc<BTreeSet<String>> {
+        &self.uncounted
+    }
+
     /// Whether the law lets this record's author write it at the record's own date, as
     /// a reader judges it, for a home that stores it. An error where that turns on a rule this
     /// version cannot run. Yes for what only a reader that holds the other records can judge: one
@@ -787,6 +802,31 @@ impl RecordAuthority {
             needed,
             header.created.1,
         ))
+    }
+
+    /// Whether member `id` may hand records of `namespace` to a home now ([`crate::v05::calls::verify_home_write`]).
+    pub fn member_may_store(&self, id: &str, namespace: &str, at_ms: i64) -> bool {
+        [Access::Propose, Access::Write].into_iter().any(|need| self.state().may_store(id, namespace, need, at_ms))
+    }
+
+    /// Whether this record's writer may write there now at the record's level. A home takes as many of those as come:
+    /// the writer could hand them in itself.
+    pub fn writer_may_now(&self, header: &OperationHeader, at_ms: i64) -> bool {
+        let need = match header.level {
+            Level::Write => Access::Write,
+            Level::Propose => Access::Propose,
+        };
+        let held = |m: &MemberRecord| m.revoked_seq.is_none()
+            && m.terms.records().is_some_and(|r| r.iter().any(|e| e.namespace == header.namespace && e.access >= need));
+        self.member(&header.author).is_some_and(held)
+            && self.state().member_granted_at(&header.author, false, at_ms)
+            && self.state().could_write(&header.author, &header.namespace, need, at_ms)
+    }
+
+    /// Whether the law's own rules name this key, for more than recovery: it decides what the library is, and a home
+    /// sets it no limits of its own.
+    pub fn keeps_the_library(&self, id: &str) -> bool {
+        self.state().controller_in_law(id)
     }
 
     /// What the law says of a member's record at its date: the law before entry `seq`, or
@@ -1030,6 +1070,7 @@ impl RecordAuthority {
         let before = state.asks_before().map(|seq| (seq, std::sync::OnceLock::new())).collect();
         Ok(Self {
             modules: Default::default(),
+            uncounted: Default::default(),
             authority_seq: verdict.branch.len() as u64,
             state,
             fork_seq,
@@ -1573,6 +1614,8 @@ pub struct Judged {
     /// The header passed §11.5 steps 1–8 and so reserved a budget slot and counted its clock,
     /// whatever opening then found.
     pub reserved: bool,
+    /// Whether the clocks of later records are measured from this one's.
+    pub(crate) reach: Reach,
     /// The previous header digest, or `None` when this header starts a chain.
     pub previous: Option<String>,
     /// The header carries a live stamp (a retained copy of a replaceable revision).
@@ -1589,7 +1632,7 @@ pub struct Judged {
     pub(crate) owners: bool,
 }
 impl Judged {
-    fn invalid(path: &str, why: Failure) -> Self {
+    pub(crate) fn invalid(path: &str, why: Failure) -> Self {
         Self {
             path: path.to_string(),
             outcome: Outcome::Invalid(why.code()),
@@ -1602,6 +1645,7 @@ impl Judged {
             plaintext: None,
             folded: false,
             reserved: false,
+            reach: Reach::None,
             previous: None,
             live: false,
             created_ms: 0,
@@ -1958,31 +2002,49 @@ struct JudgeEnv<'a> {
     /// of each writing permission that ended.
     kept: &'a KeptSets,
 }
-/// What the walk in fold order carries from one candidate to the next: the highest admitted
-/// clock per namespace, the budget slots reserved per author, and the `(author, id)` pairs
+/// How a record stands to the bound on clocks (§11.4): a clock is at most 1,024 above the highest
+/// one before it that counts here.
+///
+/// In a 1.0 library every record counts that is signed by someone who is or was a member and cites
+/// no entry before the one that let it in, whatever else is said of it. So what one writer's records
+/// come to later, when it is out or its permission changes, moves nobody else's. In a library from
+/// before 1.0 the admitted ones count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// It doesn't count.
+    #[default]
+    None,
+    /// It counts, and is within the bound: the ones after it are measured from it.
+    Counts,
+    /// It would count, and is itself too far ahead. A record placed before it can change that.
+    TooFar,
+}
+
+/// What the walk in fold order carries from one candidate to the next: the highest clock that
+/// counts ([`Reach`]) per namespace, the budget slots reserved per author, and the `(author, id)` pairs
 /// that authenticated.
 #[derive(Clone, Default)]
 struct WalkState {
     highest: BTreeMap<String, u64>,
     reserved: BTreeMap<String, BTreeSet<String>>,
     authentic: BTreeSet<(String, String)>,
-    /// The fold positions of the records that reserved a slot, by namespace: the highest clock
+    /// The fold positions of the records whose clock counts, by namespace: the highest clock
     /// before a position is the clock of the last of these before it.
-    reserved_keys: BTreeMap<String, BTreeSet<FoldKey>>,
-    /// The fold positions of the records refused `clockJump`, by namespace: the only records a
-    /// record inserted before them can change the verdict of (the bound only loosens).
+    counted_keys: BTreeMap<String, BTreeSet<FoldKey>>,
+    /// The fold positions of the records that are too far ahead, by namespace: the only records a
+    /// record inserted before them can change anything of (the bound only loosens).
     jump_keys: BTreeMap<String, BTreeSet<FoldKey>>,
 }
 impl WalkState {
     /// Note what the judgement of the candidate at `key` added to the walk.
     fn note(&mut self, key: &FoldKey, ns: &str, j: &Judged) {
-        if j.reserved {
-            self.reserved_keys
+        if j.reach == Reach::Counts {
+            self.counted_keys
                 .entry(ns.to_string())
                 .or_default()
                 .insert(key.clone());
         }
-        if j.outcome == Outcome::Refused(Reason::ClockJump.as_str()) {
+        if j.reach == Reach::TooFar || j.outcome == Outcome::Refused(Reason::ClockJump.as_str()) {
             self.jump_keys
                 .entry(ns.to_string())
                 .or_default()
@@ -2032,6 +2094,7 @@ fn judge_candidate(
         plaintext: None,
         folded: false,
         reserved: false,
+        reach: Reach::None,
         previous: hd.previous.clone(),
         live: hd.live.is_some(),
         created_ms: hd.created.1,
@@ -2050,6 +2113,17 @@ fn judge_candidate(
         j.outcome = Outcome::Refused("notGranted");
         return j;
     };
+    let highest_clock = st.highest.get(&hd.namespace).copied().unwrap_or(0);
+    let mut count = |j: &mut Judged| {
+        j.reach = if hd.clock <= highest_clock.saturating_add(CLOCK_AHEAD) { Reach::Counts } else { Reach::TooFar };
+        if j.reach == Reach::Counts {
+            st.highest.insert(hd.namespace.clone(), highest_clock.max(hd.clock));
+        }
+    };
+    let left_out = auth.uncounted.contains(&c.path);
+    if auth.state().is_v1() && hd.authority >= member.granted_seq && !left_out {
+        count(&mut j);
+    }
     let needed = match hd.level {
         Level::Write => Access::Write,
         Level::Propose => Access::Propose,
@@ -2149,7 +2223,7 @@ fn judge_candidate(
         authority_seq: auth.authority_seq(),
         fork_seq: auth.fork_seq(),
         epoch_at_cited: auth.epoch_at(&hd.namespace, cited).unwrap_or(0),
-        highest_clock: st.highest.get(&hd.namespace).copied().unwrap_or(0),
+        highest_clock,
     };
     match admit(hd, &author_view, &ns_view) {
         Admission::Refused(r) => j.outcome = Outcome::Refused(r.as_str()),
@@ -2158,12 +2232,13 @@ fn judge_candidate(
         Admission::Admitted => {
             // Step 8: reserve, and count the clock, whatever opening finds.
             j.reserved = true;
+            if j.reach == Reach::None && !left_out {
+                count(&mut j);
+            }
             st.reserved
                 .entry(hd.author.clone())
                 .or_default()
                 .insert(hd.id.clone());
-            let h = st.highest.entry(hd.namespace.clone()).or_insert(0);
-            *h = (*h).max(hd.clock);
             match env.keys.get(&env.account, &hd.namespace, hd.epoch) {
                 None => j.outcome = Outcome::Held("unavailable"),
                 Some(key) => {
@@ -3171,7 +3246,7 @@ pub(crate) fn judge_extend(
                 // A record placed before the last one walked in its namespace changes the
                 // highest clock the records after it read, and no more: a record after it
                 // passed the clock bound with a lower highest clock and passes with a higher
-                // one, so only a record refused `clockJump` after it can change its verdict.
+                // one, so only for a record too far ahead after it can anything change.
                 if ns_last.get(&c.header.namespace).is_some_and(|k| key <= *k)
                     && last
                         .state
@@ -3223,11 +3298,11 @@ pub(crate) fn judge_extend(
         let late = last.ns_last.get(ns).is_some_and(|k| key <= *k);
         let jd = if late {
             // Judged at its place: the highest clock before it is that of the last record
-            // that reserved a slot before it, and nothing else of the walk is read (its
+            // that counts before it, and nothing else of the walk is read (its
             // author holds no budget and its ID is new, checked above).
             let before = last
                 .state
-                .reserved_keys
+                .counted_keys
                 .get(ns)
                 .and_then(|s| s.range(..&key).next_back())
                 .map_or(0, |k| k.0);
@@ -3238,7 +3313,7 @@ pub(crate) fn judge_extend(
                 last.state.reserved.entry(a).or_default().extend(ids);
             }
             last.state.authentic.extend(at.authentic);
-            if jd.reserved {
+            if jd.reach == Reach::Counts {
                 let h = last.state.highest.entry(ns.clone()).or_insert(0);
                 *h = (*h).max(c.header.clock);
             }

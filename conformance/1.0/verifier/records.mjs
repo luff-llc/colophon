@@ -4,7 +4,7 @@
 // What is not read here is in `NOT_READ` (history.mjs).
 import { createDecipheriv } from "node:crypto";
 import { openEpoch, isNamespace } from "./epochs.mjs";
-import { MORE, NotRead, bytes, memberGranted, outputID, more, ownersAt, readBody, readBatch, readFile, sha, signed, mayWrite } from "./history.mjs";
+import { MORE, NotRead, bytes, memberGranted, outputID, more, ownersAt, readsAt, readBody, readBatch, readFile, sha, signed, mayWrite } from "./history.mjs";
 import { KIND, SUGGESTION, foldGroups, hasShape, kindAt, kindsNow, readSuggestion } from "./kinds.mjs";
 import { Refused, canonical, closed, isObject, isShallow, need, own } from "./law.mjs";
 import { ACCESS, date } from "./terms.mjs";
@@ -204,7 +204,7 @@ function answered(s, ops) {
     const yes = op.plain.kind === "colophon.accept";
     for (const id of new Set(op.plain.payload.proposals)) {
       const p = proposals.get(id);
-      if (!p || op.h.clock <= p.op.h.clock || op.member.held?.answers(p.op.plain, op.h.namespace, yes) === false) continue;
+      if (!p || op.h.clock <= p.op.h.clock || op.member.held?.answers(p.op.plain, readsAt(op.member, op.h.namespace, op.h.authority), yes) === false) continue;
       const settles = maySettle(s, p.op, op, yes);
       const takesBack = !settles && !yes && op.h.author === p.op.h.author && p.state === "pending";
       if (!(settles || takesBack) || (p.state !== "pending" && !p.takenBack)) continue;
@@ -262,10 +262,14 @@ function readSection(s, world, name, read, held, reader, say, spent) {
   if (!documents) throw new NotRead("sectionsWithoutKinds");
   const keys = s.epochs[name].map((_, i) => openEpoch(s, { ...reader, namespace: name, epoch: i + 1 }));
   const seen = new Set();
+  // What a clock is measured from.
   let highest = 0;
   const ops = [];
   for (const op of read) {
     const { h, member } = op;
+    // It counts from the entry that let its writer in, whatever else is said of it.
+    const tooFar = h.clock > highest + RECORD.clockAhead;
+    if (!tooFar && h.authority >= member.seq) highest = h.clock;
     const created = date(h.created);
     const { since, asked } = closedSince(s, op, held);
     if (since === "unavailable") {
@@ -282,7 +286,8 @@ function readSection(s, world, name, read, held, reader, say, spent) {
       say(op.at, since === "maybe kept" ? "held:unavailable" : "newerFormat");
       continue;
     }
-    const access = member.reads.find((r) => r.namespace === name)?.access;
+    const given = readsAt(member, name, h.authority);
+    const access = given?.access;
     if (says !== "yes" || member.seq > h.authority || ACCESS.indexOf(access) < ACCESS.indexOf(h.level)) {
       say(op.at, "refused:notGranted");
       continue;
@@ -307,7 +312,7 @@ function readSection(s, world, name, read, held, reader, say, spent) {
       continue;
     }
     op.owners = isOwners(s, op, held);
-    if (h.clock > highest + RECORD.clockAhead) {
+    if (tooFar) {
       say(op.at, "refused:clockJump");
       continue;
     }
@@ -318,7 +323,6 @@ function readSection(s, world, name, read, held, reader, say, spent) {
       continue;
     }
     spent.set(h.author, used.add(h.id));
-    highest = Math.max(highest, h.clock);
     const key = keys[h.epoch - 1];
     if (!key) {
       say(op.at, "held:unavailable");
@@ -331,7 +335,7 @@ function readSection(s, world, name, read, held, reader, say, spent) {
       // Said before anything about what the record holds: a later version may hold something else.
       const known = op.later.length > 0 || op.plain.v !== RECORD.version ? undefined : readOwnKind(op, op.plain, true);
       need(known === undefined || !live, "a section with kinds has no live values");
-      need(member.held?.lets(op.plain, name) ?? true, "more than its terms let it", "outOfScope");
+      need(member.held?.lets(op.plain, given) ?? true, "more than its terms let it", "outOfScope");
       const kinds = known ? written(op).map((r) => kindAt(documents, r.kind, h.authority)) : [];
       need(known && kinds.every((kind) => (kind?.language ?? 1) <= KIND.language), "something this version does not have", "newerFormat");
       if (op.plain.kind === IMPORTED) {

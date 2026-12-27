@@ -36,11 +36,15 @@ public struct UnsentChange: Sendable, Equatable, Identifiable {
     public let newer: Newer?
     /// Why it can't be written again now.
     public internal(set) var refusal: Refusal?
+    /// Something this device wrote since has no effect for others until this one is picked, or until enough was written
+    /// there. Say so when asking.
+    public let holdsBack: Bool
 
     public init(id: String, namespace: String, kind: String, payload: Data, isSuggestion: Bool = false, created: String,
-                needs: [String] = [], newer: Newer? = nil, refusal: Refusal? = nil) {
+                needs: [String] = [], newer: Newer? = nil, refusal: Refusal? = nil, holdsBack: Bool = false) {
         self.id = id; self.namespace = namespace; self.kind = kind; self.payload = payload; self.isSuggestion = isSuggestion
         self.created = created; self.needs = needs; self.newer = newer; self.refusal = refusal
+        self.holdsBack = holdsBack
     }
 
     /// What someone wrote to the same record since.
@@ -125,7 +129,8 @@ extension UnsentChanges {
             let refusal = try (fields["refused"] as? [String: Any]).map { try UnsentChange.Refusal(fields: $0) }
             return UnsentChange(id: try text(fields, "id"), namespace: try text(fields, "namespace"), kind: try text(fields, "kind"),
                                 payload: try encoded(fields["payload"]), isSuggestion: fields["suggestion"] as? Bool ?? false,
-                                created: try text(fields, "created"), needs: fields["needs"] as? [String] ?? [], newer: newer, refusal: refusal)
+                                created: try text(fields, "created"), needs: fields["needs"] as? [String] ?? [], newer: newer, refusal: refusal,
+                                holdsBack: fields["holdsBack"] as? Bool ?? false)
         }
     }
 }

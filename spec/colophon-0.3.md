@@ -317,7 +317,7 @@ never flattened. `expect` and `seek` are command controls, not persisted object 
 An optional stale `expect` records a complete attributed alternative in `conflicts`. Edits
 without `expect` apply in agreed order. Built-in queries include compatibility `read`,
 single-object lookups and bounded collection pages;
-the additive local API and query names are documented in [the engine contract](../docs/engine.md).
+the additive local API and query names are documented in the documentation of the crate `colophon-core`.
 
 | Namespace | Kind | Required payload | Optional defined fields |
 | --- | --- | --- | --- |
@@ -431,7 +431,7 @@ before the content replay pass; sessions MUST NOT replay history once before unl
 unlock. Observed provider bytes are temporary staging, released after admission; later resets and
 audits read the current coherent provider source. Pending unpublished journal bytes remain available
 until persistence is acknowledged. Waiting-for-approval and denied sessions do not schedule an idle
-checkpoint; an explicit checkpoint may record their held state without granting access. See [the engine format/API](../docs/engine.md#storage-backed-engine-stage-2).
+checkpoint; an explicit checkpoint may record their held state without granting access. See the documentation of the crate `colophon-core`.
 
 SDK sessions distinguish first opening, waiting for download, ready, refreshing (usable
 verified content from the same connection is retained) and retry. Results MUST be bound to the
@@ -500,7 +500,8 @@ publication can confer imported-baseline semantics.
 
 Evidence and historical alternatives MUST be encrypted in their destination namespace and read
 only after current grant/expiry/revocation/key checks. The common bounded queries and the exact
-batch/revision encodings are defined in [engine3's engine contract](../docs/engine.md#engine3-authenticated-import-storage-and-blobs).
+batch encodings are defined by the cases in `conformance/1.0/import`, and how a file is sealed by `files` in
+`conformance/1.0/format.json`.
 Rejected old writes MUST NOT enter effective domain state through the overlay. Earlier-source
 reconciliation is additive: retain previous/current evaluated outcomes and imported component
 heads as alternatives, preserving native edits and immutable signed destination history.

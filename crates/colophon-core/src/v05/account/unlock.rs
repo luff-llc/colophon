@@ -366,6 +366,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &BTreeMap::new(),
+                uncounted: &self.uncounted,
             },
             None,
             None,

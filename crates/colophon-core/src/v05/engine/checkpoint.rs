@@ -13,7 +13,7 @@
 //! The header is sealed ([`super::seal`]) under the host's device-held key and bound to the account, the identity
 //! and the namespace scope; each part beside it is sealed under its own name too. Anything else means a cold open.
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The checkpoint format.
 pub const FORMAT: u32 = 9;
@@ -53,6 +53,12 @@ pub struct Body {
     /// answers before the load only when the listing names exactly these paths and the part is that long.
     #[serde(default)]
     pub covered: BTreeMap<String, Cover>,
+    /// The records held whose clocks didn't count here: the folds were made without them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub uncounted: BTreeSet<String>,
+    /// What an earlier key of this device left, and the person picked to be written again: it may go to a home.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub picked: BTreeSet<String>,
     /// Every sealed part of this saved state, by name: its seal's tag (hex), which names one sealing exactly.
     #[serde(default)]
     pub parts: BTreeMap<String, String>,

@@ -306,9 +306,12 @@ fn immediate_rule(
             Ok(state.immediate_signature_rule(kind.name()))
         }
         Kind::Keyring { .. } | Kind::Vault { .. } | Kind::Suspend { .. } if state.adopted() => {
-            let alone = !state.is_v1() || !matches!(kind, Kind::Vault { .. }) || signers.len() == 1;
-            require(alone, "vault: one signer")?;
+            let vault = matches!(kind, Kind::Vault { .. });
+            require(state.is_v1() || !vault || signers.len() == 1, "vault: one signer")?;
             state.check_immediate_votes(kind.name(), signers, issued_ms)?;
+            if state.is_v1() && vault && !signers.iter().any(|id| state.controller_may_read(id, issued_ms)) {
+                return Err(bad_signature("a vault is made only by who may read with it"));
+            }
             Ok(if matches!(kind, Kind::Suspend { .. }) {
                 AuthorityRule::Suspend
             } else {
@@ -575,7 +578,7 @@ pub fn prepare_signed(
         ));
     }
     if let Kind::Vault { slots, .. } = &kind {
-        validate_vault_entry_slots(&state.keyring().controllers, slots, &signers[0])?;
+        validate_vault_entry_slots(&state.keyring().controllers, slots, signers)?;
     }
     if let Kind::Keyring { keyring } = &kind {
         let new = Keyring::parse_kept(keyring.clone(), 0, state.is_v1())?;

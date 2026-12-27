@@ -4698,6 +4698,78 @@ fn kinds_v2_read(account: &Account) -> Value {
     }
 }
 
+/// Before 1.0 a clock is measured from the records that count. An agent far ahead that goes with nothing kept would
+/// take what others wrote after it along, so that change is not written.
+#[test]
+fn an_older_library_keeps_an_agent_that_others_wrote_after() {
+    let (mut f, agent, later) = an_agent_that_others_wrote_after();
+    let before = f.account.head();
+    let (nothing, everything) = (RevokeKeep::Nothing, RevokeKeep::Everything);
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&agent, &nothing, &[f.d.clone()], seed).unwrap();
+    let signatures = f.host.sign(action.steps());
+    let refused = f.account.finish(action, signatures).unwrap_err();
+    assert!(refused.to_string().contains("keep what this member"), "{refused}");
+    assert_eq!(f.account.head(), before);
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&agent, &everything, &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let held = f.account.records().iter().find(|r| r.path == later).unwrap();
+    assert_eq!(f.account.verdict_of(&held.path, &held.bytes).unwrap(), "admitted");
+}
+
+/// A library from before 1.0 with an agent that wrote as far ahead as it may, and a phone's record after it.
+fn an_agent_that_others_wrote_after() -> (Fixture, String, String) {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let agent = f.host.identity(30);
+    admit(&mut f, &agent, "Claude", "agent", agent_terms("write"), agent_terms("write"));
+    let write = |f: &mut Fixture, by: &str, clock: Option<u64>| {
+        let (now, objects) = (f.account.now_ms(), f.account.objects().clone());
+        let auth = RecordAuthority::from_objects(&objects, now).unwrap();
+        let request = auth.epoch_seal_request("notes", 1, &agent).unwrap();
+        let dh = f.host.ids[&agent].agree(&request.enc).unwrap();
+        let mut keys = EpochKeys::new();
+        keys.insert(auth.open_epoch("notes", 1, &agent, &dh).unwrap()).unwrap();
+        let payload = json!({"title": "A note", "text": "Text"});
+        let spec = OperationSpec { namespace: "notes", author: by, level: Level::Write, kind: "create", payload, clock };
+        let prepared = prepare_operation(&objects, f.account.records(), &keys, now, &spec, f.host.fresh()).unwrap();
+        let signature = f.host.sign(&[prepared.step().clone()]).remove(0);
+        let record = prepared.finish(signature).unwrap();
+        let record = HeldRecord { path: record.path, bytes: record.envelope };
+        kinds_v2_merge(f, record.clone());
+        record.path
+    };
+    write(&mut f, &agent, Some(1_024));
+    let phone = f.host.identity(31);
+    admit(&mut f, &phone, "Phone", "device", agent_terms("write"), agent_terms("write"));
+    let later = write(&mut f, &phone, None);
+    (f, agent, later)
+}
+
+/// Somebody else has the agent's key, and wrote far ahead: the person sees what would be lost and goes ahead.
+#[test]
+fn an_older_library_puts_an_agent_out_although_records_lose_their_effect() {
+    let (mut f, agent, later) = an_agent_that_others_wrote_after();
+    let remove = |f: &mut Fixture| {
+        let seed = f.host.fresh();
+        let action = f.account.begin_revoke(&agent, &RevokeKeep::Nothing, &[f.d.clone()], seed).unwrap();
+        let signatures = f.host.sign(action.steps());
+        f.account.finish(action, signatures).map(|_| ())
+    };
+    let refused = remove(&mut f).unwrap_err();
+    assert!(refused.to_string().contains(&later), "{refused}");
+    let lost = f.account.would_lose().to_vec();
+    assert_eq!(lost, [later.clone()]);
+    f.account.lets_lose(["ops/another.json".to_owned()]);
+    remove(&mut f).unwrap_err();
+    f.account.lets_lose(lost);
+    remove(&mut f).unwrap();
+    assert!(f.account.would_lose().is_empty());
+    let held = f.account.records().iter().find(|r| r.path == later).unwrap();
+    assert_eq!(f.account.verdict_of(&held.path, &held.bytes).unwrap(), "refused:clockJump");
+}
+
 fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {
     let objects = f.account.objects().clone();
     kinds_v2_sign_kind(f, &objects, member, "task", payload)
@@ -7080,7 +7152,11 @@ fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
     assert!(matches!(evidence.change(), LawChange::Admit(_)));
     sign_law(&mut f, evidence);
     assert!(f.account.members().iter().any(|m| m.member.id == agent));
-    // It hands out no records, only the calls its own grant lists.
+    // It has a grant of its own, which says whether it hands calls on.
+    let law = law_in_force(&f);
+    let own = law.grants.iter().find(|g| g.id == agent).unwrap();
+    assert!(!own.pass_on);
+    // The approver hands out no records, only the calls its own grant lists.
     let more = json!({"member": agent, "records": [{"namespace": "notes", "access": "read"}]});
     let more = f.account.begin_admit("member.access", &more, std::slice::from_ref(&approver), Some(seed));
     assert!(more.is_err());
@@ -8075,9 +8151,59 @@ fn second_owner(f: &mut Fixture, id: &str) {
     assert_eq!(slots_of(f, id), 1);
 }
 
-/// A change to the vault is one owner's own: a second signature on it makes it no entry.
+/// Where owners decide together, a key that opens the vault can go as long as those that stay can
+/// make a new vault together.
 #[test]
-fn an_entry_for_the_vault_has_one_signer() {
+fn owners_who_decide_together_replace_the_vault_together() {
+    use colophon_law::Validator::{self, Key};
+    let mut f = create(&["notes"]);
+    let (owner, second, third) = (f.d.clone(), f.host.identity(60), f.host.identity(61));
+    second_owner(&mut f, &second);
+    second_owner(&mut f, &third);
+    let all = || vec![Key(owner.clone()), Key(second.clone()), Key(third.clone())];
+    let mut law = owned_by(&f, &owner);
+    law.use_ = Validator::AtLeast(1, all());
+    law.sensitive = Validator::AtLeast(2, all());
+    law.amend = Validator::AtLeast(2, all());
+    changes(&mut f, LawChange::Amend(law), &[], &owner);
+    let way = |id: &str| SlotPlan { controllers: vec![id.to_owned()], label: "Own".into() };
+    let two = [owner.clone(), second.clone()];
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = |f: &Fixture, by: &[String], ways: &[&str]| {
+        f.account.begin_rotate_vault_with_signers(by, seed, Some(ways.iter().map(|id| way(id)).collect()), entropy)
+    };
+    if f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring {
+        let action = rotate(&f, &two, &[&owner, &second, &third]).unwrap();
+        run(&mut f.account, &f.host, action);
+    }
+    assert_eq!(slots_of(&f, &third), 1);
+
+    // A host that can't collect their signatures writes no removal it couldn't finish.
+    let remove = json!({"key": third});
+    assert!(f.account.begin_act("key.remove", &remove, vec![], &two, None).is_err());
+    f.account.makes_vaults_together();
+    let evidence = f.account.begin_act("key.remove", &remove, vec![], &two, None).unwrap();
+    sign_law(&mut f, evidence);
+    assert!(f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring);
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = |by: &[String]| {
+        f.account.begin_rotate_vault_with_signers(by, seed, Some(vec![way(&owner), way(&second)]), entropy)
+    };
+    assert!(rotate(&two[..1]).is_err(), "one alone may not");
+    let action = rotate(&two).unwrap();
+    run(&mut f.account, &f.host, action);
+    assert!(!f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring);
+    assert_eq!((slots_of(&f, &owner), slots_of(&f, &second), slots_of(&f, &third)), (1, 1, 0));
+
+    // Of the two that are left neither can go: the other alone could make no vault.
+    let refused = f.account.begin_act("key.remove", &json!({"key": second}), vec![], &two, None);
+    assert!(refused.is_err());
+}
+
+/// A second signature that the law doesn't ask of a change to the vault takes nothing from it, and
+/// one by the same key adds nothing.
+#[test]
+fn an_entry_for_the_vault_may_have_two_signers() {
     use colophon_law::Validator;
     let mut f = create(&["notes"]);
     let (first, owner, second) = (f.d.clone(), f.host.identity(60), f.host.identity(61));
@@ -8104,8 +8230,11 @@ fn an_entry_for_the_vault_has_one_signer() {
     assert_eq!(standing(written.clone()), without + 1);
     let mut two: Value = serde_json::from_slice(&written).unwrap();
     assert!(String::from_utf8(STANDARD.decode(two["body"].as_str().unwrap()).unwrap()).unwrap().contains(r#""kind":"vault""#));
+    let mut twice = two.clone();
     two["cosignatures"] = json!([{"signer": second, "signature": also}]);
-    assert_eq!(standing(canonical(&two).unwrap()), without);
+    assert_eq!(standing(canonical(&two).unwrap()), without + 1);
+    twice["cosignatures"] = json!([{"signer": owner, "signature": twice["signature"]}]);
+    assert_eq!(standing(canonical(&twice).unwrap()), without);
 }
 
 #[test]
