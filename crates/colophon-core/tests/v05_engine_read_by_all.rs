@@ -6,7 +6,7 @@
 mod support;
 use colophon_core::domain::{AdmittedOperation, AuthorContext, DomainModule, ModuleRegistry, ModuleState, Spec};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{Identity, PendingAction, ToolCall};
+use colophon_core::v05::account::{set_fold_snapshot_interval, Identity, PendingAction, ToolCall};
 use colophon_core::v05::engine::exchange::{Method, Request, Response};
 use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode, Saved};
 use colophon_core::v05::readers::{HEADER, IN_USE_MS, LIST_FRESH_MS, QUEUES, READS, V1_ASKS};
@@ -231,13 +231,24 @@ fn who_only_reads_sets_no_queue() {
 
 /// A library made without a home, whose only device's home was let in this much later.
 fn homed_later(later: i64) -> World {
+    homed(later, None)
+}
+/// And that home was replaced by another one, this much after that.
+fn homed(later: i64, replaced: Option<i64>) -> World {
     let mut f = create(&[SAVED]);
     let id = f.host.identity(31);
     let terms = terms_for(&[(SAVED, "write")]);
     admit(&mut f, &id, "Phone", "device", terms.clone(), terms);
     let made = f.account.now_ms().max(T0);
     f.account.advance(made + later).unwrap();
-    let home = appoint_home(&mut f);
+    let mut home = appoint_home(&mut f);
+    if let Some(after) = replaced {
+        f.account.advance(made + later + after).unwrap();
+        let seed = f.host.fresh();
+        let out = f.account.begin_act("home.remove", &json!({"home": home}), vec![], std::slice::from_ref(&f.d), Some(seed)).unwrap();
+        run(&mut f.account, &f.host, out);
+        home = appoint_home_with(&mut f, 71);
+    }
     let now = f.account.now_ms();
     let authority = MemSource::new();
     authority.store_account(&f.account);
@@ -257,19 +268,20 @@ fn a_home_that_came_later_has_not_met_everyone() {
     early.queue().unwrap();
 
     // It says it began with the library, a month before it, or when it was let in: none of that counts, until a month has gone by
-    // since it was let in.
-    let mut w = homed_later(2 * HOUR);
-    let let_in = w.now;
-    for since in [T0, T0 - 90 * 24 * HOUR, let_in] {
-        w.listed(w.now + 25 * HOUR - since, &[Some(READS)]);
-        assert_eq!(w.queue(), Err(NOT.into()), "{since}");
+    // since it was let in. No more does it for one that took the place of a home that was there from the start.
+    for mut w in [homed_later(2 * HOUR), homed(10 * MINUTE, Some(2 * HOUR))] {
+        let let_in = w.now;
+        for since in [T0, T0 - 90 * 24 * HOUR, let_in] {
+            w.listed(w.now + 25 * HOUR - since, &[Some(READS)]);
+            assert_eq!(w.queue(), Err(NOT.into()), "{since}");
+        }
+        w.now = let_in + IN_USE_MS - 24 * HOUR;
+        w.listed(w.now + 25 * HOUR - T0, &[Some(READS)]);
+        w.queue().unwrap();
     }
-    w.now = let_in + IN_USE_MS - 24 * HOUR;
-    w.listed(w.now + 25 * HOUR - T0, &[Some(READS)]);
-    w.queue().unwrap();
 }
 
-/// The list has to have begun within an hour of the library, or before it: a home may have kept readers already.
+/// The list has to have begun within an hour of the library, or before it: its clock may run behind.
 #[test]
 fn a_list_from_another_time_is_not_from_the_start() {
     let mut w = World::just_made(&[("Phone", 31, "write")]);
@@ -376,6 +388,13 @@ fn an_agents_word_alone_never_changes_the_queue() {
     // Nor does it count as the first one, after which an agent may suggest.
     let suggested = agent.begin_write(SAVED, "setQueue", order.clone(), Level::Propose, f.host.fresh()).unwrap();
     assert_eq!(suggested.err().unwrap().reason, FIRST);
+    // Nor once the agent is let go, on a device that was running and on one that opens after.
+    let mut owner = controller_engine(&f, &f.host, &src, &f.d, NOW);
+    let out = owner.account().begin_end_member(&ids[1], std::slice::from_ref(&f.d)).unwrap();
+    engine_finish(&mut owner, &f.host, &src, out);
+    phone.refresh(src.listing()).unwrap();
+    assert_eq!(shown(&phone), Value::Null);
+    assert_eq!(shown(&ready(&f, &ids[0])), Value::Null);
     // The person's own is made as if it weren't there.
     let action = phone.begin_write(SAVED, "setQueue", order, Level::Write, f.host.fresh()).unwrap().unwrap();
     let signatures = f.host.sign(action.steps());
@@ -438,8 +457,10 @@ fn no_yes_of_an_agent_or_a_server_changes_the_queue() {
             suggested.push(finish(&f, &mut helper, action));
         }
         for id in &suggested[..2] {
+            let written = helper.begin_write(SAVED, "colophon.accept", json!({"proposals": [id]}), Level::Write, f.host.fresh());
+            assert_eq!(written.unwrap().err().unwrap().reason, "proposeOnly");
             let why = helper.account().begin_resolution(SAVED, true, std::slice::from_ref(id), f.host.fresh()).unwrap_err();
-            assert!(matches!(&why, Failure::Rule(why) if why.contains("only suggest")), "{why:?}");
+            assert!(matches!(&why, Failure::Rule(why) if why.starts_with("proposeOnly: ")), "{why:?}");
         }
         // Signed all the same, by a program without the rule: each alone, and one beside another record's yes. Each from
         // before the others, so that none is stale by the module's own check.
@@ -461,6 +482,8 @@ fn no_yes_of_an_agent_or_a_server_changes_the_queue() {
         let mut owner = controller_engine(&f, &f.host, &src, &f.d, NOW);
         let out = owner.account().begin_end_member(&ids[1], std::slice::from_ref(&f.d)).unwrap();
         engine_finish(&mut owner, &f.host, &src, out);
+        phone.refresh(src.listing()).unwrap();
+        assert_eq!(revision(&phone), first);
         let mut later = open(&f, &ids[0], data_modules::registry());
         assert_eq!(revision(&later), first);
         // A person's yes counts, though the agent's came before it.
@@ -475,6 +498,17 @@ fn no_yes_of_an_agent_or_a_server_changes_the_queue() {
 /// were: only a device or an app is ever let bring records in, and one that says it wrongly brings nothing.
 #[test]
 fn a_moved_order_counts_only_from_who_may_bring_it() {
+    moved_order();
+}
+
+/// A library from before 1.0 takes the batch in, and only its fold can leave it out.
+#[test]
+fn nor_does_the_fold_of_an_older_library_take_one_from_an_agent() {
+    before_v1();
+    moved_order();
+}
+
+fn moved_order() {
     let member = |f: &mut Fixture, label: &str, seed: u8, kind: &str, import: bool| {
         let id = f.host.identity(seed);
         let asked = terms_for(&[(SAVED, "write")]);
@@ -503,6 +537,13 @@ fn a_moved_order_counts_only_from_who_may_bring_it() {
         e.set_only_program(true);
         e
     };
+    let careless = |f: &Fixture, src: &MemSource, id: &String| {
+        let options = EngineOptions::new(f.account.id().as_str(), DEVICE_KEY).with_modules(ModuleRegistry::default().with(&AnyoneSets));
+        let mut e = Engine::open(src.clone(), src.listing(), Identity::Member(id.clone()), options, None, NOW).unwrap();
+        let steps = e.begin_unlock_epochs();
+        e.finish_unlock_epochs(f.host.answer_epochs(id, steps)).unwrap();
+        e
+    };
     let mut phone = open(&from, &src, &ids[0], &ids);
     let order = json!({"items": ["a"], "expect": null});
     let first = phone.begin_write(SAVED, "setQueue", order, Level::Write, from.host.fresh()).unwrap().unwrap();
@@ -528,18 +569,24 @@ fn a_moved_order_counts_only_from_who_may_bring_it() {
     let nobody = |batch: &mut Value| batch["evidence"]["written"] = Value::Null;
     // Who brings it: the phone or the agent that wrote it. Without a name it is the bringer's own word.
     type Case = (usize, fn(&mut Value), bool);
-    let cases: [Case; 7] =
-        [(0, as_it_is, true), (0, unsaid, true), (0, unread, false), (0, empty, false), (0, nobody, false), (1, as_it_is, false), (1, unsaid, false)];
+    let cases: [Case; 8] = [
+        (0, as_it_is, true), (0, unsaid, true), (0, unread, false), (0, empty, false), (0, nobody, false),
+        (1, as_it_is, false), (1, unsaid, false), (1, unread, false),
+    ];
     for (case, (who, change, counts)) in cases.into_iter().enumerate() {
+        // Before 1.0 a device got the right to bring records in another way, and that isn't asked here.
+        if old() && who == 0 {
+            continue;
+        }
         let mut f = create_v(&[SAVED], 1);
         let ids = [
-            member(&mut f, "Phone", 31, "device", true),
+            member(&mut f, "Phone", 31, "device", !old()),
             member(&mut f, "Helper", 32, "agent", false),
         ];
         assert_eq!(ids[1], from_agent, "the same key");
         let src = MemSource::new();
         src.store_account(&f.account);
-        let mut e = open(&f, &src, &ids[who], &ids);
+        let mut e = careless(&f, &src, &ids[who]);
         let ids_there = e.account().import_revisions(&brought).unwrap();
         let batches: Vec<_> = brought.iter().filter_map(|op| e.account().import_operation(op, &ids_there).ok()?).collect();
         assert_eq!(batches.len(), 2);
@@ -547,11 +594,18 @@ fn a_moved_order_counts_only_from_who_may_bring_it() {
         for batch in batches {
             let mut batch = json!(batch);
             change(&mut batch);
-            // Past the engine's own check of who may.
+            // Past the engine's own check of who may, by a program without the rule.
             let signed = e.account().begin_write(SAVED, "colophon.importBatch", batch, Level::Write, f.host.fresh());
-            let Ok(Ok(action)) = signed else { continue };
-            // Refused here already, or left out by who reads it.
-            let _ = finish(&f, &mut e, &src, action);
+            let action = signed.unwrap().unwrap();
+            // Put there as signed, also where this version refuses to finish it: whoever reads it judges for itself.
+            let [step] = action.steps() else { panic!("one record") };
+            let [signature] = &f.host.sign(action.steps())[..] else { panic!("one signature") };
+            let record = json!({"body": b64(step.body()), "signature": b64(&signature.signature)});
+            src.put(step.path(), colophon_core::v05::encoding::canonical(&record).unwrap());
+            // The next one is made from what is there.
+            if counts {
+                e.refresh(src.listing()).unwrap();
+            }
             orders.insert(order(&open(&f, &src, &ids[0], &ids)).to_string());
         }
         // None yet, the person's own, and then the one that was suggested.
@@ -768,6 +822,113 @@ fn an_updated_app_shows_the_queue_it_had_passed_over() {
     assert_eq!(*updated.open_mode(), OpenMode::Resumed);
     assert_eq!(look(&updated, "queue"), w.shown());
     assert_eq!(look(&updated, "queue")["revision"], json!(first));
+}
+
+/// The same app had taken an agent's yes to an order for one, as it knew no better. Updated, it shows what every other device
+/// does: its records are read again, and nothing of the yes is kept.
+#[test]
+fn an_updated_app_forgets_a_yes_that_was_no_yes() {
+    set_fold_snapshot_interval(1);
+    let mut f = create(&[SAVED]);
+    let ids = [("Phone", 31, "device"), ("Helper", 32, "agent")].map(|(label, seed, kind)| {
+        let id = f.host.identity(seed);
+        let terms = terms_for(&[(SAVED, "write")]);
+        admit(&mut f, &id, label, kind, terms.clone(), terms);
+        id
+    });
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    let open = |f: &Fixture, id: &String, modules, saved: Option<&Saved>| {
+        let options = EngineOptions::new(f.account.id().as_str(), DEVICE_KEY).with_modules(modules);
+        let mut e = Engine::open(src.clone(), src.listing(), Identity::Member(id.clone()), options, saved, NOW).unwrap();
+        let steps = e.begin_unlock_epochs();
+        e.finish_unlock_epochs(f.host.answer_epochs(id, steps)).unwrap();
+        e
+    };
+    let look = |e: &Engine<MemSource>, query: &str| {
+        let Outcome::Success { value, .. } = e.query(SAVED, query, json!({})).unwrap() else { panic!("no answer") };
+        value["value"].clone()
+    };
+    let finish = |f: &Fixture, e: &mut Engine<MemSource>, action: PendingAction| {
+        let signatures = f.host.sign(action.steps());
+        let stores = e.finish_write(action, signatures).unwrap().stores;
+        src.publish_stores(&stores);
+        stores[0].0.rsplit('-').next().unwrap().trim_end_matches(".json").to_owned()
+    };
+    // Signed by a program without the rule: an order, one suggested by the agent, its own yes, and something after it.
+    let careless = || ModuleRegistry::default().with(&AnyoneSets);
+    let mut phone = open(&f, &ids[0], careless(), None);
+    let order = json!({"items": [], "expect": null});
+    let action = phone.begin_write(SAVED, "setQueue", order, Level::Write, f.host.fresh()).unwrap().unwrap();
+    let first = finish(&f, &mut phone, action);
+    let mut agent = open(&f, &ids[1], careless(), None);
+    let next = json!({"items": ["a"], "expect": first});
+    let action = agent.begin_write(SAVED, "setQueue", next, Level::Propose, f.host.fresh()).unwrap().unwrap();
+    let suggested = finish(&f, &mut agent, action);
+    let yes = agent.account().begin_resolution(SAVED, true, std::slice::from_ref(&suggested), f.host.fresh()).unwrap();
+    finish(&f, &mut agent, yes);
+    assert_eq!(look(&agent, "queue")["revision"], json!(suggested));
+    phone.refresh(src.listing()).unwrap();
+    let action = phone.begin_write(SAVED, "capture", json!({"id": "b", "title": "Two"}), Level::Write, f.host.fresh()).unwrap().unwrap();
+    finish(&f, &mut phone, action);
+
+    let mut older = open(&f, &ids[0], ModuleRegistry::default().with(&NoQueue), None);
+    let accepted = |e: &Engine<MemSource>| e.account().proposals(SAVED).iter().filter(|p| p.state == "accepted").count();
+    assert_eq!(accepted(&older), 1, "it takes the yes for one");
+    let saved = older.save([7; 32]).unwrap();
+    let updated = open(&f, &ids[0], data_modules::registry(), Some(&saved));
+    let fresh = open(&f, &ids[0], data_modules::registry(), None);
+    set_fold_snapshot_interval(0);
+    assert!(matches!(updated.open_mode(), OpenMode::Invalidated(_)), "what it had stored is not what its records say now");
+    assert_eq!(accepted(&updated), 0);
+    assert_eq!(look(&updated, "queue")["revision"], json!(first));
+    for query in ["queue", "items"] {
+        assert_eq!(look(&updated, query), look(&fresh, query));
+    }
+}
+
+/// What the rule asks is what a key is, and a key is one thing for good: one that was let go never comes back as another kind.
+#[test]
+fn an_ended_key_never_comes_back_as_another_kind() {
+    for v in [0, 1] {
+        let mut f = create_v(&[SAVED], v);
+        let id = f.host.identity(32);
+        let terms = terms_for(&[(SAVED, "write")]);
+        admit(&mut f, &id, "Helper", "agent", terms.clone(), terms.clone());
+        let out = f.account.begin_end_member(&id, std::slice::from_ref(&f.d)).unwrap();
+        run(&mut f.account, &f.host, out);
+        for kind in ["agent", "device"] {
+            let request = request_for(&f, &f.host, &id, "Helper", kind, terms.clone(), f.account.now_ms());
+            let pairing = paired(&f, &request);
+            let seed = f.host.fresh();
+            let again = f.account.begin_approve(&request.raw, terms.clone(), &[f.d.clone()], seed, pairing);
+            assert!(matches!(&again, Err(Failure::Malformed(why)) if why.starts_with("the member key is already in the account")), "{kind}");
+        }
+    }
+}
+
+/// What a chat app asks for is signed with the device's own key, so no reader could tell. The device makes it a suggestion, and
+/// has no tool to say yes with.
+#[test]
+fn a_chat_app_on_a_device_only_suggests() {
+    let mut w = World::new(&[("Phone", 31, "write")]);
+    let founded = w.now - T0 + 25 * HOUR;
+    w.listed(founded, &[Some(READS)]);
+    let first = w.queue().unwrap();
+    let order = json!({"items": [], "expect": first});
+    let tool = format!("{SAVED}__setQueue");
+    let call = w.e.begin_tool_proposal(&tool, order, Some("r-1"), "chat-1", w.s.f.host.fresh()).unwrap();
+    let Outcome::Success { value: ToolCall::Sign(pending), .. } = call else { panic!("refused") };
+    let signatures = w.s.f.host.sign(pending.steps());
+    let stores = w.e.finish_tool_call(pending, signatures).unwrap().0.stores;
+    assert_eq!(w.shown()["revision"], json!(first), "it waits for the person");
+    let suggested = stores[0].0.rsplit('-').next().unwrap().trim_end_matches(".json").to_owned();
+    let waiting = w.e.account().proposals(SAVED);
+    assert!(waiting.iter().any(|p| p.id == suggested));
+    for (n, tool) in ["colophon.accept", "colophon__accept", "reading.saved__colophon.accept", "reading.saved__accept"].into_iter().enumerate() {
+        let call = w.e.begin_tool_proposal(tool, json!({"proposals": [suggested]}), Some(&format!("a-{n}")), "chat-1", w.s.f.host.fresh());
+        assert!(!matches!(call, Ok(Outcome::Success { .. })), "{tool}");
+    }
 }
 
 /// A key that only brings records in is a member like any other: until it has called, nobody knows what calls with it.

@@ -45,7 +45,7 @@ list) or `noHomeToSay`. An app in a library without a home never writes such a r
 - Another key that the same program calls with counts as this device (`Engine::set_own_keys`; the CLI names the keys in its
   folder that it can sign with).
 - Where this device is the only member, another app can still share its key. A home that was let in within an hour of the
-  library's first entry, by the library's own history, and has kept readers since then or longer, has met every app there is. So a new
+  library's first entry, by the library's own history, and has kept readers since then, has met every app there is. So a new
   library needn't wait the 30 days, only for the first list. Of a home that came later no word from before it was let in counts.
 - Without a home only a host that knows that no other program opens this copy can say so (`Engine::set_only_program`). The CLI
   does, of its own folders. Two versions of the CLI used on one folder are then taken for one.
@@ -62,7 +62,9 @@ asks again before the yes to it.
 A kind that an agent may only suggest names itself in the module's `suggested_only`. An agent's or a server's record of it as a
 fact is refused before it is signed (`proposeOnly`), whatever its grant, and so is its yes to a suggestion of one, its own or
 another's. Every reader leaves both out of the fold where they were signed all the same; a yes to several suggestions still counts
-for the others it names. A member that may bring records in, which only a device or an app is ever let do, says who wrote them
+for the others it names. A group of suggestions stands or falls as one: where one in it is such a kind, an agent's yes to the
+group counts for none of it. The suggestion stays open. The rule is this build's (level 8): one at level 7 stores the same records,
+counts such a yes, passes over the queue in it and shows the others, until it is updated. A member that may bring records in, which only a device or an app is ever let do, says who wrote them
 first and is believed, as for everything it brings.
 Only a kind that is new to every build may do this: for an older one it would change what libraries show.
 

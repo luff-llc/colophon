@@ -1254,7 +1254,11 @@ pub const DEVICE_KEY: [u8; 32] = [0x77; 32];
 
 /// Appoint a home (a transition recorded at once: there is no home yet to witness time).
 pub fn appoint_home(f: &mut Fixture) -> String {
-    let h = f.host.identity(70);
+    appoint_home_with(f, 70)
+}
+/// The same with the key of this seed.
+pub fn appoint_home_with(f: &mut Fixture, seed: u8) -> String {
+    let h = f.host.identity(seed);
     let p = f.host.ids[&h].public();
     let created = format_date(f.account.now_ms());
     let prepared = prepare_request(&RequestSpec {

@@ -1758,7 +1758,7 @@ impl Account {
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))
                     .ok_or_else(|| malformed("invalid proposal targets"))?;
             if self.d.accepts_only_suggested(namespace, &targets, &me) {
-                return Err(Failure::Rule(readers::ONLY_SUGGESTED.into()));
+                return Ok(Err(crate::model::Denial::new("proposeOnly", readers::ONLY_SUGGESTED)));
             }
             self.d.check_acceptance(namespace, &targets, &me)?;
             first_group = self.d.first_group(namespace, &targets);
@@ -1891,7 +1891,7 @@ impl Account {
         if accept {
             // Asked here, where the modules are known; the fold passes over such a yes.
             if self.d.accepts_only_suggested(namespace, proposals, &me) {
-                return Err(Failure::Rule(readers::ONLY_SUGGESTED.into()));
+                return Err(Failure::Rule(format!("proposeOnly: {}", readers::ONLY_SUGGESTED)));
             }
             self.d.check_acceptance(namespace, proposals, self.identity().id())?;
         }

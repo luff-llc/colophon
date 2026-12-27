@@ -806,18 +806,16 @@ impl RecordAuthority {
     }
 
     /// Whether `kind`, or a record it carries, is one that `member` may only suggest
-    /// ([`crate::domain::DomainModule::suggested_only`]). A member that is out is still what it was: its key never comes back.
+    /// ([`crate::domain::DomainModule::suggested_only`]). Never in a section with declared kinds: how a suggestion there is read
+    /// and accepted is part of the frozen format. A member that is out is still what it was: its key never comes back.
     pub(crate) fn only_suggests(&self, namespace: &str, kind: &str, payload: &Value, member: &str) -> bool {
         if self.kinds(namespace).is_some() || self.modules.module(namespace).is_none() {
             return false;
         }
-        let Some(member) = self.member(member) else { return false };
-        let writer = super::account::model_kind(&member.request.kind);
-        // No reader takes a batch or a group inside another, so one level is all there is.
-        self.modules.only_suggests(namespace, kind, writer)
-            || (kind == suggest::KIND || kind == crate::imports::BATCH_KIND)
-                && payload["children"].as_array().into_iter().flatten()
-                    .any(|c| c["kind"].as_str().is_some_and(|kind| self.modules.only_suggests(namespace, kind, writer)))
+        let writer = self.member(member).map(|m| super::account::model_kind(&m.request.kind));
+        // Whoever is no member states nothing.
+        let states = |kind: &str| writer.is_none_or(|writer| self.modules.only_suggests(namespace, kind, writer));
+        super::account::carries(&states, kind, payload, 0)
     }
 
     pub(crate) fn live_slot(&self, namespace: &str, kind: &str, payload: &Value) -> Option<String> {

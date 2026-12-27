@@ -1370,14 +1370,9 @@ impl Derived {
         }).max().unwrap_or(0)
     }
     /// Whether `author` states as a fact what it may only suggest ([`crate::domain::DomainModule::suggested_only`]), by itself
-    /// or in a batch. One that says who wrote it first, from a member that may bring records in, is judged as that writer's, as
-    /// all of a batch is. Without either the fold takes no batch, or takes it as the importer's own word.
+    /// or in a batch. No agent or server brings another's records in: the law lets only a device or an app.
     pub(super) fn facts_only_suggested(&self, ns: &str, kind: &str, payload: &Value, author: &str) -> bool {
-        let Some(member) = self.auth.member(author) else { return false };
-        let brought = kind == crate::imports::BATCH_KIND
-            && member.terms.import()
-            && matches!(crate::imports::Written::of(&payload["evidence"]), Ok(Some(_)));
-        !brought && self.auth.only_suggests(ns, kind, payload, author)
+        self.auth.only_suggests(ns, kind, payload, author)
     }
     /// Whether a yes of `accepter` to `proposals` states what it may only suggest: it counts for no reader.
     pub(super) fn accepts_only_suggested(&self, ns: &str, proposals: &[String], accepter: &str) -> bool {
@@ -2113,6 +2108,15 @@ impl Derived {
 #[path = "effective_tests.rs"]
 mod effective_tests;
 
+/// Whether `is` holds of `kind` or any record it carries, as deep as [`most_asked`] looks. Deeper could hold anything.
+pub(crate) fn carries(is: &dyn Fn(&str) -> bool, kind: &str, payload: &Value, depth: u32) -> bool {
+    if kind != suggest::KIND && kind != crate::imports::BATCH_KIND {
+        return is(kind);
+    }
+    let children = payload["children"].as_array().into_iter().flatten();
+    depth > 2 || children.filter_map(|c| Some((c["kind"].as_str()?, &c["payload"]))).any(|(kind, payload)| carries(is, kind, payload, depth + 1))
+}
+
 /// The most that `kind` or any record it carries asks by `read_since`. No valid record carries others more than twice over; one
 /// that does could hold anything.
 fn most_asked(read_since: &dyn Fn(&str) -> u32, kind: &str, payload: &Value, depth: u32) -> u32 {
@@ -2124,6 +2128,31 @@ fn most_asked(read_since: &dyn Fn(&str) -> u32, kind: &str, payload: &Value, dep
     }
     let children = payload["children"].as_array().into_iter().flatten();
     children.filter_map(|child| Some(most_asked(read_since, child["kind"].as_str()?, &child["payload"], depth + 1))).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod model_kind_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// What a later version lets in may be anything, so it states no more than a server does.
+    #[test]
+    fn a_member_of_a_later_kind_counts_as_a_server() {
+        assert_eq!(model_kind(&MemberKind::Unknown("robot".into())), ModelKind::Server);
+    }
+
+    #[test]
+    fn what_a_record_carries_is_looked_for_as_deep_as_it_can_be() {
+        let mut payload = json!({"children": [{"kind": "plain", "payload": {}}, {"kind": "sought", "payload": {}}]});
+        let sought = |kind: &str| kind == "sought";
+        for _ in 0..2 {
+            assert!(carries(&sought, suggest::KIND, &payload, 0));
+            assert!(!carries(&|_| false, suggest::KIND, &payload, 0));
+            payload = json!({"children": [{"kind": crate::imports::BATCH_KIND, "payload": payload}]});
+        }
+        payload = json!({"children": [{"kind": suggest::KIND, "payload": payload}]});
+        assert!(carries(&|_| false, suggest::KIND, &payload, 0));
+    }
 }
 
 #[cfg(test)]

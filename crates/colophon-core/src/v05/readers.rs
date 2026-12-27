@@ -46,6 +46,8 @@ pub const GROUPS: u32 = 5;
 /// What a reader says that shows the listening queue of saved articles (`setQueue`). An earlier build keeps the record and
 /// follows the library past it, but shows no queue and counts the section as holding something it doesn't know. No person is
 /// asked to leave it behind: the queue is written only where every app is known to read it (`Engine::every_app_reads`).
+/// From this level on a reader counts neither an agent's or a server's record of a kind it may only suggest nor its yes to
+/// one ([`crate::domain::DomainModule::suggested_only`]); an earlier one counts both. All of them store the same records.
 pub const QUEUES: u32 = 8;
 /// Why a record of a kind some app on the library may not know was not written: the reason of a refused start, and the
 /// start of the detail of a refused finish.
@@ -732,7 +734,8 @@ pub(crate) fn apps_read(account: &Account, listed: &Listed, level: u32, known: i
     let let_in: Option<Vec<i64>> =
         account.homes().iter().map(|h| asked.issued(state.latest_member(&h.id)?.granted_seq)).collect();
     let Some(met) = let_in.and_then(|at| at.into_iter().max()) else { return false };
-    // It may have begun to keep readers earlier, for another library of its owner: it counts from when it was let in.
+    // It begins to keep them when it first opens this library, by its own clock. That may run behind, so an earlier time is
+    // no fault: it counts from when the home was let in.
     let since_founded = only(account, &known) && asked.issued(1).is_some_and(|founded| {
         let soon = founded.saturating_add(FOUNDING_MS);
         listed.since <= soon && met <= soon
