@@ -204,6 +204,9 @@
 - **Web and Android** have the same library, waiting and approval screens in the same words.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.
 - **The browser module is 23% smaller to download** (4.5 to 3.5 MB with gzip). It no longer carries its function names, and its size has a budget that CI checks (`js/scripts/check-size.mjs`, docs/performance.md).
+- **Parts only some apps keep.** A library doesn't have such a part until an app that keeps it opens it: `DeviceLibraryFlow.openParts` in Swift adds it and answers with what is needed when this device can't (`PartsAccess`), and the Kotlin SDK declares it when an app that lists it makes the library or is let in. Other apps' updates never add one.
+- **An app that comes second to a device can open its own part (Swift).** Once a library's rules listed one app on a device's key, a later app given a new part was still refused there, and its library showed as closed. `openParts` signs the key's access and the app's entry as one change.
+- **Changes for a part that isn't open yet wait (Swift).** The outbox refused them for good; it now keeps them until the part opens.
 
 ## 0.7.0 (10 December 2026)
 

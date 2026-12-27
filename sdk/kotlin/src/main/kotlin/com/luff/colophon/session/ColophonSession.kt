@@ -353,10 +353,10 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         if (lease == context) apply(snapshot)
     }
     private var catalogJob: Job? = null
-    /** [ensureCatalog] in the background, as a library opens. A failure is tried again at the next open. */
+    /** [ensureCatalog] in the background, as a library opens, with the parts only this app keeps ([LibraryCatalog.appParts]). A failure is tried again at the next open. */
     internal suspend fun ensureCatalogSoon() = facade {
         if (catalogJob?.isActive == true) return@facade
-        catalogJob = scope.launch { try { ensureCatalog() } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+        catalogJob = scope.launch { try { ensureCatalog(LibraryCatalog.defaultNamespaces + worker.ownParts) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
     }
     /** An owner's change waits for the catalog step of the open: both sign the next position of one history. */
     private suspend fun catalogSettled() { withTimeoutOrNull(10_000) { catalogJob?.join() } }

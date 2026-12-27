@@ -227,6 +227,9 @@ public actor LibraryOutbox {
             }
         }
         guard !run.isEmpty else { save(); return .progressed }
+        // A change for a part this library hasn't opened to this device yet (`DeviceLibraryFlow.openParts`) would be
+        // refused for good. It waits here instead: the part opens when a key of the library adds it.
+        if await MainActor.run(body: { run.contains { !session.hasOpened($0.command.namespace) } }) { save(); return .blocked }
         let ids = run.map(\.id)
         inFlight.formUnion(ids)
         defer { inFlight.subtract(ids); save() }

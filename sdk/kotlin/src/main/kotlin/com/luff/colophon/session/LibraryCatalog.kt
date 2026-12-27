@@ -32,8 +32,19 @@ object LibraryCatalog {
         CatalogNamespace("reading.projects", """[{"fields":{"about":{"max":4000,"type":"string"},"archived":{"type":"boolean"},"form":{"max":16,"type":"string"},"name":{"max":200,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"project","required":["name"],"version":1},{"fields":{"item":{"type":"ref"},"note":{"max":2000,"type":"string"},"position":{"type":"integer"},"project":{"type":"id"},"removed":{"type":"boolean"}},"maxBytes":4096,"merge":"fields","name":"entry","required":["item","project"],"version":1}]"""),
     )
 
+    /**
+     * Parts a library gets only from an app that keeps them: when that app opens the library on a device that may declare
+     * them, or when a device whose request asks for them is let in. Never by default: a new part changes the library's
+     * rules, and no library should get one from an update to an app that doesn't use it. One name a line, in order, so
+     * that apps can be added side by side.
+     */
+    val appParts: Set<String> = setOf()
+
+    /** The catalog namespaces with these names, in catalog order. A name the catalog doesn't hold is left out. */
+    fun parts(names: Collection<String>): List<CatalogNamespace> = namespaces.filter { it.namespace in names }
+
     /** The namespaces [ColophonSession.ensureCatalog] declares by itself. */
-    val defaultNamespaces: List<CatalogNamespace> = namespaces.filter { it != displayNames && it != tiers && it != translations }
+    val defaultNamespaces: List<CatalogNamespace> = namespaces.filter { it != displayNames && it != tiers && it != translations && it.namespace !in appParts }
 
     private val names = namespaces.map { it.namespace }.toSet()
 

@@ -38,8 +38,18 @@ public enum LibraryCatalog {
         CatalogNamespace(namespace: "reading.projects", kindsJSON: #"[{"fields":{"about":{"max":4000,"type":"string"},"archived":{"type":"boolean"},"form":{"max":16,"type":"string"},"name":{"max":200,"type":"string"}},"maxBytes":8192,"merge":"fields","name":"project","required":["name"],"version":1},{"fields":{"item":{"type":"ref"},"note":{"max":2000,"type":"string"},"position":{"type":"integer"},"project":{"type":"id"},"removed":{"type":"boolean"}},"maxBytes":4096,"merge":"fields","name":"entry","required":["item","project"],"version":1}]"#),
     ]
 
+    /// Parts only the apps that keep them declare, when one first opens on a device that may (`DeviceLibraryFlow.openParts`).
+    /// Never by default: a new part changes the library's rules, and a library should not get one from an update to an app
+    /// that doesn't use it. One name a line, in order, so that apps can be added side by side.
+    static let appParts: Set<String> = []
+
     /// Catalog namespaces installed by the normal device flow.
     public static let defaultNamespaces = namespaces.filter {
         $0 != displayNames && $0 != tiers && $0 != translations
+            && !appParts.contains($0.namespace)
     }
+
+    /// The catalog namespaces with these names, in catalog order: what an app passes to `DeviceLibraryFlow.openParts`.
+    /// A name the catalog doesn't hold is left out.
+    public static func parts(_ names: [String]) -> [CatalogNamespace] { namespaces.filter { names.contains($0.namespace) } }
 }

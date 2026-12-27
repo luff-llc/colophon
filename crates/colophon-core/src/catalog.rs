@@ -1,6 +1,7 @@
 //! The shared kinds catalog (`kinds/` at the repository root): the namespaces every library
 //! declares so that one app's data can point at another's and the person can say which app opens
 //! a kind of data. A library made by the CLI and a library made by an app hold the same set.
+//! Some parts belong to one kind of app ([`APP_PARTS`]): only such an app, or the owner, adds them.
 
 use crate::v05::write::records::NamespaceDeclaration;
 
@@ -43,6 +44,12 @@ pub const TRANSLATIONS: CatalogNamespace = CatalogNamespace {
 /// The apps that have used a library, and which one opens each kind of data.
 pub const LIBRARY: &str = "library";
 
+/// Parts a library declares only when an app that keeps them first opens it, or the owner adds
+/// them (`colophon namespace add NAME`). Never by default: a new part changes the
+/// library's rules, and no library should get one from an update to an app that doesn't use it.
+/// One name a line, in order, so that apps can be added side by side.
+pub const APP_PARTS: &[&str] = &[];
+
 /// Every catalog namespace.
 pub const ALL: [CatalogNamespace; 8] = [
     CatalogNamespace {
@@ -68,9 +75,12 @@ pub const ALL: [CatalogNamespace; 8] = [
 ];
 
 /// The namespaces a new library declares, the same set the apps' shared flow declares
-/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display names, tiers and translations.
+/// (`LibraryCatalog.defaultNamespaces` in Swift): every catalog namespace but display names, tiers, translations
+/// and the parts only some apps keep ([`APP_PARTS`]).
 pub fn default_namespaces() -> impl Iterator<Item = CatalogNamespace> {
-    ALL.into_iter().filter(|n| ![DISPLAY_NAMES, TIERS, TRANSLATIONS].contains(n))
+    ALL.into_iter().filter(|n| {
+        ![DISPLAY_NAMES, TIERS, TRANSLATIONS].contains(n) && !APP_PARTS.contains(&n.namespace)
+    })
 }
 
 /// Look up a catalog namespace by name.
@@ -191,6 +201,22 @@ mod tests {
             assert!(!kinds.is_empty(), "{}", n.namespace);
             assert!(
                 kinds.iter().all(|k| k["name"].is_string()),
+                "{}",
+                n.namespace
+            );
+        }
+    }
+
+    #[test]
+    fn app_parts_are_in_the_catalog_and_never_declared_by_default() {
+        for part in APP_PARTS {
+            assert!(namespace(part).is_some(), "{part}");
+            assert!(default_namespaces().all(|n| n.namespace != *part), "{part}");
+        }
+        // Their kinds are documents the core takes as written.
+        for n in ALL {
+            assert!(
+                crate::v05::kinds::Kinds::parse(n.kinds()).is_ok(),
                 "{}",
                 n.namespace
             );

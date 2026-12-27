@@ -14,7 +14,7 @@ const plainNamespace = ({ namespace, kinds }: CatalogNamespace): CatalogNamespac
  */
 export const LibraryCatalog = {
   get namespaces(): CatalogNamespace[] { return all().map(plainNamespace); },
-  /** What `ensureCatalog` declares: every catalog namespace but display names, tiers and translations, which are declared when first used. */
+  /** What `ensureCatalog` declares: every catalog namespace but display names, tiers and translations, which are declared when first used, and the parts only some apps keep. */
   get defaultNamespaces(): CatalogNamespace[] { return all().filter(n => n.byDefault).map(plainNamespace); },
   get displayNames(): CatalogNamespace { return plainNamespace(all().find(n => n.namespace === 'library.names')!); },
   get tiers(): CatalogNamespace { return plainNamespace(all().find(n => n.namespace === 'library.tiers')!); },

@@ -986,10 +986,20 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val declared = engine?.run { e -> DeviceRecordsTerms.declaredNames(e.namespacesJson()) }
         withOwner { owner, custody, ownerId ->
             val asked = terms ?: narrowed(request.termsJson)
+            // A device may ask for a part only its app keeps (workouts), which this library may not have yet.
+            if (declared != null) declareAppParts(owner, custody, ownerId, DeviceRecordsTerms.names(asked), declared)
             val t = if (declared == null) asked else DeviceRecordsTerms.droppingUndeclaredDeviceRecords(asked, declared)
             approveByLaw(owner, custody, ownerId, request.record, t, pairing, stopped)
         }
         reconcile()
+    }
+    /** Declares, with their kinds, the app parts among [asked] that the library lacks (`LibraryCatalog.appParts`). */
+    private suspend fun declareAppParts(owner: ColophonEngine, custody: KeyCustody, ownerId: String, asked: Collection<String>, declared: Set<String>) {
+        val missing = LibraryCatalog.parts(LibraryCatalog.appParts.filter { it in asked && it !in declared })
+        if (missing.isEmpty()) return
+        val declarations = LibraryCatalog.declarationsJson(missing)
+        val signers = signers(owner, ownerId, SignerNeed.CONTROL)
+        owner.execute(custody, persistOn(owner)) { e -> withEntropy(32) { e.beginAddNamespaces(declarations, signers, it) } }
     }
     /** What a key gives a change it agrees to, or proves it is held with: its signature over [statement], a passkey's as an assertion. */
     private suspend fun vote(custody: KeyCustody, signer: String, form: SignForm, statement: ByteArray, possession: Boolean = false): Signature =
@@ -1668,6 +1678,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             doActs(owner, custody, ownerId, appoint, asked)
             expiryHome?.let(appointedHomes::add)
         }
+        // Here, and not with the rest of the catalog: the key is at hand, and a passkey is asked for nothing later.
+        declareAppParts(owner, custody, ownerId, configuration.libraryNamespaces + configuration.namespaces,
+            owner.run { DeviceRecordsTerms.declaredNames(it.namespacesJson()) })
         memberId = KeyCustody.keyId(memberKeys)
         accountId = account
         val memberRaw = ownRequestBytes()
@@ -1677,8 +1690,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val at = nowMs
         owner.run { it.advance(at) }
         val own = AccountPairing.scanRequest(account, memberRaw, PairingFailureLimiter.fresh(), at)
-        // The catalog is not declared yet: this device gets it from [ensureCatalog].
-        val terms = terms(LibraryCatalog.without(configuration.namespaces), configuration.access, null, null, configuration.services)
+        // Of the catalog only the app's own parts are declared yet: this device gets the rest from [ensureCatalog].
+        val terms = terms(configuration.namespaces.filter { it in LibraryCatalog.appParts || it in LibraryCatalog.without(configuration.namespaces) }, configuration.access, null, null, configuration.services)
         approveByLaw(owner, custody, ownerId, memberRaw, terms, own)
     }
 
@@ -1707,6 +1720,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             declareCatalog(catalog)
         }
     }
+
+    /** The parts only some apps keep that this app opens. */
+    val ownParts: List<CatalogNamespace> get() = LibraryCatalog.parts(LibraryCatalog.appParts.filter { it in configuration.namespaces })
 
     private suspend fun catalogPlan(catalog: List<CatalogNamespace>, on: ColophonEngine): CatalogPlan? {
         val member = memberId ?: return null
@@ -2638,6 +2654,10 @@ internal object DeviceRecordsTerms {
 
     fun declaredNames(json: String): Set<String> =
         ((Json.parse(json) as? List<*>) ?: emptyList<Any?>()).mapNotNull { (it as? Map<*, *>)?.get("namespace") as? String }.toSet()
+
+    /** The namespaces some terms ask for. */
+    fun names(terms: String): List<String> =
+        ((Json.parse(terms) as? Map<*, *>)?.get("records") as? List<*> ?: emptyList<Any?>()).mapNotNull { (it as? Map<*, *>)?.get("namespace") as? String }
 
     /** The terms without their `library.devices` record when the library doesn't declare it. Never wider: only removes. */
     fun droppingUndeclaredDeviceRecords(terms: String, declared: Set<String>): String {

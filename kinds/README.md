@@ -16,7 +16,11 @@ never an app.
 | `library.translations` | [library.translations.kinds.json](library.translations.kinds.json) | `translation`: how records of one kind read as records of another ([the standard](../conformance/translation/README.md)); the record `id` is the translation's name and `document` is the translation; `removed` takes it out. What a module's installation writes says so: `module` is what the account calls the module (`NAME@SECTION`), and `brought` the SHA-256 of the canonical document it wrote, so that taking the module out leaves alone what the owner changed since. Only the owner's keys write one. Declared when the first is installed, not in every new library |
 | `reading.projects` | [reading.projects.kinds.json](reading.projects.kinds.json) | `project`: a reading project the person names (a years-long collection or a theme): `name`, `about`, `form` (`ordered`: read in its order, `selective`: read what you choose), `archived`. `entry`: one item in a project, a `ref` to a book (or, later, an episode or an article) with an optional `position` (its place in an ordered collection), the person's `note`, and `removed` (records are never deleted). An entry holds a reference only, never a copied title |
 
-Rules:
+A part marked **an app's part** is never declared by default. It is added when an app that keeps it first opens the
+library (`DeviceLibraryFlow.openParts` in Swift; the Kotlin SDK does it when an app that lists it makes the library, and
+when a device that asks for it is let in), or by its owner with `colophon namespace add NAME`.
+
+## Rules
 
 - App-specific data goes in the app's own namespace and points at shared records with `ref`;
   never add fields to a shared kind (the format is closed).
