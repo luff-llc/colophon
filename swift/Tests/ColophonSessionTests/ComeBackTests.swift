@@ -352,6 +352,118 @@ import Testing
         await world.lock()
     }
 
+    /// Let in again, the person sees what the device never sent. What they pick is written once, by the new key, also when
+    /// another app here goes on with it, and a file comes along from the folder set aside.
+    @Test func whatWasNeverSentIsWrittenAgainOnAYes() async throws {
+        let (world, app, flow, removed) = try await removedDevice()
+        let old = try #require(flow.session)
+        let before = world.home.holds(prefix: "ops/\(removed)/")
+        for title in ["One", "Two", "Three"] {
+            _ = try await old.perform(try .saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title),
+                                      observed: old.observedRevision)
+        }
+        let page = Data("A page kept here".utf8)
+        let file = try await old.putBlob(page, namespace: "reading.saved", mediaType: "text/plain", reference: "page")
+        await flow.askToBeLetInAgain(withPasskey: false)
+        try await letIn(flow, world)
+        let session = try #require(flow.session, "\(flow.state)")
+        let new = try #require(session.memberID)
+
+        func titles(_ found: UnsentChanges) -> [String] {
+            found.changes.map { change in ["One", "Two", "Three"].first { String(decoding: change.payload, as: UTF8.self).contains($0) } ?? change.kind }
+        }
+        let listed = try await session.unsentChanges()
+        #expect(titles(listed) == ["One", "Two", "Three", "colophon.blobPublish"], "\(listed)")
+        #expect(listed.changes.allSatisfy { $0.refusal == nil && $0.newer == nil })
+        world.place.offline = true
+        await #expect(throws: SessionError.self) { _ = try await session.unsentChanges() }
+        world.place.offline = false
+
+        let picked = listed.changes.filter { titles(UnsentChanges(changes: [$0])) != ["Two"] }
+        let left = try await session.writeUnsent(picked)
+        #expect(titles(left) == ["Two"], "\(left)")
+        #expect(try await session.writeUnsent(picked) == left, "the same yes again")
+        #expect(await session.syncNow())
+        #expect(try await session.blobData(namespace: "reading.saved", digest: file.digest) == page)
+        let chunks = picked.flatMap { $0.chunks }
+        #expect(!chunks.isEmpty && chunks.allSatisfy { !world.home.holds(prefix: $0).isEmpty }, "the file itself got there")
+        let owner = try #require(world.owner.session)
+        #expect(await owner.syncNow())
+        #expect(try await owner.blobData(namespace: "reading.saved", digest: file.digest) == page)
+        let there = world.home.holds(prefix: "ops/\(new)/")
+        #expect(!there.isEmpty && world.home.holds(prefix: "ops/\(removed)/") == before, "no old signature leaves the device")
+        await session.lock()
+
+        // Another start of the app, and another app with the same records.
+        var other = app
+        other.privateContainer = world.fixture.root.appendingPathComponent("Other here")
+        for app in [app, other] {
+            guard case .opened(let again) = try await ColophonDevice.open(app) else { Issue.record("expected to open"); return }
+            #expect(try await again.unsentChanges() == left)
+            await again.lock()
+        }
+        #expect(try await world.owner.session?.unsentChanges() == UnsentChanges(), "a device that was never removed has none")
+        await world.lock()
+    }
+
+    /// What the core says of each change reaches the app whole: what it would go over, what is still open, and why one was
+    /// left. A reason of just now is told where the list gives none.
+    @Test func whatWasNeverSentIsToldWhole() throws {
+        let json = #"""
+        {"changes": [
+          {"id": "aa", "namespace": "work", "kind": "request", "payload": {"text": "mine"}, "created": "2026-12-01T00:00:00Z", "needs": [],
+           "newer": {"operation": "ff", "author": "someone", "authorLabel": "Laptop", "created": "2026-12-02T00:00:00Z",
+                     "replaces": {"text": "theirs"}, "mark": "m1"}},
+          {"id": "bb", "namespace": "work", "kind": "log", "payload": {}, "created": "2026-12-01T00:00:00Z", "needs": ["aa"],
+           "refused": {"code": "needs", "detail": "aa"}}],
+         "unreadable": {"private": 1}, "unsettled": {"work": 2}}
+        """#
+        let found = try UnsentChanges(json: json)
+        #expect(found.unreadable == ["private": 1] && found.unsettled == ["work": 2])
+        let newer = try #require(found.changes.first?.newer)
+        #expect(newer.authorLabel == "Laptop" && newer.mark == "m1" && String(decoding: newer.replaces, as: UTF8.self) == #"{"text":"theirs"}"#)
+        #expect(found.changes.map { $0.refusal?.reason } == [nil, .needs])
+        let refused = try UnsentChange.Refusal.each(json: #"{"aa": {"code": "newer", "detail": "ff"}, "bb": {"code": "rule", "detail": "x"}, "cc": {"code": "rule", "detail": ""}}"#)
+        let left = found.refused(refused)
+        #expect(left.changes.map { $0.refusal?.reason } == [.newer, .needs], "what the list says stands")
+        #expect(left.unsettled == found.unsettled && left.changes.count == 2)
+    }
+
+    /// Two apps here get the same yes at the same moment: each change is written once.
+    @Test func twoAppsWriteAgainOnce() async throws {
+        let (world, app, flow, _) = try await removedDevice()
+        let old = try #require(flow.session)
+        for title in ["One", "Two"] {
+            _ = try await old.perform(try .saveLink(url: try #require(URL(string: "https://example.org/\(title)")), title: title),
+                                      observed: old.observedRevision)
+        }
+        await flow.askToBeLetInAgain(withPasskey: false)
+        try await letIn(flow, world)
+        let first = try #require(flow.session, "\(flow.state)")
+        let new = try #require(first.memberID)
+        var other = app
+        other.privateContainer = world.fixture.root.appendingPathComponent("Other here")
+        guard case .opened(let second) = try await ColophonDevice.open(other) else { Issue.record("expected to open"); return }
+        let picked = try await first.unsentChanges().changes
+        #expect(picked.count == 2)
+        #expect(try await second.unsentChanges().changes == picked)
+        let before = world.home.holds(prefix: "ops/\(new)/").count
+        // One that waits too long for the other says so, and is asked again.
+        let writing = [first, second].map { session in
+            Task { @MainActor in
+                for _ in 0..<20 { do { _ = try await session.writeUnsent(picked); return } catch StorageError.busy {} }
+            }
+        }
+        for task in writing { try await task.value }
+        #expect(await first.syncNow())
+        #expect(await second.syncNow())
+        #expect(world.home.holds(prefix: "ops/\(new)/").count == before + 2, "\(world.home.holds(prefix: "ops/\(new)/"))")
+        #expect(try await first.unsentChanges().changes.isEmpty)
+        await second.lock()
+        await first.lock()
+        await world.lock()
+    }
+
     /// The device left first and was removed after that. Nothing told it, so it asks with its old key, hears that the home
     /// doesn't know that key, and goes on with a new one. The library it opened meanwhile still opens.
     @Test(arguments: [true, false]) func aDeviceRemovedAfterItLeftAsksWithANewKey(membersOnly: Bool) async throws {

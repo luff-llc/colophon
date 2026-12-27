@@ -257,6 +257,7 @@ impl Account {
                 .map(|h| (h.namespace.clone(), h.digest.clone()))
                 .collect(),
             name: "revoke".into(),
+            ..ActionInfo::default()
         };
         let (batch, keys) = prepared.into_parts();
         let mut a = self.batch_action("revoke", batch);

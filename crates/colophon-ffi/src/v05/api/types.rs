@@ -719,6 +719,26 @@ record! {
     pub struct HeadRef { pub namespace: String, pub digest: String }
 }
 record! {
+    /// A change an earlier key of this device made and the library never took, by its ID, and the ID it was written
+    /// again under.
+    pub struct WrittenAgain { pub old: String, pub new: String }
+}
+record! {
+    /// A change to write again, with the mark of what the person was shown it goes over (`newer.mark`), if there was any.
+    pub struct UnsentPick { pub id: String, pub over: Option<String> }
+}
+record! {
+    /// What the host knows of its earlier keys. `earlier`: their IDs, from this device's own store, never from names or
+    /// the library's history. `apart` and `apart_files`: records these keys wrote that are kept in another folder, and
+    /// the paths of the file chunks there. `again`: what was written again so far.
+    pub struct Unsent {
+        pub earlier: Vec<String>,
+        pub apart: Vec<Store>,
+        pub apart_files: Vec<String>,
+        pub again: Vec<WrittenAgain>,
+    }
+}
+record! {
     /// Facts about a prepared action.
     pub struct ActionInfo {
         pub name: String,
@@ -727,6 +747,8 @@ record! {
         pub walk_incomplete: bool,
         pub kept: Vec<String>,
         pub heads: Vec<HeadRef>,
+        /// Of a change written again (`begin_unsent`): its old ID and the new one. Note both before storing the write.
+        pub again: Option<WrittenAgain>,
     }
 }
 record! {

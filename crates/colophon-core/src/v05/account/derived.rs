@@ -1201,7 +1201,7 @@ impl Derived {
     }
 
     /// The namespace as it stands, to try something on.
-    fn trial(&self, ns: &str) -> Result<crate::domain::State> {
+    pub(super) fn trial(&self, ns: &str) -> Result<crate::domain::State> {
         let fold = self.folded.get(ns);
         fold.map(|f| f.fold.state.clone())
             .ok_or_else(|| Failure::Unavailable("unlock the namespace before accepting".into()))
@@ -1253,6 +1253,16 @@ impl Derived {
 
     /// The same, as a row for each of its records up to the first that can't be ([`Self::review_suggestion`]).
     pub(super) fn suggestion_rows(&self, ns: &str, payload: &Value, author: &str) -> Result<Vec<Value>> {
+        self.suggestion_rows_on(&mut self.trial(ns)?, ns, payload, author)
+    }
+
+    fn suggestion_rows_on(
+        &self,
+        on: &mut crate::domain::State,
+        ns: &str,
+        payload: &Value,
+        author: &str,
+    ) -> Result<Vec<Value>> {
         let (state, authority) = (self.auth.state(), self.auth.authority_seq());
         let clock = self.windex.highest.get(ns).copied().unwrap_or(0) + 1;
         let position = (clock, author.to_owned(), "f".repeat(32), String::new());
@@ -1276,7 +1286,50 @@ impl Derived {
             unsettled: true,
             ..FoldContext::default()
         };
-        Ok(self.run_group(&mut self.trial(ns)?, &op, context, false))
+        Ok(self.run_group(on, &op, context, false))
+    }
+
+    /// Whether the section would take `op`, not signed yet, after what `on` holds. A write is in `on` then, and a
+    /// suggestion isn't, since nobody has said yes to it.
+    pub(super) fn try_write(
+        &self,
+        ns: &str,
+        on: &mut crate::domain::State,
+        op: &OperationView,
+        level: Level,
+    ) -> Result<()> {
+        use crate::domain::ProjectionState;
+        if op.kind == suggest::KIND {
+            return stopped(&self.suggestion_rows_on(&mut on.clone(), ns, &op.payload, &op.author)?);
+        }
+        let (state, seq) = (self.auth.state(), self.auth.authority_seq());
+        let controller = state.member_is_controller_at(&op.author, seq);
+        let kind = state.kind_at(ns, &op.kind, seq);
+        match &on.projection {
+            _ if op.kind.starts_with("colophon.") => {}
+            ProjectionState::Kinds { state: fold, .. } => {
+                let kind = kind.ok_or_else(|| malformed("the namespace declares no such kind"))?;
+                let unsettled = level == Level::Propose;
+                let writer = Writer { author: &op.author, accepter: None, controller, unsettled };
+                fold.validate(kind, &op.payload, writer, None).map_err(|why| not_taken(kind, &op.payload, &why))?;
+            }
+            ProjectionState::Module(module) => {
+                module.check_write(&op.kind, &op.payload).map_err(|error| malformed(error.0))?;
+            }
+            ProjectionState::Unknown => {}
+        }
+        if level == Level::Write {
+            let position = (op.clock, op.author.clone(), op.id.clone(), String::new());
+            let context = FoldContext {
+                kind,
+                controller,
+                position: Some(&position),
+                at_accept: state.is_v1(),
+                ..FoldContext::default()
+            };
+            on.apply_with_context(op, self.ctx_of(&op.author).as_ref(), context);
+        }
+        Ok(())
     }
 
     /// What a yes to a waiting suggestion of several records would do: a row for each child, with its record as it is

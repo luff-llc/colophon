@@ -552,6 +552,87 @@ class ComeBackTest {
         assertEquals(late, asker.medium.listing().map { it.path }.filter { it.startsWith("ops/$removed/") })
     }
 
+    /** Let in again, the person sees what the app never sent, and what they pick is written once, by the new key. */
+    @Test(timeout = 300_000)
+    fun whatWasNeverSentIsWrittenAgainOnAYes() = inWorld {
+        val removed = asker.keys.id
+        note(asker.open(), "shared")
+        settled(asker.open())
+        settled(library)
+        library.revoke(removed)
+        settled(library)
+        for (id in listOf("one", "two", "three")) note(asker.open(), id)
+        assertFalse(asker.open().syncNow())
+        asker.flow.askToBeLetInAgain()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        val listed = asker.open().unsentChanges()
+        assertEquals(listOf("one", "two", "three"), listed.changes.map { Json.obj(it.payload)?.string("id") }, "$listed")
+        assertTrue(listed.changes.all { it.refusal == null && it.newer == null && it.namespace == "notes" })
+        // Nothing is written by itself, and without the home's word nothing is listed.
+        asker.online = false
+        assertTrue(runCatching { asker.open().unsentChanges() }.exceptionOrNull() is SessionError.NotReady)
+        asker.online = true
+
+        // An earlier yes was cut short after it noted the new ID and before it stored the change.
+        AtomicFile.write(File(asker.dir, "session/library-written-again.json"),
+            Json.write(mapOf(listed.changes[0].id to "0".repeat(32))).toByteArray())
+        assertEquals(listed, asker.open().unsentChanges())
+        val today = java.time.Instant.now().toString()
+
+        val left = asker.open().writeUnsent(listed.changes.filter { "two" !in it.payload })
+        assertEquals(listOf("two"), left.changes.map { Json.obj(it.payload)?.string("id") })
+        // The same yes again, also after the app starts again, writes nothing more.
+        asker.restart()
+        settled(asker.open())
+        assertEquals(left, asker.open().writeUnsent(listed.changes.filter { "two" !in it.payload }))
+        settled(asker.open())
+        settled(library)
+        val there = owner.medium.listing().map { it.path }
+        assertEquals(2, there.count { it.startsWith("ops/${asker.keys.id}/notes/") }, "$there")
+        // The owner has them as this key's, with today's date.
+        val written = Json.rawList(Json.rawObject(Json.rawObject(library.view("notes")).getValue("value").text).getValue("admitted").text)
+            .map { Json.obj(it.text)!! }.filter { it.string("author") == asker.keys.id }
+        assertEquals(listOf("one", "three"), written.map { (it["payload"] as Map<*, *>)["id"] })
+        assertTrue(written.all { it.string("created")!! >= today.take(19) }, "$written")
+        // Another app here has no earlier key.
+        assertEquals(UnsentChanges(), library.unsentChanges())
+    }
+
+    private suspend fun say(session: ColophonSession, id: String, text: String) =
+        session.perform(DomainCommand("notes", "note.put", Json.write(mapOf("id" to id, "text" to text))), session.observedRevision)
+
+    /** What someone wrote meanwhile is shown first, and a yes goes over nothing the person wasn't shown. */
+    @Test(timeout = 300_000)
+    fun aChangeThatGoesOverSomeonesIsShownFirst() = inWorld {
+        note(asker.open(), "shared")
+        settled(asker.open())
+        settled(library)
+        library.revoke(asker.keys.id)
+        settled(library)
+        say(asker.open(), "shared", "Mine")
+        say(library, "shared", "Theirs")
+        settled(library)
+        asker.flow.askToBeLetInAgain()
+        letIn()
+        settled(library)
+        asker.flow.checkAgain()
+        val shown = asker.open().unsentChanges()
+        val newer = assertNotNull(shown.changes.single().newer, "$shown")
+        assertEquals("Theirs", Json.obj(newer.replaces)?.string("text"))
+
+        say(library, "shared", "Theirs again")
+        settled(library)
+        val left = asker.open().writeUnsent(shown.changes).changes.single()
+        assertEquals(UnsentChange.Reason.NEWER, left.refusal?.reason)
+        assertEquals("Theirs again", Json.obj(assertNotNull(left.newer).replaces)?.string("text"))
+        assertEquals(listOf(), asker.open().writeUnsent(listOf(left)).changes)
+        settled(asker.open())
+        settled(library)
+        assertTrue(library.view("notes").contains("Mine"))
+    }
+
     /** Another library's passkey doesn't let the app in: it goes on asking. */
     @Test(timeout = 300_000)
     fun aForeignPasskeyLeavesTheAppAsking() = inWorld {

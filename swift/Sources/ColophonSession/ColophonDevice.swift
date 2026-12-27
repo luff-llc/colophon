@@ -29,6 +29,7 @@ public struct DeviceApp: Sendable {
             ownerController: owner, recoveryKeys: recoveryKeys, homes: home.map { [$0] } ?? [], createWithoutHome: home == nil, additionalControllers: additionalControllers,
             deviceSecrets: keychain.secrets, now: now)
         configuration.scheduler = scheduler
+        configuration.earlierMembers = try? keychain.earlierMembers()
         return configuration
     }
 }

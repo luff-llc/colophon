@@ -145,6 +145,8 @@ mod law_view;
 mod lost;
 pub(crate) use lost::HeldRecords;
 pub use lost::{CameSecond, LostChange};
+pub(crate) use unsent::refusal;
+pub use unsent::{NewerWrite, Unsent, UnsentChange, UnsentChanges, UnsentRefusal, UnsentStep};
 pub use law_view::LawView;
 mod modules;
 mod create;
@@ -160,6 +162,7 @@ pub(crate) use tool_call::operation_of;
 pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
 mod unlock;
+mod unsent;
 
 pub(crate) mod intake;
 pub use intake::WaitingLimits;
