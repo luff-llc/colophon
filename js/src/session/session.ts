@@ -74,6 +74,9 @@ export class ColophonSession {
   /** A test seam: awaited by every refresh after the worker answered and before its outcome is published. Unset outside tests. @internal */
   refreshWillFinish: (() => Promise<void>) | undefined;
   private retryCreate = false;
+  private creating = false;
+  /** Stream hosts that run a `syncNow` of their own when the home says something changed. @internal */
+  streamHosts = 0;
   /** The end of the test library being made, kept for `retry`. */
   private createExpiresMs: number | undefined;
   private readonly submissions = new Map<string, Submission>();
@@ -277,8 +280,10 @@ export class ColophonSession {
     try {
       const snapshot = await this.worker.create(this.life.signal, expiresMs);
       if (lease !== this.context) return;
+      // The check exchanges beside the queue, so `sendOnly` waits until it is through.
+      this.creating = true;
       this.apply(snapshot); this.retryCreate = false; this.createExpiresMs = undefined; this.catalogUnchecked = true;
-      await this.openCatalog();
+      try { await this.openCatalog(); } finally { this.creating = false; }
       this.startWatching(); this.startBackground();
       if (this.homesConfigured) { try { this.apply(await this.worker.registerRoutes()); } catch { /* shown as an unregistered route */ } }
     } catch (error) {
@@ -826,7 +831,8 @@ export class ColophonSession {
    * When one of the records can't go, none goes, and `code` and `needs` say why. It never sends a record over an earlier
    * one of this device's in the same section that waits: list that one too, or leave both.
    *
-   * Call `stopSync()` first: the background exchange sends everything, so while it runs this throws `invalidCommand`.
+   * Call `stopSync()` and stop a stream host first: the background exchange and a stream's wake send everything, so while
+   * either runs this throws `invalidCommand`.
    * What goes wrong with a home or on the way is in the result; it throws when the library isn't ready or the list isn't
    * 1 to 1,000 different records that this device wrote and holds.
    */
@@ -835,8 +841,9 @@ export class ColophonSession {
     return this.queueSync(async () => {
       await this.restore();
       if (this.syncing) throw new SessionError('invalidCommand', { message: 'The background exchange sends everything. Call stopSync() first.' });
+      if (this.streamHosts > 0) throw new SessionError('invalidCommand', { message: 'A stream host sends everything when the home wakes it. Stop it first.' });
       if (!this.homesConfigured) throw new SessionError('noHome');
-      if (this.phase.kind !== 'ready') throw new SessionError('notReady');
+      if (this.phase.kind !== 'ready' || this.creating) throw new SessionError('notReady');
       const lease = this.context;
       const signal = options.signal ? AbortSignal.any([options.signal, this.life.signal]) : this.life.signal;
       const only: OnlyThese = { records: listed, homes: [], begun: false };

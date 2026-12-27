@@ -216,16 +216,19 @@ find more. The background loop uses the default exchange behavior.
 `sendOnly(records)` is one exchange that sends the homes only the records named by `WriteReceipt.operationId`, and says what
 became of each at each home (`SendOnlyResult`). Other records, changes of the library, files and live values stay here
 for a later `syncNow`. It is for a caller that must not send what else waits, such as an agent that shares a store. Call
-`stopSync()` first: the background exchange sends everything, and while it runs `sendOnly` refuses.
+`stopSync()` and stop a stream host first: the background exchange and a stream's wake send everything, and while either
+runs `sendOnly` refuses.
 
 - **All or none.** When one of the records can't go, none goes: it says `notSent` with a `code`, the others `waiting`.
 - **Nothing is skipped over.** While an earlier record of this device's in the section waits here
   and isn't listed, a record says `earlier` with the operation IDs in `needs`: list those too, or leave both.
-  A record that the homes keep refusing therefore holds back every later one of its section here, until an ordinary exchange.
+  A record that a home refuses for good, or whose file is lost, therefore shuts its section to `sendOnly` at that home for
+  good: every later one names it. An ordinary exchange sends those later ones, with everything else that waits, but the
+  next one written is held back again. There is no call that gives such a record up.
 - **`sent` is the home's word that it took the record**, not that anyone read it. `sentWithoutEffect` is kept apart: the home
   keeps the record and the library's rules give it none. After `noAnswer` the home may have it; send it again.
 - **The stop is the caller's to keep.** Restoring or joining the library again starts the background
-  exchange, which sends everything. And while nothing but `sendOnly` runs, a change of the library that waits for its home
+  exchange, and a stream host sends everything at each wake. And while nothing but `sendOnly` runs, a change of the library that waits for its home
   is not recorded, and lapses five minutes after it was made: run `syncNow` when there is one.
 - `names` lists records it speaks of that still wait here, such as the suggestion that an answer answers.
 

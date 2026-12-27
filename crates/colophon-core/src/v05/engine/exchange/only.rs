@@ -310,30 +310,40 @@ impl<S: RecordSource> Engine<S> {
         Ok(None)
     }
 
-    /// For each path of `go`, this device's own records in the section that wait, aren't listed and have a lower clock.
-    /// By the clocks and not by the names that records give of the one before: those can't be followed past a record that
-    /// the home has already, or that can't be read just now. A retained live copy is no part of the chain (§9.5).
+    /// For each path of `go`, this device's own records in the section that wait, aren't listed and come before it: those
+    /// with a lower clock, and the one it names as the one before, whose clock can be as high where it stopped counting
+    /// since. Not by following those names further: they lead nowhere past a record that the home has already, or that
+    /// can't be read just now. A retained live copy is no part of the chain (§9.5).
     fn earlier_ones(&mut self, go: &[String], waits: &[String]) -> Needs {
         let me = self.account.identity().id().to_string();
         let sections: BTreeSet<String> = go.iter().filter_map(|p| clock_key(p)).map(|(ns, _)| ns).collect();
-        let mut mine: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
+        // By section: the clock, the ID, and the digest that a record after it names.
+        let mut mine: BTreeMap<String, Vec<(u64, String, Option<String>)>> = BTreeMap::new();
         for path in waits {
             let Some((ns, (clock, author, id))) = clock_key(path) else { continue };
             if author != me || !sections.contains(&ns) {
                 continue;
             }
-            let header = self.exchange_record(path).and_then(|(bytes, _)| OperationHeader::parse(&bytes).ok());
-            if header.is_none_or(|(h, _)| h.live.is_none()) {
-                mine.entry(ns).or_default().push((clock, id));
+            let header = self.header_here(path);
+            if header.as_ref().is_none_or(|h| h.live.is_none()) {
+                mine.entry(ns).or_default().push((clock, id, header.map(|h| crate::v05::encoding::digest(&h.body))));
             }
         }
         mine.values_mut().for_each(|all| all.sort_unstable());
-        let of = |path: &String| {
-            let (ns, (clock, ..)) = clock_key(path)?;
-            let before = mine.get(&ns)?.iter().filter(|(c, _)| *c < clock).map(|(_, id)| id.clone());
-            Some((path.clone(), before.collect()))
-        };
-        go.iter().filter_map(of).collect()
+        let mut out = Needs::new();
+        for path in go {
+            let Some((ns, (clock, ..))) = clock_key(path) else { continue };
+            let Some(waiting) = mine.get(&ns) else { continue };
+            let before = self.header_here(path).and_then(|h| h.previous);
+            let comes_before = |(c, _, digest): &&(u64, String, Option<String>)| *c < clock || (before.is_some() && *digest == before);
+            out.insert(path.clone(), waiting.iter().filter(comes_before).map(|(_, id, _)| id.clone()).collect());
+        }
+        out
+    }
+
+    fn header_here(&mut self, path: &str) -> Option<OperationHeader> {
+        let (bytes, _) = self.exchange_record(path)?;
+        OperationHeader::parse(&bytes).ok().map(|(h, _)| h)
     }
 
     /// For each section of `go`, the records by others that wait here and that this device's own there are measured from.
