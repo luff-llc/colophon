@@ -2613,6 +2613,11 @@ impl JudgeCache {
         }
     }
     /// Take a memo back. The caller vouches for it (the engine, from a sealed checkpoint).
+    ///
+    /// A lock keeps the signatures taken back here ([`JudgeCache::signatures_only`]). They come
+    /// from a checkpoint whose seal verified, and the engine relies on them from the open on:
+    /// checking them again at the lock would show a forged seal only after it was used, and an
+    /// engine that starts from its saved state would check nearly every signature twice.
     pub(crate) fn import_memo(&mut self, memo: Vec<RecordMemo>, account: &AccountId) {
         for m in memo {
             let verified = m.verified.as_deref().and_then(unhex32);
