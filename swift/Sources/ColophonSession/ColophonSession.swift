@@ -1010,7 +1010,7 @@ import Observation
     /// Writes the `picked` changes again as this device's own, in their old order and with today's date. Only when the
     /// person asks, with the changes as they were shown: one that would go over something newer than that is left. Returns
     /// what is left, with the reasons. When it was cut short, call it again: nothing is written twice.
-    /// `StorageError.busy` when another app here keeps writing its own again for more than a second: try again then.
+    /// `StorageError.busy` when another app here keeps writing its own again meanwhile: try again then.
     @discardableResult public func writeUnsent(_ picked: [UnsentChange]) async throws -> UnsentChanges {
         try await wholeSync()
         do {
