@@ -334,8 +334,9 @@ fn a_home_takes_only_so_many_records_without_effect_a_day() {
     let start = f.account.now_ms();
     let at = start + 60 * SEC;
     let of = |f: &Fixture, by: &str, clocks: [u64; 4]| clocks.map(|n| record(f, by, "write", n, at));
-    let (ones, twos) = (of(&f, &one, [100, 101, 102, 103]), of(&f, &two, [200, 201, 202, 203]));
-    let (own, desks, helpers) = (of(&f, &phone, [300, 301, 302, 303]), of(&f, &desk, [400, 401, 402, 403]), of(&f, &helper, [500, 501, 502, 503]));
+    // The phone's own records rest on every one of those by the two that are out.
+    let (ones, twos) = (of(&f, &one, [1_000, 2_000, 3_000, 4_000]), of(&f, &two, [5_000, 6_000, 7_000, 8_000]));
+    let (own, desks, helpers) = (of(&f, &phone, [9_000, 9_001, 9_002, 9_003]), of(&f, &desk, [400, 401, 402, 403]), of(&f, &helper, [500, 501, 502, 503]));
     f.account.advance(at).unwrap();
     for id in [&one, &two] {
         act(&mut f, "device.remove", json!({"key": id}));
