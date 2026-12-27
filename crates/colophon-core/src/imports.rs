@@ -1621,6 +1621,12 @@ impl Account {
             if p["kind"] == super::take_back::KIND || self.d.removals.covers(&self.d.auth, r) {
                 continue;
             }
+            // What an agent stated and may only suggest counts nowhere, so it doesn't move either.
+            if level != Level::Propose
+                && p["kind"].as_str().is_some_and(|kind| self.d.facts_only_suggested(ns, kind, &p["payload"], author))
+            {
+                continue;
+            }
             if p["kind"] == suggest::KIND && self.d.auth.state().is_v1() {
                 for (at, child) in suggest::children(&p["payload"]).into_iter().enumerate() {
                     let mut own = json!({"kind": child.kind, "payload": child.payload});

@@ -234,6 +234,10 @@ impl From<colophon_core::v05::Failure> for CliError {
                 Self::refused(&code, detail)
             }
             Failure::Rule(why) => Self::refused("rule", &format!("The change breaks a rule of this kind of record ({why}).")),
+            Failure::Unavailable(why) if ["notReadByAll: ", "noHomeToSay: ", "noListYet: "].iter().any(|code| why.starts_with(code)) => {
+                let (code, words) = why.split_once(": ").unwrap_or((why, why));
+                Self::refused(code, crate::words::reason(code).unwrap_or(words))
+            }
             _ => Self::Refused {
                 reason: f.code(),
                 detail: f.detail().to_string(),
@@ -269,6 +273,9 @@ mod tests {
         assert_eq!(CliError::standing("awaitingApproval", "").exit_code(), 3);
         assert_eq!(CliError::standing("notJoined", "").exit_code(), 3);
         assert_eq!(CliError::transport("down").exit_code(), 4);
+        // Refused at the finish or at the start, it is the same reason.
+        let older = CliError::from(colophon_core::v05::Failure::Unavailable(colophon_core::v05::readers::NOT_READ_BY_ALL.into()));
+        assert_eq!((older.reason(), older.exit_code()), ("notReadByAll", 2));
         let limited = CliError::Transport {
             detail: "slow down".into(),
             retry_after: Some(30),

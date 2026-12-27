@@ -805,6 +805,19 @@ impl RecordAuthority {
         &self.modules
     }
 
+    /// Whether `kind`, or a record it carries, is one that `member` may only suggest
+    /// ([`crate::domain::DomainModule::suggested_only`]). Never in a section with declared kinds: how a suggestion there is read
+    /// and accepted is part of the frozen format. A member that is out is still what it was: its key never comes back.
+    pub(crate) fn only_suggests(&self, namespace: &str, kind: &str, payload: &Value, member: &str) -> bool {
+        if self.kinds(namespace).is_some() || self.modules.module(namespace).is_none() {
+            return false;
+        }
+        let writer = self.member(member).map(|m| super::account::model_kind(&m.request.kind));
+        // Whoever is no member states nothing.
+        let states = |kind: &str| writer.is_none_or(|writer| self.modules.only_suggests(namespace, kind, writer));
+        super::account::carries(&states, kind, payload, 0)
+    }
+
     pub(crate) fn live_slot(&self, namespace: &str, kind: &str, payload: &Value) -> Option<String> {
         self.modules.module(namespace)?.live_slot(kind, payload)
     }
@@ -3390,7 +3403,9 @@ fn fold_proposals(
                 m.record_entry_at(ns, r.authority)
                     .is_some_and(|e| may_resolve(p, e, &m.terms, accept))
             });
-            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners);
+            // An agent's yes would make its own suggestion a fact, which its word alone never is.
+            let settles = may_settle(auth, p, resolver, accept, r.authority, r.owners)
+                && !(accept && auth.only_suggests(ns, &p.kind, &p.payload, resolver));
             // Its proposer may take it back, which holds until someone who may settles it, either way.
             let takes_back = !settles
                 && !accept

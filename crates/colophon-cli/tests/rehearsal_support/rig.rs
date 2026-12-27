@@ -30,6 +30,8 @@ struct World {
     lost_files: bool,
     /// No change to a library's own history arrives once its home has this many.
     cut_at_entry: Option<u64>,
+    /// The homes keep readers since then, and nobody but the caller ever called.
+    readers_since: Option<i64>,
 }
 
 fn record_files(w: &World) -> usize {
@@ -148,6 +150,10 @@ impl Net {
         if w.cut_at_entry == Some(w.sims[&base].head_seq()) && req.method == Method::Post && req.url == format!("{base}/authority") {
             return Err("no connection".into());
         }
+        if let Some(since) = w.readers_since.filter(|_| req.method == Method::Get && req.url == format!("{base}/readers")) {
+            let body = json!({"since": since, "readers": []}).to_string().into_bytes();
+            return Ok(Response { status: 200, headers: vec![], body });
+        }
         if w.lost_files && req.method == Method::Get && req.url.starts_with(&format!("{base}/records/blobs/")) {
             return Ok(Response { status: 404, headers: vec![], body: b"{}".to_vec() });
         }
@@ -256,6 +262,7 @@ impl Rig {
                 stop_at_ops: None,
                 lost_files: false,
                 cut_at_entry: None,
+            readers_since: None,
             })),
             clock: Rc::new(Cell::new(T0 + 60 * SEC)),
             diag: Rc::new(RefCell::new(Vec::new())),
