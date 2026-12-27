@@ -461,7 +461,7 @@ impl AccountView {
             }
         }
         let mut controllers = Vec::new();
-        for (id, versions) in &st.ever {
+        for (id, versions) in st.ever_callers() {
             let status = statuses
                 .get(id)
                 .copied()
@@ -469,7 +469,7 @@ impl AccountView {
             controllers.push(ViewController::new(id.clone(), versions.clone(), status)?);
         }
         for id in pending_add {
-            if !st.ever.contains_key(&id) {
+            if !st.ever_callers().contains_key(&id) {
                 controllers.push(ViewController::new(
                     id,
                     Vec::new(),
@@ -1379,8 +1379,15 @@ pub fn verify_call(
 /// One record a `colophon.home.write` call writes at a home (§14), as its path names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HomeWrite {
-    /// `ops/<author>/<namespace>/…` or `history/<author>/<namespace>/…`.
+    /// `ops/<author>/<namespace>/…`.
     Record {
+        /// The author ID the path names.
+        author: String,
+        /// The namespace the path names.
+        namespace: String,
+    },
+    /// `history/<author>/<namespace>/…`: an earlier value of a live one.
+    Earlier {
         /// The author ID the path names.
         author: String,
         /// The namespace the path names.
@@ -1399,8 +1406,8 @@ pub enum HomeWrite {
 
 /// [`verify_call`] at a home for a `colophon.home.write` call that writes `writes` (§14: "to
 /// any member writing only paths under its own author ID"). Besides what [`verify_call`] allows,
-/// a current member is allowed when every write is under its own author ID in a namespace its
-/// terms grant (`propose` or more for a record, `write` for a live value), or is a blob chunk
+/// a current member is allowed when every write is under its own author ID (in a 1.0 library a
+/// record may be under anyone's, and its own needs no grant any more) in a namespace its terms grant (`propose` or more for a record, `write` for a live value), or is a blob chunk
 /// and its terms grant `propose` or more in some namespace; through links, every link's terms
 /// must also grant `colophon.home.write` at the audience. Nothing else changes: the member must
 /// pass steps 1–6 as for any call, so a revoked, expired or ended member is refused there.
@@ -1521,7 +1528,7 @@ pub fn home_record_writes(record_path: &str) -> Option<Vec<HomeWrite>> {
         Kind::History => {
             let mut parts = record_path.split('/');
             let (_, author, namespace) = (parts.next()?, parts.next()?, parts.next()?);
-            Some(vec![HomeWrite::Record {
+            Some(vec![HomeWrite::Earlier {
                 author: author.to_string(),
                 namespace: namespace.to_string(),
             }])
@@ -1738,6 +1745,7 @@ fn home_request_with(
             // even to a suspended or recover-only controller: it is how such a key keeps
             // hearing of pending changes. Member links still need an explicit service grant.
             route_write: is_route_upkeep(req.method, req.path),
+            history_write: req.method == "POST" && matches!(req.path, "/authority" | "/pending"),
             batch_paths,
             release_copy: req.method == "POST"
                 && req
@@ -1764,12 +1772,15 @@ pub fn is_route_upkeep(method: &str, path: &str) -> bool {
 }
 
 /// Whether a member's grants cover a home write, before checking links and conditions. `law` says
-/// what the library's law lets the member write, which may be less than its terms.
+/// what the library's law lets the member write, which may be less than its terms. In a 1.0 library
+/// (`v1`) whoever may write in a section also hands in what others signed there under `ops/`, and anyone what
+/// it signed itself: later clocks are measured from it (`recordClocks` in `format.json`).
 pub(crate) fn member_allows_home_write(
     id: &str,
     terms: &Terms,
     endpoint: &str,
     writes: &[HomeWrite],
+    v1: bool,
     law: impl Fn(&str, super::terms::Access) -> bool,
 ) -> bool {
     if terms.allows(endpoint, HOME_WRITE) {
@@ -1789,6 +1800,10 @@ pub(crate) fn member_allows_home_write(
     !writes.is_empty()
         && writes.iter().all(|w| match w {
             HomeWrite::Record { author, namespace } => {
+                (v1 && author == id)
+                    || ((v1 || author == id) && grants(namespace, Access::Propose))
+            }
+            HomeWrite::Earlier { author, namespace } => {
                 author == id && grants(namespace, Access::Propose)
             }
             HomeWrite::Live { author, namespace } => {
@@ -1830,6 +1845,8 @@ struct Mode<'a> {
     /// A home write must name what it writes (`malformed` otherwise), judged at the same point.
     names_writes: bool,
     route_write: bool,
+    /// The request hands in history (`POST /authority`, `POST /pending`), the one write of a key that only recovers.
+    history_write: bool,
     /// The record paths a batch read serves ([`verify_home_batch`]): the conditions of the
     /// member's and every link's terms must also hold for the `args` a single `GET` of each.
     batch_paths: &'a [String],
@@ -2053,7 +2070,12 @@ fn verify_parsed(
                         let answer =
                             st.controller_answers_call(latest, &call.audience, &call.purpose, cfg.now_ms);
                         law_unknown = answer == Answer::Unknown;
-                        answer != Answer::No
+                        let request = mode.purposes.is_some() || !mode.writes.is_empty();
+                        let beyond = call.purpose == HOME_WRITE
+                            && request
+                            && !mode.history_write
+                            && st.only_recovers(id, cfg.now_ms);
+                        answer != Answer::No && !beyond
                     }
                     None => {
                         (at_home && mode.route_write)
@@ -2188,7 +2210,8 @@ fn verify_parsed(
                         .as_deref()
                         .is_none_or(|state| state.may_store(&m.id, ns, need, cfg.now_ms))
                 };
-                member_allows_home_write(&m.id, &m.terms, &call.audience, writes, law)
+                let v1 = view.state.as_deref().is_some_and(|state| state.is_v1());
+                member_allows_home_write(&m.id, &m.terms, &call.audience, writes, v1, law)
                     || (mode.route_write && call.links.is_empty())
             } else {
                 m.terms.allows(&call.audience, &call.purpose)

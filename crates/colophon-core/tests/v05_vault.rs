@@ -1197,20 +1197,20 @@ fn vault_entries_and_self_slots_are_checked() {
     let new_b = sealed_for(&r.b, 71, 5);
     let v =
         |slots: &[&Slot]| -> Vec<Value> { slots.iter().map(|s| s.to_value().unwrap()).collect() };
-    // A `vault` entry needs a slot naming its signer.
-    validate_vault_entry_slots(&controllers, &v(&[&new_a, &new_b]), &r.a.id()).unwrap();
-    validate_vault_entry_slots(&controllers, &v(&[&new_a]), &r.a.id()).unwrap();
+    // A `vault` entry needs a slot naming a signer.
+    validate_vault_entry_slots(&controllers, &v(&[&new_a, &new_b]), &[r.a.id()]).unwrap();
+    validate_vault_entry_slots(&controllers, &v(&[&new_a]), &[r.a.id()]).unwrap();
     assert_eq!(
         failed(validate_vault_entry_slots(
             &controllers,
             &v(&[&new_b]),
-            &r.a.id()
+            &[r.a.id()]
         ))
         .code(),
         "malformed"
     );
     assert_eq!(
-        failed(validate_vault_entry_slots(&controllers, &[], &r.a.id())).code(),
+        failed(validate_vault_entry_slots(&controllers, &[], &[r.a.id()])).code(),
         "malformed"
     );
     // A self-slot adds slots naming only its signer and keeps everything else.

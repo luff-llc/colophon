@@ -1677,6 +1677,42 @@ fn a_close_stops_at_a_change_that_no_longer_takes_effect() {
     assert!(error.detail().contains("no longer takes effect"), "{}", error.detail());
 }
 
+/// What someone wrote who was let go of since moves with the library, and every record of theirs stays in the old one.
+#[test]
+fn an_upgrade_leaves_no_record_of_a_former_member_behind() {
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
+    let (old, home) = (made["account"].as_str().unwrap(), made["home"].as_str().unwrap());
+    let asked = rig.agent_ok(&["--as", "phone", "request", "--account", old, "--home", home,
+        "--role", "device", "--label", "Phone", "--write", "notes"]);
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "approve", asked["request"].as_str().unwrap(), "--yes"]);
+    let notebook = |id: &str| json!({"id": id, "title": id}).to_string();
+    rig.agent_ok(&["--as", "phone", "write", "notes", "createNotebook", &notebook("theirs")]);
+    let device = format!("{old}/device");
+    rig.owner_ok(&["--as", &device, "sync"]);
+    rig.owner_ok(&["--as", &device, "write", "notes", "createNotebook", &notebook("later")]);
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "revoke", "Phone"]);
+    rig.owner_ok(&["--as", &device, "sync"]);
+    let folder = rig.owner_root.join(&device);
+    let before = records_on(&folder);
+
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let done = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
+    let there = format!("{}/device", done["into"].as_str().unwrap());
+    rig.owner_ok(&["--as", &there, "sync"]);
+    let titles = |who: &str| {
+        let read = rig.owner_ok(&["--as", who, "read", "notes"]);
+        let mut all: Vec<_> = read["value"]["state"]["notebooks"].as_array().unwrap().iter()
+            .map(|n| n["title"].as_str().unwrap().to_owned()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(titles(&there), ["later", "theirs"]);
+    let after = records_on(&folder);
+    assert!(before.len() >= 2, "{}", before.len());
+    assert!(before.iter().all(|(path, bytes)| after.get(path) == Some(bytes)), "a record left the old library");
+}
+
 /// A close cut off before the home has it closes nothing: what another device sent since is found by
 /// the next run, and is not left in a library nobody opens again. A bring-in is never stuck on what can't
 /// come in yet: a change that would have no effect, one that names a change its key can't read, and a

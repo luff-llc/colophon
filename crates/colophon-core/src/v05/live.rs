@@ -18,7 +18,7 @@
 //!   epoch key is not held (`unavailable`); neither replaces anything.
 //! * The epoch is current at the cited seq (`wrongEpoch`); the decrypted operation matches the
 //!   stamp: its kind and payload give this slot (`invalidPayload`).
-//! * The 1,024 bound of §11.4 against the highest earlier admitted durable header clock in the
+//! * The 1,024 bound of §11.4 against the highest earlier durable header clock that counts in the
 //!   namespace (`clockJump`).
 //! * Per `(author, namespace, slot)` the current head is the valid candidate of the highest
 //!   generation. Two different bodies at one generation are equivocation: that generation
@@ -28,7 +28,7 @@
 use super::history::law::Retained;
 use colophon_law::rules::Answer;
 use super::ids::AccountId;
-use super::records::{EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
+use super::records::{Reach, CLOCK_AHEAD, EpochKeys, HeldRecord, Judgement, Level, OperationHeader, Outcome};
 use super::terms::Access;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -219,8 +219,8 @@ fn judge_one(
     {
         return Err(LiveVerdict::Refused("invalidPayload"));
     }
-    let before = durable.earlier(&hd.namespace, (hd.clock, &hd.author, &hd.id));
-    if hd.clock > before.saturating_add(1_024) {
+    let before = durable.earlier(auth.state().is_v1(), &hd.namespace, (hd.clock, &hd.author, &hd.id));
+    if hd.clock > before.saturating_add(CLOCK_AHEAD) {
         return Err(LiveVerdict::Refused("clockJump"));
     }
     // The home can still serve a previous generation. It has passed all the
@@ -247,13 +247,30 @@ fn judge_one(
     })
 }
 
-/// What the live judgement reads of the judged durable records: the admitted headers of each
-/// namespace in fold order (for the 1,024 bound), the digests admitted (an exact retained copy)
+/// Where a record stands in the order of clocks: its clock, its author and its ID.
+pub(crate) type ClockKey = (u64, String, String);
+
+/// What a device knows of a section at a home, for [`DurableIndex::built_on`].
+#[derive(Default)]
+pub(crate) struct AtHome {
+    /// Records by others that the home lacks.
+    pub lacks: BTreeSet<ClockKey>,
+    /// The device's own that don't go there for now.
+    pub stays: BTreeSet<ClockKey>,
+    /// Records there that the device hasn't read yet.
+    pub unread: BTreeSet<ClockKey>,
+    /// The device's own live values that are there or go there.
+    pub live: BTreeSet<ClockKey>,
+}
+
+/// What the live judgement reads of the judged durable records: the headers of each namespace
+/// whose clocks count, in fold order (for the 1,024 bound), the admitted ones, the digests admitted (an exact retained copy)
 /// and the `(author, id)` pairs admitted (`duplicateID`). It is a function of the judgement,
 /// built whole by [`DurableIndex::of`] and grown by [`DurableIndex::add`] (the same code), so a
 /// derivation that grew record by record holds the index a rebuild gives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DurableIndex {
+    counted: BTreeMap<String, BTreeSet<ClockKey>>,
     admitted: BTreeMap<String, BTreeSet<(u64, String, String)>>,
     retained: BTreeSet<String>,
     ids: BTreeSet<(String, String)>,
@@ -261,6 +278,18 @@ pub(crate) struct DurableIndex {
     writes: BTreeMap<String, u64>,
 }
 impl DurableIndex {
+    /// An index of nothing but the clocks of `keys` in `ns`, each where it is within the bound.
+    pub(crate) fn of_clocks(ns: &str, keys: BTreeSet<ClockKey>) -> Self {
+        let mut highest = 0_u64;
+        let counted = keys.into_iter().filter(|key| {
+            let counts = key.0 <= highest.saturating_add(CLOCK_AHEAD);
+            if counts {
+                highest = key.0;
+            }
+            counts
+        }).collect();
+        Self { counted: BTreeMap::from([(ns.to_owned(), counted)]), ..Self::default() }
+    }
     /// The index of a whole judgement.
     pub(crate) fn of(judgement: &Judgement) -> Self {
         let mut x = Self::default();
@@ -269,8 +298,13 @@ impl DurableIndex {
         }
         x
     }
-    /// Add one judged record (a record that is not admitted adds nothing).
+    /// Add one judged record (one that is not admitted adds at most its clock).
     pub(crate) fn add(&mut self, j: &super::records::Judged) {
+        if j.reach == Reach::Counts {
+            if let (Some(ns), Some(a), Some(id)) = (&j.namespace, &j.author, &j.id) {
+                self.counted.entry(ns.clone()).or_default().insert((j.clock, a.clone(), id.clone()));
+            }
+        }
         if j.outcome != Outcome::Admitted {
             return;
         }
@@ -291,13 +325,82 @@ impl DurableIndex {
             self.retained.insert(d.to_string());
         }
     }
-    /// The highest admitted durable clock in `ns` at a fold position before `key`.
-    fn earlier(&self, ns: &str, key: (u64, &str, &str)) -> u64 {
-        self.admitted.get(ns).map_or(0, |v| {
+    /// The highest durable clock that counts in `ns` at a fold position before `key`. For a live
+    /// value of a library from before 1.0 those are the admitted ones.
+    fn earlier(&self, v1: bool, ns: &str, key: (u64, &str, &str)) -> u64 {
+        let clocks = if v1 { &self.counted } else { &self.admitted };
+        clocks.get(ns).map_or(0, |v| {
             v.range(..(key.0, key.1.to_string(), key.2.to_string()))
                 .next_back()
                 .map_or(0, |k| k.0)
         })
+    }
+    /// Which records of `ns` that a home lacks `me` hands in although others signed them: the fewest that bring what
+    /// `me` wrote within the bound on clocks ([`Reach`]) there.
+    pub(crate) fn built_on(&self, ns: &str, me: &str, home: &AtHome) -> BTreeSet<ClockKey> {
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        enum Is {
+            There,
+            Lacking,
+            Live,
+        }
+        let counted = self.counted.get(ns).into_iter().flatten().filter(|key| !home.stays.contains(*key));
+        let mut all: Vec<(&ClockKey, Is)> = counted
+            .map(|key| (key, if home.lacks.contains(key) { Is::Lacking } else { Is::There }))
+            .chain(home.unread.iter().map(|key| (key, Is::There)))
+            .chain(home.live.iter().map(|key| (key, Is::Live)))
+            .collect();
+        all.sort_unstable();
+        let mut needed = BTreeSet::new();
+        // The highest clock there that counts, and what lies above it: what the home lacks, and what it has too far ahead.
+        let mut highest = 0_u64;
+        let mut above: Vec<(&ClockKey, bool)> = Vec::new();
+        for (key, is) in all {
+            if key.0 <= highest.saturating_add(CLOCK_AHEAD) {
+                match is {
+                    Is::There => {
+                        highest = key.0;
+                        above.clear();
+                    }
+                    Is::Lacking => above.push((key, false)),
+                    Is::Live => {}
+                }
+                continue;
+            }
+            // What others wrote too far ahead is theirs to put right.
+            if is == Is::Lacking || (is == Is::There && key.1 != me) {
+                above.push((key, is == Is::There));
+                continue;
+            }
+            let (mut at, mut steps) = (highest, Vec::new());
+            while key.0 > at.saturating_add(CLOCK_AHEAD) {
+                let next = |there: bool| {
+                    let within = |k: &ClockKey| k.0 > at && k.0 <= at.saturating_add(CLOCK_AHEAD);
+                    above.iter().rev().find(|(k, is_there)| *is_there == there && within(k)).map(|(k, _)| *k)
+                };
+                if let Some(there) = next(true) {
+                    at = there.0;
+                } else if let Some(lacking) = next(false) {
+                    at = lacking.0;
+                    steps.push(lacking.clone());
+                } else {
+                    break;
+                }
+            }
+            if key.0 <= at.saturating_add(CLOCK_AHEAD) {
+                highest = at;
+                needed.extend(steps);
+            }
+            if is == Is::There {
+                if key.0 <= highest.saturating_add(CLOCK_AHEAD) {
+                    highest = key.0;
+                } else {
+                    above.push((key, true));
+                }
+            }
+            above.retain(|(k, _)| k.0 > highest);
+        }
+        needed
     }
     /// The distinct operations of `author` admitted.
     pub(crate) fn writes_of(&self, author: &str) -> u64 {
@@ -540,7 +643,7 @@ pub(crate) fn sort_heads(heads: &mut [LiveHead]) {
 /// What the live judgement keeps of the candidates held, by path, to find which slots a new
 /// durable record can change: a record that is exactly a candidate's body (a retained copy), one
 /// that shares a candidate's `(author, id)` (`duplicateID`), or, for any record, a slot whose
-/// candidate was refused as `clockJump` (the bound reads the highest earlier admitted clock,
+/// candidate was refused as `clockJump` (the bound reads the highest earlier clock that counts,
 /// which only a new record can raise). A function of the candidates and their verdicts, built
 /// whole by [`LiveIndex::of`] and kept in step by [`LiveIndex::set_group`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -628,8 +731,11 @@ impl LiveIndex {
     pub(crate) fn has_nonce(&self, epoch: u64, nonce: &[u8]) -> bool {
         self.by_nonce.contains_key(&(epoch, nonce.to_vec()))
     }
-    /// The paths whose verdicts a newly admitted durable record can change.
+    /// The paths whose verdicts a new durable record can change.
     pub(crate) fn affected_by(&self, j: &super::records::Judged, out: &mut BTreeSet<String>) {
+        if j.reach == Reach::Counts {
+            out.extend(self.jumped.iter().cloned());
+        }
         if j.outcome != Outcome::Admitted {
             return;
         }
@@ -643,7 +749,6 @@ impl LiveIndex {
                 out.extend(s.iter().cloned());
             }
         }
-        out.extend(self.jumped.iter().cloned());
     }
 }
 
@@ -669,4 +774,48 @@ pub(crate) fn prune_group(group: &[HeldRecord], g: &GroupJudgement) -> Vec<HeldR
     keep.extend(superseded.iter().take(2).map(|(_, i)| *i));
     keep.sort_unstable();
     keep.into_iter().map(|i| group[i].clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::v05::records::Judged;
+
+    #[test]
+    fn a_live_clock_is_measured_from_admitted_records_in_a_library_from_before_1_0() {
+        let mut held = Judged::invalid("ops/a", crate::v05::Failure::Unavailable(String::new()));
+        held.outcome = Outcome::Held("unavailable");
+        (held.namespace, held.author, held.id) = (Some("notes".into()), Some("a".into()), Some("1".into()));
+        (held.clock, held.reach) = (900, Reach::Counts);
+        let mut index = DurableIndex::default();
+        index.add(&held);
+        let key = (2_000, "b", "2");
+        assert_eq!((index.earlier(true, "notes", key), index.earlier(false, "notes", key)), (900, 0));
+    }
+
+    #[test]
+    fn a_device_hands_in_the_fewest_records_that_its_own_are_measured_from() {
+        let key = |by: &str, clock: u64| (clock, by.to_string(), format!("{clock:04}"));
+        let keys = |by: &str, clocks: &[u64]| clocks.iter().map(|c| key(by, *c)).collect::<BTreeSet<_>>();
+        // `a` and `b` are others.
+        let counted = |b: &[u64], me: &[u64]| {
+            let all = keys("a", &[1, 500, 900, 1_000, 1_900]).into_iter().chain(keys("b", b)).chain(keys("me", me)).collect();
+            DurableIndex { counted: [("notes".to_string(), all)].into(), ..DurableIndex::default() }
+        };
+        let lacks = |clocks: &[u64]| AtHome { lacks: keys("a", clocks), ..AtHome::default() };
+        let needed = |b: &[u64], me: &[u64], home: AtHome| {
+            counted(b, me).built_on("notes", "me", &home).into_iter().map(|k| k.0).collect::<Vec<_>>()
+        };
+        assert_eq!(needed(&[], &[1_950], lacks(&[500, 900])), [0; 0], "1,900 is measured from 1,000");
+        assert_eq!(needed(&[], &[1_950], lacks(&[500, 900, 1_000, 1_900])), [1_000]);
+        assert_eq!(needed(&[], &[2_800], lacks(&[500, 900, 1_000, 1_900])), [1_000, 1_900], "one rests on the other");
+        assert_eq!(needed(&[2_800], &[], lacks(&[500, 900, 1_000, 1_900])), [0; 0], "what others wrote is theirs to put right");
+        assert_eq!(needed(&[1_030], &[2_000], lacks(&[500, 900, 1_000, 1_900])), [1_000], "and helps once it counts");
+        assert_eq!(needed(&[1_030], &[2_000], AtHome { unread: keys("c", &[1_010]), ..lacks(&[500, 900, 1_000, 1_900]) }), [0; 0]);
+        assert_eq!(needed(&[], &[2_800], AtHome { stays: keys("me", &[2_800]), ..lacks(&[1_000, 1_900]) }), [0; 0], "it doesn't go");
+        assert_eq!(needed(&[], &[], AtHome { live: keys("me", &[2_800]), ..lacks(&[1_000, 1_900]) }), [1_900], "a live value");
+        assert_eq!(needed(&[], &[1_960], AtHome { live: keys("me", &[950]), ..lacks(&[1_000, 1_900]) }), [1_900], "none is measured from one");
+        assert!(counted(&[], &[]).built_on("elsewhere", "me", &AtHome::default()).is_empty());
+    }
 }

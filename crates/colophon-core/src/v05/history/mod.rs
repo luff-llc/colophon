@@ -185,7 +185,8 @@ pub struct Persisted {
 /// 29: an entry names the recording of the entry before it, and a device's own ends of sessions count.
 /// 30: a change of law may keep what a permission that stays had written.
 /// 32: what an entry keeps that is no change of law is asked about under the law before it.
-const CHECKPOINT_VERSION: u32 = 32;
+/// 33: a `vault` or `keyring` entry with a field nobody has is set aside, and several may make a vault.
+const CHECKPOINT_VERSION: u32 = 33;
 
 fn saved_libraries(checkpoint: &serde_json::Value) -> law::LibrarySnapshot {
     serde_json::from_value(checkpoint["libraries"].clone()).unwrap_or_default()

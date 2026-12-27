@@ -2146,12 +2146,14 @@ history as empty and uploads (§13.1 "First upload").
 <base64url of a call envelope>`, verified under §12.3 and bound to that request:
 - `audience` is the home's base URL `{base}` (another home's: `refused:audience`);
 - `purpose` is `colophon.home.read` for `GET` and `HEAD`, also `colophon.history.read` on the
-  history paths only (§13.4), and `colophon.home.write` for every other method; any other
-  purpose is `refused:outOfScope`, checked before anything else beyond parsing;
+  history paths only (§13.4), and `colophon.home.write` for every other method, except where
+  `calls.home` in `conformance/1.0/format.json` names another for a path; any other
+  purpose is `refused:outOfScope`, after steps 1 to 3 of §12.3 and before any
+  history is read;
 - `args` is exactly `{"method","path","body"}`: the HTTP method; the path and query relative to
   `{base}`, exactly as sent; and the lowercase hex SHA-256 of the request body, of the empty
-  string when there is none. Anything else is `refused:outOfScope` (§12.3 step 7), and nothing
-  is reserved.
+  string when there is none. Anything else is `refused:outOfScope`, asked after step 8 of §12.3,
+  and nothing is reserved.
 
 `colophon.home.read` is allowed to controllers with `approve` or `control` that are not
 suspended, to `sign` controllers listing `{base}`, to any current member with its own key, and
@@ -2162,6 +2164,9 @@ that are not suspended, to `sign` controllers listing `{base}`, to members under
 member whose writes in that request are all under its own author ID in namespaces its terms
 grant: `propose` or more for a record under `ops/` or `history/`, `write` for a live value under
 `state/`; a blob chunk, which names no author, needs `propose` or more in some namespace.
+In a 1.0 library a record under `ops/` may also be someone else's, and one of its own that it may no
+longer write (`calls.store` in `conformance/1.0/format.json`), and a key that only recovers uses
+`colophon.home.write` for `POST /authority` and `POST /pending` alone (`calls.keys` there).
 Through links, every link's terms must also grant `colophon.home.write` at `{base}`. A bearer
 token authorizes nothing at a home.
 

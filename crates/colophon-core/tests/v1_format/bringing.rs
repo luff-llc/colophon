@@ -12,7 +12,7 @@ static MOVER_A: LazyLock<Key> = LazyLock::new(|| derived("v1/imports/mover/agree
 pub(super) static OTHER: LazyLock<Key> = LazyLock::new(|| derived("v1/imports/other"));
 static OTHER_A: LazyLock<Key> = LazyLock::new(|| derived("v1/imports/other/agreement"));
 
-const JUDGED: &str = "An import by a member whose terms do not have import, or hold it to conditions, is refused as notGranted. One whose key is not the one its source gives, and so any key over 8,192 bytes, or whose record is of a kind the section does not have at the entry cited or not of that kind's shape, is refused as an invalid payload, before it has any key. Nothing of a refused import has effect.";
+pub(super) const JUDGED: &str = "An import by a member whose terms do not have import, or hold it to conditions, is refused as notGranted. One whose key is not the one its source gives, and so any key over 8,192 bytes, or whose record is of a kind the section does not have at the entry cited or not of that kind's shape, is refused as an invalid payload, before it has any key. Nothing of a refused import has effect.";
 const WHOSE: &str = "What an import makes has an ID of its own: the first 32 hex digits of the SHA-256 over the canonical JSON of colophon/import-output/1, the first 32 digits of the library's ID, the section, the batch's key and the child's. It is made by who wrote it first, as written says, which is what maker and a member named in writers ask. Whether it may write what is the controllers' turns on the importer: it counts as from one of the owner's devices if the import does, whoever wrote it first.";
 const PLACE: &str = "An import takes effect at the importer's clock, author and ID, as any write does, over what was written before that place, though it shows the date of its first writer. That date may be before the library was made: only the import's own date is held to the entry it cites.";
 const BOUND: &str = "The first batch with a key, in the order of the fold and not of arrival, has the key. The same batch again does nothing. Another with that key has no effect, whoever wrote it.";
@@ -25,6 +25,10 @@ fn library(title: &'static str, rule: &'static str) -> Records {
         {"name": "tally", "version": 1, "language": 2, "merge": "counter"}]))
 }
 pub(super) fn library_of(title: &'static str, rule: &'static str, kinds: Value) -> Records {
+    library_held(title, rule, kinds, json!({}))
+}
+/// The same, with more in the terms of the second importer.
+pub(super) fn library_held(title: &'static str, rule: &'static str, kinds: Value, held: Value) -> Records {
     let mut r = Records::new(title, rule, kinds);
     r.c.newer_kinds.insert(NS.into(), vec!["tally".into()]);
     let c = &mut r.c;
@@ -52,7 +56,7 @@ pub(super) fn library_of(title: &'static str, rule: &'static str, kinds: Value) 
     // Whatever a later version says beside that.
     act.fields["members"] = json!([item(c, &OTHER, &OTHER_A, json!({"later": 1}))]);
     c.refuse(c.sign(&act), "malformed");
-    let env = sign(c, json!({}));
+    let env = sign(c, held);
     c.installed(env, &l);
     c.members.extend([MOVER.id.clone(), OTHER.id.clone()]);
     let link = json!({"protocol": "colophon/member.link/1", "person": c.id(), "project": c.id(), "member": MOVER.id,

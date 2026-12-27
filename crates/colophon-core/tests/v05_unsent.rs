@@ -3,8 +3,11 @@
 #![allow(clippy::unwrap_used, clippy::too_many_lines)]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
-use colophon_core::v05::account::{Unsent, UnsentChanges};
-use colophon_core::v05::engine::{Engine, Written};
+use colophon_core::v05::account::{Identity, Unsent, UnsentChanges};
+use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::engine::exchange::only::SendState;
+use colophon_core::v05::engine::{Engine, EngineOptions, Written};
+use colophon_core::v05::write::format_date;
 use colophon_core::v05::records::{HeldRecord, Level, OperationHeader};
 use colophon_core::v05::suggest;
 use colophon_core::v05::write::records::NamespaceDeclaration;
@@ -357,7 +360,7 @@ fn an_older_suggestion_accepted_since_is_newer() {
     let faults = sync_pass(&mut w.phone, &phone_src, &home, &mut w.s.sim, &w.host, NOW + 4_700);
     assert!(faults.is_empty(), "{faults:?}");
     for in_place in [false, true] {
-        let (e, _, apart, files) = w.laptop(in_place);
+        let (mut e, _, apart, files) = w.laptop(in_place);
         let (earlier, again) = ([w.old.clone()], BTreeMap::new());
         let found = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
         let newer = found.changes.iter().find(|c| c.id == w.ids["answered"]).unwrap().newer.clone().unwrap();
@@ -381,7 +384,7 @@ fn what_got_to_a_home_is_not_listed_as_unsent() {
         // And one the removal kept is served one by one no more.
         w.s.sim.files.remove(&sent);
         w.s.sim.log.retain(|p| *p != sent);
-        let (e, _, apart, files) = w.laptop(in_place);
+        let (mut e, _, apart, files) = w.laptop(in_place);
         let (earlier, again) = ([w.old.clone()], BTreeMap::new());
         let found = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
         assert!(found.changes.iter().all(|c| c.id != w.ids["log"] && c.id != w.sent), "{in_place}");
@@ -393,7 +396,7 @@ fn what_got_to_a_home_is_not_listed_as_unsent() {
 #[test]
 fn a_record_that_was_tampered_with_is_not_listed() {
     let mut w = world();
-    let (e, _, mut apart, files) = w.laptop(false);
+    let (mut e, _, mut apart, files) = w.laptop(false);
     let (earlier, again) = ([w.old.clone()], BTreeMap::new());
     let whole = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
     for record in &mut apart {
@@ -406,7 +409,7 @@ fn a_record_that_was_tampered_with_is_not_listed() {
     let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
     assert!(!whole.changes.is_empty());
     assert_eq!(e.unsent_changes(of, &files).unwrap(), UnsentChanges::default());
-    let (e, _, mut apart, _) = w.laptop(false);
+    let (mut e, _, mut apart, _) = w.laptop(false);
     for record in &mut apart {
         record.path = record.path.replace("/work/", "/notes/");
     }
@@ -414,9 +417,81 @@ fn a_record_that_was_tampered_with_is_not_listed() {
     let found = e.unsent_changes(of, &files).unwrap();
     assert!(found.changes.iter().all(|c| c.namespace != "work"), "{:?}", found.changes);
     // A file that isn't whole can't be written, nor what names it.
-    let (e, _, apart, _) = w.laptop(false);
+    let (mut e, _, apart, _) = w.laptop(false);
     let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
     let found = e.unsent_changes(of, &BTreeSet::new()).unwrap();
     let code = |name: &str| found.changes.iter().find(|c| c.id == w.ids[name]).unwrap().refused.clone().unwrap().code;
     assert_eq!((code("file"), code("card")), ("fileMissing".into(), "needs".into()));
+}
+
+/// Someone's record lies far above all the home has. Only by what this device's old key never sent would it be within
+/// the bound on clocks, and nobody else has that: so it counts here no more than for the others, what this device writes
+/// next is measured from what they have too, and nothing of the old key goes out.
+#[test]
+fn what_an_old_key_never_sent_moves_no_clock() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let mut w = world();
+    let read = |path: &String| OperationHeader::parse(&w.old_src.get(path).unwrap()).unwrap().0;
+    let in_work = |p: &&String| p.starts_with("ops/") && p.contains("/work/");
+    let clock = |p: &String| p.split('/').nth(3).unwrap()[..12].parse::<u64>().unwrap();
+    let top = w.s.sim.files.keys().filter(in_work).map(clock).max().unwrap();
+    let seq = w.old_src.listing().iter().filter(in_work).map(read).find(|h| h.id == w.sent).unwrap().authority;
+    let (id, far) = ("f".repeat(32), top + 1_025);
+    let body = canonical(&json!({
+        "protocol": "colophon/operation/5", "account": w.s.f.account.id().as_str(), "namespace": "work", "author": w.phone_id,
+        "epoch": 1, "id": id, "clock": far, "authority": seq, "created": format_date(NOW + 4_600), "level": "write",
+        "previous": null, "nonce": STANDARD.encode([0; 12]), "ciphertext": STANDARD.encode([0; 16]),
+    })).unwrap();
+    let signed = json!({"body": STANDARD.encode(&body), "signature": STANDARD.encode(w.host.ids[&w.phone_id].sign(&body))});
+    let path = format!("ops/{}/work/{far:012}-{id}.json", w.phone_id);
+    w.s.sim.files.insert(path.clone(), canonical(&signed).unwrap());
+    w.s.sim.log.push(path.clone());
+
+    let (before, old) = (w.sent_by(&w.old), w.old.clone());
+    let (mut e, src, apart, files) = w.laptop(true);
+    let (earlier, again) = ([old.clone()], BTreeMap::new());
+    let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
+    let listed = e.unsent_changes(of, &files).unwrap();
+    assert_eq!((listed.changes.len(), listed.unsettled.len()), (12, 0));
+    assert_eq!(w.sent_by(&old), before, "what others wrote moves nothing out");
+    assert_eq!(e.record_verdict(&path).unwrap(), "refused:clockJump");
+
+    e.advance(NOW + 6_000).unwrap();
+    let mine = made(&engine_write(&mut e, &mut w.host, &src, "work", "log", json!({"text": "new"})));
+    // Sent alone, it says of no record of the old key that it can't go without it.
+    let home = w.s.home.clone();
+    e.exchange_only(&home, std::slice::from_ref(&mine)).unwrap();
+    w.sync(&mut e, &src, NOW + 6_000);
+    assert_eq!(e.exchange_only_sent(&home)[0].state, SendState::Sent, "{:?}", e.exchange_only_sent(&home));
+    e.exchange_everything(&home).unwrap();
+    assert_eq!(w.sent_by(&old), before, "nor does what this device writes");
+    // One above what the home had: from there the other's is within the bound, for everyone.
+    assert!(w.s.sim.files.keys().any(|p| p.contains(&mine) && clock(p) == top + 1));
+    let names_of = |e: &mut Engine<MemSource>| {
+        let found = e.unsent_changes(of, &files).unwrap();
+        (found.changes.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), found.unsettled)
+    };
+    let all: Vec<_> = listed.changes.iter().map(|c| c.id.clone()).collect();
+    assert_eq!(names_of(&mut e), (all.clone(), BTreeMap::new()));
+    // Also after the app was closed, with what it saved and without, and before it reaches a home again.
+    let saved = e.save([3; 32]).unwrap();
+    let mut last = mine.clone();
+    for saved in [Some(&saved), None] {
+        let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(data_modules::registry());
+        e = Engine::open(src.clone(), src.listing(), Identity::Member(w.new.clone()), options, saved, NOW + 7_000).unwrap();
+        unlock(&mut e, &w.host, &w.new);
+        e.account().verify_derivation().unwrap();
+        assert_eq!(names_of(&mut e).0.len() + names_of(&mut e).1.values().sum::<u64>() as usize, all.len());
+        last = made(&engine_write(&mut e, &mut w.host, &src, "work", "log", json!({"text": "later"})));
+        w.sync(&mut e, &src, NOW + 7_000);
+        assert_eq!((w.sent_by(&old), names_of(&mut e)), (before, (all.clone(), BTreeMap::new())));
+    }
+
+    // And what it wrote has effect for the others, which have nothing else of the old key.
+    let phone_src = w.phone_src.clone();
+    let home = w.s.home.clone();
+    let faults = sync_pass(&mut w.phone, &phone_src, &home, &mut w.s.sim, &w.host, NOW + 8_000);
+    assert!(faults.is_empty(), "{faults:?}");
+    assert_eq!(shown(&w.phone, &w.new), ["new", "later", "later"].map(|text| json!({"text": text})));
+    assert!([mine, last].iter().all(|id| w.phone_src.listing().iter().any(|p| p.contains(id))));
 }
