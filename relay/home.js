@@ -1429,8 +1429,7 @@ export class HomeSlot {
     });
   }
 
-  /** Store a record write the module allowed. Under the lock (see lockedWrite). `by`: who sent it. */
-  /** `by` is who signed the call. */
+  /** Store a record write the module allowed. Under the lock (see lockedWrite). `by`: who signed the call. */
   async putRecord(req, res, recordPath, body, digest, by) {
     const { HttpError, send } = this.deps;
     const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body), by });

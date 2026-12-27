@@ -7,7 +7,8 @@
 mod support;
 mod support_relay;
 use colophon_core::v05::encoding::canonical;
-use colophon_core::v05::engine::Engine;
+use colophon_core::v05::account::Identity;
+use colophon_core::v05::engine::{Engine, EngineOptions};
 use colophon_core::v05::write::format_date;
 use serde_json::{json, Value};
 use sha2::Digest as _;
@@ -126,6 +127,13 @@ fn a_member_hands_in_what_its_own_records_build_on() {
     let at = start + 60 * SEC;
     let early = record(&f, &gone, "write", 1000, at);
     let later = record(&f, &phone, "write", 2000, at);
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    for (path, bytes) in [&early, &later] {
+        src.put(path, bytes.clone());
+    }
+    let mut writer = member_engine(&f, &f.host, &src, &phone, at + 2 * SEC);
+    let judged = writer.record_verdict(&later.0).unwrap();
     f.account.advance(at + 2 * SEC).unwrap();
     act(&mut f, "device.remove", json!({"key": gone}));
     let owners = MemSource::new();
@@ -136,12 +144,20 @@ fn a_member_hands_in_what_its_own_records_build_on() {
 
     // Whoever may only read the section hands in nothing that others signed.
     assert_eq!(sent(&home, &f, &laptop, &early, at + 5 * SEC).0, 403);
-    let src = MemSource::new();
+    // The device learns of the removal, which keeps nothing of `gone`, saves its state, and opens again from that.
     src.store_account(&f.account);
-    for (path, bytes) in [&early, &later] {
-        src.put(path, bytes.clone());
-    }
-    let mut writer = member_engine(&f, &f.host, &src, &phone, at + 6 * SEC);
+    writer.advance(at + 5 * SEC).unwrap();
+    writer.refresh(src.listing()).unwrap();
+    assert!(writer.record_verdict(&early.0).unwrap().starts_with("held"), "nothing of it was kept");
+    let saved = writer.save([3; 32]).unwrap();
+    drop(writer);
+    assert!(src.get(&early.0).is_some());
+    let options = EngineOptions::new(&account, DEVICE_KEY).with_modules(data_modules::registry());
+    let me = Identity::Member(phone.clone());
+    let mut writer = Engine::open(src.clone(), src.listing(), me, options, Some(&saved), at + 6 * SEC).unwrap();
+    let steps = writer.begin_unlock_epochs();
+    writer.finish_unlock_epochs(f.host.answer_epochs(&phone, steps)).unwrap();
+    assert_eq!(writer.record_verdict(&later.0).unwrap(), judged);
     let faults = relay_pass(&mut writer, &src, &key.id, &mut RealRelay::new(&home), &f.host, at + 7 * SEC);
     assert!(faults.is_empty(), "{faults:?}");
     let own = MemSource::new();
@@ -170,8 +186,7 @@ fn a_home_takes_what_goes_beyond_its_writers_terms() {
 /// named, takes the rest from the home, and hands in its change of law there.
 #[test]
 fn a_recovery_key_alone_takes_a_library_back_through_its_home() {
-    use colophon_core::v05::account::{Identity, LawChange};
-    use colophon_core::v05::engine::EngineOptions;
+    use colophon_core::v05::account::LawChange;
     use colophon_law::{Law, Validator};
     if prerequisites().is_none() {
         return;
@@ -260,4 +275,36 @@ fn a_recovery_key_alone_takes_a_library_back_through_its_home() {
     let mut again = open(&other, at + 60 * SEC);
     pass(&mut again, &other, at + 60 * SEC);
     assert_eq!(law_of(again.account()).amend, only);
+}
+
+#[test]
+fn a_home_takes_only_so_much_of_what_others_wrote_from_one_member_a_day() {
+    if prerequisites().is_none() {
+        return;
+    }
+    let key = HomeKeys::new(0x78);
+    let mut f = create_public(&[NS]);
+    appoint_homes(&mut f, &[(&key, BASE_A)]);
+    let (one, phone) = (f.host.identity(31), f.host.identity(32));
+    for id in [&one, &phone] {
+        admit(&mut f, id, "Device", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    }
+    let scratch = Scratch::new("carried-a-day");
+    let start = f.account.now_ms();
+    let at = start + 60 * SEC;
+    let theirs = [1000, 2000, 3000].map(|n| record(&f, &one, "write", n, at));
+    let own = record(&f, &phone, "write", 4000, at);
+    let limits = json!({"carriedBytesPerDay": theirs[0].1.len() + 10});
+    let account = f.account.id().as_str().to_owned();
+    let home = Relay::start_with(&key, &account, BASE_A, scratch.path(), start, &[], 0, limits);
+    first_upload(&home, &f, start + SEC);
+    assert_eq!(sent(&home, &f, &phone, &theirs[0], at + SEC).0, 201);
+    // What the home has already costs nothing.
+    assert_eq!(sent(&home, &f, &phone, &theirs[0], at + 2 * SEC).0, 200);
+    let (status, answer) = sent(&home, &f, &phone, &theirs[1], at + 3 * SEC);
+    assert_eq!((status, answer["result"].as_str()), (429, Some("refused:overQuota")), "{answer}");
+    // Its own records aren't counted, and neither is what their writer hands in.
+    assert_eq!(sent(&home, &f, &phone, &own, at + 4 * SEC).0, 201);
+    assert_eq!(sent(&home, &f, &one, &theirs[1], at + 5 * SEC).0, 201);
+    assert_eq!(sent(&home, &f, &phone, &theirs[2], at + 25 * 3600 * SEC).0, 201);
 }
