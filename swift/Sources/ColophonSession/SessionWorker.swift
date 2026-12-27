@@ -512,7 +512,10 @@ actor SessionWorker {
         if let held = staging, held.owner === owner { staging?.stores += stores; return }
         do {
             if tookOffer.account != owner.account { tookOffer = (owner.account, [:]) }
-            let known = try await (engine?.run { try $0.homesHold() } ?? []) + tookOffer.homes.map { HomeHolds(home: $0.key, seq: $0.value) }
+            // The further of the two for each home: either one can be behind.
+            let synced = try await engine?.run { try $0.homesHold() } ?? []
+            let furthest = tookOffer.homes.merging(synced.map { ($0.home, $0.seq) }) { max($0, $1) }
+            let known = furthest.map { HomeHolds(home: $0.key, seq: $0.value) }
             let homes = try await owner.run { try $0.homes() }
             let offer = try await owner.run { try $0.offerChange(stores: stores, known: known) }
             let end = ContinuousClock.now + HomeLimits.offerTime
