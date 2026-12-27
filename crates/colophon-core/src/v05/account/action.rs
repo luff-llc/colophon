@@ -2565,6 +2565,20 @@ impl Account {
                 )?;
             }
         }
+        // Before 1.0 a record's clock is measured from those that count, so a change that keeps nothing of a
+        // member can leave what others wrote after it too far ahead, for good.
+        if !finished.entries.is_empty() && !d.auth.state().is_v1() {
+            use crate::v05::records::Outcome;
+            let was: BTreeSet<_> = self.d.judgement.records.iter()
+                .filter(|j| j.outcome == Outcome::Admitted).map(|j| (&j.path, &j.digest)).collect();
+            let lost = d.judgement.records.iter()
+                .any(|j| j.outcome == Outcome::Refused(Reason::ClockJump.as_str()) && was.contains(&(&j.path, &j.digest)));
+            if lost {
+                return Err(unavailable(
+                    "later records of others would lose their effect with this change: keep what this member wrote, or move the library to 1.0 first",
+                ));
+            }
+        }
         // A record is returned only if the account's current history admits it.
         for r in &finished.records {
             // The finished bytes themselves, not whatever else is held at the path (a junk twin

@@ -1594,7 +1594,8 @@ impl State {
 
     /// A named removal that retires the vault must leave a usable way to rotate it.
     /// Drafting a custom law (including a deliberate freeze) remains a separate choice.
-    pub(crate) fn check_key_removal(&self, law: &Law, at_ms: i64) -> Result<()> {
+    /// `together`: whoever asks can have several keys sign the new vault.
+    pub(crate) fn check_key_removal(&self, law: &Law, at_ms: i64, together: bool) -> Result<()> {
         let removed = self.removed_controllers(law);
         let slots: Vec<_> = self.keyring.slots.iter().map(Keyring::slot_ids).collect();
         if !slots.iter().flatten().any(|id| removed.contains(id)) {
@@ -1607,7 +1608,7 @@ impl State {
             !removed.contains(id) && !next.suspended(id, at_ms) && next.controller_provisional(id).is_none()
         };
         let safe = "add another owner with a vault slot who can rotate the vault before removing this key";
-        if next.is_v1() {
+        if together && next.is_v1() {
             // All that stay may make it together, as long as one of them has a way in of its own
             // and one, who opens what is sealed to it, may read alone.
             let signers: Vec<String> = next
@@ -1629,6 +1630,7 @@ impl State {
                     && ids.iter().any(|id| {
                         next.controller_in_law(id)
                             && next.permits_by_keys(std::slice::from_ref(id), "vault", at_ms)
+                            && (!next.is_v1() || next.controller_may_read(id, at_ms))
                     })
             }),
             safe,

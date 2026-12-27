@@ -518,9 +518,18 @@ pub struct Account {
     answered: BTreeSet<String>,
     /// Keys of changes that came second, to open what this member wrote with them (`lost.rs`), each with the share it came in.
     lost_keys: Vec<(unlock::EpochAgreement, crate::v05::records::EpochKeys)>,
+    /// Whether the host can have several keys sign a new vault ([`Account::makes_vaults_together`]).
+    vaults_together: bool,
 }
 
 impl Account {
+    /// Says that this host can have several keys sign a new vault ([`Account::begin_rotate_vault_with_signers`]).
+    /// Unless it does, a key that opens the vault is removed only while another stays that can make a new one alone:
+    /// the library would be left with a vault that this host can't replace.
+    pub fn makes_vaults_together(&mut self) {
+        self.vaults_together = true;
+    }
+
     /// The home that records an entry made now, which some entries need to count.
     pub(crate) fn recording_home(&self) -> Option<String> {
         self.d.auth.state().recording_home(self.now_ms)
@@ -994,6 +1003,7 @@ impl Account {
             bad_shares: BTreeSet::new(),
             lost: lost::LostCache::default(),
             lost_keys: Vec::new(),
+            vaults_together: false,
             answered: BTreeSet::new(),
         };
         a.note_pending();

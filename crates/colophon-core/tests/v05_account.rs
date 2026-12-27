@@ -4698,6 +4698,49 @@ fn kinds_v2_read(account: &Account) -> Value {
     }
 }
 
+/// Before 1.0 a clock is measured from the records that count. An agent far ahead that goes with nothing kept would
+/// take what others wrote after it along, so that change is not written.
+#[test]
+fn an_older_library_keeps_an_agent_that_others_wrote_after() {
+    before_v1();
+    let mut f = create(&["notes"]);
+    let agent = f.host.identity(30);
+    admit(&mut f, &agent, "Claude", "agent", agent_terms("write"), agent_terms("write"));
+    let write = |f: &mut Fixture, by: &str, clock: Option<u64>| {
+        let (now, objects) = (f.account.now_ms(), f.account.objects().clone());
+        let auth = RecordAuthority::from_objects(&objects, now).unwrap();
+        let request = auth.epoch_seal_request("notes", 1, &agent).unwrap();
+        let dh = f.host.ids[&agent].agree(&request.enc).unwrap();
+        let mut keys = EpochKeys::new();
+        keys.insert(auth.open_epoch("notes", 1, &agent, &dh).unwrap()).unwrap();
+        let payload = json!({"title": "A note", "text": "Text"});
+        let spec = OperationSpec { namespace: "notes", author: by, level: Level::Write, kind: "create", payload, clock };
+        let prepared = prepare_operation(&objects, f.account.records(), &keys, now, &spec, f.host.fresh()).unwrap();
+        let signature = f.host.sign(&[prepared.step().clone()]).remove(0);
+        let record = prepared.finish(signature).unwrap();
+        let record = HeldRecord { path: record.path, bytes: record.envelope };
+        kinds_v2_merge(f, record.clone());
+        record.path
+    };
+    write(&mut f, &agent, Some(1_024));
+    let phone = f.host.identity(31);
+    admit(&mut f, &phone, "Phone", "device", agent_terms("write"), agent_terms("write"));
+    let later = write(&mut f, &phone, None);
+    let before = f.account.head();
+    let (nothing, everything) = (RevokeKeep::Nothing, RevokeKeep::Everything);
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&agent, &nothing, &[f.d.clone()], seed).unwrap();
+    let signatures = f.host.sign(action.steps());
+    let refused = f.account.finish(action, signatures).unwrap_err();
+    assert!(refused.to_string().contains("keep what this member wrote"), "{refused}");
+    assert_eq!(f.account.head(), before);
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&agent, &everything, &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let held = f.account.records().iter().find(|r| r.path == later).unwrap();
+    assert_eq!(f.account.verdict_of(&held.path, &held.bytes).unwrap(), "admitted");
+}
+
 fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {
     let objects = f.account.objects().clone();
     kinds_v2_sign_kind(f, &objects, member, "task", payload)
@@ -8106,7 +8149,11 @@ fn owners_who_decide_together_replace_the_vault_together() {
     }
     assert_eq!(slots_of(&f, &third), 1);
 
-    let evidence = f.account.begin_act("key.remove", &json!({"key": third}), vec![], &two, None).unwrap();
+    // A host that can't collect their signatures writes no removal it couldn't finish.
+    let remove = json!({"key": third});
+    assert!(f.account.begin_act("key.remove", &remove, vec![], &two, None).is_err());
+    f.account.makes_vaults_together();
+    let evidence = f.account.begin_act("key.remove", &remove, vec![], &two, None).unwrap();
     sign_law(&mut f, evidence);
     assert!(f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring);
     let (seed, entropy) = (f.host.fresh(), f.host.fresh());
