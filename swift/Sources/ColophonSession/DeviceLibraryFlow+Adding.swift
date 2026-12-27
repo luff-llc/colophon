@@ -39,16 +39,24 @@ extension DeviceLibraryFlow {
     public func add(_ command: DomainCommand, askingPerson: Bool = false) async -> AddOutcome {
         let before = adding
         addsWaiting += 1
-        let work = Task { () -> (AddOutcome, ColophonSession?) in
+        let work = Task { () -> (outcome: AddOutcome, side: ColophonSession?, open: ColophonSession?) in
             await before?.value
             self.addsWaiting -= 1
-            return await self.addNow(command, asking: askingPerson)
+            let open = self.session
+            let (outcome, side) = await self.addNow(command, asking: askingPerson)
+            return (outcome, side, open)
         }
         adding = Task {
-            guard let side = await work.value.1 else { return }
-            _ = await self.send(from: side, in: command.namespace)
+            let made = await work.value
+            guard let side = made.side else { return }
+            // Not once the library was left or locked: what was made then goes out after a later sync.
+            if let open = made.open, self.session === open, open.hasUsableContent {
+                _ = await self.send(from: side, in: command.namespace)
+            } else {
+                await self.close(side)
+            }
         }
-        return await work.value.0
+        return await work.value.outcome
     }
 
     /// Sends what `side`, opened for this one collection, holds, and closes it. True once every home took it all; until
