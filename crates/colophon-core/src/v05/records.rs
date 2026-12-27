@@ -735,6 +735,9 @@ pub struct RecordAuthority {
     checks: BTreeMap<(String, u64), String>,
     revokes: BTreeMap<String, RevokeInfo>,
     member_links: BTreeMap<String, Vec<u64>>,
+    /// Member ID to its index in `state.members()`, the first record for that ID, so that
+    /// finding a record's author does not hash every member's key once per record.
+    member_index: BTreeMap<String, usize>,
     /// The state under the laws before an entry that keeps only what they allowed, by its seq.
     before: BTreeMap<u64, std::sync::OnceLock<Option<Box<State>>>>,
 }
@@ -1028,6 +1031,10 @@ impl RecordAuthority {
                 }
             }
         }
+        let mut member_index = BTreeMap::new();
+        for (i, m) in state.members().iter().enumerate() {
+            member_index.entry(m.request.member_id()).or_insert(i);
+        }
         let before = state.asks_before().map(|seq| (seq, std::sync::OnceLock::new())).collect();
         Ok(Self {
             modules: Default::default(),
@@ -1045,6 +1052,7 @@ impl RecordAuthority {
             checks,
             revokes,
             member_links,
+            member_index,
             before,
         })
     }
@@ -1241,10 +1249,11 @@ impl RecordAuthority {
     }
     /// A member by ID (revoked members included).
     pub fn member(&self, id: &str) -> Option<&MemberRecord> {
-        self.state
-            .members()
-            .iter()
-            .find(|m| m.request.member_id() == id)
+        self.member_index
+            .get(id)
+            .and_then(|&i| self.state.members().get(i))
+            // An index that is not of this state finds nobody, never someone else.
+            .filter(|m| m.request.member_id() == id)
     }
     /// The epoch of `namespace` current at authority seq `seq` (§11.5 step 5): the highest
     /// epoch introduced at or before it. `None` before the first.
@@ -2418,7 +2427,7 @@ pub struct JudgeCache {
     stage: BTreeMap<(String, [u8; 32]), StageEntry>,
     opened: BTreeMap<String, Option<std::sync::Arc<Value>>>,
     imported_floor: usize,
-    /// `sha256(envelope bytes || signing key)` of every signature that verified.
+    /// The [`verified_key`] of every signature that verified.
     verified: BTreeSet<[u8; 32]>,
     last: Option<Last>,
     totals: JudgeStats,
@@ -2434,7 +2443,7 @@ pub struct RecordMemo {
     pub path: String,
     /// SHA-256 of the exact envelope bytes, hex.
     pub sha256: String,
-    /// `sha256(bytes || author signing key)`, hex, when the signature verified.
+    /// The `verified_key` of the bytes and the author's signing key, hex, when the signature verified.
     pub verified: Option<String>,
     /// The body digest, when it opened.
     pub body: Option<String>,
@@ -2524,7 +2533,25 @@ fn unhex32(s: &str) -> Option<[u8; 32]> {
     }
     Some(out)
 }
+/// A cache with nothing in it that a key opened. Only [`JudgeCache::signatures_only`] makes one.
+pub(crate) struct SignaturesOnly(JudgeCache);
+impl From<SignaturesOnly> for JudgeCache {
+    fn from(only: SignaturesOnly) -> Self {
+        only.0
+    }
+}
 impl JudgeCache {
+    /// A cache that remembers only which signatures verified (their [`verified_key`]): no stage
+    /// answers, no opened plaintext. A derivation rebuilt without keys (a lock) takes it so that
+    /// it does not verify again every signature this account already verified.
+    pub(crate) fn signatures_only(&self) -> SignaturesOnly {
+        SignaturesOnly(JudgeCache {
+            account: self.account.clone(),
+            verified: self.verified.clone(),
+            totals: self.totals,
+            ..JudgeCache::default()
+        })
+    }
     /// Forget what was opened, and the walk made over it: another key may be the epoch's now.
     pub(crate) fn forget_opened(&mut self) {
         self.wipe_plaintext();
@@ -2627,6 +2654,11 @@ impl JudgeCache {
         }
     }
     /// Take a memo back. The caller vouches for it (the engine, from a sealed checkpoint).
+    ///
+    /// A lock keeps the signatures taken back here ([`JudgeCache::signatures_only`]). They come
+    /// from a checkpoint whose seal verified, and the engine relies on them from the open on:
+    /// checking them again at the lock would show a forged seal only after it was used, and an
+    /// engine that starts from its saved state would check nearly every signature twice.
     pub(crate) fn import_memo(&mut self, memo: Vec<RecordMemo>, account: &AccountId) {
         for m in memo {
             let verified = m.verified.as_deref().and_then(unhex32);
@@ -3732,6 +3764,66 @@ mod cache_tests {
         let prepared = super::super::signature::PreparedKeys::default();
         judge_with_prepared(&auth, &keys, &[held], Some(0), None, &prepared);
         assert_eq!(prepared.len(), 0, "unsigned records need no prepared key");
+    }
+
+    /// What a lock hands on: which signatures verified, for exactly those bytes under exactly that key.
+    #[test]
+    fn what_a_lock_hands_on_vouches_for_the_same_bytes_and_key_only() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/0.5/records/proposal-missing");
+        let mut entries: Vec<_> =
+            std::fs::read_dir(root.join("records/authority")).expect("authority").map(|e| e.expect("entry").path()).collect();
+        entries.sort();
+        let objects = Objects {
+            entries: entries.iter().map(|p| std::fs::read(p).expect("entry bytes")).collect(),
+            ..Objects::default()
+        };
+        let mut auth = RecordAuthority::from_objects(&objects, 1_795_132_800_000).expect("authority");
+        let path = "ops/f17697d3f071101fdd021f98f624dcfb/notes/000000000002-fc58fdbeb049de584f32bc779e867cbe.json";
+        let held = HeldRecord { path: path.into(), bytes: std::fs::read(root.join(path)).expect("record") };
+        let keys = EpochKeys::new();
+        let mut cache = JudgeCache::new();
+        judge_cached(&auth, &keys, std::slice::from_ref(&held), &mut cache, [0; 32]);
+        assert_eq!(cache.last_run().signatures, 1);
+        cache.opened_put("body", Some(json!({"secret": true})));
+        assert!(!cache.stage.is_empty() && cache.last.is_some());
+
+        let mut handed = JudgeCache::from(cache.signatures_only());
+        assert!(handed.stage.is_empty() && handed.opened.is_empty() && handed.last.is_none());
+        assert_eq!(handed.verified, cache.verified);
+        judge_cached(&auth, &keys, std::slice::from_ref(&held), &mut handed, [0; 32]);
+        assert_eq!((handed.last_run().parsed, handed.last_run().signatures), (1, 0), "the same bytes under the same key");
+
+        // One byte of the signature is another.
+        let mut envelope: Value = serde_json::from_slice(&held.bytes).expect("envelope");
+        let signature = envelope["signature"].as_str().expect("signature").to_string();
+        let first = if signature.starts_with('A') { "B" } else { "A" };
+        envelope["signature"] = format!("{first}{}", &signature[1..]).into();
+        let text = String::from_utf8(held.bytes.clone()).expect("text");
+        let forged = HeldRecord {
+            path: path.into(),
+            bytes: text.replace(&signature, envelope["signature"].as_str().expect("signature")).into_bytes(),
+        };
+        assert_ne!(forged.bytes, held.bytes);
+        let mut handed = JudgeCache::from(cache.signatures_only());
+        let judged = judge_cached(&auth, &keys, std::slice::from_ref(&forged), &mut handed, [0; 32]);
+        assert_eq!(handed.last_run().signatures, 1, "checked, not taken from memory");
+        let cold = judge_core(&auth, &keys, std::slice::from_ref(&forged), None);
+        assert!(matches!(judged.records[0].outcome, Outcome::Invalid(_)), "{:?}", judged.records[0]);
+        assert_eq!(format!("{judged:?}"), format!("{cold:?}"));
+
+        // The same bytes verified, but under another key than the author has.
+        let mut other = JudgeCache::from(cache.signatures_only());
+        other.verified = BTreeSet::from([verified_key(&bytes_digest(&held.bytes), &[4; 65])]);
+        judge_cached(&auth, &keys, std::slice::from_ref(&held), &mut other, [0; 32]);
+        assert_eq!(other.last_run().signatures, 1);
+
+        // The index finds a member that is out, nobody for an ID that is none, and nobody in a state it was not made for.
+        let author = parse_candidate(&held).expect("candidate").header.author;
+        auth.state.members.iter_mut().find(|m| m.request.member_id() == author).expect("author").revoked_seq = Some(1);
+        assert_eq!(auth.member(&author).and_then(|m| m.revoked_seq), Some(1));
+        assert!(auth.member("00000000000000000000000000000000").is_none());
+        auth.state.members.clear();
+        assert!(auth.member(&author).is_none());
     }
 
     #[test]
