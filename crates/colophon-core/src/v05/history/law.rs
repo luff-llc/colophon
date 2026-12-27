@@ -1412,7 +1412,7 @@ impl State {
     }
 
     /// Whether member `id` could write there at some hour, whatever a rule says now.
-    fn could_write(&self, id: &str, namespace: &str, need: Access, at_ms: i64) -> bool {
+    pub(crate) fn could_write(&self, id: &str, namespace: &str, need: Access, at_ms: i64) -> bool {
         let some_hour = |keys: &[String], act: &str| match self.permits_at_some_hour(keys, act, at_ms) {
             true => Answer::Yes,
             false => Answer::No,

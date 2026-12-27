@@ -2499,6 +2499,7 @@ impl Account {
             }
         }
         finished.changes = self.commit(d, objects, records, persisted, now);
+        self.may_lose.clear();
         Ok(finished)
     }
 
@@ -2566,17 +2567,27 @@ impl Account {
             }
         }
         // Before 1.0 a record's clock is measured from those that count, so a change that keeps nothing of a
-        // member can leave what others wrote after it too far ahead, for good.
+        // member can leave what others wrote after it too far ahead, for good. A courtesy to whoever makes the
+        // change, not a rule: a reader takes such a change, and a person who saw the records can go ahead.
+        self.would_lose.clear();
         if !finished.entries.is_empty() && !d.auth.state().is_v1() {
             use crate::v05::records::Outcome;
             let was: BTreeSet<_> = self.d.judgement.records.iter()
                 .filter(|j| j.outcome == Outcome::Admitted).map(|j| (&j.path, &j.digest)).collect();
-            let lost = d.judgement.records.iter()
-                .any(|j| j.outcome == Outcome::Refused(Reason::ClockJump.as_str()) && was.contains(&(&j.path, &j.digest)));
-            if lost {
-                return Err(unavailable(
-                    "later records of others would lose their effect with this change: keep what this member wrote, or move the library to 1.0 first",
-                ));
+            let lost: Vec<String> = d.judgement.records.iter()
+                .filter(|j| j.outcome == Outcome::Refused(Reason::ClockJump.as_str()) && was.contains(&(&j.path, &j.digest)))
+                .map(|j| j.path.clone())
+                .collect();
+            if lost.iter().any(|path| !self.may_lose.contains(path)) {
+                let first: Vec<&str> = lost.iter().take(5).map(String::as_str).collect();
+                let more = if lost.len() > first.len() { ", …" } else { "" };
+                let why = format!(
+                    "{} later records of others would lose their effect with this change ({}{more}): keep what this member \
+                     wrote, move the library to 1.0 first, or say that they may",
+                    lost.len(), first.join(", "),
+                );
+                self.would_lose = lost;
+                return Err(unavailable(&why));
             }
         }
         // A record is returned only if the account's current history admits it.

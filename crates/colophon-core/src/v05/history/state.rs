@@ -398,6 +398,10 @@ pub struct State {
     pub(super) meta: BTreeMap<String, CtrlMeta>,
     /// Every controller ever present, with the seqs it was present at.
     pub(crate) ever: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
+    /// In a 1.0 library, every key that could ever sign a call, those named for recovery alone too, with the
+    /// seqs. Only calls are judged by it.
+    #[serde(default)]
+    pub(crate) callers: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
     pub(super) namespaces: Vec<String>,
     /// The kind documents of each namespace a `namespace.add` declared with them.
     #[serde(default, with = "kinds_by_namespace")]
@@ -1601,7 +1605,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     let rule0 = (keyring.threshold, keyring.holders);
     let policy = keyring.policy.clone();
     let epochs = namespaces.iter().map(|n| (n.clone(), 0)).collect();
-    Ok(State {
+    let mut state = State {
         constitution: super::law::Constitution::derive(&keyring, e.is_v1()),
         libraries: Default::default(),
         prepared: prepared.clone(),
@@ -1620,6 +1624,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         rule_at: vec![rule0],
         policies: vec![(1, policy)],
         meta,
+        callers: ever.clone(),
         ever,
         namespaces,
         kinds: BTreeMap::new(),
@@ -1640,7 +1645,10 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         resolved: Vec::new(),
         before: BTreeMap::new(),
         raises: Vec::new(),
-    })
+    };
+    let signers = state.ever.keys().cloned().collect();
+    state.note_callers(signers, 1);
+    Ok(state)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3400,6 +3408,26 @@ fn finish_entry(previous: &State, n: &mut State, e: &Entry) -> Step<()> {
     Ok(())
 }
 
+impl State {
+    /// Bring [`State::callers`] up to `seq`: `signers`, and in a 1.0 library the keys of the law's recovery,
+    /// which call a home for that alone.
+    fn note_callers(&mut self, mut signers: BTreeSet<String>, seq: u64) {
+        if !self.is_v1() {
+            self.callers.clear();
+            return;
+        }
+        signers.extend(self.law_in_force().recovery.keys());
+        let mut callers = std::mem::take(&mut self.callers);
+        note_present(&mut callers, self.signer_directory(), &signers, seq);
+        self.callers = callers;
+    }
+
+    /// Every key that could ever sign a call, with the seqs from which it could and could not.
+    pub(crate) fn ever_callers(&self) -> &BTreeMap<String, Vec<(u64, Option<Controller>)>> {
+        if self.is_v1() { &self.callers } else { &self.ever }
+    }
+}
+
 fn record_entry(n: &mut State, e: &Entry) {
     // A new kind or law operation is raised in `readers` in the change that adds it here.
     debug_assert!(crate::v05::readers::needs(&e.env.value) <= crate::v05::readers::READS);
@@ -3419,31 +3447,33 @@ fn record_entry(n: &mut State, e: &Entry) {
     // Track control standing and descriptor keys that can sign calls.
     let mut signers = n.controller_ids();
     signers.extend(n.call_signer_ids(None));
-    // One that is named for recovery alone calls a home for that. A keyring entry of a library from
-    // before 1.0 is judged by this list too, and reads as before.
-    if n.is_v1() {
-        signers.extend(n.law_in_force().recovery.keys());
-    }
-    let current: Vec<_> = n
-        .signer_directory()
-        .iter()
-        .filter(|(id, _)| signers.contains(*id))
-        .map(|(id, c)| (id.clone(), c.clone()))
-        .collect();
-    let present: BTreeSet<_> = current.iter().map(|(id, _)| id.clone()).collect();
-    for (id, c) in current {
-        let list = n.ever.entry(id).or_default();
-        if list.last().and_then(|(_, x)| x.as_ref()) != Some(&c) {
-            list.push((e.seq, Some(c)));
-        }
-    }
-    for (id, list) in n.ever.iter_mut() {
-        if !present.contains(id) && list.last().is_some_and(|(_, c)| c.is_some()) {
-            list.push((e.seq, None));
-        }
-    }
+    let mut ever = std::mem::take(&mut n.ever);
+    note_present(&mut ever, n.signer_directory(), &signers, e.seq);
+    n.ever = ever;
+    n.note_callers(signers, e.seq);
     for member in n.local_link_signers.keys().cloned().collect::<Vec<_>>() {
         n.record_controller_member(member, e.seq, e.issued);
+    }
+}
+
+/// Bring a list of keys and the seqs they were there up to `seq`, where those of `ids` are.
+fn note_present(
+    ever: &mut BTreeMap<String, Vec<(u64, Option<Controller>)>>,
+    directory: &BTreeMap<String, Controller>,
+    ids: &BTreeSet<String>,
+    seq: u64,
+) {
+    for (id, c) in directory.iter().filter(|(id, _)| ids.contains(*id)) {
+        let list = ever.entry(id.clone()).or_default();
+        if list.last().and_then(|(_, x)| x.as_ref()) != Some(c) {
+            list.push((seq, Some(c.clone())));
+        }
+    }
+    for (id, list) in ever.iter_mut() {
+        let present = ids.contains(id) && directory.contains_key(id);
+        if !present && list.last().is_some_and(|(_, c)| c.is_some()) {
+            list.push((seq, None));
+        }
     }
 }
 

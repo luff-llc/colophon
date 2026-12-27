@@ -797,6 +797,26 @@ impl RecordAuthority {
         [Access::Propose, Access::Write].into_iter().any(|need| self.state().may_store(id, namespace, need, at_ms))
     }
 
+    /// Whether this record's writer may write there now at the record's level. A home takes as many of those as come:
+    /// the writer could hand them in itself.
+    pub fn writer_may_now(&self, header: &OperationHeader, at_ms: i64) -> bool {
+        let need = match header.level {
+            Level::Write => Access::Write,
+            Level::Propose => Access::Propose,
+        };
+        let held = |m: &MemberRecord| m.revoked_seq.is_none()
+            && m.terms.records().is_some_and(|r| r.iter().any(|e| e.namespace == header.namespace && e.access >= need));
+        self.member(&header.author).is_some_and(held)
+            && self.state().member_granted_at(&header.author, false, at_ms)
+            && self.state().could_write(&header.author, &header.namespace, need, at_ms)
+    }
+
+    /// Whether the law's own rules name this key, for more than recovery: it decides what the library is, and a home
+    /// sets it no limits of its own.
+    pub fn keeps_the_library(&self, id: &str) -> bool {
+        self.state().controller_in_law(id)
+    }
+
     /// What the law says of a member's record at its date: the law before entry `seq`, or
     /// today's. Yes where the law before it could refuse nothing the entry keeps.
     pub(crate) fn answers_before(&self, seq: Option<u64>, id: &str, ns: &str, need: Access, at_ms: i64) -> Answer {

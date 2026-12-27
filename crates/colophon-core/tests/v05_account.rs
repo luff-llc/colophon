@@ -4702,6 +4702,24 @@ fn kinds_v2_read(account: &Account) -> Value {
 /// take what others wrote after it along, so that change is not written.
 #[test]
 fn an_older_library_keeps_an_agent_that_others_wrote_after() {
+    let (mut f, agent, later) = an_agent_that_others_wrote_after();
+    let before = f.account.head();
+    let (nothing, everything) = (RevokeKeep::Nothing, RevokeKeep::Everything);
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&agent, &nothing, &[f.d.clone()], seed).unwrap();
+    let signatures = f.host.sign(action.steps());
+    let refused = f.account.finish(action, signatures).unwrap_err();
+    assert!(refused.to_string().contains("keep what this member"), "{refused}");
+    assert_eq!(f.account.head(), before);
+    let seed = f.host.fresh();
+    let action = f.account.begin_revoke(&agent, &everything, &[f.d.clone()], seed).unwrap();
+    run(&mut f.account, &f.host, action);
+    let held = f.account.records().iter().find(|r| r.path == later).unwrap();
+    assert_eq!(f.account.verdict_of(&held.path, &held.bytes).unwrap(), "admitted");
+}
+
+/// A library from before 1.0 with an agent that wrote as far ahead as it may, and a phone's record after it.
+fn an_agent_that_others_wrote_after() -> (Fixture, String, String) {
     before_v1();
     let mut f = create(&["notes"]);
     let agent = f.host.identity(30);
@@ -4726,19 +4744,30 @@ fn an_older_library_keeps_an_agent_that_others_wrote_after() {
     let phone = f.host.identity(31);
     admit(&mut f, &phone, "Phone", "device", agent_terms("write"), agent_terms("write"));
     let later = write(&mut f, &phone, None);
-    let before = f.account.head();
-    let (nothing, everything) = (RevokeKeep::Nothing, RevokeKeep::Everything);
-    let seed = f.host.fresh();
-    let action = f.account.begin_revoke(&agent, &nothing, &[f.d.clone()], seed).unwrap();
-    let signatures = f.host.sign(action.steps());
-    let refused = f.account.finish(action, signatures).unwrap_err();
-    assert!(refused.to_string().contains("keep what this member wrote"), "{refused}");
-    assert_eq!(f.account.head(), before);
-    let seed = f.host.fresh();
-    let action = f.account.begin_revoke(&agent, &everything, &[f.d.clone()], seed).unwrap();
-    run(&mut f.account, &f.host, action);
+    (f, agent, later)
+}
+
+/// Somebody else has the agent's key, and wrote far ahead: the person sees what would be lost and goes ahead.
+#[test]
+fn an_older_library_puts_an_agent_out_although_records_lose_their_effect() {
+    let (mut f, agent, later) = an_agent_that_others_wrote_after();
+    let remove = |f: &mut Fixture| {
+        let seed = f.host.fresh();
+        let action = f.account.begin_revoke(&agent, &RevokeKeep::Nothing, &[f.d.clone()], seed).unwrap();
+        let signatures = f.host.sign(action.steps());
+        f.account.finish(action, signatures).map(|_| ())
+    };
+    let refused = remove(&mut f).unwrap_err();
+    assert!(refused.to_string().contains(&later), "{refused}");
+    let lost = f.account.would_lose().to_vec();
+    assert_eq!(lost, [later.clone()]);
+    f.account.lets_lose(["ops/another.json".to_owned()]);
+    remove(&mut f).unwrap_err();
+    f.account.lets_lose(lost);
+    remove(&mut f).unwrap();
+    assert!(f.account.would_lose().is_empty());
     let held = f.account.records().iter().find(|r| r.path == later).unwrap();
-    assert_eq!(f.account.verdict_of(&held.path, &held.bytes).unwrap(), "admitted");
+    assert_eq!(f.account.verdict_of(&held.path, &held.bytes).unwrap(), "refused:clockJump");
 }
 
 fn kinds_v2_sign_anyway(f: &mut Fixture, member: &str, payload: Value) -> HeldRecord {

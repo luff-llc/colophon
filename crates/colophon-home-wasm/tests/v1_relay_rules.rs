@@ -184,7 +184,8 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     // Before nine the rule says no. The home keeps the record all the same: the clocks of later
     // ones are measured from it.
     let ((status, body), seen) = written(&mut host, &mut laptop, CLOSED);
-    assert_eq!(status, 201, "{body}");
+    // It says so, as the writer's own device does.
+    assert_eq!((status, &body["result"]), (201, &json!("refused:notGranted")), "{body}");
     assert_eq!(seen, "refused:notGranted");
     let (status, body) = desk_reads(&host, &laptop, CLOSED);
     assert_eq!(status, 403, "{body}");
@@ -203,7 +204,7 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     law["amend"] = json!({"either": [law["amend"], {"both": [{"key": desk}, unknown()]}]});
     owner.amend(&host, &law, vec![], &[foreign()], OPEN + MINUTE);
     let ((status, body), seen) = written(&mut host, &mut laptop, OPEN + 2 * MINUTE);
-    assert_eq!(status, 201, "{body}");
+    assert_eq!((status, &body["result"], &body["why"]), (201, &json!("newerFormat"), &json!(authority::RULE_NOT_RUN)));
     assert!(seen.contains("newerFormat"), "{seen}");
     let (status, body) = desk_reads(&host, &laptop, OPEN + 2 * MINUTE);
     assert_eq!((status, &body["result"], &body["why"]), (403, &json!("newerFormat"), &json!(authority::RULE_NOT_RUN)));

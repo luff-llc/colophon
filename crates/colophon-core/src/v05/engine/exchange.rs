@@ -455,6 +455,8 @@ struct Home {
     pend_entries: usize,
     /// Receipts (by SHA-256 hex) already submitted to this home.
     sent_receipts: BTreeSet<String>,
+    /// Writers of whose records without effect the home takes no more until then ([`AccountEngine::spares`]).
+    full: BTreeMap<String, i64>,
     /// Faults found while planning, reported with the next answer.
     notes: Vec<Fault>,
     genesis_asked: BTreeSet<String>,
@@ -535,6 +537,7 @@ impl Default for Home {
             pend_pages: 0,
             pend_entries: 0,
             sent_receipts: BTreeSet::new(),
+            full: BTreeMap::new(),
             notes: Vec::new(),
             genesis_asked: BTreeSet::new(),
             twins: BTreeSet::new(),
@@ -1914,6 +1917,7 @@ impl<S: RecordSource> Engine<S> {
             }
             Ok(Principal::Controller(c)) => {
                 state.controller_allows_call(c, endpoint, HOME_WRITE, self.account.now_ms())
+                    && !self.account.only_recovers()
             }
             _ => false,
         }
@@ -1985,7 +1989,8 @@ impl<S: RecordSource> Engine<S> {
             if !ok
                 || (!blobs
                     && (self.record_waits_for_authority(home, &bytes, prefix.as_ref())
-                        || held.holds(&bytes)))
+                        || held.holds(&bytes)
+                        || self.spares(home, &p, &bytes)))
             {
                 continue;
             }
@@ -2009,6 +2014,34 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    /// Whether the home said that it takes no more today of what this record is: one by a writer who may
+    /// not write there now, or that has no effect. The rest goes on.
+    fn spares(&self, home: &str, path: &str, bytes: &[u8]) -> bool {
+        let Some(paths::Kind::Op { author, .. }) = paths::classify(path) else {
+            return false;
+        };
+        let now = self.account.now_ms();
+        let may = || OperationHeader::parse(bytes).is_ok_and(|(h, _)| self.account.record_authority().writer_may_now(&h, now));
+        self.exchange.homes.get(home).and_then(|h| h.full.get(&author)).is_some_and(|until| now < *until)
+            && !(may() && self.account.verdict_of(path, bytes).as_deref() == Some("admitted"))
+    }
+
+    /// The home takes no more of a writer's records without effect for now: note it, and leave out those that wait.
+    fn on_full(&mut self, home: &str, path: &str, r: &Response) {
+        let Some(paths::Kind::Op { author, .. }) = paths::classify(path) else {
+            return;
+        };
+        let until = self.account.now_ms().saturating_add(authority_retry_after(r).max(60) * 1_000);
+        let h = self.home_mut(home);
+        h.full.insert(author, until);
+        let queue = std::mem::take(&mut h.queue);
+        let left = queue.into_iter().filter(|(tag, _, _, body, _)| match tag {
+            Tag::PutRecord { path, .. } => !self.spares(home, path, body),
+            _ => true,
+        }).collect();
+        self.home_mut(home).queue = left;
     }
 
     fn refused_authority_prefix(&self, home: &str) -> Option<crate::v05::history::State> {
@@ -2708,6 +2741,9 @@ impl<S: RecordSource> Engine<S> {
             }
             Tag::PullBatch { items } => self.on_batch(home, items, &response, &mut report)?,
             Tag::PutRecord { path, sha } => {
+                if response.status == 429 && refusal_result(&response.body).as_deref() == Some("refused:overQuota") {
+                    self.on_full(home, &path, &response);
+                }
                 self.on_put(home, &path, &sha, false, &response, &mut report)
             }
             Tag::PutBlob { path } => self.on_put(home, &path, "", false, &response, &mut report),

@@ -2165,7 +2165,8 @@ member whose writes in that request are all under its own author ID in namespace
 grant: `propose` or more for a record under `ops/` or `history/`, `write` for a live value under
 `state/`; a blob chunk, which names no author, needs `propose` or more in some namespace.
 In a 1.0 library a record under `ops/` may also be someone else's, and one of its own that it may no
-longer write (`calls.store` in `conformance/1.0/format.json`).
+longer write (`calls.store` in `conformance/1.0/format.json`), and a key that only recovers uses
+`colophon.home.write` for `POST /authority` and `POST /pending` alone (`calls.keys` there).
 Through links, every link's terms must also grant `colophon.home.write` at `{base}`. A bearer
 token authorizes nothing at a home.
 

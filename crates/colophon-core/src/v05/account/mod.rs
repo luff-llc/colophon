@@ -520,6 +520,10 @@ pub struct Account {
     lost_keys: Vec<(unlock::EpochAgreement, crate::v05::records::EpochKeys)>,
     /// Whether the host can have several keys sign a new vault ([`Account::makes_vaults_together`]).
     vaults_together: bool,
+    /// The records that the change refused last would leave without effect ([`Account::would_lose`]).
+    would_lose: Vec<String>,
+    /// Those the person said may lose it ([`Account::lets_lose`]).
+    may_lose: BTreeSet<String>,
 }
 
 impl Account {
@@ -528,6 +532,18 @@ impl Account {
     /// the library would be left with a vault that this host can't replace.
     pub fn makes_vaults_together(&mut self) {
         self.vaults_together = true;
+    }
+
+    /// The paths of records others wrote that the change refused last would leave without effect. Only a library
+    /// from before 1.0 has any: there a record counts by those before it that have an effect.
+    pub fn would_lose(&self) -> &[String] {
+        &self.would_lose
+    }
+
+    /// Lets the next change leave these records ([`Account::would_lose`]) without effect: a person saw them and wants
+    /// the change all the same, as to put out a member whose key somebody else has. It holds until one is made.
+    pub fn lets_lose(&mut self, records: impl IntoIterator<Item = String>) {
+        self.may_lose = records.into_iter().collect();
     }
 
     /// The home that records an entry made now, which some entries need to count.
@@ -1004,6 +1020,8 @@ impl Account {
             lost: lost::LostCache::default(),
             lost_keys: Vec::new(),
             vaults_together: false,
+            would_lose: Vec::new(),
+            may_lose: BTreeSet::new(),
             answered: BTreeSet::new(),
         };
         a.note_pending();

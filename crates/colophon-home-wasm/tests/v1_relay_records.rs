@@ -32,17 +32,31 @@ fn record(f: &Fixture, by: &str, level: &str, clock: u64, at: i64) -> (String, V
 
 /// The home's answer to `by`, who sends it a record.
 fn sent(relay: &Relay, f: &Fixture, by: &str, record: &(String, Vec<u8>), at: i64) -> (u16, Value) {
+    asks(relay, &f.host, &f.account, ("member", by), "home.write", ("PUT", &format!("/records/{}", record.0), &record.1), at)
+}
+
+/// The home's answer to a request of this key's, for `purpose` without its `colophon.`.
+fn asks(
+    relay: &Relay,
+    host: &Host,
+    account: &colophon_core::v05::account::Account,
+    by: (&str, &str),
+    purpose: &str,
+    (method, path, body): (&str, &str, &[u8]),
+    at: i64,
+) -> (u16, Value) {
+    use base64::Engine as _;
     relay.set_clock(at);
     relay.tick();
-    let path = format!("/records/{}", record.0);
-    let digest = hex(&sha2::Sha256::digest(&record.1));
-    let args = json!({"method": "PUT", "path": path, "body": digest});
-    let request = fresh_request_id();
-    let call = call_as(&f.host, &f.account, "member", by, &relay.base, "colophon.home.write", args, at, request);
-    use base64::Engine as _;
+    let args = json!({"method": method, "path": path, "body": hex(&sha2::Sha256::digest(body))});
+    let purpose = format!("colophon.{purpose}");
+    let call = call_as(host, account, by.0, by.1, &relay.base, &purpose, args, at, fresh_request_id());
     let call = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(call);
-    let headers = [("Authorization".to_owned(), format!("Colophon {call}")), ("If-None-Match".to_owned(), "*".to_owned())];
-    let (status, _, body) = http(relay.port, "PUT", &relay.url(&path), &headers, &record.1);
+    let mut headers = vec![("Authorization".to_owned(), format!("Colophon {call}"))];
+    if method == "PUT" {
+        headers.push(("If-None-Match".to_owned(), "*".to_owned()));
+    }
+    let (status, _, body) = http(relay.port, method, &relay.url(path), &headers, body);
     (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
 }
 
@@ -144,6 +158,16 @@ fn a_member_hands_in_what_its_own_records_build_on() {
 
     // Whoever may only read the section hands in nothing that others signed.
     assert_eq!(sent(&home, &f, &laptop, &early, at + 5 * SEC).0, 403);
+    // A live value, or an earlier one of it, is its writer's to hand in, where it may write.
+    let id = "0".repeat(32);
+    for (by, path) in [
+        (&phone, format!("history/{gone}/{NS}/000000001000-{id}.json")),
+        (&phone, format!("state/{gone}/{NS}/{id}.json")),
+        (&laptop, format!("history/{laptop}/{NS}/000000001000-{id}.json")),
+    ] {
+        let (status, answer) = sent(&home, &f, by, &(path.clone(), early.1.clone()), at + 5 * SEC);
+        assert_eq!((status, answer["result"].as_str()), (403, Some("refused:outOfScope")), "{path}");
+    }
     // The device learns of the removal, which keeps nothing of `gone`, saves its state, and opens again from that.
     src.store_account(&f.account);
     writer.advance(at + 5 * SEC).unwrap();
@@ -255,6 +279,21 @@ fn a_recovery_key_alone_takes_a_library_back_through_its_home() {
     };
     at += 60 * SEC;
     pass(&mut rescuer, &src, at);
+    // It takes the history and hands in its change. Whoever has the paper can fill no home and read no record.
+    let theirs = record(&f, &f.d, "write", 1000, at);
+    let (ops, blob) = (format!("/records/{}", theirs.0), format!("/records/blobs/{}", hex(&sha2::Sha256::digest(b"x"))));
+    for (purpose, request) in [
+        ("home.write", ("PUT", ops.as_str(), theirs.1.as_slice())),
+        ("home.write", ("PUT", blob.as_str(), b"x".as_slice())),
+        ("home.write", ("DELETE", &format!("/routes/{}", "0".repeat(64)), b"")),
+        ("home.read", ("GET", ops.as_str(), b"")),
+        ("history.read", ("GET", ops.as_str(), b"")),
+        ("home.read", ("GET", "/changes?limit=10", b"")),
+        ("home.stream", ("POST", "/stream/ticket", b"")),
+    ] {
+        let (status, answer) = asks(&relay, &f.host, rescuer.account(), ("controller", &paper), purpose, request, at);
+        assert_eq!((status, answer["result"].as_str()), (403, Some("refused:outOfScope")), "{purpose} {request:?}");
+    }
     let mut law = law_of(rescuer.account());
     assert_eq!(law.recovery_delay, 7_200, "what came since was at the home alone");
     let only = Validator::Key(paper.clone());
@@ -277,34 +316,67 @@ fn a_recovery_key_alone_takes_a_library_back_through_its_home() {
     assert_eq!(law_of(again.account()).amend, only);
 }
 
+/// Of records without effect a home takes so many a day from each writer, whoever hands them in. The rest, and what
+/// others wrote, goes on; a device asks again when the home said it may.
 #[test]
-fn a_home_takes_only_so_much_of_what_others_wrote_from_one_member_a_day() {
+fn a_home_takes_only_so_many_records_without_effect_a_day() {
     if prerequisites().is_none() {
         return;
     }
     let key = HomeKeys::new(0x78);
     let mut f = create_public(&[NS]);
     appoint_homes(&mut f, &[(&key, BASE_A)]);
-    let (one, phone) = (f.host.identity(31), f.host.identity(32));
-    for id in [&one, &phone] {
-        admit(&mut f, id, "Device", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
+    let [one, two, phone, desk, helper] = [31, 32, 33, 34, 35].map(|n| f.host.identity(n));
+    for (id, access) in [(&one, "write"), (&two, "write"), (&phone, "write"), (&desk, "write"), (&helper, "propose")] {
+        admit(&mut f, id, "Device", "device", terms_for(&[(NS, access)]), terms_for(&[(NS, access)]));
     }
-    let scratch = Scratch::new("carried-a-day");
+    let scratch = Scratch::new("a-day");
     let start = f.account.now_ms();
     let at = start + 60 * SEC;
-    let theirs = [1000, 2000, 3000].map(|n| record(&f, &one, "write", n, at));
-    let own = record(&f, &phone, "write", 4000, at);
-    let limits = json!({"carriedBytesPerDay": theirs[0].1.len() + 10});
+    let of = |f: &Fixture, by: &str, clocks: [u64; 4]| clocks.map(|n| record(f, by, "write", n, at));
+    let (ones, twos) = (of(&f, &one, [100, 101, 102, 103]), of(&f, &two, [200, 201, 202, 203]));
+    let (own, desks, helpers) = (of(&f, &phone, [300, 301, 302, 303]), of(&f, &desk, [400, 401, 402, 403]), of(&f, &helper, [500, 501, 502, 503]));
+    f.account.advance(at).unwrap();
+    for id in [&one, &two] {
+        act(&mut f, "device.remove", json!({"key": id}));
+    }
     let account = f.account.id().as_str().to_owned();
+    let limits = json!({"refusedRecordsPerDay": 2});
     let home = Relay::start_with(&key, &account, BASE_A, scratch.path(), start, &[], 0, limits);
-    first_upload(&home, &f, start + SEC);
-    assert_eq!(sent(&home, &f, &phone, &theirs[0], at + SEC).0, 201);
-    // What the home has already costs nothing.
-    assert_eq!(sent(&home, &f, &phone, &theirs[0], at + 2 * SEC).0, 200);
-    let (status, answer) = sent(&home, &f, &phone, &theirs[1], at + 3 * SEC);
-    assert_eq!((status, answer["result"].as_str()), (429, Some("refused:overQuota")), "{answer}");
-    // Its own records aren't counted, and neither is what their writer hands in.
-    assert_eq!(sent(&home, &f, &phone, &own, at + 4 * SEC).0, 201);
-    assert_eq!(sent(&home, &f, &one, &theirs[1], at + 5 * SEC).0, 201);
-    assert_eq!(sent(&home, &f, &phone, &theirs[2], at + 25 * 3600 * SEC).0, 201);
+    first_upload(&home, &f, at + SEC);
+    let full = |(status, answer): (u16, Value)| assert_eq!((status, answer["result"].as_str()), (429, Some("refused:overQuota")), "{answer}");
+
+    // One that may only suggest there wrote as if it could do more.
+    for record in &helpers[..2] {
+        assert_eq!(sent(&home, &f, &helper, record, at + 2 * SEC).0, 201);
+    }
+    full(sent(&home, &f, &helper, &helpers[2], at + 3 * SEC));
+    // What the home has already is no more, and what another may write there now isn't counted.
+    assert_eq!(sent(&home, &f, &helper, &helpers[0], at + 3 * SEC).0, 200);
+    for record in &desks {
+        assert_eq!(sent(&home, &f, &phone, record, at + 3 * SEC), (201, Value::Null));
+    }
+
+    // A device with more than the home takes sends all the rest, and doesn't ask again before the day is over.
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    for (path, bytes) in ones.iter().chain(&twos).chain(&own) {
+        src.put(path, bytes.clone());
+    }
+    let mut device = member_engine(&f, &f.host, &src, &phone, at + 4 * SEC);
+    let faults = relay_pass(&mut device, &src, &key.id, &mut RealRelay::new(&home), &f.host, at + 4 * SEC);
+    assert_eq!(faults.len(), 2, "one for each writer: {faults:?}");
+    let there = |records: &[(String, Vec<u8>)], at: i64| {
+        // Whoever asks a home for a record it has gets it.
+        records.iter().filter(|(path, _)| {
+            asks(&home, &f.host, &f.account, ("member", &desk), "home.read", ("GET", &format!("/records/{path}"), b""), at).0 == 200
+        }).count()
+    };
+    assert_eq!((there(&ones, at + 5 * SEC), there(&twos, at + 5 * SEC), there(&own, at + 5 * SEC)), (2, 2, 4));
+    let faults = relay_pass(&mut device, &src, &key.id, &mut RealRelay::new(&home), &f.host, at + 6 * SEC);
+    assert!(faults.is_empty(), "{faults:?}");
+    let next = at + 86_405 * SEC;
+    let faults = relay_pass(&mut device, &src, &key.id, &mut RealRelay::new(&home), &f.host, next);
+    assert!(faults.is_empty(), "{faults:?}");
+    assert_eq!((there(&ones, next + SEC), there(&twos, next + SEC)), (4, 4));
 }
