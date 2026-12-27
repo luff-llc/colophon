@@ -238,6 +238,64 @@ fn an_import_batch_is_read_as_the_cases_say() {
 
 /// A record nobody can read yet keeps what an import brought from being taken back, except where an
 /// agent wrote it in a form of its own making: whoever may only suggest would stop the owner.
+/// A request, a head and a member link have the fields `signed` lists: without any one of them it is none.
+#[test]
+fn what_is_signed_beside_the_history_has_the_fields_listed() {
+    use colophon_core::v05::heads::{verify_head, HeadContext};
+    use colophon_core::v05::{ids::AccountId, member_link::MemberLink, members::Request};
+    let account = "ab".repeat(32);
+    let (day, id) = ("2026-11-11T08:00:00Z", AccountId::parse(&account).unwrap());
+    let homes = [(A.id.clone(), A.point.clone())];
+    let history = [account.clone()];
+    let context = HeadContext { account: &id, history: &history, homes: &homes, now_ms: parse_date(day).unwrap() };
+    let request = json!({"protocol": "colophon/request/5", "account": account, "label": "Phone", "kind": "server", "created": day,
+        "member": {"signing": b64(&A.point), "agreement": b64(&B.point)}, "terms": {"serves": ["home"]},
+        "custody": "hardware", "operator": "me", "service": {"endpoints": ["https://home.example/v1"]}});
+    let head = json!({"protocol": "colophon/head/5", "account": account, "authority": {"seq": 1, "digest": account}, "issued": day, "by": A.id});
+    let link = json!({"protocol": "colophon/member.link/1", "person": account, "project": account, "member": B.id, "home": "",
+        "by": A.id, "seq": 1, "head": account});
+    let canon = |v: &Value| colophon_core::v05::encoding::canonical(v).unwrap();
+    let read = |body: &Value| {
+        let signed = envelope(body, &A);
+        match body.get("protocol").and_then(Value::as_str).unwrap_or_default() {
+            "colophon/request/5" => Request::parse(&canon(&signed), false).map(drop),
+            "colophon/head/5" => verify_head(&canon(&signed), context).map(drop),
+            _ => MemberLink::parse(&signed).map(drop),
+        }
+    };
+    let listed = &format()["signed"]["fields"];
+    for whole in [request, head, link] {
+        let marker = whole["protocol"].as_str().unwrap();
+        let (required, optional) = (strings(&listed[marker]["required"]), strings(&listed[marker]["optional"]));
+        let fields: BTreeSet<String> = whole.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(fields, required.union(&optional).cloned().collect(), "{marker}");
+        read(&whole).unwrap_or_else(|e| panic!("{marker}: {e:?}"));
+        for field in fields {
+            let mut without = whole.clone();
+            without.as_object_mut().unwrap().remove(&field);
+            // Who serves says where, so of the optional ones this request needs that.
+            let needed = required.contains(&field) || field == "service";
+            assert_eq!(read(&without).is_err(), needed, "{marker} without {field}");
+        }
+    }
+}
+
+#[test]
+fn a_file_has_the_sizes_listed() {
+    use colophon_core::blobs::BlobManifest;
+    let listed = &format()["files"];
+    let (bytes, most) = (listed["chunkBytes"].as_u64().unwrap(), listed["mostChunks"].as_u64().unwrap());
+    let digest = "ab".repeat(32);
+    let manifest = |chunks: u64, size: u64| {
+        let chunk = json!({"path": format!("blobs/{digest}"), "digest": digest, "size": size, "nonce": vec![7; 12]});
+        let whole = json!({"descriptor": {"digest": digest, "size": chunks * size, "mediaType": "text/plain"},
+            "epoch": 1, "upload": digest, "chunks": vec![chunk; chunks as usize]});
+        serde_json::from_value::<BlobManifest>(whole).unwrap().validate().is_ok()
+    };
+    assert!(manifest(most, bytes) && manifest(1, 1) && manifest(0, bytes));
+    assert!(!manifest(most + 1, bytes) && !manifest(1, bytes + 1) && !manifest(1, 0));
+}
+
 #[test]
 fn an_agents_record_in_a_later_form_holds_up_nothing() {
     let case: Value = serde_json::from_slice(&std::fs::read(home().join("law/record-later.json")).unwrap()).unwrap();

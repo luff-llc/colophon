@@ -7080,7 +7080,11 @@ fn an_approver_lets_an_agent_in_without_changing_the_law_itself() {
     assert!(matches!(evidence.change(), LawChange::Admit(_)));
     sign_law(&mut f, evidence);
     assert!(f.account.members().iter().any(|m| m.member.id == agent));
-    // It hands out no records, only the calls its own grant lists.
+    // It has a grant of its own, which says whether it hands calls on.
+    let law = law_in_force(&f);
+    let own = law.grants.iter().find(|g| g.id == agent).unwrap();
+    assert!(!own.pass_on);
+    // The approver hands out no records, only the calls its own grant lists.
     let more = json!({"member": agent, "records": [{"namespace": "notes", "access": "read"}]});
     let more = f.account.begin_admit("member.access", &more, std::slice::from_ref(&approver), Some(seed));
     assert!(more.is_err());
