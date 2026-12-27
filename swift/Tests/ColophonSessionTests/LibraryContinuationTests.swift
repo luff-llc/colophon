@@ -33,7 +33,7 @@ import ColophonSavedKit
             _ = try await session.perform(try link("refused"), observed: session.observedRevision)
         }
         // Nor does the library's own key change anything.
-        await #expect(throws: SessionError.notReady) { try await session.cancelChanges() }
+        await #expect(throws: SessionError.notReady) { try await session.cancelAllChanges() }
         let outbox = outbox()
         let ticket = await outbox.add(try link("b"), library: library)
         await outbox.drain(into: session)

@@ -39,7 +39,7 @@ struct SessionJournalFileTests {
                                       refused: [.init(seq: 7, digest: "d")],
                                       heldOff: [.init(what: "upkeep", head: "h", until: Date(timeIntervalSince1970: 8), code: "c")],
                                       queued: [UUID(): .init(path: "p", digest: "q", at: Date(timeIntervalSince1970: 9))],
-                                      ingress: [UUID(): "operation"])
+                                      ingress: [UUID(): "operation"], bringIn: ["key"])
         func fields(_ file: SessionJournalFile) throws -> NSDictionary {
             try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(file)) as? NSDictionary)
         }

@@ -197,8 +197,42 @@ import Testing
         await flow.finishChange(change)
         #expect(flow.notice?.kind == .changeNoLongerWaits)
         flow.waitingChanges = [later]
-        await flow.stopChanges()
+        await flow.stopChanges([other])
+        #expect(flow.notice?.kind == .waitingChanged && flow.waitingChanges == [later])
+        flow.dismissNotice()
+        await flow.stopChanges([later])
+        #expect(flow.waitingChanges.isEmpty && flow.notice == nil)
+        var gone = later
+        gone.id = "gone"
+        flow.waitingChanges = [later]
+        await flow.stopChanges([later, gone])
+        #expect(flow.waitingChanges.isEmpty && flow.notice?.kind == .changesStopped(StoppedChanges(gone: ["gone"])))
+        flow.waitingChanges = [later]
+        await flow.stopAllChanges()
         #expect(flow.waitingChanges.isEmpty)
+    }
+
+    /// A yes to a record of `library` that the row can't tell of is not offered.
+    @Test(arguments: ["app", "default", "connection", "aLaterKind"]) func aRecordOfTheLibraryItselfIsShownBeforeAYes(kind: String) {
+        #expect(!LibrarySuggestion(id: "s", namespace: "library", from: "Helper", kind: kind, line: "A title").canAccept)
+        #expect(LibrarySuggestion(id: "s", namespace: "notes", from: "Helper", kind: kind, line: "A title").canAccept)
+        var named = LibrarySuggestion(id: "s", namespace: "library", from: "Helper", kind: kind, line: "A title")
+        named.destination = LibraryApp(id: "helper", name: "Helper", publisher: "Someone", link: "helper://open")
+        #expect(named.canAccept == ["app", "default"].contains(kind))
+    }
+
+    /// A yes to stop what waits covers what the person read.
+    @Test func whatWaitsWasReadOrNot() {
+        let one = PreviewLibraryFlow.sampleWaitingChange()
+        var two = one, reads = one, ripe = one
+        two = LibraryWaitingChange(id: "another", madeBy: one.madeBy, does: one.does, isRecorded: one.isRecorded, due: one.due, finish: one.finish)
+        reads.does.putsOut = [.init(name: "Sam’s iPod")]
+        ripe.finish = .later
+        #expect(LibraryWaitingChange.same([one, two], [two, one]))
+        #expect(LibraryWaitingChange.same([one], [ripe]), "only its wait is different")
+        #expect(LibraryWaitingChange.same([one, two], [one]), "one of them waits no more")
+        #expect(!LibraryWaitingChange.same([one], [one, two]))
+        #expect(!LibraryWaitingChange.same([one], [reads]))
     }
 
     // MARK: Words
@@ -254,7 +288,7 @@ import Testing
         let mac = LibraryFlowWords(appName: "Sepia", collection: "notes", items: "notes", device: "Mac")
         #expect(mac.nudgeTitle == "Your library lives on this Mac only")
         #expect(mac.rowStatus(.deviceOnly, home: nil) == "On this Mac only")
-        #expect(mac.removeDeviceConfirmation("Sam’s iPhone").message
+        #expect(mac.removeDeviceConfirmation(LibraryDevice(id: "a", name: "Sam’s iPhone", isThisDevice: false, added: nil, lastSeen: nil)).message
                 == "Once removal syncs, it can’t receive updates or change your library. Files it already downloaded stay on it.")
     }
 
@@ -313,8 +347,9 @@ import Testing
                                          .keyWaiting(name: "Passkey", until: Date().addingTimeInterval(3 * 86_400)),
                                          .keyWaiting(name: "Passkey", until: nil), .keyRemovalWaiting(name: "Yubi", until: nil),
                                          .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
-                                         .keyRemovedWithMore(name: "Yubi"), .changeWaiting(until: nil), .changeStaysWaiting,
-                                         .changeReadsDifferently, .changeNoLongerWaits, .changeNotFinishedHere,
+                                         .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"), .changeWaiting(until: nil), .changeStaysWaiting,
+                                         .changeReadsDifferently, .waitingChanged, .changesStopped(StoppedChanges(gone: ["a"], isAtHome: false, moreWaits: true)),
+                                         .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere,
                                          .homeNeedsUpdate(name: "LUFF"), .homeNeedsUpdate(name: "")] {
             sentences.append(words.notice(kind))
         }

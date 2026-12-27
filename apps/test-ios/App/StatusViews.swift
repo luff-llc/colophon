@@ -86,6 +86,7 @@ struct StatusView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmReset = false
     @State private var confirmSignOut = false
+    @State private var asksStopAll = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 2)) { _ in
@@ -162,7 +163,15 @@ struct StatusView: View {
                 }
             }
             if session.notices.mayCancelWaiting, !session.notices.waiting.isEmpty {
-                Button("Cancel waiting changes", role: .destructive) { Task { await model.cancelChanges() } }
+                let shown = session.notices.waiting.map(\.id)
+                Button("Cancel waiting changes", role: .destructive) { Task { await model.cancelChanges(only: shown) } }
+                if session.notices.stopsBringIn { Text(LibraryFlowWords.StopChange.message(bringIn: true)).font(.caption) }
+                if model.offersStopAll {
+                    Button(LibraryFlowWords.StopAllChanges.button, role: .destructive) { asksStopAll = true }
+                        .confirmationDialog(LibraryFlowWords.StopAllChanges.title, isPresented: $asksStopAll, titleVisibility: .visible) {
+                            Button(LibraryFlowWords.StopAllChanges.button, role: .destructive) { Task { await model.cancelAllChanges() } }
+                        } message: { Text(LibraryFlowWords.StopAllChanges.message(bringIn: session.notices.stopsBringIn)) }
+                }
             }
         }
         Section("Homes the account names") {
