@@ -98,6 +98,12 @@ pub trait DomainModule: Send + Sync {
         false
     }
 
+    /// The least [`READS`](crate::v05::readers::READS) of a version that shows what a record of `kind` says; 0 for a
+    /// kind every version has. The engine writes such a record only where every app on the library is known to read it.
+    fn read_since(&self, _kind: &str) -> u32 {
+        0
+    }
+
     /// Category for the identity reservation index within the namespace.
     fn identity_category(&self, _kind: &str) -> &'static str {
         "object"
@@ -165,6 +171,12 @@ pub trait DomainModule: Send + Sync {
             .iter()
             .find(|(k, _)| *k == kind)
             .map_or(AgentPolicy::Withheld, |(_, p)| *p)
+    }
+    /// Whether a record of `kind` by an agent or a server counts only as a suggestion somebody said yes to, whatever its
+    /// grant. One it wrote as a fact is refused before it is signed, and every reader leaves it out of the fold. Only for a
+    /// kind that is new to every version: changing it for an older one changes what a library shows.
+    fn suggested_only(&self, _kind: &str) -> bool {
+        false
     }
     /// Kinds only an app or device may sign or have folded through the role fence
     /// ([`ModuleRegistry::role_allows`]). Changing this changes which histories are admitted.
@@ -375,6 +387,12 @@ impl ModuleRegistry {
             })
             .map(|op| op.name.clone())
             .collect()
+    }
+
+    /// Whether this member's records of `kind` count only as accepted suggestions ([`DomainModule::suggested_only`]).
+    pub(crate) fn only_suggests(&self, namespace: &str, kind: &str, member: crate::model::MemberKind) -> bool {
+        use crate::model::MemberKind::{App, Device};
+        !matches!(member, App | Device) && self.module(namespace).is_some_and(|m| m.suggested_only(kind))
     }
 
     /// How a module offers a kind to this member on the tool surface.

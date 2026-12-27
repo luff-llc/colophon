@@ -28,8 +28,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// with the rules `basis`, `basisFree`, `once` and `maker` or in a later language, laws that ask a
 /// rule, and links that name no home. 5 shows suggestions of several records ([`GROUPS`]). 6 reads the
 /// settlement of a fork: test builds that said 5 were made before that operation. 7 reads an address with a
-/// port ([`PORTS`]).
-pub const READS: u32 = 7;
+/// port ([`PORTS`]). 8 shows the listening queue of saved articles ([`QUEUES`]).
+pub const READS: u32 = 8;
 /// What the 1.0 format asks of every reader of a 1.0 library, whatever is in it (`reads` in
 /// `conformance/1.0/format.json`). Until that format is frozen it is raised with [`READS`] when a
 /// rule changes under entries that look the same. Once it is frozen it stays, while [`READS`] goes on.
@@ -43,6 +43,47 @@ const PORTS: u32 = 7;
 /// as if nobody had accepted anything, so no entry asks for this: the answer that accepts the
 /// first one in a section does (`Engine::left_behind`), of whoever reads that section.
 pub const GROUPS: u32 = 5;
+/// What a reader says that shows the listening queue of saved articles (`setQueue`). An earlier build keeps the record and
+/// follows the library past it, but shows no queue and counts the section as holding something it doesn't know. No person is
+/// asked to leave it behind: the queue is written only where every app is known to read it (`Engine::every_app_reads`).
+/// From this level on a reader counts neither an agent's or a server's record of a kind it may only suggest nor its yes to
+/// one ([`crate::domain::DomainModule::suggested_only`]); an earlier one counts both. All of them store the same records.
+pub const QUEUES: u32 = 8;
+/// Why a record of a kind some app on the library may not know was not written: the reason of a refused start, and the
+/// start of the detail of a refused finish.
+pub const NOT_READ_BY_ALL: &str = "notReadByAll: some app or device on this library is too old for this change, or hasn't \
+said that it can read it. Open and update each of them, then try again";
+/// The same where the library has no home, so that nobody can say which other apps there are.
+pub const NO_HOME_TO_SAY: &str = "noHomeToSay: this library has no home, so nothing can tell whether another app here is too old \
+for this change. Give the library a home, then try again";
+/// The same where a home hasn't said who follows the library, or not for a day.
+pub const NO_LIST: &str = "noListYet: the library's home hasn't said today which apps follow the library. Sync, and if that \
+doesn't help, update the home, then try again";
+/// Why it isn't known that every app on the library reads a record ([`super::engine::Engine::why_not_every_app_reads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// An app is too old, hasn't called, or could be there unseen.
+    TooOld,
+    /// A home hasn't said who follows the library, or not for a day.
+    NoList,
+    /// The library has no home to say so.
+    NoHome,
+}
+impl Unread {
+    /// `code: words`.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::TooOld => NOT_READ_BY_ALL,
+            Self::NoList => NO_LIST,
+            Self::NoHome => NO_HOME_TO_SAY,
+        }
+    }
+}
+/// Why an agent's or a server's record of a kind it may only suggest is refused as a fact.
+pub const ONLY_SUGGESTED: &str = "an agent or a server can only suggest this: somebody who keeps the library says yes to it";
+/// Why a first record of such a kind is not taken as a suggestion.
+pub const NOT_SUGGESTED_FIRST: &str = "the first one is the person's own to make, in an app that can tell whether every other \
+app here reads it. After that one can be suggested";
 /// What a reader of the packed storage format says at least: every build that says anything reads it.
 pub const PACKS: u32 = 2;
 /// The request header a build says this in: `<reads>; <app>/<version>`, or `<reads>` alone. A home
@@ -59,6 +100,8 @@ pub const STUCK_MS: i64 = 3_600_000;
 const REPLACED_MS: i64 = 7 * 86_400_000;
 /// How long a version counts as in use after its last call.
 pub const IN_USE_MS: i64 = 30 * 86_400_000;
+/// How long after a library was made its homes may be let in and begin to keep readers, and still have met every app on it.
+const FOUNDING_MS: i64 = 3_600_000;
 /// How old a home's list may be for a host to write a storage format by it ([`devices_read`]).
 pub const LIST_FRESH_MS: i64 = 86_400_000;
 /// How far ahead of this device's clock a call may be dated and still count: clocks differ a little.
@@ -677,16 +720,43 @@ pub fn any_in_use(left: &[LeftBehind], listed: Option<&Listed>, now: i64) -> boo
 /// the home's clock with the one of the device that let the member in ([`since_joined`]). `listed` is a list no
 /// older than [`LIST_FRESH_MS`]: a member let in since may be missing here too.
 pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
+    all_read(account, listed, level, |_| false, false)
+}
+
+/// [`devices_read`], where a member that `known` answers for need not have called. What it said still counts. A home that has
+/// been the library's and kept readers since it was made has met every app of one that nobody but `known` is a member of. The
+/// history says when it was let in, not the home.
+pub(crate) fn apps_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool) -> bool {
+    let asked = Asked::of(account);
+    let state = account.record_authority().state();
+    // The home let in last: before that it met nobody of this library, whatever it says. One the history doesn't know, or
+    // no home at all, has met nobody.
+    let let_in: Option<Vec<i64>> =
+        account.homes().iter().map(|h| asked.issued(state.latest_member(&h.id)?.granted_seq)).collect();
+    let Some(met) = let_in.and_then(|at| at.into_iter().max()) else { return false };
+    // It begins to keep them when it first opens this library, by its own clock. That may run behind, so an earlier time is
+    // no fault: it counts from when the home was let in.
+    let since_founded = only(account, &known) && asked.issued(1).is_some_and(|founded| {
+        let soon = founded.saturating_add(FOUNDING_MS);
+        listed.since <= soon && met <= soon
+    });
+    let listed = Listed { since: listed.since.max(met), ..listed.clone() };
+    all_read(account, &listed, level, known, since_founded)
+}
+
+/// `complete`: the list has everyone there ever was, however short it was kept.
+fn all_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool, complete: bool) -> bool {
     let now = account.now_ms();
     let until = noted_until(listed, now);
-    if until.saturating_sub(listed.since) < IN_USE_MS {
+    if !complete && until.saturating_sub(listed.since) < IN_USE_MS {
         return false;
     }
     let calls: Vec<(&Row, i64)> =
         listed.readers.iter().filter_map(|r| Some((r, noted_at(r, now)?))).collect();
     let asked = Asked::of(account);
     let members = current(account).into_iter().map(|m| {
-        (format!("member:{}", m.member.id), Some(asked.issued(m.member.since)))
+        let joined = (!known(&m)).then(|| asked.issued(m.member.since));
+        (format!("member:{}", m.member.id), joined)
     });
     // A device that founded a library may call with its key, and no key has to.
     let keys = keys(account).into_iter().map(|(id, _)| (format!("controller:{id}"), None));
@@ -695,6 +765,11 @@ pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
         joined.is_none_or(|joined| mine.clone().any(|(_, at)| since_joined(joined, *at)))
             && mine.all(|(r, at)| until.saturating_sub(*at) >= IN_USE_MS || r.reads >= level)
     })
+}
+
+/// Whether nobody but `known` is a member of the library.
+pub(crate) fn only(account: &Account, known: impl Fn(&MemberInfo) -> bool) -> bool {
+    current(account).iter().all(known)
 }
 
 /// Whether `me` may read a home's list ([`super::inbox::may_answer_requests`]: the library's keys

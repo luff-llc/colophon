@@ -2223,6 +2223,50 @@ fn a_running_server_answers_nothing_that_was_taken_from_it() {
     }
 }
 
+/// A move gives every record a new ID. The queue goes on naming the articles it named, each order the one it was made
+/// from, and an order set aside before is set aside still, unless a later one had answered it.
+#[test]
+fn the_listening_queue_is_the_same_after_a_move() {
+    let rig = Rig::new();
+    rig.world.borrow_mut().readers_since = Some(rig.clock.get());
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "reading.saved"]);
+    let old = made["account"].as_str().unwrap();
+    let write = |library: &str, kind: &str, payload: Value| {
+        let wrote = rig.owner_ok(&["--as", &format!("{library}/device"), "write", "reading.saved", kind, &payload.to_string()]);
+        wrote["operation"].as_str().unwrap_or_else(|| panic!("{wrote:#}")).to_owned()
+    };
+    for id in ["a", "b"] {
+        write(old, "capture", json!({"id": id, "title": id}));
+    }
+    let first = write(old, "setQueue", json!({"items": ["b", "a"], "expect": null}));
+    let answered = write(old, "setQueue", json!({"items": ["a"], "expect": null}));
+    let second = write(old, "setQueue", json!({"items": ["a", "b"], "expect": first, "resolves": [answered]}));
+    let aside = write(old, "setQueue", json!({"items": [], "expect": first}));
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let moved = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
+    let new = moved["into"].as_str().unwrap();
+    let read = |library: &str, query: &str, args: Value| {
+        rig.owner_ok(&["--as", &format!("{library}/device"), "read", "reading.saved", query, &args.to_string()])["value"]["value"].clone()
+    };
+    let (before, after) = (read(old, "queue", json!({})), read(new, "queue", json!({})));
+    assert_eq!(before["revision"], json!(second));
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["items"][0]["id"], "a", "{after:#}");
+    assert_ne!(after["revision"], before["revision"]);
+    let set_aside = |library: &str| read(library, "conflicts", json!({"object": "queue"}))["rows"].clone();
+    let (was, is) = (set_aside(old), set_aside(new));
+    assert_eq!((was.as_array().unwrap().len(), is.as_array().unwrap().len()), (1, 1), "{was:#} {is:#}");
+    assert_eq!(was[0]["operation"], json!(aside));
+    // It was made from the first order and met the second: both by the names they have now.
+    assert_eq!((&is[0]["found"], &was[0]["found"]), (&after["revision"], &before["revision"]));
+    assert_eq!(was[0]["expected"], json!(first));
+    assert!(is[0]["expected"].is_string() && is[0]["expected"] != json!(first), "{is:#}");
+    // The person goes on from there.
+    write(new, "setQueue", json!({"items": ["b"], "expect": after["revision"], "resolves": [is[0]["operation"]]}));
+    assert_eq!(read(new, "queue", json!({}))["items"][0]["id"], "b");
+    assert_eq!(set_aside(new), json!([]));
+}
+
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
 /// of it goes on with that library, and does not make another.
 #[test]

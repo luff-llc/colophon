@@ -1323,7 +1323,7 @@ begin_methods! {
     /// Accept or decline proposals. 32 bytes of entropy.
     fn begin_resolution(namespace: String, accept: bool, proposals: Vec<String>) Resolution |e, s| {
         let sd = seeds32(s, 1)?;
-        done(e.account().begin_resolution(&namespace, accept, &names(proposals, "proposals")?, sd[0]))
+        done(e.begin_resolution(&namespace, accept, &names(proposals, "proposals")?, sd[0]))
     }
     /// Retract verified publications from one source library. 32 bytes of entropy.
     fn begin_take_back(namespace: String, source_library: String) Write |e, s| {

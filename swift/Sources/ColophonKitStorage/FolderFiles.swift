@@ -288,8 +288,7 @@ enum FolderFiles {
             try LockActivity.admitLock()
             var admitted = true
             defer { if admitted { LockActivity.releaseLock() } }
-            let fd = openat(journal.fd, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
-            guard fd >= 0 else { throw FolderFiles.failure(errno, "lock") }
+            let fd = try Self.file(in: journal)
             // A suspended app or extension can keep its lock until foregrounded.
             // Allow short batches to finish, but bound every shared and exclusive wait.
             let deadline = ContinuousClock.now + .seconds(1)
@@ -311,6 +310,22 @@ enum FolderFiles {
             admitted = false
         }
         deinit { flock(fd, LOCK_UN); close(fd); LockActivity.releaseLock(); activity.release() }
+
+        /// The lock file, opened, and made when it is missing. One maker at a time (`O_EXCL`), the others open what it made:
+        /// two apps that made it at the same moment with `O_CREAT` alone could be told that there is no such file.
+        private static func file(in journal: DirectoryHandle) throws -> Int32 {
+            var tries = 0
+            while true {
+                let held = openat(journal.fd, "lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+                if held >= 0 { return held }
+                guard errno == ENOENT else { throw FolderFiles.failure(errno, "lock") }
+                let made = openat(journal.fd, "lock", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                if made >= 0 { return made }
+                let code = errno
+                tries += 1
+                guard code == EEXIST || code == ENOENT, tries < 10 else { throw FolderFiles.failure(code, "lock") }
+            }
+        }
     }
 }
 

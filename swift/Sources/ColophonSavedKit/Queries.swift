@@ -630,6 +630,19 @@ public struct SubscriptionsQuery: SavedDomainQuery, PagedDomainQuery {
     }
 }
 
+public struct QueueQuery: SavedDomainQuery {
+    public static let name = "queue"
+    public typealias Value = ReadingQueue
+    public init() {
+    }
+    public init(from decoder: any Decoder) throws {
+        _ = try decoder.container(keyedBy: DomainCodingKey.self)
+    }
+    public func encode(to encoder: any Encoder) throws {
+        _ = encoder.container(keyedBy: DomainCodingKey.self)
+    }
+}
+
 public struct ConflictsQuery: SavedDomainQuery, PagedDomainQuery {
     public static let name = "conflicts"
     public typealias Value = DomainPage<ConflictRow>

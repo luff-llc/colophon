@@ -68,6 +68,9 @@ saved_state! {
     feeds: BTreeMap<String, Feed>,
     answers: BTreeMap<String, Value>,
     subscriptions: BTreeMap<String, Value>,
+    // The one listening queue; null until the first `setQueue`, and in a projection stored before the kind existed.
+    #[serde(default)]
+    queue: Value,
     receipts: BTreeMap<String, Value>,
     review: Vec<Value>,
     review_enabled: bool,
@@ -205,6 +208,8 @@ pub fn image_candidate_id(candidate: &Value) -> Result<String> {
 }
 /// Host must authorize these commands for authenticated `app` or `device` members.
 /// `OperationView` exposes only person/AI, so the reducer can reject agents but cannot distinguish servers.
+/// False doesn't mean that an agent may write the kind: `setQueue` is false, because its accepted suggestion folds as an
+/// agent's, and the core refuses its write (`DomainModule::suggested_only`).
 pub fn protected_kind(kind: &str) -> bool {
     !matches!(
         kind,
@@ -215,6 +220,7 @@ pub fn protected_kind(kind: &str) -> bool {
             | "unfollowFeed"
             | "organizeFeed"
             | "refreshFeed"
+            | "setQueue"
     )
 }
 /// Byte validation hook for host adapters; a descriptor alone never establishes anchor validity.
@@ -305,7 +311,7 @@ pub fn validate_with_sources(
 }
 impl DomainModule for ReadingSaved {
     fn revision_fields(&self) -> &'static [&'static str] {
-        &["expect", "expectActivity"]
+        &["expect", "expectActivity", "resolves"]
     }
 
     fn record_or_revision_fields(&self) -> &'static [(&'static str, &'static str)] {
@@ -321,7 +327,20 @@ impl DomainModule for ReadingSaved {
     }
 
     fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
-        Ok(Box::new(serde_json::from_str::<SavedState>(checkpoint)?))
+        let state = serde_json::from_str::<SavedState>(checkpoint)?;
+        // An older build stored this and passed over operations of a kind this one folds: fold them all again.
+        ensure(
+            !state.unsupported.iter().any(|kind| operation_spec(kind).is_some()),
+            "checkpointPredatesKind",
+        )?;
+        Ok(Box::new(state))
+    }
+
+    fn read_since(&self, kind: &str) -> u32 {
+        match kind {
+            "setQueue" => colophon_core::v05::readers::QUEUES,
+            _ => 0,
+        }
     }
 
     fn identity_category(&self, kind: &str) -> &'static str {
@@ -332,6 +351,7 @@ impl DomainModule for ReadingSaved {
             "retainImages" => "image",
             "keepAnswer" | "setAnswerVisibility" => "answer",
             "setMagazineSubscription" => "subscription",
+            "setQueue" => "queue",
             "captureReading" | "selectReadingCheckpoint" => "checkpoint",
             "reviseAnnotation" | "tagAnnotations" => "annotation",
             "reviseView" => "view",
@@ -361,8 +381,11 @@ impl DomainModule for ReadingSaved {
     fn display_name(&self) -> &'static str {
         "reading"
     }
-    fn contribution_names(&self, _: &str) -> (&'static str, &'static str) {
-        ("link", "links")
+    fn contribution_names(&self, kind: &str) -> (&'static str, &'static str) {
+        match kind {
+            "setQueue" => ("queue update", "queue updates"),
+            _ => ("link", "links"),
+        }
     }
     fn write_phrase(&self, k: &str) -> Option<&'static str> {
         match k {
@@ -370,12 +393,13 @@ impl DomainModule for ReadingSaved {
             "setState" => Some("updated reading progress"),
             "editMetadata" => Some("edited a link"),
             "delete" => Some("removed a link"),
+            "setQueue" => Some("updated the listening queue"),
             _ => operation_spec(k).map(|_| "updated saved reading"),
         }
     }
     fn agent_policies(&self) -> &'static [(&'static str, colophon_core::domain::AgentPolicy)] {
-        use colophon_core::domain::AgentPolicy::{Allowed, Withheld};
-        // Allowed exactly where `protected_kind` is false.
+        use colophon_core::domain::AgentPolicy::{Allowed, ProposeOnly, Withheld};
+        // Withheld exactly where `protected_kind` is true. A queue is replaced whole, so an agent only suggests one.
         &[
             ("capture", Allowed),
             ("setState", Allowed),
@@ -384,6 +408,7 @@ impl DomainModule for ReadingSaved {
             ("unfollowFeed", Allowed),
             ("organizeFeed", Allowed),
             ("refreshFeed", Allowed),
+            ("setQueue", ProposeOnly),
             ("delete", Withheld),
             ("retainSource", Withheld),
             ("selectSource", Withheld),
@@ -402,6 +427,9 @@ impl DomainModule for ReadingSaved {
             ("captureReading", Withheld),
             ("selectReadingCheckpoint", Withheld),
         ]
+    }
+    fn suggested_only(&self, kind: &str) -> bool {
+        kind == "setQueue"
     }
     fn role_fenced(&self, kind: &str) -> bool {
         protected_kind(kind) && operation_spec(kind).is_some()
@@ -519,6 +547,11 @@ fn attributed(o: &AdmittedOperation) -> Value {
     merge(&mut v, o);
     v
 }
+/// How many stale orders of the listening queue are kept aside.
+const STALE_QUEUES: usize = 20;
+fn is_queue(conflict: &Value) -> bool {
+    conflict["object"] == "queue" && conflict["component"] == "queue"
+}
 fn cas(p: &Value, key: &str, head: &Value) -> bool {
     p.get(key).is_none_or(|v| v == head)
 }
@@ -575,7 +608,7 @@ impl SavedState {
     fn projection(&self) -> Value {
         let mut items: Vec<_> = self.items.values().map(|i| i.value.clone()).collect();
         items.sort_by(|a, b| order(a).cmp(&order(b)));
-        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"receipts":self.receipts})
+        json!({"items":items,"conflicts":self.conflicts,"invalid":self.invalid,"diagnostics":self.diagnostics,"unsupported":self.unsupported,"exportBlocked":!self.pending.is_empty() || !self.unsupported.is_empty(),"pendingCount":self.pending.len(),"sources":self.sources,"sourceMetadata":self.metadata,"images":self.images,"checkpoints":self.checkpoints,"annotations":self.annotations,"feeds":self.feeds,"savedViews":self.views,"reviewHistory":self.review,"answers":self.answers,"visibility":self.visibility,"connections":self.connections,"subscriptions":self.subscriptions,"queue":self.queue,"receipts":self.receipts})
     }
     fn alternative(
         &mut self,
@@ -593,6 +626,30 @@ impl SavedState {
             .push(self.conflicts.len());
         self.conflicts.push(v);
         self.refresh_row(object);
+    }
+    /// Drop the orders set aside that a new one names: it was made with them in view.
+    fn resolve_queues(&mut self, resolved: &[String]) {
+        if !resolved.is_empty() {
+            self.drop_queues(|operation| resolved.iter().any(|id| id == operation));
+        }
+    }
+    /// Keep the newest [`STALE_QUEUES`] orders set aside, in fold order.
+    fn bound_queues(&mut self) {
+        let aside: Vec<String> = self.conflicts.iter().filter(|v| is_queue(v)).map(|v| strv(v, "operation").to_owned()).collect();
+        if let Some(over) = aside.len().checked_sub(STALE_QUEUES).filter(|n| *n > 0) {
+            self.drop_queues(|operation| aside[..over].iter().any(|id| id == operation));
+        }
+    }
+    fn drop_queues(&mut self, dropped: impl Fn(&str) -> bool) {
+        let before = self.conflicts.len();
+        self.conflicts.retain(|v| !(is_queue(v) && dropped(strv(v, "operation"))));
+        if self.conflicts.len() == before {
+            return;
+        }
+        self.conflict_index.clear();
+        for (at, v) in self.conflicts.iter().enumerate() {
+            self.conflict_index.entry(strv(v, "object").to_owned()).or_default().push(at);
+        }
     }
     fn pre_item(
         &mut self,
@@ -945,6 +1002,23 @@ impl SavedState {
                     .entry(publication.into())
                     .or_insert_with(|| json!({}));
                 merge(v, o);
+            }
+            "setQueue" => {
+                let old = self.queue["revision"].clone();
+                if !cas(p, "expect", &old) {
+                    self.alternative(o, "queue", "queue", "stale", p["expect"].clone(), old);
+                    self.bound_queues();
+                    return Ok(());
+                }
+                // As in `ModuleState::apply`, for whoever folds without the writer's kind.
+                if o.origin != "ai" {
+                    self.resolve_queues(&arr(&p["resolves"]).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+                }
+                // The whole order is replaced: nothing of the one before stays beside it.
+                self.queue = attributed(o);
+                if let Some(queue) = self.queue.as_object_mut() {
+                    queue.remove("resolves");
+                }
             }
             _ => {}
         }
@@ -1780,7 +1854,14 @@ impl ModuleState for SavedState {
         Box::new(self.clone())
     }
 
-    fn apply(&mut self, op: &AdmittedOperation, _author: &AuthorContext, _baseline: bool) {
+    fn apply(&mut self, op: &AdmittedOperation, author: &AuthorContext, _baseline: bool) {
+        use colophon_core::model::MemberKind::{App, Device};
+        if op.kind == "setQueue" && !matches!(author.kind, App | Device) && op.payload.get("resolves").is_some() {
+            // What a program suggests drops no order of the person's: nobody saw that when saying yes.
+            let mut op = op.clone();
+            op.payload.as_object_mut().map(|p| p.remove("resolves"));
+            return ReadingSaved.apply(self, &op);
+        }
         ReadingSaved.apply(self, op);
     }
 
@@ -1823,7 +1904,7 @@ mod policy_tests {
 
     #[test]
     fn operation_specs_and_role_rules_are_consistent() {
-        module_contract::check(&ReadingSaved, |kind| {
+        module_contract::check(&ReadingSaved, &["setQueue"], |kind| {
             protected_kind(kind) && operation_spec(kind).is_some()
         });
     }
