@@ -3098,7 +3098,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() and 0xFFFF) != 55178) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_retry_at() and 0xFFFF) != 23429) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_retry_at() and 0xFFFF) != 60207) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_exchange_want_blob() and 0xFFFF) != 40897) {
@@ -5879,7 +5879,7 @@ public interface AccountEngineInterface {
      * When `home` may be asked again (ms on the engine's clock), when it answered a request busy
      * (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
      * jittered by the engine. The pass that met it has ended; run the next pass with this home
-     * then, and not before.
+     * then. One before it asks nothing and is done at once, which is no sync.
      */
     fun `exchangeRetryAt`(`home`: kotlin.String): kotlin.ULong?
     
@@ -7859,7 +7859,7 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * When `home` may be asked again (ms on the engine's clock), when it answered a request busy
      * (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
      * jittered by the engine. The pass that met it has ended; run the next pass with this home
-     * then, and not before.
+     * then. One before it asks nothing and is done at once, which is no sync.
      */
     @Throws(AccountException::class)override fun `exchangeRetryAt`(`home`: kotlin.String): kotlin.ULong? {
             return FfiConverterOptionalULong.lift(

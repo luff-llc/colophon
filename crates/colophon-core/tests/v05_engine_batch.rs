@@ -831,6 +831,15 @@ fn a_busy_home_ends_the_pass_and_names_when_to_try_again() {
     sim.requests.clear();
     let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry - 1);
     assert!(f.is_empty() && sim.requests.is_empty(), "{f:?} {:?}", sim.requests);
+    // A host whose clock was set back goes by its own time, or the wait would last until that clock caught up.
+    let (mut back, src2) = w.reader();
+    sim.batch = true;
+    sync_pass(&mut back, &src2, &w.s.home, &mut Busy(&mut sim), &w.host, at);
+    assert!(back.exchange_retry_at(&w.s.home).is_some());
+    back.advance(0).unwrap();
+    assert!(back.exchange_retry_at(&w.s.home).is_some(), "0 is no time");
+    back.advance(at - 1).unwrap();
+    assert_eq!(back.exchange_retry_at(&w.s.home), None);
     // Once that time has passed, the home is asked again and serves everything.
     let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry);
     assert!(f.is_empty(), "{f:?}");

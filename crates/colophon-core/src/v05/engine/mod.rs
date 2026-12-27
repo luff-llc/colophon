@@ -1393,6 +1393,10 @@ impl<S: RecordSource> Engine<S> {
     /// Advance the account's clock (the host passes the time).
     pub fn advance(&mut self, now_ms: i64) -> Result<Changes> {
         self.check_usable()?;
+        // 0 is no time: with it a host asks only whether the engine can still be used.
+        if (1..self.account.now_ms()).contains(&now_ms) {
+            self.forget_busy();
+        }
         let (changes, intake) = self.account.advance_intake(now_ms)?;
         self.note_local_intake(intake, &changes);
         Ok(changes)

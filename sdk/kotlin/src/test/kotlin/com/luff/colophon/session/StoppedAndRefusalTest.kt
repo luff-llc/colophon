@@ -341,7 +341,7 @@ class HomeRefusalTest {
             HomeConfiguration("${relay.base}/", request = { account -> relay.start(account, relays - relay); relay.memberRequest(account) },
                 transport = HomeTransport { request ->
                     sent[i].incrementAndGet()
-                    if (busy && i == 0) HttpAnswer(503u, listOf(Header("Retry-After", "120")), ByteArray(0)) else inner.send(request)
+                    if (busy && i == 0) HttpAnswer(503u, listOf(Header("Retry-After", "3600")), ByteArray(0)) else inner.send(request)
                 })
         }
         val device = Device(homes = homes, createWithoutHome = false, history = HistoryAccess.EVERYONE, headQuorum = 1)
@@ -357,7 +357,7 @@ class HomeRefusalTest {
                 assertEquals(before[0], sent[0].get())
                 assertTrue(sent[1].get() > before[1])
                 assertEquals(1, device.session.syncFailures)
-                assertTrue(next.delayMs <= 60_000, "$next")
+                assertTrue(next.delayMs <= device.session.duties.pollIntervalMs, "$next")
             }
         } finally { device.close(); relays.forEach { it.stop() } }
     }

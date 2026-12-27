@@ -4457,14 +4457,22 @@ impl<S: RecordSource> Engine<S> {
     /// with `Retry-After`) and that time is still ahead: the engine's clock, in ms. The home's
     /// `Retry-After` ([`retry_after_s`]; 5 s when it names no whole seconds), plus up to a quarter
     /// more (at most a minute) so devices told the same do not return together. The pass that met
-    /// it was ended there, and one begun before this time asks nothing: a host runs the next pass
-    /// with this home at this time, not only at its next poll.
+    /// it was ended there. One begun before this time asks nothing and is done at once, which is no
+    /// sync: a host looks here first, and runs the next pass with this home at this time.
     pub fn exchange_retry_at(&self, home: &str) -> Option<i64> {
         let now = self.account.now_ms();
         self.exchange
             .homes
             .get(home)
             .and_then(|h| h.busy_at(now))
+    }
+
+    /// The host's clock was set back and the engine's never is, so a busy home's time could not come
+    /// for as long as that took. It is dropped: the host keeps to its own clock for the wait.
+    pub(super) fn forget_busy(&mut self) {
+        for h in self.exchange.homes.values_mut() {
+            h.busy_until = None;
+        }
     }
 
     /// Whether `home` serves batch record reads, as far as this session has learned: `None`

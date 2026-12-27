@@ -402,6 +402,10 @@ describe("a home's refusals", () => {
       expect(next.afterMs).toBeLessThanOrEqual(150_000);
     }
     expect([sent.n, job.syncFailures]).toEqual([asked, failures]);
+    // The engine alone knows it now. A pass that may ask nothing is no sync.
+    (device.session.worker as unknown as { retry: Map<string, unknown> }).retry.clear();
+    expect(await device.session.syncNow()).toBe(false);
+    expect(sent.n).toBe(asked);
     device.close();
   });
 
@@ -413,7 +417,7 @@ describe("a home's refusals", () => {
       const inner = relay.transport();
       return { endpoint: `${relay.base}/`, transport: { send: async (request, signal) => {
         sent[i]!++;
-        return busy && i === 0 ? { status: 503, headers: [{ name: 'Retry-After', value: '120' }], body: new Uint8Array() } : inner.send(request, signal);
+        return busy && i === 0 ? { status: 503, headers: [{ name: 'Retry-After', value: '3600' }], body: new Uint8Array() } : inner.send(request, signal);
       } }, request: async account => { await relay.start(account, relays.filter(other => other !== relay)); return relay.memberRequest(account); } };
     });
     const device = await Device.make({ homes, history: 'public', headQuorum: 1 });
@@ -429,7 +433,7 @@ describe("a home's refusals", () => {
       expect(sent[0]).toBe(before[0]!);
       expect(sent[1]).toBeGreaterThan(before[1]!);
       expect(job.syncFailures).toBe(1);
-      expect(next.afterMs).toBeLessThanOrEqual(60_000);
+      expect(next.afterMs).toBeLessThanOrEqual(device.session.duties.pollIntervalMs);
     }
     device.close();
   }, 60_000);

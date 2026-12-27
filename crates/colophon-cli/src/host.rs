@@ -1740,6 +1740,12 @@ impl Session {
 
     /// One exchange pass with `home`.
     fn pass(&mut self, env: &mut Env, home: &str, out: &mut Synced) -> CliResult<PassEnd> {
+        // A pass before a busy home's time asks nothing, so it would pass for a sync.
+        let now = env.now();
+        if let Some(until) = self.engine.exchange_retry_at(home) {
+            let secs = (until.clamp(now + 1, now + BUSY_LONGEST_MS) - now) as u64;
+            return Err(CliError::wait(ASKED_TO_WAIT, now, secs.div_ceil(1000)));
+        }
         let mut moved = false;
         for _ in 0..MAX_STEPS {
             if let Err(error) = self.advance_exchange_clock(env.now()) {

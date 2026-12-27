@@ -314,14 +314,14 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         await device.session.create()
         defer { device.session.stopSync() }
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
-        homes[0].answer = { _ in HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "120")], body: Data()) }
+        homes[0].answer = { _ in HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "3600")], body: Data()) }
         _ = await device.session.syncPass()
         // The session's own loop runs too, so the failures are compared and not counted.
         let failures = device.session.syncFailures, asked = homes[0].requestLog.count
         for _ in 0..<3 {
             let before = homes[1].requestLog.count
             guard case let .after(delay, _) = await device.session.syncPass() else { Issue.record("no next time"); return }
-            #expect(delay <= .seconds(60), "\(delay)")
+            #expect(delay <= device.session.duties.pollInterval, "\(delay)")
             #expect(homes[1].requestLog.count > before)
         }
         #expect(homes[0].requestLog.count == asked)

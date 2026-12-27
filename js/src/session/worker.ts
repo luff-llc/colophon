@@ -2175,15 +2175,25 @@ export class SessionWorker {
       if (waiting) { note(home.id, waiting); continue; }
       if (!configured.isAllowed) { record(home.id, { kind: 'insecureEndpoint', url: configured.endpoint }); continue; }
       // The pass starts from fresh local state.
-      await this.gated(async () => {
+      const early = await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
         plain(engine.run(e => e.refresh(listed(this.storage.listing()))));
         if (owner) {
           for (const due of plain<Written[]>(engine.run(e => e.record_due()))) await this.persist(due.stores, engine);
         } else await this.unlockIfPossible(signal);
+        return engine.run(e => e.exchange_retry_at(home.id));
       });
       // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
       if (this.isStopped(engine)) { result.stopped = true; break; }
+      if (early !== undefined) {
+        // By the engine's clock it is too soon: a pass now would ask nothing and look like a sync.
+        const until = Math.min(Number(early), this.nowMs + HomeLimits.longestWaitMs(HomeLimits.retryAfterCapSeconds));
+        const problem: HomeProblem = { kind: 'homeUnavailable', retryAfterSeconds: Math.max(1, Math.ceil((until - this.nowMs) / 1000)) };
+        this.retry.set(home.id, { until, problem, denied: false });
+        waitedFor = true;
+        note(home.id, problem);
+        continue;
+      }
       const started = performance.now();
       const elapsed = (): number => performance.now() - started;
       const tooSlow = (): HomeProblem => ({ kind: 'tooSlow', seconds: Math.round(this.exchangeTimeMs / 1000) });

@@ -2148,6 +2148,12 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
             // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
             if (isStopped(engine)) { result.stopped = true; break }
+            engine.run { it.exchangeRetryAt(home.id) }?.let { early ->
+                // By the engine's clock it is too soon: a pass now would ask nothing and look like a sync.
+                val until = minOf(early.toLong(), nowMs + HomeLimits.longestWaitMs(HomeLimits.RETRY_AFTER_CAP_SECONDS))
+                retry[home.id] = Retry(until, HomeIssue(home.id, HomeProblem.HomeUnavailable(maxOf(1L, (until - nowMs + 999) / 1000).toInt())))
+            }
+            if (deferred(home.id, result)) continue
             val started = System.nanoTime()
             var progress = true
             var passIndex = 0

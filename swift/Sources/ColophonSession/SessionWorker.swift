@@ -4804,6 +4804,14 @@ actor SessionWorker {
                                    uniquingKeysWith: { first, _ in first })
             // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
             if try await Self.isStopped(engine) { result.stopped = true; break }
+            if let early = try await engine.run({ try $0.exchangeRetryAt(home: home.id) }) {
+                // By the engine's clock it is too soon: a pass now would ask nothing and look like a sync.
+                let until = min(Date(timeIntervalSince1970: Double(early) / 1000),
+                                now.addingTimeInterval(HomeLimits.longestWait(asked: HomeLimits.retryAfterCapSeconds)))
+                let seconds = max(1, Int(until.timeIntervalSince(now).rounded(.up)))
+                pause(HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: seconds)), until: until)
+                if deferred(home.id, in: &result) { continue }
+            }
             let started = ContinuousClock.now
             var progress = true
             var passIndex = 0

@@ -2390,7 +2390,7 @@ impl AccountEngine {
     /// When `home` may be asked again (ms on the engine's clock), when it answered a request busy
     /// (429, or 503 with `Retry-After`) and that time is still ahead: the home's wait, capped and
     /// jittered by the engine. The pass that met it has ended; run the next pass with this home
-    /// then, and not before.
+    /// then. One before it asks nothing and is done at once, which is no sync.
     pub fn exchange_retry_at(&self, home: String) -> Result<Option<u64>, AccountError> {
         self.run(|e| {
             Ok(e.exchange_retry_at(&home)
