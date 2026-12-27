@@ -330,6 +330,9 @@ enum Closing {
 pub struct HomeStream {
     home: String,
     base: String,
+    /// What this app reads ([`crate::v05::readers::HEADER`]), for a home that keeps readers: the
+    /// open connection then counts as a call of this app.
+    reads: Option<String>,
     config: StreamConfig,
     conn: Conn,
     /// The resume cursor: the last `change` cursor handled (or a `hello` cursor with no replay).
@@ -432,6 +435,7 @@ impl HomeStream {
         Self {
             home: home.to_string(),
             base: base.trim_end_matches('/').to_string(),
+            reads: None,
             ping_ms: config.ping_ms,
             idle_ms: config.idle_ms,
             config,
@@ -746,15 +750,19 @@ impl HomeStream {
         self.record_mint(now);
         let ticket = self.next_ticket;
         self.next_ticket += 1;
+        let mut headers = vec![(
+            "Authorization".into(),
+            format!("Colophon {}", crate::v05::encoding::encode_base64url(call)),
+        )];
+        if let Some(reads) = &self.reads {
+            headers.push((crate::v05::readers::HEADER.into(), reads.clone()));
+        }
         Ok(Request {
             ticket,
             home: self.home.clone(),
             method: Method::Post,
             url: format!("{}{TICKET_PATH}", self.base),
-            headers: vec![(
-                "Authorization".into(),
-                format!("Colophon {}", crate::v05::encoding::encode_base64url(call)),
-            )],
+            headers,
             body: Vec::new(),
         })
     }
@@ -1262,6 +1270,7 @@ impl<S: RecordSource> Engine<S> {
             config.safety_poll_ms = config.safety_poll_ms.min(floor);
         }
         let mut s = HomeStream::new(home, &base, config, cursor);
+        s.reads = self.exchange.says_to(home);
         s.on_history(self.account.head().0);
         Ok(s)
     }

@@ -5,7 +5,7 @@
  * reviewed: a new end gives back everything in it, what it signs for too, so the person has to have seen all of that.
  */
 import { deviceNamespace } from './decisions.js';
-import { HomeTransportError, SessionError } from './errors.js';
+import { HomeTransportError, LeavesBehindError, SessionError } from './errors.js';
 import { NO_END_MS, type MemberAccess } from './library-devices.js';
 import type { LibraryFlow } from './library-flow.js';
 import type { AccountMember } from './records.js';
@@ -72,7 +72,11 @@ export class LibraryAccess {
       const expiresMs = this.newEnd(review, ends);
       if (expiresMs === undefined) return;
       outcome = 'unconfirmed';
-      await session.changeAccess(review, { expiresMs });
+      try { await session.changeAccess(review, { expiresMs }, flow.leaving); } catch (error) {
+        // Nothing was signed: the person is asked first (`LibraryFlowState.leavingBehind`).
+        if (error instanceof LeavesBehindError) outcome = 'reviewAgain';
+        throw error;
+      }
       if (session.homesConfigured && !await session.syncNow()) return flow.set({ notice: { kind: 'notSyncing' } });
       if (this.sayWaiting(review)) { outcome = 'waiting'; return; }
       const now = await session.worker.renewalReview(review.member);
@@ -110,7 +114,7 @@ export class LibraryAccess {
       const expiresMs = keepsEnd ? undefined : this.newEnd(review, ends);
       if (!keepsEnd && expiresMs === undefined) return;
       // One change of law: where changes wait, a second one would be judged without the first.
-      await session.changeAccess(review, { records, ...(expiresMs === undefined ? {} : { expiresMs }) });
+      await session.changeAccess(review, { records, ...(expiresMs === undefined ? {} : { expiresMs }) }, flow.leaving);
       await flow.send();
       this.sayWaiting(review);
     });

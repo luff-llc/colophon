@@ -349,7 +349,8 @@ import Testing
                                          .changeNeedsProposal(until: nil), .accessWaiting(name: "Agent", until: nil), .becameKey,
                                          .keyRemovedWithMore(name: "Yubi"), .deviceMayHoldKey(name: "Sam’s iPhone"), .changeWaiting(until: nil), .changeStaysWaiting,
                                          .changeReadsDifferently, .waitingChanged, .changesStopped(StoppedChanges(gone: ["a"], isAtHome: false, moreWaits: true)),
-                                         .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere] {
+                                         .changesStopped(StoppedChanges(isAtHome: false)), .onlyBringInWaits, .changeNoLongerWaits, .changeNotFinishedHere,
+                                         .homeNeedsUpdate(name: "LUFF"), .homeNeedsUpdate(name: "")] {
             sentences.append(words.notice(kind))
         }
         for finish: LibraryWaitingChange.Finish in [.now, .later, .elsewhere] {
@@ -371,6 +372,18 @@ import Testing
         sentences += status.compactMap { words.syncLine($0) } + [words.testLibraryEnds(Date()), words.waitingChecked(Date()) ?? ""]
         sentences += [LibraryFlowWords.homeNeedsUpdate(LibraryHome(name: "LUFF", address: URL(string: "https://home.example")!, isDefault: true)),
                       LibraryFlowWords.homeUnreachable(lastSynced: Date())]
+        let left = words.leavingBehind(LibraryLeavingBehind(who: [LibraryLeftBehind(id: "a", name: "iPad", app: "Sepia", version: "1.0", lastSeen: Date())]))
+        let following = [LibraryFollowing.stopped(since: Date()), .needsUpdate(since: nil)].compactMap { words.followingLine($0, app: "Sepia") }
+        sentences += [left.title, left.message, words.cannotFollow(since: Date()).title, NoticeWords.leavesBehind] + following
+        for age in [LibraryAppAge.tooOld, .unknown] {
+            var aged = asking
+            aged.appAge = age
+            sentences.append(words.appAge(aged) ?? "")
+        }
+        for canGiveBack in [true, false] {
+            let ended = words.ownAccessEnded(LibraryOwnAccessEnded(removed: canGiveBack, since: Date(), canGiveBack: canGiveBack))
+            sentences += [ended.title, ended.message] + [ended.action].compactMap { $0 }
+        }
         for sentence in sentences { #expect(offending(sentence).isEmpty, "\(sentence)") }
     }
 }

@@ -81,6 +81,10 @@ test('a carried request is let in only after the person said that both devices s
   const asking = (await letIn.read(line(raw), 'relayed'))!;
   expect(asking.check).toBe(requestCheck(raw));
   expect(asking.comparesCheck).toBe(true);
+  // A library made by this version asks for a newer app than the first ones, and the request doesn't say which it is from.
+  expect(asking.needsNewVersion).toBe(true);
+  expect(flow.words.letIn(asking, now).lines.filter(l => !flow.words.letIn({ ...asking, needsNewVersion: false }, now).lines.includes(l)))
+    .toEqual(['Make sure the app that asks is up to date. An older version can’t open your library.']);
   // The check is the first line, before anything the request says of itself.
   const { lines } = flow.words.letIn(asking, now);
   expect(lines[0]).toContain(asking.check!);

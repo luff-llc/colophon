@@ -31,7 +31,7 @@ extension DeviceLibraryFlow {
     // MARK: Homes
 
     public func addHome(address: String, setupCode: String?) async {
-        await manage { session in
+        await manage { [self] session in
             guard let account = session.libraryID else { throw SessionError.notReady }
             guard let typed = Self.typedHome(address, allowingLoopbackHTTP: allowsLoopbackHome), let host = typed.host(), !host.isEmpty else {
                 notice = LibraryNotice(kind: .homeAddressInvalid)
@@ -81,7 +81,7 @@ extension DeviceLibraryFlow {
     }
 
     public func makeMainHome(_ id: String) async {
-        await manage { session in
+        await manage { [self] session in
             guard homes.contains(where: { $0.id == id && !$0.isMain }) else { return }
             try await session.performAct("home.main", arguments: try JSONEncoder().encode(["home": id]))
             _ = await session.syncNow()
@@ -89,7 +89,7 @@ extension DeviceLibraryFlow {
     }
 
     public func removeHome(_ id: String) async {
-        await manage { session in
+        await manage { [self] session in
             let current = homes
             guard current.count > 1, let target = current.first(where: { $0.id == id }), !target.isMain else {
                 notice = LibraryNotice(kind: .homeCannotRemove)

@@ -64,10 +64,13 @@ function statusOf(answer: HomeAnswer, accepted: number[]): HomeInboxStatus {
 const at = (home: string, path: string) => home.replace(/\/+$/, '') + path;
 
 /** Posts a signed request to the library's home, and returns its answer and the ID it is kept under. The same request
- *  again changes nothing, a decline included. */
-export async function postRequest(home: string, request: Uint8Array, transport: HomeTransport, signal?: AbortSignal): Promise<HomeInboxStatus & { id: string }> {
+ *  again changes nothing, a decline included. `reads` is what this app reads (`account_reads_header(app, version)`): the home
+ *  keeps it beside the request, so whoever answers is told when the app is too old. A browser sends it only to a home that
+ *  names the header in its own answers: an older one doesn't allow it, and the browser would refuse the whole request. */
+export async function postRequest(home: string, request: Uint8Array, transport: HomeTransport, signal?: AbortSignal, reads?: string): Promise<HomeInboxStatus & { id: string }> {
   const answer = await transport.send({
-    method: 'POST', url: at(home, '/requests'), headers: [{ name: 'Content-Type', value: 'application/json' }], body: request,
+    method: 'POST', url: at(home, '/requests'), body: request,
+    headers: [{ name: 'Content-Type', value: 'application/json' }, ...(reads === undefined ? [] : [{ name: 'Colophon-Reads', value: reads }])],
   }, signal);
   const status = statusOf(answer, [200, 201]);
   const { id } = fields(answer);

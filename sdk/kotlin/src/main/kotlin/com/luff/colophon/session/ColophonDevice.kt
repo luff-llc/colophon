@@ -5,6 +5,7 @@ import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
 import com.luff.colophon.LibraryExpirySpec
 import com.luff.colophon.accountCurrentWebauthnController
+import com.luff.colophon.accountReadsHeader
 import com.luff.colophon.accountRequestInfo
 import com.luff.colophon.accountVerifyHistory
 import java.io.File
@@ -140,12 +141,16 @@ class DeviceApp(
      * app-private storage, one place per library ID.
      */
     val otherLibraryMedium: (String) -> RecordMedium = { library -> FolderMedium(File(File(privateDirectory, "Libraries/$library"), "records")) },
+    /** The app's version ("1.4"), told to the library's homes with [appName]. */
+    val appVersion: String = "",
 ) {
     val memberLabel: String get() = "$appName on $deviceLabel"
+    /** What this app says it reads, with a request it sends to a home ([HomeInbox.post]). */
+    internal val reads: String get() = accountReadsHeader(appName, appVersion)
 
     /** This app over another library's records on this device: the same key, its own files and note. */
     internal fun over(medium: RecordMedium, directory: File, notes: DeviceNoteStore) = DeviceApp(appName, deviceLabel, namespaces,
-        libraryNamespaces, medium, directory, memberKeys, deviceSecrets, notes, siblings, homeTransport, now, scheduler, otherLibraryMedium)
+        libraryNamespaces, medium, directory, memberKeys, deviceSecrets, notes, siblings, homeTransport, now, scheduler, otherLibraryMedium, appVersion)
         .also { it.first = own }
 
     private var first: DeviceApp? = null
@@ -174,7 +179,7 @@ class DeviceApp(
             namespaces = (namespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(),
             libraryNamespaces = (libraryNamespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(), medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
-            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler)
+            additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler, appName = appName, appVersion = appVersion)
             .also { it.earlierMembers = ColophonDevice.earlierMembers(this) }
 }
 
@@ -385,6 +390,7 @@ object ColophonDevice {
         val session = ColophonSession(app.configuration(null, owner, home, recoveryKeys, additionalControllers))
         try {
             session.create(expires)
+            session.refusedHome?.let { throw it }
             val account = session.libraryId
             // Made once its set-up is done: whether the first sync reached the home yet does not matter.
             if (account == null || session.phase == SessionPhase.NoLibrary || session.setupPending()) throw SessionError.NotReady()

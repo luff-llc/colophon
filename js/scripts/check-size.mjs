@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 
 /** Bytes: about 5% over what the module took when the budget was last set. */
-const budget = { raw: 11_950_000, gzip: 3_650_000 };
+const budget = { raw: 12_580_000, gzip: 3_840_000 };
 
 const path = process.argv[2] ?? new URL('../dist/wasm/colophon_wasm_bg.wasm', import.meta.url);
 const module = readFileSync(path);

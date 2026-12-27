@@ -1,6 +1,7 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.HttpMethod
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -90,6 +91,41 @@ class RemoveDeviceTest {
             assertNull(phone.flow.notice.value)
             assertTrue(!holds(other.keyId!!), "${phone.flow.notice.value}")
             assertTrue(left().isEmpty())
+        } finally { test.close() }
+    }
+    /** A device and its key are two changes. When the second one asks who it leaves behind, going ahead does only that one. */
+    @Test(timeout = 300_000)
+    fun goingAheadWithTheKeyDoesNotRemoveTheDeviceAgain() = runBlocking<Unit> {
+        val test = PhonesAtAHome("remove-leaving")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet")
+            suspend fun sync(some: PhonesAtAHome.Phone) = repeat(3) { test.pass(1000); some.session.syncNow(); test.relay.tick() }
+            val address = test.library(phone)
+            sync(phone)
+            tablet.flow.start(); tablet.flow.signInWithPasskey(address); sync(tablet)
+            tablet.flow.makeThisDeviceAKey(); sync(tablet)
+            sync(phone)
+            fun device() = phone.flow.facts(phone.session.state.value).devices.singleOrNull { it.name.endsWith("Tablet") }
+            val row = assertNotNull(device()); val key = assertNotNull(row.keyId)
+            val old = LibraryLeftBehind("a", "Old tablet"); val other = LibraryLeftBehind("b", "Old phone")
+            var signed = 0
+            // Stands in for the core's refusal: a library made by this build leaves nobody behind.
+            phone.signing = {
+                val who = if (device() == null) other else old
+                if (who.id !in currentCoroutineContext()[LeavingBehindChosen]?.ids.orEmpty()) throw SessionError.LeavesBehind(listOf(who))
+                signed++
+            }
+            phone.flow.removeDevice(row.id)
+            assertEquals(LibraryLeavingBehind(listOf(old)), phone.flow.leavingBehind.value, "${phone.flow.notice.value}")
+            assertTrue(device() != null && signed == 0)
+            phone.flow.continueLeavingBehind()
+            assertEquals(LibraryLeavingBehind(listOf(other)), phone.flow.leavingBehind.value, "${phone.flow.notice.value} $signed ${device()} ${phone.session.libraryKeys.any { it.id == key }} ${phone.session.lastError}")
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.RemovedDeviceKeyStays(row.name, row.name), phone.flow.notice.value)
+            assertTrue(device() == null && phone.session.libraryKeys.any { it.id == key })
+            phone.flow.continueLeavingBehind()
+            assertNull(phone.flow.leavingBehind.value)
+            assertNull(phone.flow.notice.value)
+            assertTrue(phone.session.libraryKeys.none { it.id == key })
         } finally { test.close() }
     }
 }

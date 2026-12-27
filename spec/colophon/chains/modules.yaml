@@ -1,7 +1,7 @@
 # A module is read, tried, installed for an agent, used, held to its rule, upgraded and taken out.
 # The hours are set to a whole day or to none, so the answer does not depend on when this runs.
 - id: modules.scribe
-  proves: [module.read, module.list, module.preview, module.install, module.upgrade, module.remove, account.ask-to-write,
+  proves: [account.sync, module.read, module.list, module.preview, module.install, module.upgrade, module.remove, account.ask-to-write,
            account.let-in, account.members, parts.open, parts.list, law.show, records.write, records.read]
   given: {fixture: ../../../crates/colophon-law/examples/modules}
   steps:
@@ -13,6 +13,8 @@
     - do: account.let-in
       with: {request: "{request}"}
       expect: {json: {$.approved: "{agent}"}}
+    - do: account.sync
+      with: {actor: helper}
     - do: records.write
       with: {actor: owner, namespace: notes, kind: createNotebook, payload: '{"id":"b","title":"Field notes"}'}
       expect: {json: {$.published: true}}

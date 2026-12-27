@@ -51,6 +51,7 @@ struct DeviceReasonsTests {
     @Test func everyCodeRoundTripsThroughTheCore() throws {
         let samples: [LibraryReason] = [
             .offline(retryAt: nil), .homeBusy(retryAt: nil), .notSyncing, .homeRefusedChanges(.unnamed), .updateRequired,
+            .cannotFollow(since: Date(timeIntervalSince1970: 1)), .appAccessEnded(since: nil, removed: true),
             .keysUnavailable, .deviceFull, .storageUnavailable, .homeGone, .testLibraryEnded(Date(timeIntervalSince1970: 1)),
             .removed(since: nil, canStillRead: false), .libraryChanged, .passkeyCancelledMadeLibrary,
             .passkeyLibraryNotReached, .passkeyNotForLibrary, .passkeyForAnotherLibrary, .earlierHomeUnreachable,
@@ -61,6 +62,8 @@ struct DeviceReasonsTests {
         #expect(codes == LibraryReason.allCodes)
         for reason in samples {
             let json = try String(decoding: JSONEncoder().encode(reason), as: UTF8.self)
+            let read = try JSONDecoder().decode(LibraryReason.self, from: Data(json.utf8))
+            #expect(read == reason)
             let answer = try deviceReasonInfo(reasonJson: json)
             let info = try JSONDecoder().decode(LibraryReasonInfo.self, from: Data(answer.utf8))
             let expectBug = reason.code == "unexpected" || reason.code == "invalidChange"

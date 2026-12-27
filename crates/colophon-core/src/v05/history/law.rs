@@ -259,6 +259,11 @@ impl Carried {
     }
 }
 
+/// `v` with `gone` taken out as every act that removes a key does it: a count of voices stays.
+fn without_keys(v: &Validator, gone: &BTreeSet<String>) -> Validator {
+    gone.iter().fold(v.clone(), |v, k| colophon_law::modules::without(&v, &Validator::Key(k.clone())))
+}
+
 /// [`signed_body`] for a change that also founds or replaces the laws of accounts this
 /// library owns (`accounts`, by id): its apps and machines. `members` are the keys the change
 /// admits: each its signed request, the terms it is given and the epoch shares sealed to it.
@@ -1203,6 +1208,125 @@ impl State {
             Access::Read => Answer::No,
             _ => self.answer_at(keys, act, at_ms),
         })
+    }
+
+    /// The members and homes whose grant `law` no longer carries.
+    pub(crate) fn grants_dropped(&self, law: &Law) -> BTreeSet<String> {
+        let kept: BTreeSet<&str> = law.grants.iter().map(|g| g.id.as_str()).collect();
+        let had = self.law_in_force().grants.iter().map(|g| g.id.as_str());
+        had.filter(|id| !kept.contains(id)).map(|id| id.strip_prefix("home:").unwrap_or(id).to_owned()).collect()
+    }
+
+    /// Whether a change of law takes access or a key away and gives nobody anything: no one is
+    /// let in or given more, every grant and account is as it was or says less, and no key is new.
+    /// Such a change is never put off for the sake of who can't read it, so whatever isn't plainly
+    /// less is not one: a rule may only lose the keys that go, and still ask for as many voices.
+    pub(crate) fn only_takes(&self, law: &Law, carried: &Carried) -> bool {
+        // What is kept of whom it ends (`removed`, `retained`) gives nothing. `access` always gives:
+        // the reader refuses a row that is no wider and no longer (`check_widen`, `check_later_end`).
+        let Carried { accounts, founded, members, access, links, removed: _, retained: _, proofs: _, rules } = carried;
+        if !(founded.is_empty() && members.is_empty() && access.is_empty() && links.is_empty() && rules.is_empty()) {
+            return false;
+        }
+        let Some(mut less) = self.says_less(self.account().as_str(), self.law_in_force(), law) else {
+            return false;
+        };
+        for (id, law) in accounts {
+            match self.constitution.owned.get(id).and_then(|old| self.says_less(id, &old.0, law)) {
+                Some(l) => less |= l,
+                None => return false,
+            }
+        }
+        less
+    }
+
+    /// None when the law `new` of `account` may give anyone more than `old`; otherwise whether it
+    /// gives anyone less.
+    fn says_less(&self, account: &str, old: &Law, new: &Law) -> Option<bool> {
+        let Law {
+            use_,
+            sensitive,
+            amend,
+            default_level,
+            levels,
+            grants,
+            revision: _,
+            amend_delay,
+            veto,
+            recovery,
+            recovery_delay,
+            prove_new_keys,
+        } = new;
+        let has: BTreeSet<String> = colophon_law::law_keys(new).into_iter().collect();
+        let gone: BTreeSet<String> = colophon_law::law_keys(old).into_iter().filter(|k| !has.contains(k)).collect();
+        let doors = [
+            (&old.use_, use_),
+            (&old.sensitive, sensitive),
+            (&old.amend, amend),
+            (&old.veto, veto),
+            (&old.recovery, recovery),
+        ];
+        if doors.into_iter().any(|(was, is)| *is != without_keys(was, &gone))
+            || (default_level, levels) != (&old.default_level, &old.levels)
+            || (amend_delay, recovery_delay) != (&old.amend_delay, &old.recovery_delay)
+            || *prove_new_keys != old.prove_new_keys
+        {
+            return None;
+        }
+        let mut less = !gone.is_empty() || grants.len() < old.grants.len();
+        for g in grants {
+            let was = old.grants.iter().find(|o| o.id == g.id)?;
+            less |= self.grant_says_less(account, was, g)?;
+        }
+        Some(less)
+    }
+
+    /// [`Self::says_less`] of one grant that stays.
+    fn grant_says_less(&self, account: &str, was: &Grant, is: &Grant) -> Option<bool> {
+        use colophon_law::modules::grants::{limited, MEMBER};
+        // `since` is never the author's: `Law::install` keeps the old one for a grant that is otherwise
+        // exactly as it was, so none begins again by it, and gives any other the new revision.
+        let Grant { id, holder, acts, pass_on, expires, reach, since: _, cap, budget } = is;
+        if (holder, acts, expires, pass_on, reach, cap, budget)
+            == (&was.holder, &was.acts, &was.expires, &was.pass_on, &was.reach, &was.cap, &was.budget)
+        {
+            return Some(false);
+        }
+        let held: BTreeSet<String> = holder.keys().into_iter().collect();
+        let lost: BTreeSet<String> = was.holder.keys().into_iter().filter(|k| !held.contains(k)).collect();
+        let ends_later = match (was.expires, *expires) {
+            (Some(was), Some(is)) => is > was,
+            (Some(_), None) => true,
+            (None, _) => false,
+        };
+        // A grant that is written anew begins its budget again, and holds again if it had ended: also
+        // one that only lists the same acts in another order.
+        if (pass_on, reach, cap) != (&was.pass_on, &was.reach, &was.cap)
+            || (budget, &was.budget) != (&None, &None)
+            || *holder != without_keys(&was.holder, &lost)
+            || ends_later
+            || self.has_ended(account, was)
+        {
+            return None;
+        }
+        // A member's grant that lists no records leaves it all its terms give: to list some is
+        // less if it had as much, and to list none any more is not.
+        let member = |g: &Grant| account == self.account().as_str() && g.acts.iter().any(|a| a == MEMBER);
+        let had = match (member(was), member(is)) {
+            (false, false) => Default::default(),
+            (true, true) if limited(was) && !limited(is) => return None,
+            (true, true) if limited(was) => Default::default(),
+            (true, true) => self.key_scope_at(id, self.law_in_force(), u64::MAX),
+            _ => return None,
+        };
+        let in_terms = |act: &str| {
+            parse_record_act(act).and_then(|(ns, _)| had.get(ns).map(|level| level.acts(ns)))
+        };
+        let had_act = |act: &String| was.acts.contains(act) || in_terms(act).is_some_and(|had| had.contains(act));
+        let set = |acts: &'_ [String]| acts.iter().cloned().collect::<BTreeSet<_>>();
+        acts.iter()
+            .all(had_act)
+            .then(|| !lost.is_empty() || *expires != was.expires || set(acts) != set(&was.acts))
     }
 
     /// What key `id` was given of each part once entry `seq` was in, `law` being the law then in

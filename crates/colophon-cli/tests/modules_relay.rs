@@ -385,9 +385,10 @@ fn two_owners_install_a_module_together() {
     };
     let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Robin", "--owner"]);
     run(&one, p, &["keys", "add", &line(&asked, "request"), "--yes"]);
-    run(&two, p, &["keys"]);
+    run(&two, p, &["sync"]);
     let device = line(&run(&two, p, &["cosign"])["waiting"][0], "cosign");
     both(&device, &two, &one);
+    run(&two, p, &["sync"]); // Until it calls the home, nobody knows whether Robin's device is up to date.
 
     // The kinds need both owners, then the grants do.
     let half = run(&one, p, &install(&["--yes"]));

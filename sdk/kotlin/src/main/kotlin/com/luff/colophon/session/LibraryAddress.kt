@@ -20,6 +20,9 @@ data class LibraryAddress(val libraryId: String, val home: String) {
     }
 
     companion object {
+        /** Whether two spellings of a home's address name one place, by the core's rule (`placeOf`). */
+        internal fun samePlace(a: String, b: String): Boolean = placeOf(a) == placeOf(b)
+
         fun parse(text: String): LibraryAddress? =
             accountTypedLibrary(text, false)?.let { LibraryAddress(it.substringBefore(' '), it.substringAfter(' ')) }
     }
