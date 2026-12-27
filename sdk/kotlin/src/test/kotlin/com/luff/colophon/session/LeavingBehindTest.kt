@@ -24,6 +24,7 @@ import java.nio.file.Files
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -340,13 +341,16 @@ class LeavingBehindTest {
             ahead += 2 * hour
             joined.refresh()
             other.noticeRemoved()
-            val removed = assertIs<LibraryFlowState.Removed>(other.state.value)
-            assertEquals(false to true, removed.ownAccessEnded?.let { it.removed to it.canGiveBack })
-            assertTrue(words.screen(removed)!!.title.contains("ended"))
+            // It wasn't removed: its library stays open and says it.
+            assertIs<LibraryFlowState.Open>(other.state.value)
+            val ended = assertNotNull(other.facts(joined.state.value).ownAccessEnded)
+            assertEquals(false to true, ended.removed to ended.canGiveBack)
+            assertTrue(words.ownAccessEnded(ended).title.contains("ended"))
 
             // Its key gives the access back, and the home takes that change.
             other.giveOwnAccessBack()
             assertIs<LibraryFlowState.Open>(other.state.value)
+            assertNull(other.facts(joined.state.value).ownAccessEnded)
             assertNull(other.notice.value, "${joined.homeIssues} ${joined.homeFaults}")
             assertIs<SessionPhase.Ready>(joined.phase)
             joined.shutdown()

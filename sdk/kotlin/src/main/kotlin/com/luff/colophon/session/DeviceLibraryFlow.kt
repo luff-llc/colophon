@@ -170,7 +170,7 @@ sealed class LibraryFlowState {
      * holds. Ways on: [DeviceLibraryFlow.askToBeLetInAgain] (the same library) or [DeviceLibraryFlow.leave] then a new one.
      */
     class Removed(val session: ColophonSession, val sinceMs: Long? = null, val unsentItems: Int? = null,
-                  /** Only this app lost its access: the device's other apps are still in, or the access ran out. */
+                  /** Only this app lost its access: the device's other apps are still in. */
                   val ownAccessEnded: LibraryOwnAccessEnded? = null) : LibraryFlowState()
     /**
      * A test library whose end ([endedMs]; null when not known) has passed: it no longer syncs. What is on the device
@@ -1062,7 +1062,7 @@ class DeviceLibraryFlow(
     /**
      * Call when the open session's phase turns [SessionPhase.Denied]: if this app was removed from the library, the flow
      * shows [LibraryFlowState.Removed] (also at the next [start]). An app whose time only ran out was not removed: it
-     * keeps its key, and works again once its access is renewed.
+     * keeps its key, stays open and says so ([LibraryPageFacts.ownAccessEnded]), and works again once its access is renewed.
      */
     fun noticeRemoved() {
         val open = state.value as? LibraryFlowState.Open ?: return
