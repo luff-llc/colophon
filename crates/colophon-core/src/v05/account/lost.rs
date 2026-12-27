@@ -2,6 +2,9 @@
 //! tip. One entry stands. The other did not happen, whatever its device showed meanwhile, and a namespace key it
 //! made is no key of the library. Both are kept, and the host is told.
 //!
+//! The same goes for a change made while the home that decides could not be reached, once it comes there too late
+//! for it to take (§13.1 Clock), and for what goes on from it ([`LostChange::too_late`]).
+//!
 //! Where the one that lost ended someone's reading and they read on, what was written since for that section
 //! stays on the device until the person ends it again, or answers that they may stay.
 //!
@@ -28,6 +31,10 @@ pub struct LostChange {
     pub event: String,
     /// The same in words, with names.
     pub text: String,
+    /// It was made while the library's home could not be reached and came there too late for it to take, or goes on
+    /// from one that did. Else another device changed the library first.
+    #[serde(default)]
+    pub too_late: bool,
 }
 
 /// What came of changes held here that lost to another device's.
@@ -122,11 +129,60 @@ impl Account {
         for e in beside {
             let Some(previous) = &e.previous else { continue };
             // One past the branch only waits, unless it goes on from one that lost.
-            if (e.seq <= branch.len() as u64 && stands.contains(previous)) || lost.contains_key(previous) {
+            let second = e.seq <= branch.len() as u64 || self.persisted.is_late(&e.env.digest);
+            if (second && stands.contains(previous)) || lost.contains_key(previous) {
                 lost.insert(e.env.digest.clone(), e);
             }
         }
         lost
+    }
+
+    /// Hold an entry of this device as one the home could no longer take, or as any other again.
+    /// Nothing changes where it is so already.
+    pub(crate) fn note_late(&mut self, digest: &str, late: bool) -> Result<Option<super::Changes>> {
+        if self.persisted.is_late(digest) == late {
+            return Ok(None);
+        }
+        let persisted = self.persisted.with_late(digest, late);
+        let d = self.candidate(&self.objects, &self.records, &persisted, self.now_ms)?;
+        let (objects, records) = (self.objects.clone(), self.records.clone());
+        Ok(Some(self.commit(d, objects, records, persisted, self.now_ms)))
+    }
+
+    /// Whether `home` stands by the entry `digest`, which this device holds as too late: one of its signed `heads`
+    /// covers the entry in the history as it is with that entry and what else the home served.
+    pub(crate) fn stands_by_late(&self, home: &str, digest: &str, served: &[Vec<u8>], heads: &[Vec<u8>]) -> Result<bool> {
+        let mut objects = self.objects.clone();
+        super::union(&mut objects, &Objects { entries: served.to_vec(), ..Objects::default() });
+        let persisted = self.persisted.with_late(digest, false);
+        let d = self.candidate(&objects, &self.records, &persisted, self.now_ms)?;
+        let state = d.auth.state();
+        let Some(at) = state.history().iter().position(|d| d == digest) else { return Ok(false) };
+        let homes = state.current_home_keys(self.now_ms);
+        let ctx = || crate::v05::heads::HeadContext {
+            account: d.auth.account(),
+            history: state.history(),
+            homes: &homes,
+            now_ms: self.now_ms,
+        };
+        Ok(heads.iter().filter_map(|h| persisted.check_head(h, ctx()).ok()).any(|h| h.by() == home && h.seq() > at as u64))
+    }
+
+    /// The entries that this device holds as too late for the home.
+    pub(crate) fn late_entries(&self) -> Vec<String> {
+        self.persisted.late_entries().cloned().collect()
+    }
+
+    /// Whether the entry `digest` is held here.
+    pub(crate) fn holds_entry(&self, digest: &str) -> bool {
+        self.objects.entries.iter().any(|bytes| parse_entry(bytes).is_ok_and(|e| e.env.digest == digest))
+    }
+
+    /// Whether an entry held as too late for the home has its place after `after` and up to `to`.
+    pub(crate) fn late_between(&self, after: u64, to: u64) -> bool {
+        self.persisted.has_late()
+            && self.objects.entries.iter().filter_map(|bytes| parse_entry(bytes).ok())
+                .any(|e| e.seq > after && e.seq <= to && self.persisted.is_late(&e.env.digest))
     }
 
     /// Whether an entry at `seq` is held that is not the one that stands.
@@ -204,7 +260,8 @@ impl Account {
 
     fn told(&self, e: &Entry) -> LostChange {
         let (event, text) = self.entry_line(&e.env.value);
-        LostChange { id: e.env.digest.clone(), event: event.into(), text }
+        let too_late = self.persisted.came_late(&self.objects, &e.env.digest);
+        LostChange { id: e.env.digest.clone(), event: event.into(), text, too_late }
     }
 
     /// The person was shown the changes that came second with these IDs, and lets who they would have ended stay.

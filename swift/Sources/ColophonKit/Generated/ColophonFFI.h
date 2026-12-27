@@ -857,6 +857,11 @@ uint64_t uniffi_colophon_ffi_fn_method_accountengine_head_seq(uint64_t ptr, Rust
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_history_json(uint64_t ptr, RustBuffer namespace, uint64_t offset, uint64_t limit, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOLD_LATE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOLD_LATE
+void uniffi_colophon_ffi_fn_method_accountengine_hold_late(uint64_t ptr, RustBuffer changes, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_HOMES
 RustBuffer uniffi_colophon_ffi_fn_method_accountengine_homes(uint64_t ptr, RustCallStatus *_Nonnull out_status
@@ -885,6 +890,11 @@ int8_t uniffi_colophon_ffi_fn_method_accountengine_is_load_deferred(uint64_t ptr
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 int8_t uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(uint64_t ptr, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LATE_CHANGES
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LATE_CHANGES
+RustBuffer uniffi_colophon_ffi_fn_method_accountengine_late_changes(uint64_t ptr, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_FN_METHOD_ACCOUNTENGINE_LATEST_EPOCH
@@ -3760,6 +3770,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_history_json(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOLD_LATE
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOLD_LATE
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_hold_late(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_HOMES
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_homes(void
@@ -3793,6 +3809,12 @@ uint16_t uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 #define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_IS_UNLOCKED
 uint16_t uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_LATE_CHANGES
+#define UNIFFI_FFIDEF_UNIFFI_COLOPHON_FFI_CHECKSUM_METHOD_ACCOUNTENGINE_LATE_CHANGES
+uint16_t uniffi_colophon_ffi_checksum_method_accountengine_late_changes(void
     
 );
 #endif

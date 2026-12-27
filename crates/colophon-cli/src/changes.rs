@@ -66,12 +66,19 @@ fn what_changes(components: &[String], adds: &str, removes: &str) -> String {
         .unwrap_or_default()
 }
 
-/// What of the person's own came second to another device's change, in words. `None` when nothing did.
+/// What of the person's own came second to another device's change, or to the home too late, in words. `None` when nothing did.
 pub(crate) fn second_words(s: &Session, second: &CameSecond) -> Option<String> {
     let mut out: Vec<String> = Vec::new();
     if !second.changes.is_empty() {
-        let changes: Vec<&str> = second.changes.iter().map(|c| c.text.as_str()).collect();
-        out.push(format!("This did not happen, because another device changed the library first: {}", changes.join(" ")));
+        for (too_late, why) in [
+            (false, "another device changed the library first"),
+            (true, "it was made while the library's home could not be reached and came there more than five minutes later"),
+        ] {
+            let changes: Vec<&str> = second.changes.iter().filter(|c| c.too_late == too_late).map(|c| c.text.as_str()).collect();
+            if !changes.is_empty() {
+                out.push(format!("This did not happen, because {why}: {}", changes.join(" ")));
+            }
+        }
         out.push("Do it again if you still want it.".into());
     }
     let records = |n: u64| if n == 1 { "1 record".to_string() } else { format!("{n} records") };
@@ -236,7 +243,8 @@ pub(crate) fn report(s: &Session, keys: &[String]) -> (Report, u64) {
     let value = json!({"ok": true, "waiting": waiting, "rules": rules, "unseen": unseen,
                        "noHome": notices.no_home,
                        "cameSecond": notices.came_second.as_ref().map(|c| json!({
-                           "changes": c.changes, "stillIn": c.still_in, "recordsHeld": c.held, "recordsWaiting": c.waiting,
+                           "changes": c.changes.iter().map(|c| json!({"id": c.id, "event": c.event, "text": c.text, "tooLate": c.too_late})).collect::<Vec<_>>(),
+                           "stillIn": c.still_in, "recordsHeld": c.held, "recordsWaiting": c.waiting,
                        }))});
     (Report { value, text }, newest)
 }

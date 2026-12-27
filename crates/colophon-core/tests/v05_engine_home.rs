@@ -637,6 +637,141 @@ fn came_second(ours: &str, theirs: &str, more: usize) {
     }
 }
 
+/// A change of the library made while its home can't be reached is taken if it comes there within five minutes of its
+/// date. Later no home takes it, nor anything that goes on from it. So it did not happen: the person is told, what was
+/// written under it stays on the device, and the owner makes it again, or another, as if it had never been.
+#[test]
+fn a_change_that_reaches_the_home_too_late_did_not_happen_and_the_owner_goes_on() {
+    let mut w = world();
+    let (home, d, laptop, phone) = (w.s.home.clone(), w.s.f.d.clone(), w.laptop_id.clone(), w.phone_id.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    let mut member = member_engine(&w.s.f, &w.host, &src, &laptop, NOW);
+    for e in [&mut owner, &mut member] {
+        assert_eq!(sync_pass(e, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    }
+    let end = |e: &mut Engine<MemSource>, host: &mut Host| {
+        let evidence = e.account().begin_end_member(&phone, std::slice::from_ref(&d)).unwrap();
+        engine_finish(e, host, &src, evidence);
+    };
+    let rekey = |e: &mut Engine<MemSource>, host: &mut Host| {
+        let action = e.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), host.fresh()).unwrap();
+        engine_finish(e, host, &src, action)
+    };
+    // In time, it is taken like any other.
+    rekey(&mut owner, &mut w.host);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 290_000), []);
+    let before = owner.account().head();
+
+    // Two changes, and a record under them.
+    end(&mut owner, &mut w.host);
+    rekey(&mut owner, &mut w.host);
+    let ended = owner.account().head();
+    member.refresh(src.listing()).unwrap();
+    member.advance(NOW + 291_000).unwrap();
+    let steps = member.begin_unlock_epochs();
+    member.finish_unlock_epochs(w.host.answer_epochs(&laptop, steps)).unwrap();
+    engine_write(&mut member, &mut w.host, &src, LISTEN, "queue", json!({"episodes": ["e1"]}));
+
+    let mut now = NOW + 591_000;
+    let told = |e: &Engine<MemSource>| e.notices(0, &Default::default(), &[]).came_second;
+    for e in [&mut owner, &mut member] {
+        assert_eq!(e.account().head(), ended);
+        let faults = sync_pass(e, &src, &home, &mut w.s.sim, &w.host, now);
+        assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late"), "{faults:?}");
+        // The next exchange has nothing to say.
+        now += 1_000;
+        assert_eq!(sync_pass(e, &src, &home, &mut w.s.sim, &w.host, now), []);
+        assert_eq!((e.account().head(), e.status().code.as_str()), (before.clone(), "ok"));
+        let told = told(e).unwrap();
+        assert_eq!((told.changes.len(), told.still_in), (1, vec![phone.clone()]));
+        assert!(told.changes[0].event == "revoked" && told.changes[0].text.contains("Phone"));
+    }
+    assert_eq!(told(&member).unwrap().waiting, 1);
+    // It is remembered with what the device saves, and learned again from the home without that.
+    let options = || EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
+    let me = || colophon_core::v05::account::Identity::Controller(d.clone());
+    let saved = owner.save([7; 32]).unwrap();
+    let mut kept = Engine::open(src.clone(), src.listing(), me(), options(), Some(&saved), now).unwrap();
+    kept.load().unwrap();
+    assert_eq!((kept.account().head(), told(&kept)), (before.clone(), told(&owner)));
+    let mut anew = Engine::open(src.clone(), src.listing(), me(), options(), None, now).unwrap();
+    anew.load().unwrap();
+    assert_eq!(anew.account().head(), ended);
+    // Or from the engine beside it, before anything else. What it doesn't hold it passes over.
+    let mut beside = Engine::open(src.clone(), src.listing(), me(), options(), None, now).unwrap();
+    beside.load().unwrap();
+    let late = owner.late_changes();
+    assert_eq!(late.len(), 1);
+    beside.hold_late(late.into_iter().chain(["ab".repeat(32)])).unwrap();
+    assert_eq!((beside.account().head(), told(&beside)), (before.clone(), told(&owner)));
+    assert_eq!(beside.late_changes(), owner.late_changes());
+    sync_pass(&mut anew, &src, &home, &mut w.s.sim, &w.host, now);
+    assert_eq!(anew.account().head(), before);
+
+    // The owner does it again. The home takes that, and everyone comes to it.
+    end(&mut owner, &mut w.host);
+    assert!(told(&owner).unwrap().still_in.is_empty());
+    for e in [&mut owner, &mut member, &mut anew] {
+        assert_eq!(sync_pass(e, &src, &home, &mut w.s.sim, &w.host, now + 1_000), []);
+    }
+    let again = controller_engine(&w.s.f, &w.host, &src, &d, now + 2_000);
+    for e in [&member, &anew, &again] {
+        assert_eq!((e.account().head(), e.status().code.as_str()), (owner.account().head(), "ok"));
+        assert!(told(e).unwrap().still_in.is_empty());
+    }
+    assert_eq!(owner.account().head().0, before.0 + 1);
+}
+
+/// A home that called a change late and serves it all the same has it, so it happened.
+#[test]
+fn a_change_called_late_that_the_home_has_stands() {
+    let mut w = world();
+    let (home, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW), []);
+    let apart = MemSource::new();
+    src.listing().iter().for_each(|path| apart.put(path, src.get(path).unwrap()));
+    let action = owner.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    engine_finish(&mut owner, &w.host, &src, action);
+    let made = owner.account().head();
+    let mut without = w.s.sim.clone();
+    // One device had it there in time, and this one asks a copy of the home that never got it.
+    let beside = MemSource::new();
+    src.listing().iter().for_each(|path| beside.put(path, src.get(path).unwrap()));
+    let mut other = controller_engine(&w.s.f, &w.host, &beside, &d, NOW);
+    assert_eq!(sync_pass(&mut other, &beside, &home, &mut w.s.sim, &w.host, NOW + 1_000), []);
+    // Not by this device's clock, so it waits.
+    let mode = Mode::Format { version: "0.8.0", refused_kind: Some("rekey"), code: "refused:late" };
+    let mut early = Wrapped { inner: &mut without, mode, seen: vec![] };
+    let faults = sync_pass(&mut owner, &src, &home, &mut early, &w.host, NOW + 2_000);
+    assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late"), "{faults:?}");
+    assert_eq!(owner.account().head(), made);
+    sync_pass(&mut owner, &src, &home, &mut without, &w.host, NOW + 600_000);
+    assert_eq!(owner.account().head().0, made.0 - 1);
+    // Listing the change is not enough: the home signs for it. Here it lists this one and signs for another.
+    struct Lists<'a>(&'a mut SimHome, &'a mut SimHome, bool);
+    impl Wire for Lists<'_> {
+        fn call(&mut self, host: &Host, r: &Request, now_ms: i64) -> Response {
+            let listed = r.url.contains("/authority?");
+            self.2 |= listed;
+            if listed { self.1.call(host, r, now_ms) } else { self.0.call(host, r, now_ms) }
+        }
+    }
+    let mut signed = without.clone();
+    let mut third = controller_engine(&w.s.f, &w.host, &apart, &d, NOW + 600_000);
+    let action = third.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), w.host.fresh()).unwrap();
+    engine_finish(&mut third, &w.host, &apart, action);
+    assert_eq!(sync_pass(&mut third, &apart, &home, &mut signed, &w.host, NOW + 600_100), []);
+    let mut lists = Lists(&mut signed, &mut w.s.sim, false);
+    let faults = sync_pass(&mut owner, &src, &home, &mut lists, &w.host, NOW + 600_500);
+    assert!(lists.2 && !faults.is_empty(), "{faults:?}");
+    assert_eq!(owner.account().head().0, made.0 - 1);
+    assert_eq!(sync_pass(&mut owner, &src, &home, &mut w.s.sim, &w.host, NOW + 601_000), []);
+    assert_eq!((owner.account().head(), owner.status().code.as_str()), (made, "ok"));
+}
+
 /// The law names the home that orders a library's changes, and the list of homes shows which it is. Until that one
 /// was asked, a change that another home refused is kept.
 #[test]
@@ -684,6 +819,84 @@ fn an_older_library_lists_the_main_home_its_policy_names() {
     let listed: Vec<_> = account.homes().into_iter().map(|h| (h.id, h.primary)).collect();
     assert_eq!(listed, [(home.clone(), account.policy().primary_home.as_ref() == Some(&home))]);
     assert_eq!((account.policy().primary_home, account.main_home()), (None, Some(home)));
+}
+
+/// The first home decides. One that has the entry which came there too late doesn't bring it back, however often it
+/// serves it, and the device goes on with the first home.
+#[test]
+fn another_home_does_not_bring_back_a_change_that_came_too_late() {
+    // The device meets the second home after the first one refused, or before.
+    another_home_has_a_late_change(false);
+    another_home_has_a_late_change(true);
+}
+
+fn another_home_has_a_late_change(second_first: bool) {
+    let mut w = world();
+    let (first, d) = (w.s.home.clone(), w.s.f.d.clone());
+    let src = device_source(&w.s);
+    let mut owner = controller_engine(&w.s.f, &w.host, &src, &d, NOW);
+    let base = "https://second.example/v1";
+    let (second, request) = home_request(&mut w.host, owner.account(), 77, base);
+    let raw = decode_base64(&request, 1 << 16).unwrap();
+    let (acts, admissions) = home_acts(owner.account(), &[(base, &raw)]);
+    let seed = w.host.fresh();
+    let adding = owner.account().begin_acts_admitting(&acts, admissions, vec![], std::slice::from_ref(&d), Some(seed)).unwrap();
+    engine_finish(&mut owner, &w.host, &src, adding);
+    let rekey = |e: &mut Engine<MemSource>, host: &mut Host| {
+        let action = e.account().begin_rekey(&[LISTEN.to_string()], std::slice::from_ref(&d), host.fresh()).unwrap();
+        engine_finish(e, host, &src, action);
+    };
+    sync_pass(&mut owner, &src, &first, &mut w.s.sim, &w.host, NOW);
+    let before = owner.account().head();
+
+    // The second home came to have it, whichever way.
+    rekey(&mut owner, &mut w.host);
+    let made = owner.account().head();
+    let mut other = SimHome::of_account(owner.account(), &second, base, NOW);
+    assert!(other.entries.contains_key(&made.0));
+
+    let mut now = NOW + 600_000;
+    if second_first {
+        sync_pass(&mut owner, &src, &second, &mut other, &w.host, now);
+        assert_eq!(owner.account().head(), made);
+    }
+    let faults = sync_pass(&mut owner, &src, &first, &mut w.s.sim, &w.host, now);
+    assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late"), "{faults:?} {:?}", owner.exchange_homes());
+    assert_eq!(owner.account().head(), before);
+    for _ in 0..3 {
+        now += 1_000;
+        sync_pass(&mut owner, &src, &second, &mut other, &w.host, now);
+        assert_eq!(owner.account().head(), before, "the second home still has {made:?}");
+        sync_pass(&mut owner, &src, &first, &mut w.s.sim, &w.host, now);
+        assert_eq!(owner.account().head(), before);
+    }
+    // Made again, the first home has it, and the second home doesn't take it away.
+    rekey(&mut owner, &mut w.host);
+    let again = owner.account().head();
+    assert!(again.0 == made.0 && again.1 != made.1);
+    for _ in 0..2 {
+        now += 1_000;
+        assert_eq!(sync_pass(&mut owner, &src, &first, &mut w.s.sim, &w.host, now), []);
+        sync_pass(&mut owner, &src, &second, &mut other, &w.host, now);
+        assert_eq!((owner.account().head(), owner.status().code.as_str()), (again.clone(), "ok"));
+    }
+    // The device saves the change that stands as the last it saw, so opening again takes nothing for lost.
+    let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(support::data_modules::registry());
+    let me = colophon_core::v05::account::Identity::Controller(d.clone());
+    let saved = owner.save([7; 32]).unwrap();
+    let mut kept = Engine::open(src.clone(), src.listing(), me, options, Some(&saved), now).unwrap();
+    kept.load().unwrap();
+    assert_eq!((kept.account().head(), kept.status().code.as_str()), (again, "ok"));
+
+    // A late change of the main home doesn't choose the home that judges it.
+    let before = owner.account().head();
+    let args = json!({"home": second});
+    let action = owner.account().begin_act("home.main", &args, vec![], std::slice::from_ref(&d), None).unwrap();
+    engine_finish(&mut owner, &w.host, &src, action);
+    assert_eq!(owner.account().main_home(), Some(second));
+    let faults = sync_pass(&mut owner, &src, &first, &mut w.s.sim, &w.host, now + 600_000);
+    assert!(matches!(&faults[..], [Fault::Refused { code, .. }] if code == "refused:late"), "{faults:?}");
+    assert_eq!((owner.account().head(), owner.account().main_home()), (before, Some(first)));
 }
 
 /// What the library would refuse is passed over, with what names it, and nothing is offered twice. What names a record

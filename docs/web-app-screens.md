@@ -93,6 +93,12 @@ Words are in `flow.words`, `LetInWords` and `webLibraryWords`. `flow = new Libra
 - `homeUnavailable` is new beside Swift's cases: the home answers but can't serve. Don't tell the person to check the connection there.
 - Don't use `state.syncState` for this (it flips to `syncing`); `lastSyncedMs` now stays when a home refused a write. A removed device has no status yet.
 
+## A change that didn't happen (keys.change-lost)
+> Holds from the commit that adds this section.
+
+- While `notices.cameSecond` is set show `flow.words.changesLost(second, id => …)` (the name of a device or key) near the top of Library. It says which change, and why: another device was first, or the home got it over five minutes late (`LostChange.tooLate`).
+- Buttons: `answer` -> `answerCameSecond(second.changes.map(c => c.id))`; `again` -> `writeAgain()`. Each is there only while it does something. Never answer or write again unasked.
+
 ## Leaving in a browser
 - `mountWebLibrary`: nothing to add. `library.leave` asks with a new text (`view.confirm`): give it room for four sentences. Every tab of the site goes back to the first screen; its `notice` may say to close the other tabs, and empties when they are closed.
 - Own code that keeps an `IndexedDBPrivateStore`, `WebCryptoKeyStore` or `WebCryptoDeviceSecrets` open: when another tab deletes the database it closes by itself and every later call fails. Make a new one, or reload. Your own IndexedDB connections need `db.onversionchange = () => db.close()`.

@@ -675,11 +675,14 @@ record! {
         pub event: String,
         /// The same in words, with names.
         pub text: String,
+        /// It did not happen because it was made while the library's home could not be reached and came there too late,
+        /// or goes on from one that did. Else another device changed the library first.
+        pub too_late: bool,
     }
 }
 record! {
-    /// What came of changes made here that lost to another device's. The person makes a change again if they still
-    /// want it.
+    /// What came of changes made here that lost to another device's, or that came to the library's home too late. The
+    /// person makes a change again if they still want it.
     pub struct CameSecond {
         /// The changes that did not happen and the person has not answered, oldest first.
         pub changes: Vec<LostChange>,

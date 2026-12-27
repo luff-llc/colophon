@@ -26,7 +26,7 @@ use crate::v05::{Failure, Unknown};
 use envelope::AuthEnvelope;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// How a transition is timed at a state (§8.7 "Times"), for the builders of recording entries.
@@ -144,6 +144,9 @@ pub struct Persisted {
     /// rules (directly, or by resuming a checkpoint that was). Never stored: a checkpoint read from
     /// bytes may have been written by another verifier, so it is not known until it is rebuilt.
     folded_here: bool,
+    /// Entries of this device that reached the home too late for it to take (§13.1 Clock), by body
+    /// digest. They are held and neither they nor what follows them stands.
+    late: BTreeSet<String>,
 }
 
 /// Current format of a local history checkpoint.
@@ -207,6 +210,9 @@ struct Checkpoint {
     /// The stop this verifier once verified, kept as a floor (additive: absent means none).
     #[serde(default)]
     stop_floor: Option<(u64, Option<u64>)>,
+    /// [`Persisted::late`] (additive: absent means none).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    late: BTreeSet<String>,
 }
 
 /// Verifier snapshots are immutable in normal use. Clones retain the verified state and objects.
@@ -246,7 +252,73 @@ impl Persisted {
             head_marks: BTreeMap::new(),
             stop_floor: None,
             folded_here: false,
+            late: BTreeSet::new(),
         }
+    }
+
+    /// Whether the entry with this body digest came to the home too late.
+    pub(crate) fn is_late(&self, digest: &str) -> bool {
+        self.late.contains(digest)
+    }
+
+    /// The entries that came to the home too late, by body digest.
+    pub(crate) fn late_entries(&self) -> impl Iterator<Item = &String> {
+        self.late.iter()
+    }
+
+    pub(crate) fn has_late(&self) -> bool {
+        !self.late.is_empty()
+    }
+
+    /// The late entries among these, which come in the order of their seqs, and all that goes on
+    /// from one: none of them stands.
+    fn late_and_after<'a>(&self, entries: impl Iterator<Item = &'a Entry>) -> BTreeSet<String> {
+        let mut late = BTreeSet::new();
+        if self.late.is_empty() {
+            return late;
+        }
+        for e in entries {
+            if self.late.contains(&e.env.digest) || e.previous.as_ref().is_some_and(|p| late.contains(p)) {
+                late.insert(e.env.digest.clone());
+            }
+        }
+        late
+    }
+
+    /// Whether the entry `digest` of `objects` came to the home too late, or goes on from one that did.
+    pub(crate) fn came_late(&self, objects: &Objects, digest: &str) -> bool {
+        !self.late.is_empty() && self.late_in(objects).contains(digest)
+    }
+
+    /// The entries of `objects` that came too late, and what goes on from them.
+    fn late_in(&self, objects: &Objects) -> BTreeSet<String> {
+        let mut held: Vec<Entry> = objects.entries.iter().filter_map(|b| parse_entry(b).ok()).collect();
+        held.sort_by_key(|e| e.seq);
+        self.late_and_after(held.iter())
+    }
+
+    /// `objects` without the entries that came too late and what goes on from them, for whoever
+    /// judges them without this state.
+    pub(crate) fn without_late<'a>(&self, objects: &'a Objects) -> Cow<'a, Objects> {
+        if self.late.is_empty() {
+            return Cow::Borrowed(objects);
+        }
+        let late = self.late_in(objects);
+        let mut kept = objects.clone();
+        kept.entries.retain(|b| !parse_entry(b).is_ok_and(|e| late.contains(&e.env.digest)));
+        Cow::Owned(kept)
+    }
+
+    /// This state with the entry `digest` held as one that came to the home too late, or no longer
+    /// so. The history is folded again from its objects.
+    pub(crate) fn with_late(&self, digest: &str, late: bool) -> Self {
+        let mut p = self.without_checkpoint();
+        if late {
+            p.late.insert(digest.to_owned());
+        } else {
+            p.late.remove(digest);
+        }
+        p
     }
 
     /// The seq at which the checkpointed verdict stopped the reader (§1 "A stop",
@@ -359,6 +431,7 @@ impl Persisted {
             head_marks: previous.head_marks.clone(),
             stop_floor: previous.stop_floor,
             folded_here: !resumed || previous.folded_here,
+            late: previous.late.clone(),
             checkpoint: Some(SharedCheckpoint(Arc::new(Checkpoint {
                 libraries,
                 version: CHECKPOINT_VERSION,
@@ -374,6 +447,7 @@ impl Persisted {
                 stopped: verdict.stopped,
                 required_version: verdict.required_version,
                 stop_floor: previous.stop_floor,
+                late: previous.late.clone(),
             }))),
         }
     }
@@ -412,6 +486,7 @@ impl Persisted {
             // No fold is carried, so there is none this process could vouch for.
             folded_here: false,
             checkpoint: None,
+            late: self.late.clone(),
         };
         if let Some(seq) = self.stopped() {
             p = p.with_stop_floor(seq, None);
@@ -460,6 +535,7 @@ impl Persisted {
             head_marks: cp.head_marks.clone(),
             stop_floor: cp.stop_floor,
             folded_here: false,
+            late: cp.late.clone(),
             checkpoint: Some(SharedCheckpoint(Arc::new(cp))),
         })
     }
@@ -492,6 +568,7 @@ impl Persisted {
             libraries: saved_libraries(&saved),
             head_marks: marks,
             stop_floor: floor,
+            late: serde_json::from_value(saved["late"].clone()).unwrap_or_default(),
             ..Self::default()
         };
         Self::checkpoint(objects, &previous, now_ms)
@@ -1158,6 +1235,11 @@ fn replay_recording(objects: &Objects, persisted: &Persisted, now_ms: i64, entry
             }
         }
     }
+    let late = persisted.late_and_after(by_seq.values().flatten().flatten());
+    if !late.is_empty() {
+        by_seq.values_mut().for_each(|list| list.retain(|e| e.as_ref().map_or(true, |e| !late.contains(&e.env.digest))));
+        by_seq.retain(|_, list| !list.is_empty());
+    }
     // Sort candidates at each seq by body digest so iteration never depends on input order.
     for list in by_seq.values_mut() {
         list.sort_by(|a, b| match (a, b) {
@@ -1252,7 +1334,8 @@ fn replay_recording(objects: &Objects, persisted: &Persisted, now_ms: i64, entry
     // The highest entry seen before is still held and lost a conflict (§8.6): nothing was taken back.
     if verdict.rollback {
         let highest = persisted.high_water.as_ref();
-        verdict.rollback = !highest.is_some_and(|(_, digest)| lost_conflict(&by_seq, &verdict.conflicts, digest));
+        verdict.rollback = !highest
+            .is_some_and(|(_, digest)| late.contains(digest) || lost_conflict(&by_seq, &verdict.conflicts, digest));
     }
     if verdict.stopped.is_none() {
         verdict.required_version = None;
@@ -1927,6 +2010,23 @@ mod tests {
             serde_json::to_vec(&warm).unwrap(),
             serde_json::to_vec(&cold).unwrap()
         );
+    }
+
+    /// The highest entry seen follows an entry that came too late down, and up again with what is made in its place.
+    #[test]
+    fn the_highest_entry_seen_goes_with_an_entry_that_came_too_late() {
+        let objects = vector("t-remove-after-delay");
+        let last = objects.entries.iter().map(|e| parse_entry(e).unwrap()).max_by_key(|e| e.seq).unwrap();
+        let (now, digest) = (last.issued, last.env.digest.clone());
+        let seen = Persisted::checkpoint(&objects, &Persisted::default(), now);
+        assert_eq!(seen.high_water, Some((last.seq, digest.clone())));
+        let late = Persisted::checkpoint(&objects, &seen.with_late(&digest, true), now);
+        assert_eq!(late.late, BTreeSet::from([digest.clone()]));
+        assert_eq!(late.high_water, Some((last.seq - 1, last.previous.unwrap())));
+        assert!(!verify_history(&objects, &late, now).rollback);
+        let again = Persisted::checkpoint(&objects, &late.with_late(&digest, false), now);
+        assert!(again.late.is_empty());
+        assert_eq!(again.high_water, Some((last.seq, digest)));
     }
 
     #[test]

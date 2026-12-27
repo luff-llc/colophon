@@ -1655,6 +1655,12 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func historyJson(namespace: String, offset: UInt64, limit: UInt64) throws  -> String
     
     /**
+     * Hold these changes as too late, as another engine of this host on the same files does (`late_changes`). Give them to
+     * an engine opened beside one that synced, before anything else: the files don't say it.
+     */
+    func holdLate(changes: [String]) throws 
+    
+    /**
      * The homes the account names.
      */
     func homes() throws  -> [Home]
@@ -1686,6 +1692,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * Whether the vault seed is held.
      */
     func isUnlocked() throws  -> Bool
+    
+    /**
+     * The changes held here that came to the library's home too late for it to take, by ID.
+     */
+    func lateChanges() throws  -> [String]
     
     /**
      * The latest epoch of a namespace.
@@ -3396,6 +3407,19 @@ open func historyJson(namespace: String, offset: UInt64, limit: UInt64)throws  -
 }
     
     /**
+     * Hold these changes as too late, as another engine of this host on the same files does (`late_changes`). Give them to
+     * an engine opened beside one that synced, before anything else: the files don't say it.
+     */
+open func holdLate(changes: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_hold_late(
+            self.uniffiCloneHandle(),
+        FfiConverterSequenceString.lower(changes),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The homes the account names.
      */
 open func homes()throws  -> [Home]  {
@@ -3466,6 +3490,18 @@ open func isUnlocked()throws  -> Bool  {
     return try  FfiConverterBool.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(
+            self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * The changes held here that came to the library's home too late for it to take, by ID.
+     */
+open func lateChanges()throws  -> [String]  {
+    return try  FfiConverterSequenceString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_late_changes(
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 })
@@ -10433,8 +10469,8 @@ public func FfiConverterTypeCallTarget_lower(_ value: CallTarget) -> RustBuffer 
 
 
 /**
- * What came of changes made here that lost to another device's. The person makes a change again if they still
- * want it.
+ * What came of changes made here that lost to another device's, or that came to the library's home too late. The
+ * person makes a change again if they still want it.
  */
 public struct CameSecond: Equatable, Hashable {
     /**
@@ -13107,6 +13143,11 @@ public struct LostChange: Equatable, Hashable {
      * The same in words, with names.
      */
     public let text: String
+    /**
+     * It did not happen because it was made while the library's home could not be reached and came there too late,
+     * or goes on from one that did. Else another device changed the library first.
+     */
+    public let tooLate: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -13116,10 +13157,15 @@ public struct LostChange: Equatable, Hashable {
          */event: String, 
         /**
          * The same in words, with names.
-         */text: String) {
+         */text: String, 
+        /**
+         * It did not happen because it was made while the library's home could not be reached and came there too late,
+         * or goes on from one that did. Else another device changed the library first.
+         */tooLate: Bool) {
         self.id = id
         self.event = event
         self.text = text
+        self.tooLate = tooLate
     }
 
     
@@ -13140,7 +13186,8 @@ public struct FfiConverterTypeLostChange: FfiConverterRustBuffer {
             try LostChange(
                 id: FfiConverterString.read(from: &buf), 
                 event: FfiConverterString.read(from: &buf), 
-                text: FfiConverterString.read(from: &buf)
+                text: FfiConverterString.read(from: &buf), 
+                tooLate: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -13148,6 +13195,7 @@ public struct FfiConverterTypeLostChange: FfiConverterRustBuffer {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.event, into: &buf)
         FfiConverterString.write(value.text, into: &buf)
+        FfiConverterBool.write(value.tooLate, into: &buf)
     }
 }
 
@@ -25880,6 +25928,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_history_json() != 24206) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_hold_late() != 8740) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_homes() != 60073) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -25896,6 +25947,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() != 9517) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_late_changes() != 64721) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() != 3767) {

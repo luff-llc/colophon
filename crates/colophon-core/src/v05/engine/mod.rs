@@ -1598,6 +1598,22 @@ impl<S: RecordSource> Engine<S> {
     pub fn answer_came_second(&mut self, changes: impl IntoIterator<Item = String>) {
         self.account.answer_came_second(changes);
     }
+
+    /// The changes held here that came to the home that decides too late for it to take, by ID.
+    pub fn late_changes(&self) -> Vec<String> {
+        self.account.late_entries()
+    }
+
+    /// Hold these changes as too late, as another engine on the same files does ([`Self::late_changes`]). The files don't
+    /// say it, so without this an engine opened beside it goes on from changes that did not happen until it syncs.
+    pub fn hold_late(&mut self, changes: impl IntoIterator<Item = String>) -> Result<()> {
+        for digest in changes {
+            if self.account.holds_entry(&digest) {
+                self.account.note_late(&digest, true)?;
+            }
+        }
+        Ok(())
+    }
     /// The account ID.
     pub fn id(&self) -> &crate::v05::ids::AccountId {
         self.account.id()

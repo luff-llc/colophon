@@ -1107,6 +1107,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_history_json(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_hold_late(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_homes(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_homes_behind(
@@ -1118,6 +1120,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_is_load_deferred(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_late_changes(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch(
     ): Int
@@ -1862,6 +1866,8 @@ internal object UniffiLib {
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_history_json(`ptr`: Long,`namespace`: RustBuffer.ByValue,`offset`: Long,`limit`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_hold_late(`ptr`: Long,`changes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Unit
     external fun uniffi_colophon_ffi_fn_method_accountengine_homes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_homes_behind(`ptr`: Long,`action`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1874,6 +1880,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
+    external fun uniffi_colophon_ffi_fn_method_accountengine_late_changes(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_latest_epoch(`ptr`: Long,`namespace`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_law_app_json(`ptr`: Long,`nonce`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -3124,6 +3132,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_history_json() and 0xFFFF) != 24206) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_hold_late() and 0xFFFF) != 8740) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_homes() and 0xFFFF) != 60073) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3140,6 +3151,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_is_unlocked() and 0xFFFF) != 9517) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_late_changes() and 0xFFFF) != 64721) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_latest_epoch() and 0xFFFF) != 3767) {
@@ -5924,6 +5938,12 @@ public interface AccountEngineInterface {
     fun `historyJson`(`namespace`: kotlin.String, `offset`: kotlin.ULong, `limit`: kotlin.ULong): kotlin.String
     
     /**
+     * Hold these changes as too late, as another engine of this host on the same files does (`late_changes`). Give them to
+     * an engine opened beside one that synced, before anything else: the files don't say it.
+     */
+    fun `holdLate`(`changes`: List<kotlin.String>)
+    
+    /**
      * The homes the account names.
      */
     fun `homes`(): List<Home>
@@ -5955,6 +5975,11 @@ public interface AccountEngineInterface {
      * Whether the vault seed is held.
      */
     fun `isUnlocked`(): kotlin.Boolean
+    
+    /**
+     * The changes held here that came to the library's home too late for it to take, by ID.
+     */
+    fun `lateChanges`(): List<kotlin.String>
     
     /**
      * The latest epoch of a namespace.
@@ -8031,6 +8056,24 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
 
     
     /**
+     * Hold these changes as too late, as another engine of this host on the same files does (`late_changes`). Give them to
+     * an engine opened beside one that synced, before anything else: the files don't say it.
+     */
+    @Throws(AccountException::class)override fun `holdLate`(`changes`: List<kotlin.String>)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_hold_late(
+        it,
+        
+        FfiConverterSequenceString.lower(`changes`),_status)
+}
+    }
+    
+    
+
+    
+    /**
      * The homes the account names.
      */
     @Throws(AccountException::class)override fun `homes`(): List<Home> {
@@ -8127,6 +8170,23 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
     callWithHandle {
     uniffiRustCallWithError(AccountException) { _status ->
     UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_is_unlocked(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The changes held here that came to the library's home too late for it to take, by ID.
+     */
+    @Throws(AccountException::class)override fun `lateChanges`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_late_changes(
         it,
         _status)
 }
@@ -18127,8 +18187,8 @@ public object FfiConverterTypeCallTarget: FfiConverterRustBuffer<CallTarget> {
 
 
 /**
- * What came of changes made here that lost to another device's. The person makes a change again if they still
- * want it.
+ * What came of changes made here that lost to another device's, or that came to the library's home too late. The
+ * person makes a change again if they still want it.
  */
 data class CameSecond (
     /**
@@ -20301,6 +20361,12 @@ data class LostChange (
      * The same in words, with names.
      */
     val `text`: kotlin.String
+    , 
+    /**
+     * It did not happen because it was made while the library's home could not be reached and came there too late,
+     * or goes on from one that did. Else another device changed the library first.
+     */
+    val `tooLate`: kotlin.Boolean
     
 ){
     
@@ -20320,19 +20386,22 @@ public object FfiConverterTypeLostChange: FfiConverterRustBuffer<LostChange> {
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
             FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: LostChange) = (
             FfiConverterString.allocationSize(value.`id`) +
             FfiConverterString.allocationSize(value.`event`) +
-            FfiConverterString.allocationSize(value.`text`)
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterBoolean.allocationSize(value.`tooLate`)
     )
 
     override fun write(value: LostChange, buf: ByteBuffer) {
             FfiConverterString.write(value.`id`, buf)
             FfiConverterString.write(value.`event`, buf)
             FfiConverterString.write(value.`text`, buf)
+            FfiConverterBoolean.write(value.`tooLate`, buf)
     }
 }
 

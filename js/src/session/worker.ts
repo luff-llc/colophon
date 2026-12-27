@@ -1016,6 +1016,9 @@ export class SessionWorker {
     let owner: ColophonEngine;
     try { owner = this.tracked(this.openOwnerEngine(account, ownerId, key, options.leaveBehind)); } finally { key.close(); }
     try {
+      // What this session knows of the home's answers, and the files don't say.
+      const late = this.engine?.run(e => e.late_changes()) ?? [];
+      if (late.length > 0) owner.run(e => e.hold_late(late));
       if (!plain<Controller[]>(owner.run(e => e.controllers())).some(c => c.id === ownerId)) throw new SessionError('ownerRequired');
       owner.run(e => e.answer_came_second([...this.journal.shownTransitions]));
       await this.unlockOwner(owner, custody, ownerId, waiting);

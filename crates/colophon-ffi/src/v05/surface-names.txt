@@ -102,6 +102,7 @@ AccountEngine.has_import
 AccountEngine.head_digest
 AccountEngine.head_seq
 AccountEngine.history_json
+AccountEngine.hold_late
 AccountEngine.homes
 AccountEngine.homes_behind
 AccountEngine.homes_hold
@@ -110,6 +111,7 @@ AccountEngine.identity
 AccountEngine.is_load_deferred
 AccountEngine.is_locked
 AccountEngine.is_unlocked
+AccountEngine.late_changes
 AccountEngine.latest_epoch
 AccountEngine.law_app_json
 AccountEngine.law_check_json
@@ -959,6 +961,7 @@ record:LostChange
 record:LostChange.event
 record:LostChange.id
 record:LostChange.text
+record:LostChange.too_late
 record:NamespaceRevision
 record:Notices
 record:Notices.activations

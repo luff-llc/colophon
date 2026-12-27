@@ -767,6 +767,14 @@ fn recordable(entry: &[u8], now_ms: i64) -> bool {
     parse_entry(entry).is_ok_and(|e| now_ms <= e.issued.saturating_add(300_000))
 }
 
+/// Whether `home` is the one of `homes` whose answer settles what the library took: its first home, or its only one.
+fn decides(homes: &[crate::v05::account::HomeInfo], home: &str) -> bool {
+    match homes.iter().find(|h| h.primary) {
+        Some(first) => first.id == home,
+        None => homes.len() == 1 && homes[0].id == home,
+    }
+}
+
 /// The history entry a home's head says it covers, not verified here.
 fn claimed_head(head: &[u8]) -> Option<(u64, String)> {
     let v = serde_json::from_slice::<Value>(head).ok()?;
@@ -2760,11 +2768,29 @@ impl<S: RecordSource> Engine<S> {
         if objects.entries.is_empty() && objects.pending.is_empty() && objects.heads.is_empty() {
             return Ok(());
         }
+        // The home that called an entry late has it after all once it signs a head over it. Another home's
+        // word changes nothing: the one that decides refused it, and the library went on without it.
+        let mut heads = objects.heads.clone();
+        heads.extend(self.home_mut(home).ahead.clone());
+        let late = if heads.is_empty() { Vec::new() } else { self.account.late_entries() };
+        let asked = !late.is_empty() && decides(&self.exchange_homes(), home);
+        for digest in late.into_iter().filter(|_| asked) {
+            if !self.account.stands_by_late(home, &digest, &objects.entries, &heads)? {
+                continue;
+            }
+            if let Some(changes) = self.account.note_late(&digest, false)? {
+                super::absorb(&mut report.changes, changes);
+            }
+        }
         let now = self.account.now_ms();
         let claimed = match objects.heads.as_slice() {
             [head] => claimed_head(head),
             _ => None,
         };
+        // The first time a home covers the place of an entry it had called late.
+        let known = self.home_mut(home).acked;
+        let decided = claimed.as_ref().filter(|(seq, _)| self.account.late_between(known, *seq));
+        let decided = decided.and_then(|_| objects.heads.first().cloned());
         let faults_before = report.faults.len();
         let mut pending = objects.pending.clone();
         // Store dependencies first so an interrupted host write can be reopened safely.
@@ -2816,6 +2842,9 @@ impl<S: RecordSource> Engine<S> {
             && claimed.is_some()
         {
             self.home_mut(home).accepted_head = claimed;
+            if let Some(head) = decided {
+                self.keep_head(home, head, report);
+            }
         }
         super::absorb(&mut report.changes, c);
         Ok(())
@@ -3163,17 +3192,17 @@ impl<S: RecordSource> Engine<S> {
             let path = self.entry_path(entry.seq, &entry.env.digest, e);
             self.store_intake_file(path, e.clone(), report);
         }
-        let head_path = format!("{}/{home}.json", paths::HEADS);
-        self.ix.listing.insert(head_path.clone());
-        self.ix.have.insert(
-            head_path.clone(),
-            Have {
-                sha: super::sha(&split.head),
-                version: None,
-            },
-        );
-        report.store.push((head_path, split.head.clone()));
+        self.keep_head(home, split.head.clone(), report);
         self.judge_head(home, split.head, true, report)
+    }
+
+    /// Store the head that decided between two entries, for whoever opens these files alone.
+    fn keep_head(&mut self, home: &str, head: Vec<u8>, report: &mut Report) {
+        let path = format!("{}/{home}.json", paths::HEADS);
+        self.ix.listing.insert(path.clone());
+        let have = Have { sha: super::sha(&head), version: None };
+        self.ix.have.insert(path.clone(), have);
+        report.store.push((path, head));
     }
 
     // Each home may serve only its own displaced recording. Advancing
@@ -3568,6 +3597,9 @@ impl<S: RecordSource> Engine<S> {
                     return Ok(());
                 }
                 let entry = self.refused_authority(home, r).map(|(entry, _)| entry);
+                if let Some(entry) = entry.as_ref().filter(|_| code == "refused:late") {
+                    self.set_late_aside(home, entry, report)?;
+                }
                 report.faults.push(Fault::Refused {
                     home: home.into(),
                     what: entry.map_or_else(
@@ -3586,6 +3618,28 @@ impl<S: RecordSource> Engine<S> {
         }
         if r.status != 200 {
             self.home_mut(home).deferred_authority = None;
+        }
+        Ok(())
+    }
+
+    /// A home takes an entry only within a time after its date (§13.1 Clock), so one that was made
+    /// here while the library's first home could not be reached and came to it later is taken by
+    /// nobody, and nor is anything that goes on from it. It did not happen: the library goes on from
+    /// the entry before it, and the person is told as of a change that came second.
+    fn set_late_aside(&mut self, home: &str, entry: &crate::v05::history::Entry, report: &mut Report) -> Result<()> {
+        // The homes before the entry: a change that moves the main home doesn't choose who judges it.
+        let decides = decides(&self.account.homes_before(entry.seq), home);
+        let stands = self.account.branch_digests().contains(&entry.env.digest);
+        // What another home holds doesn't count: it takes a change only after this one.
+        let not_there = self.home_mut(home).acked < entry.seq;
+        // By this device's clock too: a home whose clock is wrong may take it once that is put right.
+        let old = self.account.now_ms() > entry.issued.saturating_add(crate::v05::history::home::WINDOW);
+        if !(decides && stands && not_there && old) {
+            return Ok(());
+        }
+        if let Some(changes) = self.account.note_late(&entry.env.digest, true)? {
+            self.note_intake(&Intake::default(), &changes, false);
+            super::absorb(&mut report.changes, changes);
         }
         Ok(())
     }
