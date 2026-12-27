@@ -386,15 +386,19 @@ fn the_bounds_listed_are_the_bounds_read() {
 
 #[test]
 fn the_law_cases_are_the_ones_the_generator_builds() {
-    let built = cases::build(&format());
-    let dir = home().join("law");
+    on_disk_as_built("law", &cases::build(&format()));
+    on_disk_as_built("second/cases", &cases::second::build());
+}
+fn on_disk_as_built(folder: &str, built: &BTreeMap<String, Vec<u8>>) {
+    let dir = home().join(folder);
     let mut on_disk = Vec::new();
     files(&dir, &mut on_disk);
     if writes("vectors") {
         on_disk
             .iter()
             .for_each(|p| std::fs::remove_file(p).unwrap());
-        for (name, bytes) in &built {
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, bytes) in built {
             std::fs::write(dir.join(name), bytes).unwrap();
         }
         return;
@@ -409,11 +413,11 @@ fn the_law_cases_are_the_ones_the_generator_builds() {
         })
         .collect();
     let names = |m: &BTreeMap<String, Vec<u8>>| m.keys().cloned().collect::<Vec<_>>();
-    assert_eq!(names(&on_disk), names(&built));
+    assert_eq!(names(&on_disk), names(built));
     // As values: the order of fields in the text depends on what else is in the build. What is
     // signed or digested is text inside them, and that is compared as it is.
     let read = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).unwrap();
-    for (name, bytes) in &built {
+    for (name, bytes) in built {
         assert!(
             read(&on_disk[name]) == read(bytes),
             "{name} differs from what the generator builds"
@@ -847,6 +851,37 @@ fn the_core_answers_every_law_case() {
     );
     assert_eq!(seen, results, "every listed result has a case");
     assert_eq!(verdicts, strings(&format()["recordResults"]), "every listed verdict on a record has a case");
+}
+
+/// The cases that conformance/1.0/second answers beside the core.
+#[test]
+fn the_core_answers_the_cases_of_the_second_reader() {
+    if writes("vectors") {
+        return;
+    }
+    let mut paths = Vec::new();
+    files(&home().join("second/cases"), &mut paths);
+    assert!(!paths.is_empty());
+    let mut wrong = Vec::new();
+    for path in &paths {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let case: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let expect = &case["expect"];
+        // Without a library there is only what became of its start.
+        let got = if expect.get("library").is_some() { answer(&case) } else {
+            let objects = Objects { entries: envelopes(case.get("entries")), ..Objects::default() };
+            let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+            let verdict = verify_history(&objects, &Persisted::default(), now);
+            assert!(verdict.state.is_none(), "{name}");
+            json!({"result": if matches!(verdict.stop, Some(Stop::Fork { seq: 1 })) { "fork" } else { "nothing" }})
+        };
+        for (field, want) in expect.as_object().unwrap() {
+            if &got[field] != want {
+                wrong.push(format!("{name}: {field}: {}\n    not {want}", got[field]));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} differences:\n{}", wrong.len(), wrong.join("\n"));
 }
 
 /// A reader that kept what it made of a part of the history, and gets the rest later, ends where

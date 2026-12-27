@@ -158,6 +158,10 @@ impl Records {
         self.c.records.push(with(&env, json!({"signature": b64(&[1; 64])})));
         self.verdicts.push("badSignature");
     }
+    /// The digest of the header this record will have.
+    pub(super) fn digest(&self, record: &Draft<'_>) -> String {
+        sha(&body_of(&record.seal(&self.c).0))
+    }
     pub(super) fn write(&mut self, by: &Key, clock: u64, kind: &str, payload: Value) -> String {
         self.add(&draft(by, clock, kind, text(&payload)), "admitted")
     }
