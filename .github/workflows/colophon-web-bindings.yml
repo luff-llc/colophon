@@ -1,0 +1,139 @@
+name: Colophon Web Bindings
+'on':
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: colophon-web-bindings-9afd79998f6f
+  cancel-in-progress: false
+
+jobs:
+  colophon-wasm:
+    # REVIEW HOLD 1. Remove false only after separate execution approval.
+    if: ${{ false && github.repository == 'luff-llc/colophon' && github.ref == 'refs/heads/main' && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SDK: 9afd79998f6f09dfc9321fccb0e935b3254d802f
+      TREE: e6476ea862d1edf3a41f1eb83a47e231341bb405
+      WRAPPER: ${{ github.workflow_sha }}
+      BUNDLE: colophon-web-bindings-9afd79998f6f-${{ github.run_id }}-${{ github.run_attempt }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.SDK }}
+          persist-credentials: false
+      - name: Verify source before setup
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SDK"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+          test -z "$(git status --porcelain)"
+          sha256sum -c - <<'LOCKS'
+          2e965ae736092c1c228cddf62fbad94cb34aa15ac3faa60bac94b00cda3f7230  Cargo.lock
+          27fe578c086ed4b66be7b58e80cad6f3caa12e4602244e6bd40c6c5160a1c875  js/package-lock.json
+          LOCKS
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build pinned SDK without relay journeys
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
+          export RUSTUP_TOOLCHAIN=1.99.1
+          echo "RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN" >> "$GITHUB_ENV"
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+          npm ci --prefix js
+          npm --prefix js run build
+          git diff --exit-code HEAD --
+      - name: Check declarations and initialize the generated pair offline
+        run: |
+          set -euo pipefail
+          cd js
+          for suffix in .js .d.ts _bg.wasm _bg.wasm.d.ts; do
+            test -s "dist/wasm/colophon_wasm$suffix"
+          done
+          cat > bindings-abi.ts <<'TS'
+          import type {AccountAction, AccountEngine} from './dist/wasm/colophon_wasm.js';
+          type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends
+            (<T>() => T extends B ? 1 : 2) ? true : false;
+          type Assert<T extends true> = T;
+          type Signature<F extends (...args: any[]) => unknown> = [Parameters<F>, ReturnType<F>];
+          type Leave = Assert<Equal<Signature<AccountAction['leave_behind']>, [[], void]>>;
+          type Left = Assert<Equal<Signature<AccountEngine['left_behind_json']>, [[AccountAction], string]>>;
+          type Since = Assert<Equal<Signature<AccountEngine['cannot_follow_since']>, [[], bigint | undefined]>>;
+          type Readers = Assert<Equal<Signature<AccountEngine['readers_json']>, [[], string]>>;
+          type App = Assert<Equal<Signature<AccountEngine['set_app']>, [[string, string], void]>>;
+          type Retry = Assert<Equal<Signature<AccountEngine['exchange_retry_at']>, [[string], bigint | undefined]>>;
+          type Pack = Assert<Equal<Signature<AccountEngine['may_pack']>, [[], boolean]>>;
+          TS
+          ./node_modules/.bin/tsc --noEmit --strict --target ES2022 --module NodeNext bindings-abi.ts
+          node --input-type=module <<'JS'
+          import {readFileSync} from 'node:fs';
+          import assert from 'node:assert/strict';
+          globalThis.fetch = () => { throw Error('unexpected fetch'); };
+          const m = await import('./dist/wasm/colophon_wasm.js');
+          await m.default({module_or_path: readFileSync('dist/wasm/colophon_wasm_bg.wasm')});
+          assert.equal(typeof m.AccountAction.prototype.leave_behind, 'function');
+          for (const k of ['left_behind_json','cannot_follow_since','readers_json',
+                           'set_app','exchange_retry_at','may_pack'])
+            assert.equal(typeof m.AccountEngine.prototype[k], 'function', k);
+          JS
+      - name: Package verified bindings and record independent archive checksum
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/$BUNDLE"
+          mkdir "$out"
+          test -z "$(find js/dist/wasm ! -type d ! -type f -print -quit)"
+          cp -R js/dist/wasm "$out/wasm"
+          python3 - "$out" <<'PY'
+          import hashlib, json, os, pathlib, subprocess, sys
+          root = pathlib.Path(sys.argv[1])
+          def digest(p):
+              return hashlib.sha256(p.read_bytes()).hexdigest()
+          files = sorted(p for p in (root/'wasm').rglob('*') if p.is_file())
+          entries = [dict(path=p.relative_to(root).as_posix(), bytes=p.stat().st_size,
+                          sha256=digest(p)) for p in files]
+          keys = ('SDK TREE WRAPPER GITHUB_REPOSITORY GITHUB_WORKFLOW_REF '
+                  'GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_JOB RUNNER_OS RUNNER_ARCH '
+                  'ImageOS ImageVersion').split()
+          meta = {k: os.environ[k] for k in keys}
+          meta['locks'] = {p:digest(pathlib.Path(p)) for p in ['Cargo.lock','js/package-lock.json']}
+          meta['versions'] = {t:subprocess.check_output([t,'--version'],text=True).strip()
+                              for t in ['rustc','cargo','wasm-bindgen','node','npm','js/node_modules/.bin/tsc']}
+          meta['commands'] = ['npm ci --prefix js','npm --prefix js run build']
+          meta['checks'] = ['source and locks','SDK tsc','seven ABI members','local WASM initialization']
+          meta['files'] = entries
+          manifest = root/'manifest.json'
+          manifest.write_text(json.dumps(meta,sort_keys=True,indent=2)+'\n')
+          (root/'SHA256SUMS').write_text(''.join(
+              f'{digest(p)}  {p.relative_to(root).as_posix()}\n' for p in files+[manifest]))
+          PY
+          cd "$out"
+          sha256sum -c SHA256SUMS
+          tar -czf "../$BUNDLE.tar.gz" wasm manifest.json SHA256SUMS
+          cd ..
+          sha256sum "$BUNDLE.tar.gz" | tee -a "$GITHUB_STEP_SUMMARY"
+      # REVIEW HOLD 2. Separate public retention approval required before enabling.
+      - name: Retain one archive for one day
+        if: ${{ false && success() }}
+        id: retained
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ env.BUNDLE }}
+          path: ${{ runner.temp }}/${{ env.BUNDLE }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: false
+      - name: Record outer artifact receipt if retained
+        if: ${{ success() && steps.retained.outcome == 'success' }}
+        env:
+          ARTIFACT_ID: ${{ steps.retained.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.retained.outputs.artifact-digest }}
+        run: |
+          test -n "$ARTIFACT_ID"
+          test -n "$ARTIFACT_DIGEST"
+          echo "$ARTIFACT_ID $ARTIFACT_DIGEST" >> "$GITHUB_STEP_SUMMARY"
