@@ -59,6 +59,19 @@ test('the device that types the code gets the other’s request, and lets it in 
   owner.close(); browser.close();
 }, 60_000);
 
+test('an answer names a library at any address a home can have, and nothing else', async () => {
+  const id = 'ab'.repeat(32), answered = async (home: string) => {
+    const place = new MeetingPlace('https://home.test', { send: async request => ({ status: request.method === 'PUT' ? 201 : 200, headers: [],
+      body: new TextEncoder().encode(JSON.stringify({ label: 'Web', endsMs: 600_000, ...(request.method === 'GET' ? { answer: { account: id, home, from: 'Phone' } } : {}) })) }) });
+    const code = new ShortCode(place, 'Web', () => 0);
+    await code.open(); await code.look();
+    return code.state;
+  };
+  for (const home of ['https://10.1/v1/accounts/x', 'https://nas.1:8443/V1/Not_Plain~1'])
+    expect(await answered(home)).toEqual({ kind: 'answered', library: { libraryId: id, home }, from: 'Phone' });
+  for (const home of ['http://127.0.0.1:9999', 'https://h\u00f6me.example']) expect(await answered(home)).toEqual({ kind: 'ended' });
+});
+
 test('a code ends after ten minutes, whatever later end the home gives', async () => {
   const { owner, flow, clock, later } = await library(home => ({ send: async (request, signal) => {
     const answer = await home.send(request, signal);

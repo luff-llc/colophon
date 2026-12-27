@@ -334,17 +334,32 @@ extension DeviceLibraryFlow {
     /// a place someone named is taken as given.
     /// `allowingLoopbackHTTP` also takes a plain `http` home on this machine, for a test home (`allowsLoopbackHome`).
     nonisolated static func parseAddress(_ text: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
-        let parts = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        guard parts.count == 2, parts[0].count == 64, parts[0].allSatisfy(\.isHexDigit),
-              let url = URL(string: parts[1]), HomeLimits.isAllowed(url, allowingLoopbackHTTP: allowingLoopbackHTTP),
-              url.query == nil, url.fragment == nil else { return nil }
-        let account = parts[0].lowercased()
-        let path = url.path(percentEncoded: false)
-        guard path.isEmpty || path == "/" else { return (account, url) }
-        var origin = url.absoluteString
-        while origin.hasSuffix("/") { origin.removeLast() }
-        guard let place = URL(string: origin + "/v1/libraries/" + account) else { return nil }
-        return (account, place)
+        guard let library = accountTypedLibrary(typed: text, loopbackHttp: allowingLoopbackHTTP), let space = library.firstIndex(of: " "),
+              let home = URL(string: String(library[library.index(after: space)...])) else { return nil }
+        return (String(library[..<space]), home)
+    }
+
+    /// A library and its place as another library's history names them. The place is used as it is recorded; only
+    /// a home's origin is given the library's place there.
+    nonisolated static func recordedPlace(of account: String, at address: String, allowingLoopbackHTTP: Bool = false) -> (account: String, home: URL)? {
+        guard let library = parseAddress("\(account) \(address)", allowingLoopbackHTTP: allowingLoopbackHTTP), let recorded = URL(string: address) else { return nil }
+        // A record from before 1.0 may spell the home's origin in a way no call can: then the one that calls use.
+        let spelled = library.home.absoluteString
+        let end = spelled.dropFirst("https://".count).firstIndex(of: "/") ?? spelled.endIndex
+        let named = address.hasPrefix(spelled[..<end] + "/")
+        return named && recorded.path(percentEncoded: true) != "/" ? (library.account, recorded) : library
+    }
+
+    /// The address of a home as signed calls spell it; nil where no home can have the one typed. The core reads the
+    /// text before `URL` does, because `URL` turns letters from other alphabets into ones that pass.
+    /// `allowingLoopbackHTTP` also takes a plain `http` home on this machine.
+    nonisolated static func typedHome(_ typed: String, allowingLoopbackHTTP: Bool) -> URL? {
+        accountTypedAddress(typed: typed, loopbackHttp: allowingLoopbackHTTP).flatMap { URL(string: $0) }
+    }
+
+    /// One spelling for an address as a history holds it, to compare it with a typed one.
+    nonisolated static func place(_ address: String) -> String {
+        accountTypedAddress(typed: address, loopbackHttp: true) ?? SessionWorker.base(address)
     }
 
     /// The address another device or app takes: `<library ID> <home>`, with the home's origin when the library's place

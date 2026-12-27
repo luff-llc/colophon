@@ -12,9 +12,8 @@ import java.util.concurrent.atomic.AtomicLong
  * flow. [library] makes the first one's library, with a passkey and this home. [service] answers in the place of the
  * service that says where a library lives.
  */
-class PhonesAtAHome(name: String, service: HomeTransport? = null) {
+class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: String = "https://phones.test/v1/accounts/$name") {
     private val locator = service?.let { HomeLocator("https://service.test", it) { mapOf("store" to "test") } }
-    val base = "https://phones.test/v1/accounts/$name"
     val now = AtomicLong(System.currentTimeMillis())
     val relay = RelayHome(base, clockSource = now::get)
     val passkey = TestPasskey()

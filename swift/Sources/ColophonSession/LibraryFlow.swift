@@ -1086,7 +1086,8 @@ public enum SuggestionAnswer: Sendable, Equatable {
     /// Adds a home the person runs or rents, by its address (`https://host`) and the setup code it printed, if its door
     /// asks for one. Needs a second key (a passkey) first. Signed with every key this device can use, so it takes effect
     /// at once when those are all the library's keys; otherwise the home checks it for the library's waiting period.
-    func addHome(address: URL, setupCode: String?) async
+    /// Pass the address as it was typed, not a `URL` made from it: `URL` changes letters that no home's name may have.
+    func addHome(address: String, setupCode: String?) async
     /// Makes `id` the main home.
     func makeMainHome(_ id: String) async
     /// Removes a home. Refused for the main home and for the only home. Works while the home is down when every key of

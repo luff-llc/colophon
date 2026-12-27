@@ -528,28 +528,28 @@ fn create_account(
     }
 }
 
+/// [`split_home`] of a home that is to be added, which has the stricter rule of [`crate::join::typed_home`].
+pub(crate) fn new_home(home: &str) -> CliResult<(String, Option<String>)> {
+    split_home(&crate::join::typed_home(home)?)
+}
+
+/// Whether two addresses are one place: a history may hold it in another spelling than a typed one gets.
+fn same_place(a: &str, b: &str) -> bool {
+    let place = |e: &str| crate::join::home_of(e).unwrap_or_else(|_| e.trim_end_matches('/').to_string());
+    place(a) == place(b)
+}
+
 /// A home given as its origin, `https://host` (the library's place there is then named by the
 /// library's ID, so an address carries no name), or as a full `https://host/v1/libraries/<slot>`:
 /// `(origin, slot if given)`.
 pub(crate) fn split_home(home: &str) -> CliResult<(String, Option<String>)> {
     let bad = || usage("a home is https://host (or https://host/v1/libraries/<slot>)");
-    let home = home.trim_end_matches('/');
-    let (scheme, rest) = home.split_once("://").ok_or_else(bad)?;
-    if scheme != "https" && scheme != "http" {
-        return Err(bad());
-    }
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    if authority.is_empty() || authority.contains('@') {
-        return Err(bad());
-    }
-    let origin = format!("{scheme}://{authority}");
     // A home's address is its signed calls' audience (spec §12.3): what is none is refused here,
     // before anything is signed.
-    if scheme == "https" && !colophon_core::v05::terms::valid_audience(&origin) {
-        return Err(usage(
-            "a home's https address is a host in lowercase, with a port only if it isn't 443: https://home.example or https://home.example:8443",
-        ));
-    }
+    let home = crate::join::home_of(home)?;
+    let (scheme, rest) = home.split_once("://").ok_or_else(bad)?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let origin = format!("{scheme}://{authority}");
     if path.is_empty() {
         return Ok((origin, None));
     }
@@ -729,7 +729,7 @@ fn create(
     if history.is_some_and(|h| h != "public" && h != "members") {
         return Err(usage("--history is public or members"));
     }
-    let (origin, slot) = split_home(
+    let (origin, slot) = new_home(
         o.get("--home")
             .ok_or_else(|| usage("create needs --home https://host"))?,
     )?;
@@ -1062,7 +1062,7 @@ fn find_home(
     let t = bare(target);
     let exact: Vec<_> = homes
         .iter()
-        .filter(|h| h.id == target || h.label == shown(target) || h.endpoints.iter().any(|e| bare(e) == t))
+        .filter(|h| h.id == target || h.label == shown(target) || h.endpoints.iter().any(|e| bare(e) == t || same_place(e, target)))
         .collect();
     let found: Vec<_> = if exact.is_empty() {
         homes
@@ -1184,7 +1184,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     if verb != "add" {
         return Err(usage(format!("unknown home command `{verb}` (home add)")));
     }
-    let (origin, slot) = split_home(address)?;
+    let (origin, slot) = new_home(address)?;
     let (owner, _) = dirs(env, wanted)?;
     let mut s = Session::open(env, owner)?;
     s.sync(env)?;
@@ -1194,7 +1194,7 @@ fn home_command(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResu
     let before = s.engine.account().homes();
     if before
         .iter()
-        .any(|h| h.endpoints.iter().any(|e| e.trim_end_matches('/') == home))
+        .any(|h| h.endpoints.iter().any(|e| same_place(e, &home)))
     {
         return Err(usage(format!(
             "{home} is already one of this library's homes"
@@ -1440,6 +1440,7 @@ fn request(env: &mut Env, wanted: Option<&str>, rest: &[String]) -> CliResult<Re
     let home = o
         .get("--home")
         .ok_or_else(|| usage("request needs --home <url>"))?;
+    let home = &crate::join::home_of(home)?;
     let label = o
         .get("--label")
         .ok_or_else(|| usage("request needs --label <what the person sees>"))?;
@@ -5857,9 +5858,18 @@ mod tests {
             split_home("https://h.test:8443/v1/libraries/a-1").unwrap(),
             ("https://h.test:8443".into(), Some("a-1".into()))
         );
-        for bad in ["https://h.test:443", "https://h.test:0", "https://h.test:", "https://H.test", "https://h.test:08443"] {
+        assert_eq!(split_home("https://H.test:443").unwrap(), ("https://h.test".into(), None));
+        for bad in ["http://h.test", "https://h.test:0", "https://h.test:", "https://h.test:08443", "https://a@h.test", "h.test"] {
             assert!(split_home(bad).is_err(), "{bad}");
         }
+        // A home to add is named in full; one that a library has is found as it is.
+        for add in [new_home, crate::copy::allowed] {
+            let Err(CliError::Usage(said)) = add("https://10.1") else { panic!() };
+            assert!(said.contains("an IPv4 address written in full"), "{said}");
+        }
+        assert_eq!(split_home("https://10.1/v1/libraries/a-1").unwrap(), ("https://10.1".into(), Some("a-1".into())));
+        assert!(same_place("https://Home.Example/", "https://home.example") && same_place("https://10.1/", "https://10.1"));
+        assert!(!same_place("https://10.1", "https://10.0.0.1"));
         let id = "a".repeat(64);
         assert_eq!(
             library_url("https://h.test", None, &id),

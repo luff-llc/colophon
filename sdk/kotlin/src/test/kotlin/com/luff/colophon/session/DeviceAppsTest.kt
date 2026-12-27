@@ -1,6 +1,7 @@
 package com.luff.colophon.session
 
 import com.luff.colophon.Pending
+import com.luff.colophon.accountTypedAddress
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -254,6 +255,11 @@ class DeviceAppsTest {
             assertEquals(false, opened.hasPasskey)
             assertEquals(0, passkey.assertCount)
             write(opened.session, "notes", "a")
+            // An address no home can have is refused as typed; a good one goes on to what a second home needs.
+            first.addHome("https://h\u00f6me.example", null)
+            assertEquals(LibraryFlowNotice.HomeAddressInvalid, first.notice.value)
+            first.addHome(" HTTPS://Home.Example:443/ ", null)
+            assertEquals(LibraryFlowNotice.HomeNeedsSecondKey, first.notice.value)
 
             // Two independent libraries. Empty counts still have a review bound to the exact pair and head.
             val source = local.keep(ColophonDevice.create(local.device, null, SoftwareKeys()))
@@ -740,6 +746,20 @@ class DeviceAppsTest {
             assertEquals(LibraryAddress(id, "https://home.example/v1/libraries/$id"), LibraryAddress.parse("${id.uppercase()}  https://home.example/"))
             assertEquals("$id https://home.example", LibraryAddress(id, "https://home.example/v1/libraries/$id").toString())
             assertEquals(null, LibraryAddress.parse("$id http://home.example"))
+            // One spelling, and none for an address that no home can have.
+            assertEquals(LibraryAddress(id, "https://home.example/v1/libraries/$id"), LibraryAddress.parse("$id https://Home.Example:443"))
+            val repo = generateSequence(File(".").absoluteFile) { it.parentFile }.first { File(it, "conformance/device").isDirectory }
+            @Suppress("UNCHECKED_CAST")
+            val cases = Json.parse(File(repo, "conformance/device/addresses.json").readText()) as Map<String, List<Map<String, Any?>>>
+            assertTrue(cases.getValue("addresses").size > 80 && cases.getValue("libraries").size > 10)
+            for (case in cases.getValue("addresses")) assertEquals(case["address"], accountTypedAddress(case["typed"] as String, true), "$case")
+            for (case in cases.getValue("libraries")) assertEquals((case["library"] as String?)?.takeIf { " https://" in it },
+                LibraryAddress.parse(case["typed"] as String)?.let { "${it.libraryId} ${it.home}" }, "$case")
+            // A home recorded in another spelling is still the same place.
+            assertEquals("https://home.example", placeOf("https://Home.Example:443/"))
+            // One that no call can name stays as it is, capital letters too.
+            assertEquals("https://Home.Example/a%20b", placeOf("https://Home.Example/a%20b/"))
+            assertEquals("https://10.1", placeOf("https://10.1/"))
 
             // Existing records without a note can be opened only with their own library’s passkey.
             val now = System.currentTimeMillis()
