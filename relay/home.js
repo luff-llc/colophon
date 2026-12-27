@@ -598,20 +598,28 @@ export class HomeSlot {
   }
 
   /** Drop the routes of principals that are no longer principals of the account (the module
-   * decides), so a revoked device's routes neither linger nor hold the slot's capacity. */
+   * decides), so a revoked device's routes neither linger nor hold the slot's capacity. False when
+   * that could not be judged. */
   async pruneRoutes() {
-    if (!this.routes.size) return;
+    if (!this.routes.size) return true;
     const owners = [...new Set([...this.routes.values()].map((r) => r.by))];
     let current;
     try { ({ current } = this.wasm.call({ op: 'principals_current', state: this.state, now: this.clock(), principals: owners })); }
-    catch (error) { this.note('routes', `route owners could not be checked: ${error.message}`); return; }
+    catch (error) { this.note('routes', `route owners could not be checked: ${error.message}`); return false; }
     const gone = new Set(owners.filter((_, i) => !current[i]));
-    if (!gone.size) return;
+    if (!gone.size) return true;
     const routes = new Map([...this.routes].filter(([, r]) => !gone.has(r.by)));
     await this.saveRoutes(routes);
     const dropped = [...this.routes.keys()].filter((id) => !routes.has(id));
     this.routes = routes;
     for (const id of dropped) this.stream.route(id, 'delete');
+    return true;
+  }
+
+  /** `pruneRoutes` before a push: an access may have expired since the last commit. Never fails. */
+  async checkRoutes() {
+    try { return await this.lock(() => (this.slot.released ? false : this.pruneRoutes())); }
+    catch (error) { this.note('routes', `routes could not be dropped: ${error.message}`); return false; }
   }
 
   async flushNotices() {

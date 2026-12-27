@@ -12,12 +12,31 @@ struct LockAdmissionTests {
         admission.release()
         admission.expire()
         let refused = #expect(throws: StorageError.self) { try admission.admit() }
-        #expect(refused == .busy)
+        #expect(refused == .suspended)
         #expect(admission.isStopping)
         admission.grant()
         try admission.admit()
         #expect(admission.held == 1)
         admission.release()
+    }
+
+    @Test func whatARefusalLeftUndoneRunsOnceAtTheNextGrant() {
+        let admission = LockAdmission(drainTimeout: .milliseconds(10)), runs = Runs()
+        admission.whenAdmitting { runs.add() }
+        #expect(runs.count == 1, "locks are admitted, so it runs now")
+        admission.expire()
+        admission.whenAdmitting { runs.add() }
+        #expect(runs.count == 1)
+        admission.grant()
+        admission.grant()
+        #expect(runs.count == 2)
+    }
+
+    private final class Runs: @unchecked Sendable {
+        private let lock = NSLock()
+        private var made = 0
+        func add() { lock.withLock { made += 1 } }
+        var count: Int { lock.withLock { made } }
     }
 
     @Test func anExpiryWaitsForTheHeldLockToBeReleased() async throws {

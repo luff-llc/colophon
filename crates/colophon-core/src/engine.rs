@@ -7,6 +7,11 @@ use crate::{
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
+/// The source declined to read because the app is being suspended: nothing was looked at, so nothing is known to be
+/// wrong. Try again later.
+#[derive(Debug)]
+pub struct Suspended;
+
 /// Host-owned immutable storage. Reads must return one coherent record or an error.
 /// A listing is supplied separately at open/refresh; the core never enumerates storage itself.
 pub trait RecordSource {
@@ -17,6 +22,11 @@ pub trait RecordSource {
     /// its storage. Reads one at a time unless the host does better.
     fn read_many(&self, paths: &[String]) -> Vec<Result<Vec<u8>>> {
         paths.iter().map(|p| self.read(p)).collect()
+    }
+    /// [`read_many`](Self::read_many) for the rolling audit, where a record that can't be read is damage. A source whose
+    /// app is being suspended says so instead, and the same paths are asked for again.
+    fn read_for_audit(&self, paths: &[String]) -> std::result::Result<Vec<Result<Vec<u8>>>, Suspended> {
+        Ok(self.read_many(paths))
     }
     /// Provider content-version token (etag, inode/mtime version, etc.). A changed token
     /// invalidates cached verification even when bytes happen to be identical. None means
@@ -43,6 +53,9 @@ impl RecordSource for Records {
     }
 }
 impl<T: RecordSource + ?Sized> RecordSource for Arc<T> {
+    fn read_for_audit(&self, paths: &[String]) -> std::result::Result<Vec<Result<Vec<u8>>>, Suspended> {
+        (**self).read_for_audit(paths)
+    }
     fn content_version(&self, path: &str) -> Result<Option<String>> {
         (**self).content_version(path)
     }

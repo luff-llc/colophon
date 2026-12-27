@@ -39,6 +39,8 @@ class RelayHome(val base: String,
     private val resolve = File(dir, "resolve.json")
     /** Let the relay bind its own port. Choosing and releasing a port here lets another process take it. */
     @Volatile var port: Int = 0; private set
+    /** More of the relay's settings, for its next start. */
+    var settings: Map<String, Any?> = mapOf()
     /** The relay's standard error, kept in its directory so a failing test can show it. */
     private val stderr = File(dir, "stderr.log")
     /** The last `lines` lines the relay wrote to standard error. */
@@ -79,7 +81,7 @@ class RelayHome(val base: String,
         val bun = bun(); val module = module()
         setClock(clockSource?.invoke() ?: System.currentTimeMillis())
         val config = File(dir, "config.json")
-        val settings = linkedMapOf<String, Any?>()
+        val settings = LinkedHashMap(settings)
         if (provision != null) settings["provision"] = Json.parse(provision)
         config.writeText(Json.write(settings))
         val builder = ProcessBuilder(bun, File(repository, "relay/server.js").path, "--test-clock", "--config", config.path)
@@ -182,14 +184,19 @@ class RelayHome(val base: String,
      */
     fun transport(refusals: Refusals? = null): HomeTransport {
         val inner = HttpHomeTransport(allowingLoopbackHttp = true)
-        return HomeTransport { request ->
+        fun local(url: String): String {
             // Stopping the relay removes its clock file. Let the transport observe the closed port.
             if (process != null) touch()
-            check(request.url.startsWith(base)) { "a request for another host: ${request.url}" }
-            val local = "http://127.0.0.1:$port/v1/libraries/home" + request.url.substring(base.length)
-            val answer: HttpAnswer = inner.send(HttpRequest(request.ticket, request.home, request.method, local, request.headers, request.body))
-            if (answer.status == 403u) refusals?.add(Json.obj(answer.body.toString(Charsets.UTF_8))?.string("result") ?: "-")
-            answer
+            check(url.startsWith(base)) { "a request for another host: $url" }
+            return "http://127.0.0.1:$port/v1/libraries/home" + url.substring(base.length)
+        }
+        return object : HomeTransport {
+            override suspend fun send(request: HttpRequest): HttpAnswer {
+                val answer = inner.send(HttpRequest(request.ticket, request.home, request.method, local(request.url), request.headers, request.body))
+                if (answer.status == 403u) refusals?.add(Json.obj(answer.body.toString(Charsets.UTF_8))?.string("result") ?: "-")
+                return answer
+            }
+            override suspend fun delete(url: String, headers: List<com.luff.colophon.Header>): HttpAnswer = inner.delete(local(url), headers)
         }
     }
 }

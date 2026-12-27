@@ -22222,7 +22222,9 @@ public protocol HostSource: AnyObject, Sendable {
     
     /**
      * The exact stored bytes at `path`. An error means the path cannot be read now; its
-     * message reaches the caller as `Host`.
+     * message reaches the caller as `Host`. An `Unavailable` with code `storageSuspended`
+     * means the host's app is being suspended and nothing was read: the call fails with the same error, and the
+     * audit takes it for no damage.
      */
     func read(path: String) throws  -> Data
     
@@ -22230,7 +22232,7 @@ public protocol HostSource: AnyObject, Sendable {
      * The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
      * it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
      * lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
-     * whole call fails every path.
+     * whole call fails every path (`storageSuspended` as in `read`).
      */
     func readMany(paths: [String]) throws  -> [HostRead]
     
@@ -26649,10 +26651,10 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_constructor_websocketclient_new() != 30115) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_hostsource_read() != 18026) {
+    if (uniffi_colophon_ffi_checksum_method_hostsource_read() != 17171) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_hostsource_read_many() != 11497) {
+    if (uniffi_colophon_ffi_checksum_method_hostsource_read_many() != 59661) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_hostsource_read_blob() != 4082) {

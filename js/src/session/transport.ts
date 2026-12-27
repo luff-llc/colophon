@@ -1,8 +1,8 @@
 import { HomeTransportError } from './errors.js';
 
 export interface HomeHeader { name: string; value: string }
-/** A request the engine built for a home (`ExchangeStep.request`), as plain values. */
-export interface HomeRequest { method: 'GET' | 'POST' | 'PUT'; url: string; headers: HomeHeader[]; body: Uint8Array }
+/** A request for a home, as plain values: the engine's (`ExchangeStep.request`), or one of the session's own. */
+export interface HomeRequest { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; url: string; headers: HomeHeader[]; body: Uint8Array }
 export interface HomeAnswer { status: number; headers: HomeHeader[]; body: Uint8Array }
 
 /**
@@ -112,7 +112,7 @@ export class FetchHomeTransport implements HomeTransport {
       try {
         response = await this.fetcher(request.url, {
           method: request.method, headers,
-          body: request.method === 'GET' ? undefined : request.body.slice(),
+          body: request.method === 'GET' || request.method === 'DELETE' ? undefined : request.body.slice(),
           redirect: 'manual', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', mode: 'cors',
           signal: deadline.signal,
         });

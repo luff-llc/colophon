@@ -9,9 +9,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -80,12 +84,20 @@ class Library(
         WaitingChangesTeller(flow, WaitingChangesTold(File(app.privateDirectory, "waiting-changes-told.json"), { front }, LibraryFlowWords(app.appName, "")::moment, it))
     }
     @Volatile private var playing = false
+    /** What the app last asked of pushes in this process. */
+    @Volatile private var push: PushRequest? = null
+    private val _pushState = MutableStateFlow(PushState.OFF)
+    /** How the address of [registerForPush] stands: [PushState.ON] only where a home sends to its push service, else why not. */
+    val pushState: StateFlow<PushState> = _pushState.asStateFlow()
 
     companion object {
         /** The process's library: the last one made. An entry point with no other way to reach it uses this. */
         @Volatile var shared: Library? = null
             private set
     }
+
+    /** Above `init`, which starts what uses it. */
+    private val outboxJob = JobId("outbox")
 
     init {
         shared = this
@@ -252,9 +264,43 @@ class Library(
         return finished || !session.homesConfigured
     }
 
-    // Following the open library
+    // Push
 
-    private val outboxJob = JobId("outbox")
+    /**
+     * The key to ask a push service for an address with ([registerForPush]): the public key of the library's home, an
+     * uncompressed P-256 point in unpadded base64url, as Web Push calls it (VAPID). Null when no home sends such pushes.
+     * Throws when a home couldn't be asked, or [LibraryUnavailable].
+     */
+    suspend fun pushKey(): String? = ready().pushKey()
+
+    /**
+     * Registers the address a push service gave this app for pushes of changes that wait to take effect ([endpoint], an
+     * `https` URL by the Web Push standard) at every home that pushes with [key], the one the address was made with,
+     * and sends to its push service. [pushState] says how that went.
+     * Call it at every start and whenever the service gives another address; the library keeps neither. It returns at once
+     * and works before the library is open. A home that is offline is asked again after the next sync.
+     *
+     * A push has no content: on one, sync ([backgroundRefresh]), which tells of what waits.
+     */
+    fun registerForPush(endpoint: String, key: String) {
+        val asked = PushRequest(app.appName, endpoint, key)
+        push = asked
+        scope.launch { tellPush(asked) }
+    }
+
+    /**
+     * The person turned these pushes off: every home deletes this app's address. Whether each home did. On false a home
+     * may still push: it is asked again after the next sync while the app runs. End the address at its push service too.
+     */
+    suspend fun turnOffPush(): Boolean = PushRequest(app.appName, null, null).let { push = it; tellPush(it) }
+
+    /** Without an open library, false: the next one to open is asked. */
+    private suspend fun tellPush(asked: PushRequest): Boolean = flow.session?.takeIf { it.hasUsableContent }?.let { session ->
+        try { session.setPush(asked) } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+    } ?: false.also { awaitsLibrary(asked) }
+    private fun awaitsLibrary(asked: PushRequest) { _pushState.value = if (asked.endpoint == null) PushState.OFF else PushState.WAITING }
+
+    // Following the open library
 
     private fun follow() {
         scope.launch {
@@ -280,8 +326,10 @@ class Library(
                 val session = (state as? LibraryFlowState.Open)?.session
                 Triple(session, state.takeIf { session == null }, reason.takeIf { session == null })
             }.distinctUntilChanged().collectLatest { (session, _, _) ->
-                if (session == null) { outbox.waits(applying = closedReason(), sending = null); return@collectLatest }
+                if (session == null) { outbox.waits(applying = closedReason(), sending = null); push?.let(::awaitsLibrary); return@collectLatest }
                 teller?.let { launch { it.hear(session) } }
+                launch { session.pushState.filterNotNull().collect { _pushState.value = it } }
+                push?.let { launch { tellPush(it) } }
                 val live = socket?.let { SessionStreams(session, scope, it, clock) }
                 streams = live
                 try {

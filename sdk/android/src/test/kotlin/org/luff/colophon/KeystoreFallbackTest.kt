@@ -1,10 +1,17 @@
 package org.luff.colophon
 
+import android.security.keystore.KeyProperties
+import com.luff.colophon.session.KeyCustodyException
+import com.luff.colophon.session.P256
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.fail
 import org.junit.Test
 import java.security.InvalidAlgorithmParameterException
+import java.security.KeyPair
 import java.security.ProviderException
 
 class KeystoreFallbackTest {
@@ -93,5 +100,108 @@ class KeystoreFallbackTest {
         } catch (_: IllegalStateException) {
         }
         assertEquals(2, deletes)
+    }
+
+    /** Keystore's pairs, kept at [level] ([agreementLevel] for the agreement key, when it is another). */
+    private class Pairs(var level: Int, var agreementLevel: Int = level) : KeystorePairs {
+        val held = mutableMapOf<String, KeyPair>()
+        var strongBox = false
+        /** The one key that can't be deleted. */
+        var keeps: String? = null
+        /** The process ends once this key is made: an `Error`, which no cleanup answers. */
+        var diesAfter: String? = null
+        override fun contains(alias: String) = alias in held
+        override fun generate(alias: String, purpose: Int, strongBox: Boolean, presence: KeystorePresence?) {
+            if (strongBox && !this.strongBox) throw ProviderException("no StrongBox")
+            held[alias] = P256.generate()
+            if (alias == diesAfter) { diesAfter = null; throw Error("the process ended") }
+        }
+        override fun load(alias: String) = held.getValue(alias)
+        override fun checkPresence(alias: String, presence: KeystorePresence?) {}
+        override fun securityLevel(alias: String) = if (alias.endsWith(".agreement")) agreementLevel else level
+        override fun delete(alias: String) { if (alias == keeps && alias in held) throw ProviderException("can't delete"); held.remove(alias) }
+    }
+
+    /** A released app makes no key that software would keep, and one it already has goes on opening the library. */
+    @Test
+    fun onlyANewPairIsRefusedForWhatKeepsIt() = runBlocking {
+        val safe = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+        for (level in listOf(KeyProperties.SECURITY_LEVEL_SOFTWARE, KeyProperties.SECURITY_LEVEL_UNKNOWN)) {
+            for (pairs in listOf(Pairs(level, safe), Pairs(safe, level))) {
+                try { KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys(); fail("made at $level") }
+                catch (_: KeyCustodyException.NoSecureHardware) {}
+                assertEquals("nothing is left behind", 0, pairs.held.size)
+                val made = KeystoreKeys.over(pairs, "app", softwareAllowed = true)
+                assertFalse(made.inSecureHardware)
+                val later = KeystoreKeys.over(pairs, "app", softwareAllowed = false)
+                assertArrayEquals(made.publicKeys().signing, later.publicKeys().signing)
+                assertEquals(level to false, later.securityLevel to later.inSecureHardware)
+            }
+        }
+        assertEquals(safe to true, KeystoreKeys.over(Pairs(safe), "app", softwareAllowed = false).let { it.securityLevel to it.inSecureHardware })
+    }
+
+    /** The process ends before the check, or the delete fails: what is left is never loaded, not by the same object either. */
+    @Test
+    fun aPairThatWasNotCheckedIsMadeAnew() = runBlocking {
+        val safe = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+        for (last in listOf("app.making", "app.signing", "app.agreement")) {
+            val pairs = Pairs(KeyProperties.SECURITY_LEVEL_SOFTWARE).apply { diesAfter = last }
+            try { KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys(); fail("made") } catch (_: Error) {}
+            val left = pairs.held.toMap()
+            try { KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys(); fail("loaded after $last") }
+            catch (_: KeyCustodyException.NoSecureHardware) {}
+            assertEquals("nothing is left behind", 0, pairs.held.size)
+            pairs.held.putAll(left); pairs.level = safe; pairs.agreementLevel = safe
+            val made = KeystoreKeys.over(pairs, "app", softwareAllowed = false)
+            assertEquals(true, made.inSecureHardware)
+            assertEquals(setOf("app.signing", "app.agreement"), pairs.held.keys)
+            for (alias in pairs.held.keys) assertNotEquals(left[alias], pairs.held[alias])
+            assertArrayEquals(made.publicKeys().signing, KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys().signing)
+        }
+
+        val stuck = Pairs(KeyProperties.SECURITY_LEVEL_SOFTWARE).apply { strongBox = true; keeps = "app.agreement" }
+        val keys = KeystoreKeys.over(stuck, "app", softwareAllowed = false)
+        repeat(2) {
+            // Not `NoSecureHardware`, which says that nothing is left behind.
+            try { keys.publicKeys(); fail("loaded") } catch (error: IllegalStateException) { assertEquals("can't delete", error.message) }
+        }
+        assertEquals(setOf("app.making", "app.agreement"), stuck.held.keys)
+        stuck.keeps = null
+        try { keys.publicKeys(); fail("loaded") } catch (_: KeyCustodyException.NoSecureHardware) {}
+        assertEquals(0, stuck.held.size)
+
+        // A good pair isn't used before its mark is gone, or the next open would delete a pair in use.
+        val good = Pairs(safe).apply { strongBox = true; keeps = "app.making" }
+        try { KeystoreKeys.over(good, "app", softwareAllowed = false).publicKeys(); fail("used with its mark") } catch (_: IllegalStateException) {}
+        assertEquals(setOf("app.making", "app.signing", "app.agreement"), good.held.keys)
+    }
+
+    /** Whether a new pair could be made is found out without keeping one, or touching the pair in use. */
+    @Test
+    fun aCheckKeepsNothing() = runBlocking {
+        val safe = KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
+        val pairs = Pairs(KeyProperties.SECURITY_LEVEL_SOFTWARE)
+        val used = KeystoreKeys.over(pairs, "app", softwareAllowed = true).publicKeys().signing
+        try { KeystoreKeys.check(pairs, "app.check", softwareAllowed = false); fail("could be made") } catch (_: KeyCustodyException.NoSecureHardware) {}
+        assertEquals(setOf("app.signing", "app.agreement"), pairs.held.keys)
+        KeystoreKeys.check(pairs, "app.check", softwareAllowed = true)
+        pairs.level = safe; pairs.agreementLevel = safe
+        // One that a check left behind when the process ended is no answer, and goes.
+        pairs.diesAfter = "app.check.agreement"
+        try { KeystoreKeys.check(pairs, "app.check", softwareAllowed = false); fail("went on") } catch (_: Error) {}
+        KeystoreKeys.check(pairs, "app.check", softwareAllowed = false)
+        assertEquals(setOf("app.signing", "app.agreement"), pairs.held.keys)
+        assertArrayEquals(used, KeystoreKeys.over(pairs, "app", softwareAllowed = false).publicKeys().signing)
+    }
+
+    /** Keys from before the mark have none. */
+    @Test
+    fun aPairWithoutAMarkLoads() = runBlocking {
+        val pairs = Pairs(KeyProperties.SECURITY_LEVEL_SOFTWARE)
+        pairs.held["app.signing"] = P256.generate(); pairs.held["app.agreement"] = P256.generate()
+        val before = pairs.held.toMap()
+        assertFalse(KeystoreKeys.over(pairs, "app", softwareAllowed = false).inSecureHardware)
+        assertEquals(before, pairs.held)
     }
 }

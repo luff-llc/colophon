@@ -222,7 +222,7 @@ home holds no account secret: no controller or member key, no PRF output, no see
 | TLS | `COLOPHON_RELAY_TLS_CERT`, `COLOPHON_RELAY_TLS_KEY`, or `"tls":{…}` | off |
 | CORS origins | `COLOPHON_RELAY_CORS_ORIGINS="https://app.example,…"` or `cors.origins`: each exactly `scheme://host[:port]`, lower case, compared whole; `*`, `null`, a path or a default port refuse start-up | none: no CORS header |
 | Provisioning | config `provision` (below) | off |
-| Push notices | config `push: {"apns": {"keyFile", "keyId", "teamId", "topics"}}`: the path of an Apple push key (`.p8`), its two IDs, and the bundle IDs of the apps to push to. See “Notices” | off |
+| Push notices | config `push: {"apns": {"keyFile", "keyId", "teamId", "topics"}}`: the path of an Apple push key (`.p8`), its two IDs, and the bundle IDs of the apps to push to. For browsers, beside it or alone, `"web": {"keyFile", "contact"}`: the path of a key you make, and a `mailto:` or `https:` address for the browsers' push services to reach you at. See “Notices” | off |
 | Private listener | `COLOPHON_PRIVATE_LISTEN=unix:/path/to.sock` (preferred) or `host:port`, or config `privateListen: {"path"}` / `{"host","port"}`: serves `/v1/provision` and `/v1/operator/*` only, and the public listener answers 404 for them (below) | none: the public listener serves both |
 | Client address | config `clientAddress`: `{"header": "CF-Connecting-IP", "trustedPeers": ["127.0.0.1", "::1", "172.16.0.0/12"]}` (addresses or CIDR ranges; a `/0` or a range with host bits set refuses start-up) | the socket address |
 
@@ -527,7 +527,7 @@ never for access.
 no-transform` and no `Content-Encoding`; with a CORS list, `Vary: Origin`, and for a listed
 origin `Access-Control-Allow-Origin` and `Access-Control-Expose-Headers: ETag, Retry-After,
 WWW-Authenticate` (never `Allow-Credentials`). `OPTIONS` is answered before any slot, call or
-rate work: 204, with the allowed methods (`GET, POST, PUT, OPTIONS`) and headers
+rate work: 204, with the allowed methods (`GET, POST, PUT, OPTIONS`, or `DELETE, OPTIONS` for one notice route) and headers
 (`Authorization, Content-Type, If-Match, If-None-Match`) and `Access-Control-Max-Age: 600` for a
 listed origin's preflight.
 
@@ -806,6 +806,50 @@ Apple gets the device token, the bundle ID, the kind of event, a readable alert 
 library is waiting”), the expiry and the collapse identifier, which is the change's digest. The
 payload holds no library ID, person, key ID or record content. The home knows the account, who
 registered the route, its address and label, and the change's digest and time.
+
+**Push to a browser.** It needs no account anywhere, only a key of your own:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out push-web.pem && chmod 600 push-web.pem
+```
+
+```json
+{ "push": { "web": { "keyFile": "/etc/colophon/push-web.pem", "contact": "mailto:operator@example.org" } } }
+```
+
+The push services see the contact, so give a role's address, not a person's. One key and one contact serve every
+library of the relay.
+
+`GET {base}` then gives the public key and the push services this home sends to, as
+`"push":{"web":"<key>","services":["fcm.googleapis.com",…]}`, and a browser that subscribed with it
+registers `web:<endpoint URL>`. That answer isn't signed: TLS alone vouches for the key. Keep the key: with another one, every browser has to subscribe again, which
+it does when its app is next opened. The home sends only to the push services of the browsers
+(`fcm.googleapis.com` under `/fcm/send/` and `/wp/`, `*.push.services.mozilla.com`, `web.push.apple.com`,
+`*.notify.windows.com`), over https on port 443, and follows no redirect: a route's address comes from a member, who must not choose where the home
+sends requests. `"services": ["push.example.org"]` in `push.web` adds the push service you run or trust, with
+`*.` in front for every name under it. Name none that leads into your own network. An address at any other
+host is registered (201) and never sent to; an app compares its endpoint's host with `services` first.
+
+Android apps that get their address from UnifiedPush need this setting, because the person chooses the push server. Add the host of
+the server they use: `"services": ["ntfy.sh"]` for ntfy's public one, or the name of your own. It must answer at `https` on port 443. Anyone who can reach `GET {base}` reads these names, so list no host whose name is private.
+
+A push to a browser has no content at all. Its push service gets the address it gave out, your contact, the
+expiry in whole hours, and a topic: 32 characters made from the change and this address under a secret of your key. A later push of one
+change replaces the earlier one, and nobody can match the topics of two addresses.
+
+**Who is told, and how often** (both kinds of push):
+
+- Whoever may call `POST {base}/routes` (above) can register an address: the library's current controllers and members, at most
+  8 routes each and 64 for a library, 4 KiB a request, within the relay's `requestsPerMinute` for each client address. Before each
+  push the home checks that whoever registered it still has access. A removed or expired member loses the route instead.
+- Each change is announced once. Sending the same pending object again announces nothing.
+- A library has at most 16 pushes under way and 1,024 waiting. Later notices stay in the queue file until there is room.
+- A browser gets at most one push a minute. What waits for it together is one push.
+- A push service that fails is asked again after 5 seconds, 30 seconds, 2 minutes, 10 minutes and then every 30 minutes, or later
+  if it says so, until the change's deadline.
+- A push service that refuses your key (401 or 403) is asked again after 20 minutes, 1, 3 and 9 hours, and then the notice is given up. A
+  browser's route refused with 403 five times in a row is dropped if the same service took a push for another route meanwhile: that
+  browser subscribed with another key.
 
 **A webhook sender** (none is built in) MUST resolve the host at delivery time
 and refuse loopback, private, link-local, unique-local, CGNAT, multicast and other non-global

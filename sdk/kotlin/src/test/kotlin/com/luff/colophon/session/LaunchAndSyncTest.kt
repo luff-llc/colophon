@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -81,19 +82,62 @@ class LaunchAndSyncTest {
                 assertEquals("Not syncing", words.rowStatus(left, page().homes.first()))
                 assertTrue("didn’t finish" in words.syncLine(left)!!)
             }
-            // Before the first exchange of a launch ended nothing is known, and a stopped library has no more of them.
+            // Before the first exchange of a launch ended nothing is known.
             for (state in listOf(HomeSyncState.Idle, HomeSyncState.Disabled)) {
                 val fresh = whole.copy(settledSyncState = state, lastSyncedMs = null).syncStatus
                 assertEquals<LibrarySyncStatus>(LibrarySyncStatus.NotYet, fresh)
                 assertEquals("Not synced yet", words.rowStatus(fresh, page().homes.first()))
             }
-            assertIs<LibrarySyncStatus.Off>(whole.copy(phase = SessionPhase.Stopped(2, null)).syncStatus)
-            assertIs<LibrarySyncStatus.Off>(whole.copy(settledSyncState = HomeSyncState.Disabled).syncStatus)
+            // A stopped library was moved to a newer format: only the update helps, whatever the last exchange met.
+            for (stopped in listOf(whole.copy(settledSyncState = HomeSyncState.Disabled),
+                whole.copy(phase = SessionPhase.Stopped(2, null), homeIssues = listOf(HomeIssue("home", HomeProblem.Offline))))) {
+                assertEquals<LibrarySyncStatus>(LibrarySyncStatus.UpdateNeeded(whole.lastSyncedMs), stopped.syncStatus)
+                assertTrue("until you update" in words.syncLine(stopped.syncStatus)!!)
+            }
 
             // A change this version can't read: the update is what helps.
             val unread = HomeFault("home", ExchangeFault(ExchangeFaultKind.NO_PROGRESS, "home", null, "authority", "newerFormat", null, null, null, null, listOf(), null))
             val stuck = phone.session.state.value.let { it.copy(settledSyncState = HomeSyncState.Error("x"), homeFaults = listOf(unread)) }
             assertIs<LibrarySyncStatus.UpdateNeeded>(stuck.syncStatus)
+        } finally { test.close() }
+    }
+
+    /** An exchange that left something undone at the home is no sync for the steps that change keys either. */
+    @Test(timeout = 300_000)
+    fun anUnfinishedExchangeIsNotTakenForASync() = runBlocking<Unit> {
+        val test = PhonesAtAHome("unfinished")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet")
+            val address = test.library(phone)
+            suspend fun sync(on: PhonesAtAHome.Phone) = repeat(3) { test.pass(1000); on.session.syncNow(); test.relay.tick() }
+            sync(phone)
+            tablet.flow.start(); tablet.flow.signInWithPasskey(address)
+            assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value)
+            sync(tablet)
+            tablet.session.stopSync()
+            tablet.flow.checkKeys()
+            assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value)
+            tablet.session.perform(DomainCommand("notes", "note.put", """{"id":"a","text":"a"}"""), tablet.session.observedRevision)
+            // Full: it takes nothing from here, but it showed the library's keys.
+            tablet.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url)
+                HttpAnswer(507u, listOf(Header("Content-Type", "application/json")), """{"result":"refused:overQuota"}""".toByteArray()) else null }
+            tablet.flow.checkKeys()
+            assertIs<LibrarySyncStatus.Refused>(tablet.session.state.value.syncStatus)
+            assertEquals<LibraryFlowNotice?>(null, tablet.flow.notice.value)
+            // A redirect is no answer at all: that exchange failed.
+            tablet.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url) HttpAnswer(302u, listOf(Header("Location", "https://elsewhere.test/")), ByteArray(0)) else null }
+            assertFalse(tablet.session.syncNow())
+            tablet.flow.checkKeys()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.HomeNotAnswering, tablet.flow.notice.value)
+            // It says it has something else there: read again next time, so nothing failed and something is left.
+            tablet.heard = { if (it.method == HttpMethod.PUT && "/records/" in it.url) HttpAnswer(412u, emptyList(), ByteArray(0)) else null }
+            assertTrue(tablet.session.syncNow(), "what it means for its other callers stays")
+            assertTrue(tablet.session.state.value.syncStatus !is LibrarySyncStatus.Synced)
+            tablet.flow.checkKeys()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.HomeNotAnswering, tablet.flow.notice.value)
+            tablet.flow.makeThisDeviceAKey()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.NotSyncing, tablet.flow.notice.value)
+            assertTrue(tablet.flow.facts(tablet.session.state.value).keys.any { it.kind == LibraryKey.Kind.THIS_DEVICE && it.changesKeys })
         } finally { test.close() }
     }
 

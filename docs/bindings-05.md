@@ -42,7 +42,7 @@ field; `u64` and `i64` are `bigint`; `optional<T>` is `undefined`.
 | `ChangeOffer` | New entries on their way to the homes, before the host stores them (spec §17.5 "Homes first"). `AccountEngine.offer_change(stores, known)` takes what a finish gave, and `homes_hold()` of the engine that syncs; send each `next()`, give its answer (or none) to `answered`, and `end()` says what to store and what the homes `refused`. Keep the `dropped` changes: when `refused_stands` gives one, it stands after all: tell the person which. What the host does unasked and the homes refused it SHOULD hold off, not make again with every sync. The sessions do all of it. |
 | `AccountBlobWriter`, `AccountLiveWrite` | A streaming blob upload; a prepared live write. |
 | free `account_*` | The standalone verifiers and helpers. |
-| `HostSource` | The host callback: `read(path)`, `read_many(paths)` (one `HostRead` per path, in order: the engine names every path it reads next, so a host reads them under one lock; a JS source answers it through `read`), `read_blob(path)`. |
+| `HostSource` | The host callback: `read(path)`, `read_many(paths)` (one `HostRead` per path, in order: the engine names every path it reads next, so a host reads them under one lock; a JS source answers it through `read`), `read_blob(path)`. A host whose app is being suspended throws `Unavailable` with code `storageSuspended` from the first two: nothing was read, the call fails with that error and the engine goes on after it, the integrity audit included. |
 | `AccountError` | The error of every call. |
 
 ### Freeing the space of unused files

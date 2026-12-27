@@ -29,8 +29,8 @@ export interface LibraryDevice extends MemberAccess {
   /** The key of the library this device holds: it goes with the device. */
   readonly keyId?: string;
   /**
-   * An older key, one that doesn't say which device holds it, has this device's name, and it can't be told whether this
-   * device holds it. Removing the device leaves such a key: the person looks in Keys.
+   * An older key, one that doesn't say which device holds it, has this device's name. Removing the device leaves such a
+   * key: the person looks in Keys.
    */
   readonly mayHoldKey?: true;
 }
@@ -100,18 +100,15 @@ export class LibraryDevices {
       ...(services ? { services } : {}), ...(endsMs < NO_END_MS ? { endsMs } : {}), since: String(member.since) };
   }
   /**
-   * The key a device holds: the one that names it as its holder or, for a key made before keys named their device, the
-   * one device key with its name while nobody else in the library's history had that name, removed ones included. Otherwise
-   * a key with its name is only one it may hold.
+   * The key a device holds: the one that names it as its holder. A key made before keys named their device is matched by
+   * name, and a name proves nothing: it is only one that the device may hold, whatever else had that name.
    */
   private keyOf(member: AccountMember): { keyId?: string; mayHoldKey?: true } {
-    const own = this.flow.ownKeyNow, keys = this.session.libraryKeys.filter(k => k.form === glue.SignForm.Raw && !k.provisional);
-    const held = keys.find(k => member.id === this.session.memberId ? k.id === own : k.holder === member.id);
+    const own = this.flow.ownKeyNow, isThis = member.id === this.session.memberId;
+    const keys = this.session.libraryKeys.filter(k => k.form === glue.SignForm.Raw && !k.provisional);
+    const held = keys.find(k => isThis ? k.id === own : k.holder === member.id);
     if (held) return { keyId: held.id };
-    if (member.id === this.session.memberId) return {};
-    const named = keys.filter(k => k.label === member.label && k.holder === undefined && k.id !== own);
-    if (named.length === 0) return {};
-    return named.length === 1 && this.session.members.every(m => m.label !== member.label || m.id === member.id) ? { keyId: named[0]!.id } : { mayHoldKey: true };
+    return !isThis && keys.some(k => k.holder === undefined && k.label === member.label && k.id !== own) ? { mayHoldKey: true } : {};
   }
 
   /** Reads again what each member may sign for, after the library changed. @internal */

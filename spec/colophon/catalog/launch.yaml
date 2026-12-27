@@ -155,7 +155,7 @@
     kotlin:
       status: implemented
       source: [sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibrarySyncStatus.kt#syncStatus, sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#syncLine]
-      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theSyncStatusSaysWhatIsWrongAndSinceWhen]
+      tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#theSyncStatusSaysWhatIsWrongAndSinceWhen, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LaunchAndSyncTest.kt#anUnfinishedExchangeIsNotTakenForASync]
     js:
       status: implemented
       source: [js/src/session/sync-status.ts#librarySyncStatus, js/src/session/library-flow.ts#syncStatus, js/src/session/library-words.ts#syncLine]
@@ -166,3 +166,4 @@
       then: The last sync time does not move and the row says Home full
   notes:
     - "JavaScript: a home that answers but can't serve (5xx, busy) is `homeUnavailable`, apart from `offline`, and a 507 that says why is `homeFull`. A removed device has no status of its own yet."
+    - "JavaScript: before the first exchange since the library was opened ends it says Not synced yet, in the Library section only. A stopped library says to update the app, whatever the last exchange met."
