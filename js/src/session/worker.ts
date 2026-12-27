@@ -119,6 +119,12 @@ const ownerSlots = (engine: ColophonEngine): string[][] => {
   return plain<SlotInfo[]>(engine.run(e => e.slots())).map(s => s.controllers.map(c => c.id))
     .filter(ids => ids.every(id => active.some(c => c.id === id)) && ids.some(id => owners.some(c => c.id === id)));
 };
+/** The place in the library's history of the last change in what is sent to a home's `/authority`. */
+function lastSent(sent: Uint8Array): bigint | undefined {
+  const { entries } = (sent.length > 0 ? JSON.parse(new TextDecoder().decode(sent)) : {}) as { entries?: { body: string }[] };
+  const last = entries?.at(-1);
+  return last && BigInt((JSON.parse(atob(last.body)) as { seq: number }).seq);
+}
 /** A change that adds the key `id` and does nothing else that can be told from here. */
 const addsOnly = (c: WaitingChange, id: string): boolean => c.addsKeys.length === 1 && c.addsKeys[0]!.id === id && !c.recovery && !c.endsWriting && !c.homes
   && [c.admits, c.removes, c.widens, c.dropsKeys, c.homeEndpoints].every(list => list.length === 0);
@@ -149,6 +155,8 @@ export class SessionWorker {
   private journal = new SessionJournal();
   private journalLoaded = false;
   private lockedFlag = false;
+  /** Up to where each home took the changes offered to it since it last synced: `homes_hold` learns that only with a sync. */
+  private readonly took = new Map<string, bigint>();
   private revision = 0;
   private lastRevisions: Record<string, bigint> = {};
   private lastPhase: SessionPhase = { kind: 'opening' };
@@ -210,8 +218,11 @@ export class SessionWorker {
    */
   private async keep(stores: readonly Store[], owner: ColophonEngine, automatic = false): Promise<void> {
     try {
-      const known = this.engine?.run(e => e.homes_hold()) ?? [];
       const homes = plain<Home[]>(owner.run(e => e.homes()));
+      const known = [...(this.engine?.run(e => e.homes_hold()) ?? []), ...homes.flatMap(h => {
+        const seq = this.took.get(`${owner.account} ${h.id}`);
+        return seq === undefined ? [] : [new glue.HomeHolds(h.id, seq)];
+      })];
       const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
       const offer = owner.run(e => e.offer_change(stores.map(s => new glue.Store(s.path, s.bytes)), known));
       const waits = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
@@ -231,6 +242,8 @@ export class SessionWorker {
             waits.set(home, { until: this.nowMs + retryAfterSeconds * 1000, denied: false,
               problem: code?.startsWith('refused:') ? { kind: 'remoteCallRefused', code, retryAfterSeconds } : { kind: 'homeUnavailable', retryAfterSeconds } });
           }
+          const last = answer?.status === 200 ? lastSent(body) : undefined;
+          if (last !== undefined) this.took.set(`${owner.account} ${home}`, last);
           offer.answered(answer && new glue.HttpAnswer(answer.status, answer.headers.map(h => new glue.Header(h.name, h.value)), answer.body));
         }
         result = plain(offer.end());

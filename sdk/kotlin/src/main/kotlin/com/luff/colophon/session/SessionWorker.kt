@@ -28,6 +28,7 @@ import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.ExchangeStep
 import com.luff.colophon.ExchangeStepKind
 import com.luff.colophon.Home
+import com.luff.colophon.HomeHolds
 import com.luff.colophon.HttpRequest
 import com.luff.colophon.HttpAnswer
 import com.luff.colophon.CallTarget
@@ -132,6 +133,13 @@ internal suspend fun memberReadiness(member: AccountMember?, nowMs: Long, namesp
     return (if (lost && readable.isEmpty()) SessionPhase.Denied else SessionPhase.Ready) to readable
 }
 
+/** The place in the library's history of the last change in what is sent to a home's `/authority`. */
+private fun lastSent(sent: ByteArray): ULong? {
+    val last = (Json.obj(sent.toString(Charsets.UTF_8))?.get("entries") as? List<*>)?.lastOrNull() as? Map<*, *>
+    val body = last?.get("body") as? String ?: return null
+    return (Json.obj(String(Base64.getDecoder().decode(body), Charsets.UTF_8))?.get("seq") as? Number)?.toLong()?.toULong()
+}
+
 /** A refusal that carries the fresh snapshot so the facade shows what the person must now see. */
 internal class SessionRefusal(val snapshot: SessionSnapshot, val error: SessionError) : Exception(error.message)
 
@@ -177,6 +185,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         if (entry.denied) result.unauthorized = true
         return true
     }
+    /** Up to where each home, by library and home, took the changes offered to it ([keep]): the engine that syncs learns it only with a sync. */
+    private val tookOffer = HashMap<Pair<String, String>, ULong>()
     /** Homes [appointHomes] appointed while this session runs, beside the configuration's: the exchange reaches them at once. */
     private val appointedHomes = ArrayList<HomeConfiguration>()
     /** Every home this session may reach: the configuration's, then those appointed since it started. */
@@ -231,8 +241,9 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
      */
     private suspend fun keep(stores: List<Store>, owner: ColophonEngine, automatic: Boolean = false) {
         try {
-            val known = engine?.run { it.homesHold() }.orEmpty()
             val homes = owner.run { it.homes() }
+            val known = engine?.run { it.homesHold() }.orEmpty() +
+                homes.mapNotNull { home -> tookOffer[owner.account to home.id]?.let { HomeHolds(home.id, it) } }
             val end = System.nanoTime() + HomeLimits.OFFER_TIME_MS * 1_000_000
             val waits = HashMap<String, Retry>()
             val result = owner.run { it.offerChange(stores, known) }.use { offer ->
@@ -248,6 +259,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                         val problem = refusal.code?.takeIf { it.startsWith("refused:") }?.let { HomeProblem.RemoteCallRefused(it, wait) } ?: HomeProblem.HomeUnavailable(wait)
                         waits[request.home] = Retry(nowMs + wait * 1000L, HomeIssue(request.home, problem))
                     }
+                    if (answer?.status?.toInt() == 200) lastSent(request.body)?.let { tookOffer[owner.account to request.home] = it }
                     offer.answered(answer)
                 }
                 offer.end()
