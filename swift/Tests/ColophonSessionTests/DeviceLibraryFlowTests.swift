@@ -2985,7 +2985,7 @@ import ColophonHosts
         // Not by the name of the one other device that is left.
         func stays() -> LibraryKey? { flow.keys.first { $0.id == key } }
         #expect(stays()?.name == "Tablet" && stays()?.isOfRemovedDevice == true)
-        #expect(flow.keys.filter(\.isOfRemovedDevice).count == 1)
+        #expect(flow.keys.filter { $0.isOfRemovedDevice }.count == 1)
 
         home.answer = nil
         await session.lock()
@@ -2998,7 +2998,7 @@ import ColophonHosts
         #expect(flow.notice == nil && stays() == nil, "\(String(describing: flow.notice))")
         // A later key of that name was never the removed device's.
         try await session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
-        #expect(session.libraryKeys.contains { $0.label == "Tablet" } && !flow.keys.contains(where: \.isOfRemovedDevice))
+        #expect(session.libraryKeys.contains { $0.label == "Tablet" } && !flow.keys.contains { $0.isOfRemovedDevice })
         await session.lock()
     }
 
