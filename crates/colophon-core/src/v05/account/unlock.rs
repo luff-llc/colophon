@@ -369,7 +369,7 @@ impl Account {
             },
             None,
             None,
-            Some(std::sync::Arc::new(std::sync::Mutex::new(verified))),
+            Some(verified),
             self.modules(),
         )?;
         self.fold_seed.clear();
