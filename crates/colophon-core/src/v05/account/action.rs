@@ -71,6 +71,8 @@ pub struct ActionInfo {
     pub heads: Vec<(String, String)>,
     /// What the action is, for display.
     pub name: String,
+    /// Of a change written again ([`Account::unsent_changes`]): its old ID and the new one.
+    pub again: Option<Box<(String, String)>>,
 }
 
 fn member_add(request: &[u8], terms: Value) -> Value {
@@ -307,6 +309,21 @@ impl PendingAction {
             },
             Stage::Prf(_) => &[],
         }
+    }
+
+    /// Note which change this writes again.
+    pub(super) fn writes_again(&mut self, old: &str) -> Result<()> {
+        let new = self.record_id().ok_or_else(|| Failure::Unavailable("the write has no ID".into()))?;
+        self.info.again = Some(Box::new((old.to_owned(), new)));
+        Ok(())
+    }
+
+    /// The ID of the record a write makes.
+    fn record_id(&self) -> Option<String> {
+        let Stage::Sign(stage) = &self.stage else { return None };
+        let Work::Operation(write) = &stage.work else { return None };
+        let name = write.path().rsplit('/').next()?;
+        Some(name.strip_suffix(".json")?.split_once('-')?.1.to_owned())
     }
 
     pub(crate) fn makes_an_entry(&self) -> bool {
@@ -1655,14 +1672,7 @@ impl Account {
             )?;
         }
         let declared = self.d.auth.kinds(namespace).is_some();
-        if let Some(module) = self.modules().module(namespace).filter(|_| !declared) {
-            if let Some(spec) = module.operation_spec(kind) {
-                require(
-                    module.validate_input(&spec.input_schema, &payload),
-                    "the payload does not match the operation schema",
-                )?;
-            }
-        }
+        self.check_module_form(namespace, kind, &payload)?;
         let latest = self.d.auth.latest_epoch(namespace);
         if latest == 0
             || self
@@ -1763,6 +1773,14 @@ impl Account {
         let mut action = self.pending_for("write", Work::Operation(Box::new(prepared)), steps);
         action.first_group_in = first_group.then(|| namespace.to_owned());
         Ok(Ok(action))
+    }
+
+    /// The form a module asks of an operation of its own.
+    pub(super) fn check_module_form(&self, namespace: &str, kind: &str, payload: &Value) -> Result<()> {
+        let declared = self.d.auth.kinds(namespace).is_some();
+        let module = self.modules().module(namespace).filter(|_| !declared);
+        let Some((module, spec)) = module.and_then(|m| Some((m, m.operation_spec(kind)?))) else { return Ok(()) };
+        require(module.validate_input(&spec.input_schema, payload), "the payload does not match the operation schema")
     }
 
     /// What a module asks of an operation of its own before it is signed, asked of a suggestion's child.

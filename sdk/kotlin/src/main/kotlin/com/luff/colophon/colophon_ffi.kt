@@ -1025,6 +1025,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot(
     ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_unsent(
+    ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_begin_upkeep(
@@ -1238,6 +1240,10 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_colophon_ffi_checksum_method_accountengine_tools_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_unsent_json(
+    ): Int
+    external fun uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json(
     ): Int
     external fun uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to(
     ): Int
@@ -1774,6 +1780,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_unlock_slot(`ptr`: Long,`index`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_begin_unsent(`ptr`: Long,`of`: RustBuffer.ByValue,`picked`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_update_kind(`ptr`: Long,`namespace`: RustBuffer.ByValue,`documentJson`: RustBuffer.ByValue,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Long
     external fun uniffi_colophon_ffi_fn_method_accountengine_begin_upkeep(`ptr`: Long,`signers`: RustBuffer.ByValue,`entropy`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1987,6 +1995,10 @@ internal object UniffiLib {
     external fun uniffi_colophon_ffi_fn_method_accountengine_tools_json(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_unlock_epochs_before_load(`ptr`: Long,`answers`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_unsent_json(`ptr`: Long,`of`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): RustBuffer.ByValue
+    external fun uniffi_colophon_ffi_fn_method_accountengine_unsent_refused_json(`ptr`: Long,`of`: RustBuffer.ByValue,`picked`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
     external fun uniffi_colophon_ffi_fn_method_accountengine_upkeep_falls_to(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
@@ -2977,6 +2989,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_unlock_slot() and 0xFFFF) != 56991) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_unsent() and 0xFFFF) != 15634) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_begin_update_kind() and 0xFFFF) != 23029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -3296,6 +3311,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() and 0xFFFF) != 45322) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() and 0xFFFF) != 46348) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_upkeep_falls_to() and 0xFFFF) != 12063) {
@@ -5667,6 +5688,14 @@ public interface AccountEngineInterface {
     fun `beginUnlockSlot`(`index`: kotlin.ULong): List<UnlockInput>
     
     /**
+     * Write again, as this key's own and with today's date, the oldest of `picked` that is left in `unsent_json` and
+     * fits, or none. Only when the person asks. Note `info().again` before storing the write, copy the chunks of a picked
+     * file from the other folder first, and call it again until there is none: `unsent_refused_json`
+     * then says why the rest was left. 32 bytes of entropy.
+     */
+    fun `beginUnsent`(`of`: Unsent, `picked`: List<UnsentPick>, `entropy`: kotlin.ByteArray): AccountAction?
+    
+    /**
      * Replace one kind with an additive higher version. Requires control. No entropy.
      */
     fun `beginUpdateKind`(`namespace`: kotlin.String, `documentJson`: kotlin.String, `signers`: List<kotlin.String>, `entropy`: kotlin.ByteArray): AccountAction
@@ -6274,6 +6303,23 @@ public interface AccountEngineInterface {
      * saved folds at once, and the host calls `load` next. The shares are wiped on every path.
      */
     fun `unlockEpochsBeforeLoad`(`answers`: List<EpochAnswer>): Changes
+    
+    /**
+     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
+     * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
+     * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
+     * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
+     * only didn't arrive yet looks the same.
+     */
+    fun `unsentJson`(`of`: Unsent): kotlin.String
+    
+    /**
+     * Which of `picked` `begin_unsent` passed over, and why (JSON: by ID, `code` and `detail`, as `refused` in
+     * `unsent_json`, and `newer` where something newer was written than the person was shown). Ask once it has no next.
+     */
+    fun `unsentRefusedJson`(`of`: Unsent, `picked`: List<UnsentPick>): kotlin.String
     
     /**
      * Whether the library's upkeep falls to the device of `key` now. The owners' devices take
@@ -7222,6 +7268,29 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterULong.lower(`index`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Write again, as this key's own and with today's date, the oldest of `picked` that is left in `unsent_json` and
+     * fits, or none. Only when the person asks. Note `info().again` before storing the write, copy the chunks of a picked
+     * file from the other folder first, and call it again until there is none: `unsent_refused_json`
+     * then says why the rest was left. 32 bytes of entropy.
+     */
+    @Throws(AccountException::class)override fun `beginUnsent`(`of`: Unsent, `picked`: List<UnsentPick>, `entropy`: kotlin.ByteArray): AccountAction? {
+            return FfiConverterOptionalTypeAccountAction.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_begin_unsent(
+        it,
+        
+        FfiConverterTypeUnsent.lower(`of`),
+        FfiConverterSequenceTypeUnsentPick.lower(`picked`),
+        FfiConverterByteArray.lower(`entropy`),_status)
 }
     }
     )
@@ -9234,6 +9303,50 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
         it,
         
         FfiConverterSequenceTypeEpochAnswer.lower(`answers`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * What an earlier key of this device wrote and the library never took (JSON): `changes`, oldest first, each with its
+     * `id`, `namespace`, `kind`, `payload`, `suggestion`, `created`, `needs` (the IDs that have to go with it), `newer`
+     * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
+     * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
+     * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
+     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
+     * only didn't arrive yet looks the same.
+     */
+    @Throws(AccountException::class)override fun `unsentJson`(`of`: Unsent): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_unsent_json(
+        it,
+        
+        FfiConverterTypeUnsent.lower(`of`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Which of `picked` `begin_unsent` passed over, and why (JSON: by ID, `code` and `detail`, as `refused` in
+     * `unsent_json`, and `newer` where something newer was written than the person was shown). Ask once it has no next.
+     */
+    @Throws(AccountException::class)override fun `unsentRefusedJson`(`of`: Unsent, `picked`: List<UnsentPick>): kotlin.String {
+            return FfiConverterString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(AccountException) { _status ->
+    UniffiLib.uniffi_colophon_ffi_fn_method_accountengine_unsent_refused_json(
+        it,
+        
+        FfiConverterTypeUnsent.lower(`of`),
+        FfiConverterSequenceTypeUnsentPick.lower(`picked`),_status)
 }
     }
     )
@@ -17599,6 +17712,11 @@ data class ActionInfo (
     val `kept`: List<kotlin.String>
     , 
     val `heads`: List<HeadRef>
+    , 
+    /**
+     * Of a change written again (`begin_unsent`): its old ID and the new one. Note both before storing the write.
+     */
+    val `again`: WrittenAgain?
     
 ){
     
@@ -17621,6 +17739,7 @@ public object FfiConverterTypeActionInfo: FfiConverterRustBuffer<ActionInfo> {
             FfiConverterBoolean.read(buf),
             FfiConverterSequenceString.read(buf),
             FfiConverterSequenceTypeHeadRef.read(buf),
+            FfiConverterOptionalTypeWrittenAgain.read(buf),
         )
     }
 
@@ -17630,7 +17749,8 @@ public object FfiConverterTypeActionInfo: FfiConverterRustBuffer<ActionInfo> {
             FfiConverterSequenceString.allocationSize(value.`owedNamespaces`) +
             FfiConverterBoolean.allocationSize(value.`walkIncomplete`) +
             FfiConverterSequenceString.allocationSize(value.`kept`) +
-            FfiConverterSequenceTypeHeadRef.allocationSize(value.`heads`)
+            FfiConverterSequenceTypeHeadRef.allocationSize(value.`heads`) +
+            FfiConverterOptionalTypeWrittenAgain.allocationSize(value.`again`)
     )
 
     override fun write(value: ActionInfo, buf: ByteBuffer) {
@@ -17640,6 +17760,7 @@ public object FfiConverterTypeActionInfo: FfiConverterRustBuffer<ActionInfo> {
             FfiConverterBoolean.write(value.`walkIncomplete`, buf)
             FfiConverterSequenceString.write(value.`kept`, buf)
             FfiConverterSequenceTypeHeadRef.write(value.`heads`, buf)
+            FfiConverterOptionalTypeWrittenAgain.write(value.`again`, buf)
     }
 }
 
@@ -23287,6 +23408,100 @@ public object FfiConverterTypeUnlockSecret: FfiConverterRustBuffer<UnlockSecret>
 
 
 /**
+ * What the host knows of its earlier keys. `earlier`: their IDs, from this device's own store, never from names or
+ * the library's history. `apart` and `apart_files`: records these keys wrote that are kept in another folder, and
+ * the paths of the file chunks there. `again`: what was written again so far.
+ */
+data class Unsent (
+    val `earlier`: List<kotlin.String>
+    , 
+    val `apart`: List<Store>
+    , 
+    val `apartFiles`: List<kotlin.String>
+    , 
+    val `again`: List<WrittenAgain>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeUnsent: FfiConverterRustBuffer<Unsent> {
+    override fun read(buf: ByteBuffer): Unsent {
+        return Unsent(
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceTypeStore.read(buf),
+            FfiConverterSequenceString.read(buf),
+            FfiConverterSequenceTypeWrittenAgain.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: Unsent) = (
+            FfiConverterSequenceString.allocationSize(value.`earlier`) +
+            FfiConverterSequenceTypeStore.allocationSize(value.`apart`) +
+            FfiConverterSequenceString.allocationSize(value.`apartFiles`) +
+            FfiConverterSequenceTypeWrittenAgain.allocationSize(value.`again`)
+    )
+
+    override fun write(value: Unsent, buf: ByteBuffer) {
+            FfiConverterSequenceString.write(value.`earlier`, buf)
+            FfiConverterSequenceTypeStore.write(value.`apart`, buf)
+            FfiConverterSequenceString.write(value.`apartFiles`, buf)
+            FfiConverterSequenceTypeWrittenAgain.write(value.`again`, buf)
+    }
+}
+
+
+
+/**
+ * A change to write again, with the mark of what the person was shown it goes over (`newer.mark`), if there was any.
+ */
+data class UnsentPick (
+    val `id`: kotlin.String
+    , 
+    val `over`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeUnsentPick: FfiConverterRustBuffer<UnsentPick> {
+    override fun read(buf: ByteBuffer): UnsentPick {
+        return UnsentPick(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: UnsentPick) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterOptionalString.allocationSize(value.`over`)
+    )
+
+    override fun write(value: UnsentPick, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterOptionalString.write(value.`over`, buf)
+    }
+}
+
+
+
+/**
  * Progress of the integrity audit.
  */
 data class VerifyProgress (
@@ -23681,6 +23896,48 @@ public object FfiConverterTypeWritten: FfiConverterRustBuffer<Written> {
             FfiConverterSequenceTypeStore.write(value.`stores`, buf)
             FfiConverterTypeChanges.write(value.`changes`, buf)
             FfiConverterOptionalByteArray.write(value.`artifact`, buf)
+    }
+}
+
+
+
+/**
+ * A change an earlier key of this device made and the library never took, by its ID, and the ID it was written
+ * again under.
+ */
+data class WrittenAgain (
+    val `old`: kotlin.String
+    , 
+    val `new`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWrittenAgain: FfiConverterRustBuffer<WrittenAgain> {
+    override fun read(buf: ByteBuffer): WrittenAgain {
+        return WrittenAgain(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WrittenAgain) = (
+            FfiConverterString.allocationSize(value.`old`) +
+            FfiConverterString.allocationSize(value.`new`)
+    )
+
+    override fun write(value: WrittenAgain, buf: ByteBuffer) {
+            FfiConverterString.write(value.`old`, buf)
+            FfiConverterString.write(value.`new`, buf)
     }
 }
 
@@ -26967,6 +27224,38 @@ public object FfiConverterOptionalTypeStatus: FfiConverterRustBuffer<Status?> {
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeWrittenAgain: FfiConverterRustBuffer<WrittenAgain?> {
+    override fun read(buf: ByteBuffer): WrittenAgain? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWrittenAgain.read(buf)
+    }
+
+    override fun allocationSize(value: WrittenAgain?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWrittenAgain.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WrittenAgain?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWrittenAgain.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeGatewayAccessState: FfiConverterRustBuffer<GatewayAccessState?> {
     override fun read(buf: ByteBuffer): GatewayAccessState? {
         if (buf.get().toInt() == 0) {
@@ -28575,6 +28864,34 @@ public object FfiConverterSequenceTypeUnlockSecret: FfiConverterRustBuffer<List<
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeUnsentPick: FfiConverterRustBuffer<List<UnsentPick>> {
+    override fun read(buf: ByteBuffer): List<UnsentPick> {
+        val len = buf.getInt()
+        return List<UnsentPick>(len) {
+            FfiConverterTypeUnsentPick.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<UnsentPick>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeUnsentPick.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<UnsentPick>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeUnsentPick.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeWebSocketEffect: FfiConverterRustBuffer<List<WebSocketEffect>> {
     override fun read(buf: ByteBuffer): List<WebSocketEffect> {
         val len = buf.getInt()
@@ -28621,6 +28938,34 @@ public object FfiConverterSequenceTypeWritten: FfiConverterRustBuffer<List<Writt
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeWritten.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWrittenAgain: FfiConverterRustBuffer<List<WrittenAgain>> {
+    override fun read(buf: ByteBuffer): List<WrittenAgain> {
+        val len = buf.getInt()
+        return List<WrittenAgain>(len) {
+            FfiConverterTypeWrittenAgain.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WrittenAgain>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWrittenAgain.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WrittenAgain>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWrittenAgain.write(it, buf)
         }
     }
 }

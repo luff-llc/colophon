@@ -54,6 +54,7 @@ import com.luff.colophon.Standing
 import com.luff.colophon.StandingKind
 import com.luff.colophon.StatusKind
 import com.luff.colophon.Store
+import com.luff.colophon.UnsentPick
 import com.luff.colophon.Written
 import com.luff.colophon.HomeStatus
 import com.luff.colophon.accountControllerJson
@@ -672,6 +673,40 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             made = true
         }
         made to build()
+    }
+
+    /** What an earlier key of this app wrote and the library never took. */
+    suspend fun unsentChanges(): UnsentChanges = gated {
+        unlockIfPossible()
+        val engine = engine?.takeIf { !locked } ?: throw SessionError.NotReady()
+        val of = WrittenAgainFile(configuration.privateDirectory).unsent(earlierMembers())
+        if (of.earlier.isEmpty()) UnsentChanges() else UnsentChange.list(engine.run { it.unsentJson(of) })
+    }
+
+    private fun earlierMembers() = configuration.earlierMembers ?: throw SessionError.NotReady()
+
+    /** What came of [writeUnsent]: whether anything was written, and why the rest was left, by ID. */
+    class WroteUnsent(val made: Boolean, val refused: Map<String, UnsentChange.Refusal>, val snapshot: SessionSnapshot)
+
+    /** Writes the [picked] ones again, each as the person was shown it. */
+    suspend fun writeUnsent(picked: List<UnsentChange>): WroteUnsent = gated {
+        unlockIfPossible()
+        val engine = engine; val custody = memberCustody
+        if (engine == null || custody == null || locked) throw SessionError.NotReady()
+        val again = WrittenAgainFile(configuration.privateDirectory)
+        val earlier = earlierMembers()
+        val picks = picked.map { UnsentPick(it.id, it.newer?.mark) }
+        var made = false
+        // Each round writes one of them.
+        for (round in picks) {
+            engine.executeIfAny(custody, persistOn(null)) { e ->
+                withEntropy(32) { e.beginUnsent(again.unsent(earlier), picks, it) }
+                    ?.also { action -> again.note(action.info()?.again ?: throw SessionError.NotReady()) }
+            } ?: break
+            made = true
+        }
+        val refused = UnsentChange.refusals(engine.run { it.unsentRefusedJson(again.unsent(earlier), picks) })
+        WroteUnsent(made, refused, build())
     }
 
     // Host duties (§17.5)

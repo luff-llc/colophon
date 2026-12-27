@@ -334,6 +334,8 @@ class SessionConfiguration(
     val appVersion: String = "",
 ) {
     val libraryNamespaces: List<String> = libraryNamespaces ?: namespaces
+    /** The keys this app had before the one it has now, from its own store: what they wrote is its own. */
+    internal var earlierMembers: List<String>? = listOf()
 }
 
 /**

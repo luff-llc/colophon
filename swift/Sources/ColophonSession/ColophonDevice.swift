@@ -32,6 +32,7 @@ public struct DeviceApp: Sendable {
             deviceSecrets: keychain.secrets, now: now)
         configuration.scheduler = scheduler
         configuration.appName = appName
+        configuration.earlierMembers = try? keychain.earlierMembers()
         return configuration
     }
 }
