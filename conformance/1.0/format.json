@@ -1,6 +1,6 @@
 {
   "format": "1.0",
-  "reads": 7,
+  "reads": 9,
   "state": "candidate",
   "open": [],
   "markers": {
@@ -40,6 +40,7 @@
     "colophon/notes-import-run/1": "derived",
     "colophon/notes-import/1": "derived",
     "colophon/notes-prefix/1": "derived",
+    "colophon/opening-screen/1": "local",
     "colophon/operation-id/3": "derived",
     "colophon/operation/5": "signed",
     "colophon/pair-code/5": "derived",
@@ -52,6 +53,7 @@
     "colophon/reading.saved/source/1": "derived",
     "colophon/receipt/5": "signed",
     "colophon/recovery/3": "derived",
+    "colophon/relay/3": "carried",
     "colophon/request-check/2": "derived",
     "colophon/request/5": "signed",
     "colophon/rule/1": "carried",
@@ -86,7 +88,74 @@
       "vault"
     ],
     "retiringInPart": {},
-    "retiring": []
+    "retiring": [],
+    "fieldsRule": "The fields of the entries that are not of the law, beside the header's. Each has the required ones and no others but the optional. What the first entry holds is in `conformance/1.0/founding`, and an entry of the law in `lawEntry`.",
+    "fields": {
+      "endSessions": {
+        "required": [
+          "member"
+        ],
+        "optional": []
+      },
+      "keyring": {
+        "required": [
+          "keyring"
+        ],
+        "optional": []
+      },
+      "kind.update": {
+        "required": [
+          "namespace",
+          "document"
+        ],
+        "optional": []
+      },
+      "library.combined": {
+        "required": [
+          "into",
+          "address",
+          "at"
+        ],
+        "optional": [
+          "label"
+        ]
+      },
+      "namespace.add": {
+        "required": [
+          "namespaces",
+          "epochs"
+        ],
+        "optional": []
+      },
+      "rekey": {
+        "required": [
+          "epochs"
+        ],
+        "optional": []
+      },
+      "renew": {
+        "required": [
+          "member",
+          "shares"
+        ],
+        "optional": []
+      },
+      "vault": {
+        "required": [
+          "vault",
+          "slots",
+          "previousVault"
+        ],
+        "optional": []
+      }
+    }
+  },
+  "vault": {
+    "when": "A change of law that no longer names a key which can open the vault takes that key's ways in away. No section key is made from then on until a `vault` entry gives the library a new vault. While no such key is out, a `vault` entry is malformed.",
+    "by": "Whom the law permits the act `vault`, as many together as it asks. One of them may read alone or change the law alone, as for a section key.",
+    "holds": "Two keys that nobody in the library has used, 1 to `slots` ways in for keys that the library's own law names, one of them for a signer, and the old vault's key sealed to the new vault. What that seal holds no reader can check.",
+    "keyring": "A `keyring` entry repeats the library's keyring but for `slots`, or it is malformed. The keyring is what the first entry said: its keys stay for good. A change of law adds each key that `use`, `sensitive` or `amend` names and that has a descriptor, with the one role `approve`, takes out each added key that the law no longer names anywhere, and changes no way in but those it takes away. Its keys are in the order of their IDs. A `vault` entry replaces `vault` and `slots`.",
+    "ways": "In `slots` every way in that is there stays, though its `label` may change, and a new one is for keys that the library's own law names."
   },
   "lawEntry": {
     "header": [
@@ -389,6 +458,8 @@
     "refused:clockJump",
     "refused:invalidPayload",
     "refused:duplicateID",
+    "refused:outOfScope",
+    "refused:budgetSpent",
     "held:unavailable",
     "held:authorityBehind",
     "held:revokedBackdated"
@@ -453,9 +524,12 @@
     "conformance/1.0/import",
     "conformance/1.0/law",
     "conformance/1.0/records",
+    "conformance/chat-sign-in.json",
     "conformance/device",
-    "crates/colophon-law/conformance"
+    "crates/colophon-law/conformance",
+    "crates/colophon-rules/conformance/cedar-4.json"
   ],
+  "suitesRule": "Once the format is frozen, no file of these changes and none goes. A case may be added, for a rule that is there already. The two programs that read them are not among these: they may be mended, or judge more, and still have to answer every case.",
   "newKey": {
     "domain": "colophon-law/key/v1",
     "fields": [
@@ -714,7 +788,7 @@
       "A law in a later version of its language, which may name keys, accounts, grants and acts in forms this one refuses and bring keys of another form.",
       "An entry of a kind this version does not have, by any name.",
       "A rule for another engine, or in a later format.",
-      "A member written with a field or with terms this version does not have.",
+      "A member written with a field or with terms this version does not have, or `access` with such terms or shares.",
       "A rule's document with a field more.",
       "For one record alone: a header field, a `v` or a `colophon.` kind this version does not have."
     ],
@@ -732,7 +806,6 @@
     "rule": "What a second reader does not judge yet. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",
     "parts": {
       "access": "`access` in an entry of the law: more records or a later end for a member that is in.",
-      "entries": "Entries of the kinds `vault` and `keyring`: who may write them, their fields and what they do.",
       "foundedBefore": "A library founded before 1.0.",
       "linkByAccount": "A link signed by a key that speaks for its library through another account.",
       "oneFirstEntry": "Entries with no first one, or with several: which library they are.",
@@ -742,6 +815,10 @@
       "takeBack": "What `colophon.takeBack` does to the records of an import.",
       "terms": "A member's terms with `conditions`, `writes`, `depth` or, for a section, `kinds`: what they let it do."
     },
+    "recordResults": [
+      "refused:outOfScope",
+      "refused:budgetSpent"
+    ],
     "answers": [
       "amend",
       "amendStatement",
@@ -785,6 +862,7 @@
       "colophon/reading.saved/import/1",
       "colophon/reading.saved/source/1",
       "colophon/recovery/3",
+      "colophon/relay/3",
       "colophon/session-frame/6",
       "colophon/session-key/6",
       "colophon/session/5",
@@ -798,7 +876,7 @@
       "colophon/vault/4"
     ],
     "more": [
-      "Live values.",
+      "Live values, which may also be `refused:caveatedLive`.",
       "Sessions, links and calls to a service, and what a home answers.",
       "Pairing, the vault, recovery and files."
     ]

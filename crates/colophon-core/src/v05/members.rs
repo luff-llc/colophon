@@ -690,8 +690,14 @@ impl Widen {
     }
 
     pub fn parse_records(value: Value) -> Result<Vec<super::terms::RecordsEntry>> {
+        let mut unknown = Unknown::default();
+        let records = Self::read_records(value, &mut unknown)?;
+        unknown.check()?;
+        Ok(records)
+    }
+    fn read_records(value: Value, unknown: &mut Unknown) -> Result<Vec<super::terms::RecordsEntry>> {
         let terms = Terms::parse(serde_json::json!({"records": value}), TermsKind::Member)?;
-        terms.unknown().check()?;
+        unknown.0.extend(terms.unknown().0.iter().cloned());
         Ok(terms
             .records()
             .ok_or_else(|| malformed("widen needs records"))?
@@ -709,19 +715,19 @@ pub(crate) struct AccessChange {
 }
 
 impl AccessChange {
-    pub fn parse(mut fields: Obj) -> Result<Self> {
+    /// What it holds that this version does not know goes to `unknown`: whoever may not make the
+    /// entry at all is refused for that first.
+    pub fn parse(mut fields: Obj, unknown: &mut Unknown) -> Result<Self> {
         let member = fields.key_id("member")?;
         let expires_ms = match fields.opt_string("expires")? {
             Some(s) => Some(crate::v05::encoding::date(&s, "expires")?),
             None => None,
         };
         let records = match fields.opt_value("records")? {
-            Some(records) => Widen::parse_records(records)?,
+            Some(records) => Widen::read_records(records, unknown)?,
             None => Vec::new(),
         };
-        let mut unknown = Unknown::default();
-        let shares = parse_epochs(fields.array("shares")?, "shares", &mut unknown)?;
-        unknown.check()?;
+        let shares = parse_epochs(fields.array("shares")?, "shares", unknown)?;
         fields.finish_closed()?;
         require(
             !records.is_empty() || expires_ms.is_some(),

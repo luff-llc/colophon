@@ -174,7 +174,7 @@ enum Plan {
     /// A vault entry from a new seed.
     VaultEntry {
         new_seed: VaultSeed,
-        signer: String,
+        entry_signers: Vec<String>,
         seal: [u8; 32],
     },
     /// A transition that removes controllers and rotates at once.
@@ -1142,6 +1142,17 @@ impl Account {
         plans: Option<Vec<SlotPlan>>,
         entropy: [u8; 32],
     ) -> Result<PendingAction> {
+        self.begin_rotate_vault_with_signers(&[signer.to_string()], new_seed, plans, entropy)
+    }
+
+    /// The same, signed by all whom the law asks of the act `vault` (in a 1.0 library).
+    pub fn begin_rotate_vault_with_signers(
+        &self,
+        entry_signers: &[String],
+        new_seed: [u8; 32],
+        plans: Option<Vec<SlotPlan>>,
+        entropy: [u8; 32],
+    ) -> Result<PendingAction> {
         self.require_writable()?;
         require(
             self.d.auth.state().vault_retiring(),
@@ -1182,7 +1193,7 @@ impl Account {
             builds,
             Plan::VaultEntry {
                 new_seed: new,
-                signer: signer.to_string(),
+                entry_signers: entry_signers.to_vec(),
                 seal,
             },
         )
@@ -1281,7 +1292,7 @@ impl Account {
             }
             Plan::VaultEntry {
                 new_seed,
-                signer,
+                entry_signers,
                 seal,
             } => {
                 let old = self.current_seed()?;
@@ -1298,7 +1309,7 @@ impl Account {
                         previous_vault: previous.to_value(),
                     },
                     self.issue_ms(),
-                    &[signer],
+                    &entry_signers,
                 )?;
                 let mut a = self.batch_action("vault", batch);
                 if let Stage::Sign(s) = &mut a.stage {

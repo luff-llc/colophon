@@ -239,6 +239,8 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
         "revoke" => &["member", "kept", "heads", "epochs"],
         "endSessions" => &["member"],
         "genesis" => &["label", "namespaces", "keyring"],
+        "keyring" => &["keyring"],
+        "vault" => &["vault", "slots", "previousVault"],
         _ => return None,
     };
     // A 1.0 entry after the first may name the recording of the one before it.

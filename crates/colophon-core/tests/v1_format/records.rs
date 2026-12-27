@@ -188,6 +188,23 @@ pub fn cases(out: &mut Out) {
     a_second_epoch(out);
     nobody(out);
     not_admitted(out);
+    beyond_its_terms(out);
+}
+
+fn beyond_its_terms(out: &mut Out) {
+    const TERMS: &str = "A member's terms may let it write only records of some kinds, only those that meet conditions, or only so many. A record outside them is refused: outOfScope for its kind or what it says, budgetSpent once the number is reached.";
+    for (name, title, terms, verdict) in [
+        ("record-of-another-kind", "A record of a kind its writer's terms leave out", json!({"records": [{"namespace": NS, "access": "write", "kinds": ["other"]}]}), "refused:outOfScope"),
+        ("record-against-its-conditions", "A record that a condition of its writer's terms refuses", json!({"conditions": [{"eq": ["title", "yes"]}]}), "refused:outOfScope"),
+        ("record-over-its-number", "A record more than its writer's terms allow", json!({"writes": 0}), "refused:budgetSpent"),
+    ] {
+        let mut r = Records::new(title, TERMS, json!([card()]));
+        lets_in_until(&mut r.c, (&GUEST, &GUEST_A), "agent", "write", 95, terms);
+        r.c.one_reader = Some("terms");
+        r.add(&draft(&GUEST, 1, "card", text(&json!({"id": "a", "title": "no"}))), verdict);
+        let id = r.write(&PHONE, 2, "card", json!({"id": "b", "title": "no"}));
+        r.done(out, name, json!({"card": [row("b", &id, json!({"title": "no"}))]}), 0);
+    }
 }
 
 fn not_admitted(out: &mut Out) {

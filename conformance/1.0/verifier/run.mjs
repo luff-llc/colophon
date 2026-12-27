@@ -6,7 +6,7 @@ import { KIND, SUGGESTION, fold, foldGroups, kindAnswer, suggestionAnswer, unrea
 import { RECORD, RESULTS, readRecords } from "./records.mjs";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
+import { answer, FIELDS, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -170,7 +170,9 @@ let entries = 0;
 for (const file of cases) {
   const c = json(`../law/${file}`);
   entries += c.entries.length;
-  judge(file, c);
+  let part;
+  judge(file, c, (why) => (part = why));
+  expectSame(`${file}: what only one reader judges`, part ?? null, c.oneReader ?? null);
 }
 const shapes = Object.fromEntries(Object.entries(json("../format.json").statement.shapes));
 expectSame("the statement shapes listed", law.STATEMENTS, shapes);
@@ -194,7 +196,7 @@ expectSame("the bounds listed", BOUNDS, format.bounds);
 expectSame("the engines listed", Object.keys(RULE.engines), Object.keys(format.ruleEngines));
 const results = new Set(cases.flatMap((file) => (({ result, setAside }) => [result, ...Object.values(setAside)])(json(`../law/${file}`).expect)));
 expectSame("results that are not listed", [...results].filter((r) => !format.results.includes(r)), []);
-expectSame("what a record can be", RESULTS, format.recordResults);
+expectSame("what a record can be", RESULTS, format.recordResults.filter((r) => !format.oneReader.recordResults.includes(r)));
 // What this reader leaves to the other one is said, so that nobody takes it for judged twice.
 const text = readdirSync(at("./")).filter((f) => f !== "run.mjs").map((f) => readFileSync(at(f), "utf8")).join("\n");
 const { parts, answers: left, markers } = format.oneReader;
@@ -203,6 +205,7 @@ expectSame("the law's answers only one reader gives", [...unasked].sort(), left)
 expectSame("the markers only one reader reads", Object.entries(format.markers)
   .filter(([name, use]) => ["signed", "carried", "derived"].includes(use) && !format.requestCheck.label.startsWith(name) && !text.includes(`"${name}`) && !text.includes(`\`${name}`))
   .map(([name]) => name), markers);
+expectSame("the fields of the other entries listed", FIELDS, format.entries.fields);
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);

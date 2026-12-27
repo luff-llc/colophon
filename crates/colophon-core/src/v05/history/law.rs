@@ -1599,6 +1599,7 @@ impl State {
                 }) && ids.iter().any(|id| {
                     next.controller_in_law(id)
                         && next.permits_by_keys(std::slice::from_ref(id), "vault", at_ms)
+                        && (!next.is_v1() || next.controller_may_read(id, at_ms))
                 })
             }),
             "add another owner with a vault slot who can rotate the vault before removing this key",
@@ -2341,7 +2342,9 @@ impl State {
             retained.is_none() || law.is_some(),
             "only a change of law retains writing",
         )?;
-        let access = access_changes(given, law.is_some() || admits)?;
+        let mut unknown = crate::v05::Unknown::default();
+        let access = access_changes(given, law.is_some() || admits, &mut unknown)?;
+        let unread = unread.or(unknown.check().err());
         let rules = if law.is_some() { fields.opt_value("rules")? } else { None };
         let links = match fields.opt_value("links")? {
             None => Vec::new(),
@@ -2850,7 +2853,7 @@ fn later_ends(access: &[AccessChange]) -> Vec<(String, i64)> {
 }
 
 /// What an entry gives members already in (`access`).
-fn access_changes(value: Option<Value>, allowed: bool) -> Result<Vec<AccessChange>> {
+fn access_changes(value: Option<Value>, allowed: bool, unknown: &mut crate::v05::Unknown) -> Result<Vec<AccessChange>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -2861,7 +2864,7 @@ fn access_changes(value: Option<Value>, allowed: bool) -> Result<Vec<AccessChang
     require(!items.is_empty(), "an empty access list is left out")?;
     items
         .into_iter()
-        .map(|item| AccessChange::parse(Obj::new(item, "access[]")?))
+        .map(|item| AccessChange::parse(Obj::new(item, "access[]")?, unknown))
         .collect()
 }
 
@@ -2960,7 +2963,8 @@ impl State {
                 let request = self.recorded_request(&item)?;
                 points.extend([request.signing, request.agreement]);
             }
-            for change in access_changes(value.get("access").cloned(), true)? {
+            // Nothing waits that this version could not read whole.
+            for change in access_changes(value.get("access").cloned(), true, &mut Default::default())? {
                 given.insert(change.member);
             }
         }
