@@ -246,6 +246,50 @@ import ColophonHosts
         await session.lock()
     }
 
+    /// A collection a home goes on refusing holds up no other: the next one arrives with the same sync.
+    @Test func aRefusedAddHoldsUpNoOtherCollection() async throws {
+        let fixture = try Fixture()
+        var app = fixture.app("Adder", folder: true, transport: fixture.home)
+        app.deviceNamespaces = ["reading.saved", "connections", "reading.books"]
+        app.libraryNamespaces = ["reading.saved", "connections", "reading.books"]
+        try await fixture.createHostedLibrary(in: app)
+        let home = fixture.home
+        func held(_ space: String) -> Int { home.holds(prefix: "ops/").filter { $0.contains("/\(space)/") }.count }
+        func refuse(_ spaces: [String]) {
+            home.answer = { request in
+                guard request.method == .put, spaces.contains(where: { request.url.contains("/\($0)/") }) else { return nil }
+                return HttpAnswer(status: 507, headers: [], body: Data())
+            }
+        }
+        let flow = fixture.flow(app, named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session, "\(String(describing: flow.lastFailure))")
+        session.stopSync()
+        await session.drainSync()
+        try #require(await session.sync() == .synced, "\(session.homeIssues) \(session.homeFaults)")
+
+        refuse(["connections", "reading.books"])
+        let link = Data(#"{"id":"c","from":{"namespace":"reading.saved","kind":"item","id":"a"},"to":{"namespace":"reading.saved","kind":"item","id":"b"}}"#.utf8)
+        let first = await flow.add(try DomainCommand(namespace: "connections", kind: "connection", payloadJSON: link))
+        #expect(first == .added)
+        let second = await flow.add(try DomainCommand(namespace: "reading.books", kind: "addBook",
+                                                     payload: ["id": "one", "title": "Middlemarch", "creator": "George Eliot"]))
+        #expect(second == .added)
+        await flow.adding?.value
+        #expect(held("connections") == 0 && held("reading.books") == 0)
+
+        // They are tried in the order of their names, so the refused one comes first.
+        refuse(["connections"])
+        #expect(await session.sync() == .synced, "\(session.homeIssues) \(session.homeFaults)")
+        await flow.adding?.value
+        #expect(held("connections") == 0)
+        #expect(held("reading.books") == 1)
+        // Only the refused one waits before it is tried again.
+        #expect(flow.addedRefusals.values.map { $0.times } == [1])
+        #expect(flow.addingSession == nil)
+        await session.lock()
+    }
+
     /// The questions the SDK asked in a test, and the answer the person gives.
     @MainActor private final class Asked {
         var questions: [PersonQuestion] = []

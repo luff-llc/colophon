@@ -197,11 +197,13 @@ import os
     var app: DeviceApp
     /// The last change made in a collection this app doesn't open (`add`), until it is sent and closed.
     @ObservationIgnored var adding: Task<Void, Never>?
-    /// What an earlier `add` left unsent is being sent, or waits its turn to be (`sendAdded`); how often in a row a home
-    /// didn't take it, and when to try again.
+    /// The session `adding` has open on the library beside the app's own, and how many calls of `add` wait for their turn.
+    @ObservationIgnored var addingSession: ColophonSession?
+    @ObservationIgnored var addsWaiting = 0
+    /// What an earlier `add` left unsent is being sent, or waits its turn to be (`sendAdded`). For each collection's mark:
+    /// how often in a row a home didn't take what it holds, and when to try again.
     @ObservationIgnored var sendsAdded = false
-    @ObservationIgnored var addedRefusals = 0
-    @ObservationIgnored var addedAgain: ContinuousClock.Instant?
+    @ObservationIgnored var addedRefusals: [URL: (times: Int, again: ContinuousClock.Instant)] = [:]
     /// The question `add(_:askingPerson:)` has on screen, and how it is asked: always by the SDK, except in a test.
     @ObservationIgnored var askingPerson: Task<Bool, any Error>?
     @ObservationIgnored var finishesAdding = false
@@ -4466,6 +4468,9 @@ import os
             let removedMember = removed?.member ?? (leaving?.removedAtHome == true ? leaving?.memberID : nil)
             let push = await leaving?.forgetPush()
             await leaving?.lock()
+            // Nor may a record being added write on where the next library's records go. One opened from here on closes
+            // itself: the library is locked.
+            await addingSession?.lock()
             // A library this device selected but never received holds nothing to keep aside.
             var nothingHere = false
             if stuck != nil {
