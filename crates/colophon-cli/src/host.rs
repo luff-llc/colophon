@@ -1290,11 +1290,14 @@ impl Session {
     }
 
     fn sync_all(&mut self, env: &mut Env) -> CliResult<Synced> {
-        let mut told = self.came_second();
+        let (mut told, late) = (self.came_second(), self.engine.late_changes().len());
         let mut caught_up = self.exchange(env);
         // A change the home got too late is taken back here on the way, and the rest goes on without it.
-        if caught_up.as_ref().is_err_and(|e| e.reason() == "late") && self.tell_what_came_second(env, &mut told) {
-            caught_up = self.exchange(env);
+        if self.engine.late_changes().len() > late {
+            self.tell_what_came_second(env, &mut told);
+            if caught_up.as_ref().is_err_and(|e| e.reason() == "late") {
+                caught_up = self.exchange(env);
+            }
         }
         self.refused_that_stand(env)?;
         let mut out = caught_up?;
@@ -1316,18 +1319,15 @@ impl Session {
         Ok(out)
     }
 
-    /// Say which changes made here did not happen, unless `told` is what they were. Whether that was said.
-    fn tell_what_came_second(&self, env: &mut Env, told: &mut colophon_core::v05::account::CameSecond) -> bool {
+    /// Say which changes made here did not happen, unless `told` is what they were.
+    fn tell_what_came_second(&self, env: &mut Env, told: &mut colophon_core::v05::account::CameSecond) {
         let second = self.came_second();
-        if second == *told {
-            return false;
+        if second != *told {
+            if let Some(words) = crate::changes::second_words(self, &second) {
+                env.say(&words);
+            }
+            *told = second;
         }
-        let words = crate::changes::second_words(self, &second);
-        *told = second;
-        words.is_some_and(|words| {
-            env.say(&words);
-            true
-        })
     }
 
     /// What a preview shows: this computer's copy, as of its last sync.
