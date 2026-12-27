@@ -89,6 +89,8 @@ import Observation
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
+    /// Exchanges in a row that a home refused something in, or that left something for the next one.
+    @ObservationIgnored private var syncRefusals = 0
     @ObservationIgnored private var plannedDue: Int64?
     /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
     @ObservationIgnored private var schedulerChain: Task<Void, Never>?
@@ -1419,19 +1421,27 @@ import Observation
         schedule { await $0.resume(job); await $0.fire(job, .foreground) }
     }
 
+    /// How long to wait after the `times`th refusal in a row: a minute, doubled each time, at most half an hour.
+    nonisolated static func refusedRetry(_ times: Int, jitter: Double) -> Duration {
+        .milliseconds(Int64(min(1_800, 60 * pow(2, Double(min(max(times, 1), 10) - 1))) * jitter * 1_000))
+    }
+
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
     /// home says when something changed. Without one, the fallback poll, in the foreground only. A failure backs off
     /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
+    /// A refusal is asked again slowly (`refusedRetry`): a home that has room again, or is paid for, doesn't say so.
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
-        let ok = await sync() != .failed
+        let outcome = await sync()
         guard syncOn else { return .idle }
-        if phase.isStopped { syncFailures = 0; return .idle }
-        syncFailures = ok ? 0 : syncFailures + 1
-        if ok {
-            if homesLive { return .idle }
-            let poll = duties.pollInterval
-            return .after(min(poll, livePollCeiling ?? poll), inBackground: false)
+        if phase.isStopped { syncFailures = 0; syncRefusals = 0; return .idle }
+        syncFailures = outcome == .failed ? syncFailures + 1 : 0
+        if outcome != .failed {
+            var refused: Duration?
+            if case .refused = outcome { syncRefusals += 1; refused = Self.refusedRetry(syncRefusals, jitter: .random(in: 0.5...1)) } else { syncRefusals = 0 }
+            if homesLive { return refused.map { .after($0, inBackground: false) } ?? .idle }
+            let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
+            return .after(min(poll, refused ?? poll), inBackground: false)
         }
         let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
         return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)

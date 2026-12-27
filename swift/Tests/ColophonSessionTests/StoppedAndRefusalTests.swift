@@ -345,6 +345,28 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
     }
 
+    /// A home that refused is asked again after a while, also on a live stream, which says nothing when there is room again.
+    @Test(arguments: [false, true]) func aRefusalIsAskedAgainSlowly(live: Bool) async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        try #require(await device.session.syncNow(), "\(device.session.homeIssues)")
+        home.answer = { _ in HttpAnswer(status: 402, headers: [], body: Data()) }
+        device.session.homesLive = live
+        device.session.startSync()
+        guard case .after(let wait, inBackground: false) = await device.session.syncPass() else {
+            Issue.record("nothing asks again")
+            return
+        }
+        #expect(wait >= .seconds(30) && wait <= .seconds(1_800), "\(wait)")
+        home.answer = nil
+        let next = await device.session.syncPass()
+        #expect(live ? next == .idle : next == .after(device.session.duties.pollInterval, inBackground: false), "\(next)")
+        device.session.stopSync()
+        #expect([1, 2, 5, 6, 7, 1_000].map { ColophonSession.refusedRetry($0, jitter: 1) }
+            == [60, 120, 960, 1_800, 1_800, 1_800].map { Duration.seconds($0) })
+    }
+
     /// A home that went back, or that names another history, was not synced with, and says so until it is right again.
     @Test(arguments: [(.earlier, .rollback), (.other, .fork)] as [(SimHome.WrongHead, ExchangeFaultKind)])
     func aHomeWithAnotherHistoryDidNotSync(head: SimHome.WrongHead, kind: ExchangeFaultKind) async throws {
