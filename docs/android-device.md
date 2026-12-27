@@ -209,6 +209,14 @@ when another device had answered otherwise (`SuggestionChanged`, `AppChoiceSplit
 shows its own default-app or book suggestions asks for `library` or `reading.books` among its namespaces. `canAccept` is true only for a row whose `line`
 says what a yes would do; every row can be declined. Names and text from whoever suggested it show as plain text.
 
+## Looking into a part the app doesn't open
+
+`flow.look(namespace) { session -> … }` reads one part of the library once: a second session with that part alone, in a
+folder of its own, closed afterwards. It answers `LookOutcome.Looked`, `NeedsAccess`, `Unavailable` or `Failed`, and
+never asks for or widens access. On Android each app keeps only its own records, so a look needs the library's home the
+first time; later it answers from what it kept when the home can't be reached. What it kept is deleted once the access
+ends or the person leaves the library. Swift has no such call yet.
+
 ## Chat apps through the relay
 
 `ChatGateway(relay, app, store, scope, library = libraryId) { body, from -> reply }` is the device side

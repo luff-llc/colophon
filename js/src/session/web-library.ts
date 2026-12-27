@@ -18,6 +18,7 @@ import { LetInWords, LibraryFlowWords, when } from './library-words.js';
 import { findHostedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 import { LibraryOutbox, type OutboxItem, type OutboxTicket } from './outbox.js';
 import { reasonWords } from './reasons.js';
+import { LibraryLooks, type LookOutcome } from './look.js';
 import { ColophonSession } from './session.js';
 import { attachPageEvents, LibraryScheduler } from './scheduler.js';
 import { MeetingPlace, ShortCode } from './short-code.js';
@@ -45,6 +46,12 @@ export interface WebLibraryHandle {
   write(command: DomainCommand, options?: LibraryWriteOptions): Promise<OutboxTicket>;
   /** The page's one library: its outbox, its scheduler, and `setPlaying` for a player. */
   readonly library: Library;
+  /**
+   * Reads a part of the library this app doesn't open, once: beside the open library, in databases of its own, closed
+   * afterwards (`LibraryLooks.look`). It never asks for or widens access: `needsAccess` means the person gives this
+   * browser access on a device that has the library's key. `read`'s session refuses writes and must not be kept.
+   */
+  look<T>(namespace: string, read: (session: ColophonSession) => T | Promise<T>): Promise<LookOutcome<T>>;
   /** This browser leaves the library: its key and what it keeps are deleted, and the first screen shows in every tab. The library lists this browser until a device removes it. */
   leave(): Promise<void>;
 }
@@ -313,6 +320,15 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   const saidKey = `${options.storagePrefix}.said`;
   const discardedKey = `${options.storagePrefix}.discarded`;
   const database = (id: string, store: typeof stores[number]) => `${options.storagePrefix}-${id}-${store}`;
+  /** The parts an attempt looked into, whose databases go with it. */
+  const lookedKey = (id: string) => `${options.storagePrefix}.looked.${id}`;
+  const lookedParts = (id: string): string[] => {
+    try {
+      const parts: unknown = JSON.parse(localStorage.getItem(lookedKey(id)) ?? '[]');
+      return Array.isArray(parts) ? parts.filter((part): part is string => typeof part === 'string') : [];
+    } catch { return []; }
+  };
+  const lookDatabases = (id: string, part: string) => [`${options.storagePrefix}-${id}-look-${part}-records`, `${options.storagePrefix}-${id}-look-${part}-private`] as const;
   const notice = document.createElement('p');
   notice.setAttribute('role', 'status');
   const action = (label: string, run: () => void, variant: WebButtonVariant, id: string): WebLibraryAction => ({ label, run, variant, id });
@@ -370,12 +386,13 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
    */
   const removeDiscarded = async (): Promise<boolean> => {
     const removed = await Promise.all(discardedAttempts().map(async id => {
-      const deleted = await Promise.all(stores.map(store => new Promise<boolean>(resolve => {
-        const request = indexedDB.deleteDatabase(database(id, store));
+      const deleted = await Promise.all([...stores.map(store => database(id, store)), ...lookedParts(id).flatMap(part => lookDatabases(id, part))].map(name => new Promise<boolean>(resolve => {
+        const request = indexedDB.deleteDatabase(name);
         request.onsuccess = () => resolve(true);
         request.onerror = () => resolve(false);
       })));
       if (!deleted.every(Boolean)) return false;
+      localStorage.removeItem(lookedKey(id));
       saveDiscarded(discardedAttempts().filter(other => other !== id));
       return true;
     }));
@@ -701,8 +718,24 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
         notice: pageNotice,
       }));
     };
+    const looks = new LibraryLooks(session, {
+      open: async part => {
+        // Named before anything is stored, so leaving always finds it.
+        localStorage.setItem(lookedKey(locator.id), JSON.stringify([...new Set([...lookedParts(locator.id), part])]));
+        const [records, saved] = lookDatabases(locator.id, part);
+        const medium = await IndexedDBMedium.open(records);
+        const privateStore = new IndexedDBPrivateStore(saved);
+        return { medium, privateStore, close: async () => { medium.close(); await privateStore.close(); } };
+      },
+      remove: async part => {
+        if (!lookedParts(locator.id).includes(part)) return;
+        for (const name of lookDatabases(locator.id, part)) await IndexedDBMedium.destroy(name);
+        localStorage.setItem(lookedKey(locator.id), JSON.stringify(lookedParts(locator.id).filter(p => p !== part)));
+      },
+    });
     const handle: WebLibraryHandle = {
       address,
+      look: (part, read) => looks.look(part, read),
       page: () => { if (!pageRoot.hasChildNodes()) drawPage(); return pageRoot; },
       write: (command, writeOptions) => library.write(command, writeOptions),
       library,

@@ -306,6 +306,21 @@ class DeviceLibraryFlow(
         }
     }
 
+    private val looking = LibraryLooking { app }
+
+    /**
+     * Reads [namespace] once, a part of the library this app doesn't open: beside the open session, in a session and a
+     * folder of its own, closed afterwards. It asks the home first, for a few seconds at most, unless it did so in the
+     * last five minutes, and otherwise answers from what an earlier look kept. When the app opens the part itself,
+     * [read] gets the open session. A look never asks for or widens access: [LookOutcome.NeedsAccess] means the person
+     * gives it on a device that has the library's key.
+     *
+     * Each app on Android keeps only its own records, so in a library without a home there is nothing here to read of a
+     * part the app doesn't open: the answer is [LookOutcome.Unavailable]. [read]'s session refuses writes and must not be
+     * kept. Looks take turns, so [read] must not call [look].
+     */
+    suspend fun <T> look(namespace: String, read: suspend (ColophonSession) -> T): LookOutcome<T> = looking.look(namespace, { session }, read)
+
     fun dismissNotice() { _notice.value = null }
 
     // A library the person already has, beside the one here (catalog entry `library.journey`)

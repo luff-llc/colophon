@@ -1,5 +1,6 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.AccessKind
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AuthorityObjects
 import com.luff.colophon.ByteString
@@ -181,6 +182,12 @@ class DeviceApp(
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
             additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler, appName = appName, appVersion = appVersion)
             .also { it.earlierMembers = ColophonDevice.earlierMembers(this) }
+
+    /** This app's member over one part alone, for reading, with records and files of its own ([LibraryLooking]). */
+    internal fun lookingConfiguration(part: String, records: RecordMedium, directory: File, homes: List<HomeConfiguration>) =
+        SessionConfiguration(memberLabel = memberLabel, memberKind = AccountMemberKind.DEVICE, namespaces = listOf(part),
+            access = setOf(AccessKind.READ), medium = records, privateDirectory = directory, keys = memberKeys,
+            ownerController = ColophonDevice.NoOwner, homes = homes, deviceSecrets = deviceSecrets, now = now, appName = appName, appVersion = appVersion)
 }
 
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
@@ -451,6 +458,8 @@ object ColophonDevice {
         }
         note?.let { app.deviceSecrets.remove(it.account) }
         app.notes.clear()
+        // After the note: a look still running finds the library gone and deletes what it writes from here on.
+        LibraryLooking.folder(app).deleteRecursively()
     }
 
     // A library removed this app's key
@@ -671,7 +680,7 @@ object ColophonDevice {
         try { body() } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
     /** A session that holds no owner controller (joining, leaving). */
-    private object NoOwner : AsyncKeyProvider {
+    internal object NoOwner : AsyncKeyProvider {
         override suspend fun publicKeys(): KeyPublicPoints = throw SessionError.OwnerRequired()
         override suspend fun sign(body: ByteArray): ByteArray = throw SessionError.OwnerRequired()
         override suspend fun sharedSecret(peer: ByteArray): SecretBytes = throw SessionError.OwnerRequired()

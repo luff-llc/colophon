@@ -19,6 +19,7 @@ export { ColophonSession } from './session.js';
 export { type ConfirmFinalSync, type InstalledModule, type ModuleChoices, type ModuleDocument, type ModulePreview, type Modules } from './modules.js';
 export { blobAvailability, blobData, downloadRequiredBlobs, prefetchBlob, putBlob, setBlobReference, type BlobAvailabilityState, type ColophonBlob } from './blobs.js';
 export { LibraryCatalog, type CatalogNamespace } from './library-catalog.js';
+export { LibraryLooks, type LookOutcome, type LookPlace, type LookPlaces } from './look.js';
 export * from './library-defaults.js';
 export * from './sharing.js';
 export { QueryRefusal } from './records-read.js';

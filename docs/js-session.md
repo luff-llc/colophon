@@ -514,6 +514,23 @@ answered the other way first, that an app's details and its place as the default
 homes couldn't confirm it yet. `suggestions.answer(rows, accept)` answers several and gives a `SuggestionAnswer` for each
 (`flow.words.suggestionAnswer`). `Suggestion.chatApp` says which chat app a suggestion was made for.
 
+### Looking into a part the app doesn't open
+
+`handle.look(namespace, read)` (`WebLibraryHandle`; `LibraryLooks` for an app with screens of its own) reads one part of
+the library once, for example what was read today, for a journal's suggestions. It opens a second session with that part
+alone, in databases of its own, asks the home when the last time was over five minutes ago, gives the session to `read`
+and closes it. The session refuses writes, so `read` returns values and keeps nothing else.
+
+| Outcome | Means |
+| --- | --- |
+| `looked` | `value` is what `read` returned. |
+| `needsAccess` | This browser may not read that part. The person gives it access on a device that has the library's key. |
+| `unavailable` | The library isn't open, doesn't keep that part, or has no home to read it from. |
+| `failed` | The read failed, or the part never reached this browser whole and its home couldn't be asked. |
+
+A look never asks for or widens access. What it kept is deleted at the first look after the access ended, and when the
+person leaves the library.
+
 ## Services and calls: provisioning a test rig by grant
 
 A session may ask for **services** (spec §10.1) beside or instead of namespaces: `services: [{ audience, purposes }]` in

@@ -180,7 +180,7 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** Homes [appointHomes] appointed while this session runs, beside the configuration's: the exchange reaches them at once. */
     private val appointedHomes = ArrayList<HomeConfiguration>()
     /** Every home this session may reach: the configuration's, then those appointed since it started. */
-    private val homeConfigurations: List<HomeConfiguration> get() = configuration.homes + appointedHomes
+    internal val homeConfigurations: List<HomeConfiguration> get() = configuration.homes + appointedHomes
     private suspend fun isStopped(engine: ColophonEngine): Boolean = engine.run { it.status() }.stopped != null
 
     // Gate
