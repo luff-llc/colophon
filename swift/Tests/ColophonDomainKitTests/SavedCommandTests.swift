@@ -34,7 +34,13 @@ func sourceManifest(original: [String: Any]? = blob(), metadata: [String: Any] =
         try await h.send(ns, "setAnswerVisibility", ["id":"visibility", "answer":"answer", "parents":[], "hidden":false])
         try await h.send(ns, "reviseConnection", ["id":"connection-root", "connection":"connection", "parents":[], "source":["item":"item", "source":source, "annotation":"a"], "target":["item":"item", "source":source], "relation":"related", "reason":"Context", "retracted":false])
         try await h.send(ns, "setMagazineSubscription", ["id":"subscription", "publication":"wired", "status":"active", "plan":"digital", "expect":NSNull()])
-        let queued = try await h.send(ns, "setQueue", ["items":["item"], "expect":NSNull()])
+        // Nobody can say who else opens a library without a home, so its queue isn't written. `ListeningQueueTests` has one.
+        let order = try SavedTestDispatch.command(kind: "setQueue", payload: jsonData(["items":["item"], "expect":NSNull()]))
+        do { _ = try await h.session.perform(order, observed: h.session.observedRevision); Issue.record("a queue without a home") }
+        catch let error as ColophonError {
+            guard case .denied(let code, _, let reason, _) = error else { throw error }
+            #expect(code == "denied:noHomeToSay" && reason == "noHomeToSay")
+        }
         let imageURL = "https://example.org/image.png"
         let candidateID = sha(try jsonData(["colophon/reading.saved/image/1", "item", source, 0, imageURL]))
         let candidate: [String: Any] = ["id":candidateID, "itemID":"item", "source":source, "index":0, "sourceURL":imageURL, "alt":"Image"]
@@ -60,8 +66,7 @@ func sourceManifest(original: [String: Any]? = blob(), metadata: [String: Any] =
         let answer = try await store.load(AnswerQuery(id:"answer")).get()
         #expect(answer.claims.first?.text == "Because")
         let queue = try await store.load(QueueQuery()).get()
-        #expect(queue.revision == queued)
-        #expect(queue.items == [QueuedItem(id: "item", title: "Document")])
+        #expect(queue.revision == nil && queue.items.isEmpty)
         let connections = try await store.load(ConnectionsQuery()).get()
         #expect(connections.rows.first?.reasonPreview?.text == "Context")
         let images = try await store.load(SourcesQuery(item:"item", kind:.images)).get()
@@ -76,6 +81,6 @@ func sourceManifest(original: [String: Any]? = blob(), metadata: [String: Any] =
         let deleted = try await store.load(ItemQuery(id:"item"))
         #expect(deleted == .failure(.deleted))
         try await h.noInvalid(ns)
-        #expect(h.exercised.count == 25)
+        #expect(h.exercised.count == 24, "every one but setQueue")
     }
 }
