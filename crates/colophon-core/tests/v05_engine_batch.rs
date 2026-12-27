@@ -838,7 +838,9 @@ fn a_busy_home_ends_the_pass_and_names_when_to_try_again() {
     assert!(back.exchange_retry_at(&w.s.home).is_some());
     back.advance(0).unwrap();
     assert!(back.exchange_retry_at(&w.s.home).is_some(), "0 is no time");
-    back.advance(at - 1).unwrap();
+    back.advance(at - 1_000).unwrap();
+    assert!(back.exchange_retry_at(&w.s.home).is_some(), "an ordinary correction");
+    back.advance(at - 1_001).unwrap();
     assert_eq!(back.exchange_retry_at(&w.s.home), None);
     // Once that time has passed, the home is asked again and serves everything.
     let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry);

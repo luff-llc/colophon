@@ -2302,6 +2302,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
                             val (report: Report, busyUntil: ULong?) = gated {
                                 checkDevice()
                                 withContext(NonCancellable) {
+                                    // The engine counts a busy home's time from its own clock, so that is set first: a pass can last a while.
+                                    if (busy) { val at = nowMs; engine.run { it.advance(at) } }
                                     val report = engine.run { it.exchangeAnswer(home.id, request.ticket, answer) }
                                     persist(report.store, engine)
                                     report to (if (busy) engine.run { it.exchangeRetryAt(home.id) } else null)

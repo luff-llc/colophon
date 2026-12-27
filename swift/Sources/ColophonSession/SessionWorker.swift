@@ -4986,6 +4986,8 @@ actor SessionWorker {
                     let (report, next, busyUntil) = try await gated { () -> (Report, Result<ExchangeStep, any Error>?, UInt64?) in
                         if trackInputs, case .invalidated? = finalExchange { throw SessionError.staleRevision }
                         guard owner != nil || self.engine === engine else { throw SessionError.destinationChanged }
+                        // The engine counts a busy home's time from its own clock, so that is set first: a pass can last a while.
+                        if busy { try await advance(engine, to: nowMs) }
                         let report = try await trackInterruptedAuthorityChange(in: engine) {
                             try await engine.run { try $0.exchangeAnswer(home: home.id, ticket: request.ticket, answer: answer) }
                         }

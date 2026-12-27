@@ -393,9 +393,10 @@ describe("a home's refusals", () => {
     const device = await Device.make({ homes, history: 'public', now: () => Date.now() + clockOffset });
     await device.session.create();
     expect(await settle(device)).toBe(true);
-    answer.fn = () => ({ status: 503, headers: [{ name: 'Retry-After', value: '120' }], body: new Uint8Array() });
+    // The sync itself lasts longer than the wait, which counts from the answer.
+    answer.fn = () => { clockOffset += 300_000; return { status: 503, headers: [{ name: 'Retry-After', value: '120' }], body: new Uint8Array() }; };
     const job = device.session as unknown as { runSyncJob(): Promise<{ afterMs: number }>; syncFailures: number };
-    await job.runSyncJob();
+    expect((await job.runSyncJob()).afterMs).toBeGreaterThan(110_000);
     const [asked, failures] = [sent.n, job.syncFailures];
     for (let i = 0; i < 3; i++) {
       const next = await job.runSyncJob();

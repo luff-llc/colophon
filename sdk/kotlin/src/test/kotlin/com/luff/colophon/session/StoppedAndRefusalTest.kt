@@ -323,8 +323,10 @@ class HomeRefusalTest {
         try {
             device.session.create()
             assertTrue(device.session.syncNow(), device.describe())
-            w.answer = { HttpAnswer(503u, listOf(Header("Retry-After", "120")), ByteArray(0)) }
-            device.session.syncPass()
+            // The sync itself lasts longer than the wait, which counts from the answer.
+            w.answer = { offset.addAndGet(300_000); HttpAnswer(503u, listOf(Header("Retry-After", "120")), ByteArray(0)) }
+            val first = device.session.syncPass() as JobNext.After
+            assertTrue(first.delayMs in 110_000..150_000, "$first")
             val asked = w.sent.get()
             repeat(3) {
                 val next = device.session.syncPass() as JobNext.After

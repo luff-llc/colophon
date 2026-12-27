@@ -292,7 +292,11 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         await device.session.create()
         defer { device.session.stopSync() }
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
-        home.answer = { _ in HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "120")], body: Data()) }
+        // The sync itself lasts longer than the wait, which counts from the answer.
+        home.answer = { _ in
+            clock.advance(by: 300)
+            return HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "120")], body: Data())
+        }
         _ = await device.session.syncPass()
         let sent = home.requestLog.count
         for _ in 0..<3 {

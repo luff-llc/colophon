@@ -2325,6 +2325,8 @@ export class SessionWorker {
             throwIfAborted(signal);
             // The answer and the persistence of its stores are one step: never abandoned half way.
             const { report, busyUntil } = await this.gated(async () => {
+              // The engine counts a busy home's time from its own clock, so that is set first: a pass can last a while.
+              if (busy) plain(engine.run(e => e.advance(BigInt(this.nowMs))));
               const headers = answer.headers.slice(0, 256).map(h => new glue.Header(h.name, h.value));
               const r = plain<Report>(engine.run(e => e.exchange_answer(home.id, request.ticket, new glue.HttpAnswer(answer.status, headers, answer.body))));
               await this.persist(r.store, engine);
