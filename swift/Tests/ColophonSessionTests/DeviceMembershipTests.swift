@@ -73,6 +73,7 @@ final class FaultyKeychainItems: KeychainItemStore, @unchecked Sendable {
     func update(_ item: KeychainItem, data: Data, matchingTag: Data, newTag: Data) -> OSStatus {
         inner.update(item, data: data, matchingTag: matchingTag, newTag: newTag)
     }
+    func replace(_ item: KeychainItem, with secret: SecretBytes) throws { try inner.replace(item, with: secret) }
     func remove(_ item: KeychainItem) throws {
         if case .unremovable = fault(of: item) { throw StorageError.unavailable("Keychain: \(errSecInteractionNotAllowed)") }
         try inner.remove(item)
