@@ -33,27 +33,40 @@ library is asked for `V1_ASKS`, which covers this one. A later level of this sor
 A new record kind of a built-in section goes one further: nobody is asked, and it isn't written until every app is known to
 read it. Raise `READS`, name the level as `QUEUES` does (`setQueue`, the listening queue of saved articles), and answer it from
 the module's `read_since`. The engine does the rest for a write, a tool call, an import and the acceptance of a suggestion, in
-every language: it refuses with `notReadByAll`, before anything is signed and again at the finish, unless
-`Engine::every_app_reads` says yes. That is the rule of `devices_read` below, so a library with several devices waits until its
-homes have kept readers for 30 days, and a device that hasn't seen its home for a day waits for it. What else it knows:
+every language: it refuses, before anything is signed and again at the finish, unless `Engine::every_app_reads` says yes. That is
+the rule of `devices_read` below, so a library with several devices waits until its homes have kept readers for 30 days, and a
+device that hasn't seen its home for a day waits for it. The refusal says which it is (`Engine::why_not_every_app_reads`):
+`notReadByAll` (an app is too old, hasn't called, or could be there unseen), `noListYet` (a home hasn't said today, or keeps no
+list) or `noHomeToSay`. An app in a library without a home never writes such a record: it needs a home first. What else it knows:
 
-- This app reads what this build does, whatever its last call said before it was updated. An app without a name can't tell
-  which row of the list is its own, so its old row counts.
+- This app reads what this build does, whatever its last call said before it was updated. The row is told by the app's name, so
+  one without a name counts by its old row, and two installs of one app under one key would be taken for one. A device's key is
+  shared by different apps, not by two installs of one.
 - Another key that the same program calls with counts as this device (`Engine::set_own_keys`; the CLI names the keys in its
   folder that it can sign with).
-- Where this device is the only member, another app can still share its key. A home that has kept readers since the library was
-  made (within an hour of its first entry) has met every app there is, so a new library needn't wait the 30 days, only for the
-  first list. Without a home nobody can say, so it stays refused, unless the host states that no other program opens this copy
-  (`Engine::set_only_program`). The CLI states it. An app never may where apps share a device's library.
+- Where this device is the only member, another app can still share its key. A home that was let in within an hour of the
+  library's first entry, by the library's own history, and has kept readers since then, has met every app there is. So a new
+  library needn't wait the 30 days, only for the first list. Of a home that came later no word from before it was let in counts.
+- Without a home only a host that knows that no other program opens this copy can say so (`Engine::set_only_program`). The CLI
+  does, of its own folders. Two versions of the CLI used on one folder are then taken for one.
 - A key that only brings records in is waited for like any other.
 
-The first such record in a section can't be suggested: an app from before the rule asks nobody when it takes the yes, and an
-agent can't read who follows the library. Once the library holds one, every app has met it, and suggesting another waits for
-nobody, since what waits shows nowhere as fact. The yes to it is asked again.
+The first such record in a section can't be suggested, by an app or a tool call of a build with this rule (`firstIsYours`): an
+app from before the rule asks nobody when it takes a yes, and an agent can't read who follows the library. That is the
+suggester's own check. A program without it can still suggest one, and an app from before the rule can still say yes to that;
+nothing in the records can stop it, because that app reads by the older rules. What follows is what the wait prevents: apps too
+old for the record show the section without it and say they can't export it whole (`exportBlocked`), until they are updated.
+Once the library holds one, suggesting another waits for nobody, since what waits shows nowhere as fact. A build with the rule
+asks again before the yes to it.
 
-Two limits, both on purpose. The list is the home's word, as it is for `may_pack`: a home that lies can make an older app show
-less, never read or change more. And a member that never calls its home holds such a record back until somebody removes it. The
-refusal doesn't name who; the library's list of devices does (`left_behind`).
+A kind that an agent may only suggest names itself in the module's `suggested_only`. An agent's or a server's record of it as a
+fact is refused before it is signed (`proposeOnly`), whatever its grant, and every reader leaves one that was signed all the same
+out of the fold. A member that may bring records in says who wrote them first, and is believed, as for everything it brings.
+Only a kind that is new to every build may do this: for an older one it would change what libraries show.
+
+Two limits, both on purpose. The list is the home's word, as it is for `may_pack`. A home that lies can make apps too old for the
+record block their export, and one that keeps no list holds the record back; neither lets anyone read or change more. And a
+member that never calls its home holds such a record back until it does or somebody removes it. The refusal doesn't name who.
 
 A move into a library where somebody is older stops at that
 record with the same reason; run again once they are updated, it goes on. `library_needs` doesn't ask a newcomer for such a

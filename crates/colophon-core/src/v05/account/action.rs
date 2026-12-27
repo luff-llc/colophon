@@ -149,9 +149,9 @@ pub struct PendingAction {
     /// The section in which this accepts the first suggestion of several records.
     pub(crate) first_group_in: Option<String>,
     /// What showing the record this writes asks of every app on the library ([`crate::v05::readers`]); 0 for almost
-    /// every one. Above 0 it is finished only once the engine has found that they all read it (`read_by_all`).
+    /// every one. Above 0 it is finished only once the engine has found that they all read it (`read_by_all`), else with why not.
     pub(crate) asks_readers: u32,
-    pub(crate) read_by_all: bool,
+    pub(crate) read_by_all: std::result::Result<(), readers::Unread>,
     stage: Stage,
 }
 enum Stage {
@@ -473,7 +473,7 @@ impl Account {
             unasked: false,
             first_group_in: None,
             asks_readers: 0,
-            read_by_all: false,
+            read_by_all: Err(readers::Unread::TooOld),
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1189,7 +1189,7 @@ impl Account {
             unasked: false,
             first_group_in: None,
             asks_readers: 0,
-            read_by_all: false,
+            read_by_all: Err(readers::Unread::TooOld),
             account: self.d.auth.account().clone(),
             on: self.d.verdict.branch.last().cloned(),
             info: ActionInfo {
@@ -1663,6 +1663,9 @@ impl Account {
             )?;
         }
         let declared = self.d.auth.kinds(namespace).is_some();
+        if level == Level::Write && !declared && self.d.facts_only_suggested(namespace, kind, &payload, &me) {
+            return Ok(Err(crate::model::Denial::new("proposeOnly", readers::ONLY_SUGGESTED)));
+        }
         if let Some(module) = self.modules().module(namespace).filter(|_| !declared) {
             if let Some(spec) = module.operation_spec(kind) {
                 require(
@@ -1736,7 +1739,7 @@ impl Account {
             // A suggestion shows nowhere as fact, and the yes to it is what waits. But an app from before the rule asks nobody
             // when it takes the yes, and an agent can't tell whether one is there. So the first such record is never a suggestion.
             if !self.d.holds_what_asks(namespace, asks_readers) {
-                return Ok(Err(crate::model::Denial::new("notReadByAll", readers::NOT_SUGGESTED_FIRST)));
+                return Ok(Err(crate::model::Denial::new("firstIsYours", readers::NOT_SUGGESTED_FIRST)));
             }
             asks_readers = 0;
         }
@@ -2202,8 +2205,8 @@ impl Account {
         // it records nothing once stopped; the entry that makes a raise final is recorded while the
         // account is not yet stopped).
         self.refuse_stale(&action)?;
-        if action.asks_readers > 0 && !action.read_by_all {
-            return Err(unavailable(readers::NOT_READ_BY_ALL));
+        if let (1.., Err(why)) = (action.asks_readers, action.read_by_all) {
+            return Err(unavailable(why.why()));
         }
         let info = action.info;
         let Stage::Sign(stage) = action.stage else {

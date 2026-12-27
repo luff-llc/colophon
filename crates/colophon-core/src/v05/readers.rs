@@ -51,6 +51,34 @@ pub const QUEUES: u32 = 8;
 /// start of the detail of a refused finish.
 pub const NOT_READ_BY_ALL: &str = "notReadByAll: some app or device on this library is too old for this change, or hasn't \
 said that it can read it. Open and update each of them, then try again";
+/// The same where the library has no home, so that nobody can say which other apps there are.
+pub const NO_HOME_TO_SAY: &str = "noHomeToSay: this library has no home, so nothing can tell whether another app here is too old \
+for this change. Give the library a home, then try again";
+/// The same where a home hasn't said who follows the library, or not for a day.
+pub const NO_LIST: &str = "noListYet: the library's home hasn't said today which apps follow the library. Sync, and if that \
+doesn't help, update the home, then try again";
+/// Why it isn't known that every app on the library reads a record ([`super::engine::Engine::why_not_every_app_reads`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// An app is too old, hasn't called, or could be there unseen.
+    TooOld,
+    /// A home hasn't said who follows the library, or not for a day.
+    NoList,
+    /// The library has no home to say so.
+    NoHome,
+}
+impl Unread {
+    /// `code: words`.
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::TooOld => NOT_READ_BY_ALL,
+            Self::NoList => NO_LIST,
+            Self::NoHome => NO_HOME_TO_SAY,
+        }
+    }
+}
+/// Why an agent's or a server's record of a kind it may only suggest is refused as a fact.
+pub const ONLY_SUGGESTED: &str = "an agent or a server can only suggest this: somebody who keeps the library says yes to it";
 /// Why a first record of such a kind is not taken as a suggestion.
 pub const NOT_SUGGESTED_FIRST: &str = "the first one is the person's own to make, in an app that can tell whether every other \
 app here reads it. After that one can be suggested";
@@ -70,7 +98,7 @@ pub const STUCK_MS: i64 = 3_600_000;
 const REPLACED_MS: i64 = 7 * 86_400_000;
 /// How long a version counts as in use after its last call.
 pub const IN_USE_MS: i64 = 30 * 86_400_000;
-/// How long after a library was made its home may begin to keep readers and still have met every app on it.
+/// How long after a library was made its homes may be let in and begin to keep readers, and still have met every app on it.
 const FOUNDING_MS: i64 = 3_600_000;
 /// How old a home's list may be for a host to write a storage format by it ([`devices_read`]).
 pub const LIST_FRESH_MS: i64 = 86_400_000;
@@ -694,11 +722,21 @@ pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
 }
 
 /// [`devices_read`], where a member that `known` answers for need not have called. What it said still counts. A home that has
-/// kept readers since the library was made has met every app of a library that nobody but `known` is a member of.
+/// been the library's and kept readers since it was made has met every app of one that nobody but `known` is a member of. The
+/// history says when it was let in, not the home; and a list from before the library was made isn't this library's.
 pub(crate) fn apps_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool) -> bool {
-    let founded = Asked::of(account).issued(1);
-    let since_founded = only(account, &known) && founded.is_some_and(|at| listed.since <= at.saturating_add(FOUNDING_MS));
-    all_read(account, listed, level, known, since_founded)
+    let asked = Asked::of(account);
+    let state = account.record_authority().state();
+    let homes: BTreeSet<_> = account.homes().into_iter().map(|h| h.id).collect();
+    let mut let_in = state.members().iter().filter(|m| homes.contains(&m.request.member_id())).map(|m| asked.issued(m.granted_seq));
+    // The home let in last: before that it met nobody of this library, whatever it says.
+    let Some(met) = let_in.try_fold(i64::MIN, |last, at| Some(last.max(at?))) else { return false };
+    let since_founded = only(account, &known) && asked.issued(1).is_some_and(|founded| {
+        let then = founded.saturating_sub(AHEAD_MS)..=founded.saturating_add(FOUNDING_MS);
+        then.contains(&listed.since) && then.contains(&met)
+    });
+    let listed = Listed { since: listed.since.max(met), ..listed.clone() };
+    all_read(account, &listed, level, known, since_founded)
 }
 
 /// `complete`: the list has everyone there ever was, however short it was kept.

@@ -18,10 +18,15 @@ use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use support::*;
 
-const NOW: i64 = T0 + 3 * HOUR;
+/// A library old enough for its home to have kept readers for a while.
+const NOW: i64 = T0 + 100 * 24 * HOUR;
+/// A library made this morning.
+const EARLY: i64 = T0 + 3 * HOUR;
 const MINUTE: i64 = 60 * SEC;
 const SAVED: &str = "reading.saved";
 const NOT: &str = "notReadByAll";
+const NO_LIST: &str = "noListYet";
+const FIRST: &str = "firstIsYours";
 
 /// A home that keeps readers, in front of the simulated one.
 struct Keeping<'a>(&'a mut SimHome, Option<Value>);
@@ -68,9 +73,16 @@ impl World {
         Self::over(Setup { f, home, sim, authority }, ids.into())
     }
     fn over(s: Setup, ids: Vec<String>) -> Self {
+        Self::at(s, ids, NOW)
+    }
+    fn at(s: Setup, ids: Vec<String>, now: i64) -> Self {
         let src = device_source(&s);
-        let e = member_engine(&s.f, &s.f.host, &src, &ids[0], NOW);
-        Self { s, e, src, ids, now: NOW }
+        let e = member_engine(&s.f, &s.f.host, &src, &ids[0], now);
+        Self { s, e, src, ids, now }
+    }
+    fn just_made(members: &[(&str, u8, &str)]) -> Self {
+        let (s, ids) = setup(SAVED, members);
+        Self::at(s, ids, EARLY)
     }
     fn pass(&mut self, listed: Option<Value>) {
         let home = self.s.home.clone();
@@ -115,9 +127,9 @@ impl World {
 #[test]
 fn a_queue_waits_until_every_app_is_known_to_read_it() {
     let mut w = World::new(&[("Phone", 31, "write"), ("Tablet", 32, "write")]);
-    assert_eq!(w.queue(), Err(NOT.into()), "no home has said");
+    assert_eq!(w.queue(), Err(NO_LIST.into()), "no home has said");
     w.pass(None);
-    assert_eq!(w.queue(), Err(NOT.into()), "a home that keeps no readers");
+    assert_eq!(w.queue(), Err(NO_LIST.into()), "a home that keeps no readers");
     let (all, old) = (Some(READS), Some(QUEUES - 1));
     for (since, tablet, why) in [
         (IN_USE_MS - HOUR, all, "a home that has kept readers for less than a month"),
@@ -137,7 +149,7 @@ fn a_queue_waits_until_every_app_is_known_to_read_it() {
     // A list says how things stood when the home gave it.
     w.now += LIST_FRESH_MS;
     w.e.advance(w.now).unwrap();
-    assert_eq!(w.queue(), Err(NOT.into()), "a list a day old");
+    assert_eq!(w.queue(), Err(NO_LIST.into()), "a list a day old");
     // An older app that joins, or comes back, stops the next change and none that was made.
     w.listed(2 * IN_USE_MS, &[all, old]);
     assert_eq!(w.queue(), Err(NOT.into()));
@@ -167,8 +179,8 @@ fn it_is_asked_again_when_the_record_is_finished() {
 /// library has its queue from the first day; without a home nobody can say.
 #[test]
 fn the_only_device_waits_for_a_list_too() {
-    let mut w = World::new(&[("Phone", 31, "write")]);
-    assert_eq!(w.queue(), Err(NOT.into()), "no home has said");
+    let mut w = World::just_made(&[("Phone", 31, "write")]);
+    assert_eq!(w.queue(), Err(NO_LIST.into()), "no home has said");
     w.e.set_app("Reader", "2.0");
     // This app's own row from before it was updated says nothing of this build; another app under its key does.
     let founded = w.now - T0 + 25 * HOUR;
@@ -185,12 +197,13 @@ fn the_only_device_waits_for_a_list_too() {
     w.e.set_app("Reader", "2.0");
     w.listed(HOUR, &[Some(READS)]);
     assert_eq!(w.queue(), Err(NOT.into()));
+    w.now += IN_USE_MS;
     w.listed(IN_USE_MS + HOUR, &[Some(READS)]);
     w.queue().unwrap();
     // And a list a day old says nothing of today.
     w.now += LIST_FRESH_MS;
     w.e.advance(w.now).unwrap();
-    assert_eq!(w.queue(), Err(NOT.into()));
+    assert_eq!(w.queue(), Err(NO_LIST.into()));
 }
 
 /// Reading the library gives nobody its queue to change.
@@ -201,6 +214,68 @@ fn who_only_reads_sets_no_queue() {
     for level in [Level::Write, Level::Propose] {
         let refused = w.begin("setQueue", json!({"items": [], "expect": null}), level).err().unwrap();
         assert_ne!(refused, NOT, "for want of access, whoever reads it");
+    }
+    // Nor does an app that has no access to the section at all.
+    let mut f = create(&["notes", SAVED]);
+    let id = f.host.identity(33);
+    admit(&mut f, &id, "Notes", "app", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    let mut e = member_engine(&f, &f.host, &src, &id, NOW);
+    e.set_only_program(true);
+    for level in [Level::Write, Level::Propose] {
+        let refused = e.begin_write(SAVED, "setQueue", json!({"items": [], "expect": null}), level, f.host.fresh()).unwrap();
+        assert!(["notGranted", "outOfScope"].contains(&refused.err().unwrap().reason.as_str()));
+    }
+}
+
+/// A library made without a home, whose only device's home was let in this much later.
+fn homed_later(later: i64) -> World {
+    let mut f = create(&[SAVED]);
+    let id = f.host.identity(31);
+    let terms = terms_for(&[(SAVED, "write")]);
+    admit(&mut f, &id, "Phone", "device", terms.clone(), terms);
+    let made = f.account.now_ms().max(T0);
+    f.account.advance(made + later).unwrap();
+    let home = appoint_home(&mut f);
+    let now = f.account.now_ms();
+    let authority = MemSource::new();
+    authority.store_account(&f.account);
+    let sim = SimHome::new(&f, &home, "https://home.example", now);
+    let s = Setup { f, home, sim, authority };
+    let src = device_source(&s);
+    let e = member_engine(&s.f, &s.f.host, &src, &id, now);
+    World { s, e, src, ids: vec![id], now }
+}
+
+/// Another app under the only device's key may have come and gone before the library had a home. So a home that was let in later
+/// waits out the month, whatever it says of when it began.
+#[test]
+fn a_home_that_came_later_has_not_met_everyone() {
+    let mut early = homed_later(10 * MINUTE);
+    early.listed(early.now - T0 + 25 * HOUR, &[Some(READS)]);
+    early.queue().unwrap();
+
+    // It says it began with the library, a month before it, or when it was let in: none of that counts, until a month has gone by
+    // since it was let in.
+    let mut w = homed_later(2 * HOUR);
+    let let_in = w.now;
+    for since in [T0, T0 - 90 * 24 * HOUR, let_in] {
+        w.listed(w.now + 25 * HOUR - since, &[Some(READS)]);
+        assert_eq!(w.queue(), Err(NOT.into()), "{since}");
+    }
+    w.now = let_in + IN_USE_MS - 24 * HOUR;
+    w.listed(w.now + 25 * HOUR - T0, &[Some(READS)]);
+    w.queue().unwrap();
+}
+
+/// The list has to have begun with the library, within an hour either way of what the home's clock may say.
+#[test]
+fn a_list_from_another_time_is_not_from_the_start() {
+    let mut w = World::just_made(&[("Phone", 31, "write")]);
+    for (since, whole) in [(T0 + 59 * MINUTE, true), (T0 + 2 * HOUR, false), (T0 - 10 * MINUTE, false)] {
+        w.listed(w.now + 25 * HOUR - since, &[Some(READS)]);
+        assert_eq!(w.queue().is_ok(), whole, "{}", (since - T0) / MINUTE);
     }
 }
 
@@ -213,8 +288,11 @@ fn a_library_without_a_home_asks_its_host() {
     let src = MemSource::new();
     src.store_account(&f.account);
     let mut e = member_engine(&f, &f.host, &src, &id, NOW);
-    assert!(!e.every_app_reads(QUEUES));
+    // It says that a home is what's missing: no update would help.
+    let mut set = |e: &Engine<MemSource>| e.begin_write(SAVED, "setQueue", json!({"items": [], "expect": null}), Level::Write, f.host.fresh()).unwrap();
+    assert_eq!(set(&e).err().unwrap().reason, "noHomeToSay");
     e.set_only_program(true);
+    assert!(set(&e).is_ok());
     assert!(e.every_app_reads(QUEUES));
     assert!(!e.every_app_reads(READS + 1), "what this build doesn't read itself");
 }
@@ -226,23 +304,113 @@ fn the_first_queue_is_never_a_suggestion() {
     let mut w = World::with_agent();
     let order = json!({"items": ["a"], "expect": null});
     let grouped = json!({"children": [{"kind": "setQueue", "payload": order}]});
-    assert_eq!(w.begin("setQueue", order.clone(), Level::Propose).err(), Some(NOT.into()));
-    assert_eq!(w.begin("colophon.suggest", grouped.clone(), Level::Propose).err(), Some(NOT.into()));
+    assert_eq!(w.begin("setQueue", order.clone(), Level::Propose).err(), Some(FIRST.into()));
+    assert_eq!(w.begin("colophon.suggest", grouped.clone(), Level::Propose).err(), Some(FIRST.into()));
+    // The agent's own tool call says the same.
+    let tool = format!("{SAVED}__setQueue");
+    let mut agent = member_engine(&w.s.f, &w.s.f.host, &w.src, &w.ids[1], w.now);
+    let call = agent.begin_tool_call(&tool, order, Some("r-0"), w.s.f.host.fresh()).unwrap();
+    let Outcome::Failure { reason, .. } = call else { panic!("signed") };
+    assert_eq!(reason, FIRST);
+
     w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
     let first = w.queue().unwrap();
     w.begin("colophon.suggest", json!({"children": [{"kind": "setQueue", "payload": {"items": [], "expect": first}}]}), Level::Propose).unwrap();
 
-    // The agent: its write is refused, since nobody tells it who follows the library, and its tool call is a suggestion.
+    // The agent's write is refused for what it is, and its tool call is a suggestion.
     let mut agent = member_engine(&w.s.f, &w.s.f.host, &w.src, &w.ids[1], w.now);
     let next = json!({"items": [], "expect": first});
     let refused = agent.begin_write(SAVED, "setQueue", next.clone(), Level::Write, w.s.f.host.fresh()).unwrap();
-    assert_eq!(refused.err().unwrap().reason, NOT);
-    let called = agent.begin_tool_call(&format!("{SAVED}__setQueue"), next, Some("r-1"), w.s.f.host.fresh()).unwrap();
+    assert_eq!(refused.err().unwrap().reason, "proposeOnly");
+    let called = agent.begin_tool_call(&tool, next, Some("r-1"), w.s.f.host.fresh()).unwrap();
     let Outcome::Success { value: ToolCall::Sign(pending), .. } = called else { panic!("refused") };
     let signatures = w.s.f.host.sign(pending.steps());
     agent.finish_tool_call(pending, signatures).unwrap();
     let Outcome::Success { value, .. } = agent.query(SAVED, "queue", json!({})).unwrap() else { panic!("no answer") };
     assert_eq!(value["value"]["revision"], json!(first), "nothing changes until somebody says yes");
+}
+
+/// What an agent stated as a fact is no queue, on any device, also where the program that signed it asked nobody: only a
+/// person's yes makes it one.
+#[test]
+fn an_agents_word_alone_never_changes_the_queue() {
+    // A library without a home, and a host that says no other program is there: nothing is left to ask of readers.
+    let mut f = create(&[SAVED]);
+    let ids = [("Phone", 31, "device"), ("Helper", 32, "agent")].map(|(label, seed, kind)| {
+        let id = f.host.identity(seed);
+        let terms = terms_for(&[(SAVED, "write")]);
+        admit(&mut f, &id, label, kind, terms.clone(), terms);
+        id
+    });
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    let ready = |f: &Fixture, id: &String| {
+        let mut e = member_engine(f, &f.host, &src, id, NOW);
+        e.set_own_keys(ids.clone());
+        e.set_only_program(true);
+        assert!(e.every_app_reads(QUEUES));
+        e
+    };
+    let (mut phone, agent) = (ready(&f, &ids[0]), ready(&f, &ids[1]));
+    let order = json!({"items": ["a"], "expect": null});
+    let refused = agent.begin_write(SAVED, "setQueue", order.clone(), Level::Write, f.host.fresh()).unwrap();
+    assert_eq!(refused.err().unwrap().reason, "proposeOnly");
+
+    // Signed all the same, by a program without the rule.
+    let modules = ModuleRegistry::default().with(&AnyoneSets);
+    let options = EngineOptions::new(f.account.id().as_str(), DEVICE_KEY).with_modules(modules);
+    let mut careless = Engine::open(src.clone(), src.listing(), Identity::Member(ids[1].clone()), options, None, NOW).unwrap();
+    let steps = careless.begin_unlock_epochs();
+    careless.finish_unlock_epochs(f.host.answer_epochs(&ids[1], steps)).unwrap();
+    let action = careless.begin_write(SAVED, "setQueue", order.clone(), Level::Write, f.host.fresh()).unwrap().unwrap();
+    let signatures = f.host.sign(action.steps());
+    src.publish_stores(&careless.finish_write(action, signatures).unwrap().stores);
+    let shown = |e: &Engine<MemSource>| {
+        let Outcome::Success { value, .. } = e.query(SAVED, "queue", json!({})).unwrap() else { panic!("no answer") };
+        value["value"]["revision"].clone()
+    };
+    phone.refresh(src.listing()).unwrap();
+    assert_eq!(shown(&phone), Value::Null);
+    assert_eq!(shown(&ready(&f, &ids[0])), Value::Null, "opened with it there");
+    assert!(phone.account().admitted_operations().unwrap().is_empty(), "and it moves nowhere");
+    // Nor does it count as the first one, after which an agent may suggest.
+    let suggested = agent.begin_write(SAVED, "setQueue", order.clone(), Level::Propose, f.host.fresh()).unwrap();
+    assert_eq!(suggested.err().unwrap().reason, FIRST);
+    // The person's own is made as if it weren't there.
+    let action = phone.begin_write(SAVED, "setQueue", order, Level::Write, f.host.fresh()).unwrap().unwrap();
+    let signatures = f.host.sign(action.steps());
+    phone.finish_write(action, signatures).unwrap();
+    assert_ne!(shown(&phone), Value::Null);
+}
+
+/// The module without the rule that an agent only suggests a queue, and without the wait for older apps.
+struct AnyoneSets;
+impl DomainModule for AnyoneSets {
+    fn namespace(&self) -> &'static str { SAVED }
+    fn display_name(&self) -> &'static str { "Saved" }
+    fn write_phrase(&self, _: &str) -> Option<&'static str> { None }
+    fn contribution_names(&self, _: &str) -> (&'static str, &'static str) { ("item", "items") }
+    fn operations(&self) -> Vec<Spec> { ReadingSaved.operations() }
+    fn queries(&self) -> Vec<Spec> { ReadingSaved.queries() }
+    fn new_state(&self) -> Box<dyn ModuleState> { ReadingSaved.new_state() }
+    fn restore_state(&self, text: &str) -> colophon_core::Result<Box<dyn ModuleState>> { ReadingSaved.restore_state(text) }
+    fn fold(&self, _: &[AdmittedOperation]) -> Value { unreachable!() }
+}
+
+/// No other way round: a yes to what isn't held, and one hidden in a group, are refused before a signature.
+#[test]
+fn a_yes_names_what_is_held_and_hides_in_nothing() {
+    let mut w = World::new(&[("Phone", 31, "write")]);
+    let founded = w.now - T0 + 25 * HOUR;
+    w.listed(founded, &[Some(READS)]);
+    let unheld = json!({"proposals": ["0".repeat(32)]});
+    let seed = w.s.f.host.fresh();
+    assert!(w.e.begin_write(SAVED, "colophon.accept", unheld.clone(), Level::Write, seed).is_err());
+    assert!(w.e.begin_resolution(SAVED, true, &["0".repeat(32)], seed).is_err());
+    let queue = json!({"kind": "setQueue", "payload": {"items": [], "expect": null}});
+    for child in [json!({"kind": "colophon.accept", "payload": unheld}), json!({"kind": "colophon.suggest", "payload": {"children": [queue]}})] {
+        assert!(w.e.begin_write(SAVED, "colophon.suggest", json!({"children": [child]}), Level::Propose, seed).is_err());
+    }
 }
 
 #[test]
@@ -330,9 +498,16 @@ fn an_import_waits_like_a_write() {
     authority.store_account(&f.account);
     let sim = SimHome::new(&f, &home, "https://home.example", f.account.now_ms());
     let mut w = World::over(Setup { f, home, sim, authority }, ids);
-    let batches = brought.iter()
-        // The yes itself doesn't move: what it accepted does.
-        .filter_map(|op| w.e.account().import_operation(op, &Default::default()).ok().flatten());
+    let mut batches = Vec::new();
+    let mut stay = 0;
+    for op in &brought {
+        match w.e.account().import_operation(op, &Default::default()) {
+            Ok(batch) => batches.push(batch.unwrap()),
+            // The yes itself doesn't move: what it accepted does.
+            Err(why) => stay += usize::from(format!("{why:?}").contains("supported source kind")),
+        }
+    }
+    assert_eq!((brought.len(), batches.len(), stay), (5, 4, 1));
     let queues: Vec<_> = batches.into_iter().filter(|batch| batch.children[0].kind == "setQueue").collect();
     assert_eq!(queues.len(), 3);
     for (tablet, taken) in [(0, false), (READS, true)] {
@@ -416,6 +591,32 @@ fn an_updated_app_shows_the_queue_it_had_passed_over() {
     assert_eq!(look(&updated, "queue")["revision"], json!(first));
 }
 
+/// A key that only brings records in is a member like any other: until it has called, nobody knows what calls with it.
+#[test]
+fn a_key_that_brings_records_in_is_waited_for() {
+    let mut f = create_v(&[SAVED], 1);
+    let home = appoint_home(&mut f);
+    let ids = [("Phone", 31, false), ("Importer", 32, true)].map(|(label, seed, import)| {
+        let id = f.host.identity(seed);
+        let asked = terms_for(&[(SAVED, "write")]);
+        let mut granted = asked.clone();
+        if import {
+            granted["import"] = json!(true);
+            granted["expires"] = json!(format_date(NOW + 60 * 24 * HOUR));
+        }
+        admit(&mut f, &id, label, "device", asked, granted);
+        id
+    });
+    let authority = MemSource::new();
+    authority.store_account(&f.account);
+    let sim = SimHome::new(&f, &home, "https://home.example", f.account.now_ms());
+    let mut w = World::over(Setup { f, home, sim, authority }, ids.into());
+    w.listed(2 * IN_USE_MS, &[Some(READS), None]);
+    assert_eq!(w.queue(), Err(NOT.into()));
+    w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
+    w.queue().unwrap();
+}
+
 /// A third member is asked as ever beside a key of this program.
 #[test]
 fn a_key_of_this_program_answers_for_no_other_member() {
@@ -478,7 +679,7 @@ fn two_orders_at_once_settle_alike_everywhere() {
 /// A computer holds more than one key of a library: the program that calls with each of them is this one.
 #[test]
 fn the_other_keys_this_program_holds_are_no_other_app() {
-    let mut w = World::new(&[("Phone", 31, "write"), ("Tablet", 32, "write")]);
+    let mut w = World::just_made(&[("Phone", 31, "write"), ("Tablet", 32, "write")]);
     w.e.set_app("Reader", "2.0");
     let tablet = w.ids[1].clone();
     let founded = w.now - T0 + 25 * HOUR;
@@ -487,7 +688,6 @@ fn the_other_keys_this_program_holds_are_no_other_app() {
     w.e.set_own_keys([tablet]);
     w.queue().unwrap();
     // What another app said under one of them counts as ever.
-    w.queue().unwrap();
     w.e.set_app("Player", "1.0");
     assert_eq!(w.queue(), Err(NOT.into()));
 }

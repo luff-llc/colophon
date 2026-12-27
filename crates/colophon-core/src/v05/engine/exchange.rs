@@ -1508,24 +1508,34 @@ impl<S: RecordSource> Engine<S> {
     /// met every app there is, so a new library has its queue from the first day. Without a home nobody can say who else
     /// opens the library: then only a host that knows ([`Engine::set_only_program`]) makes this true, and only for its own keys.
     pub fn every_app_reads(&self, level: u32) -> bool {
+        self.why_not_every_app_reads(level).is_none()
+    }
+
+    /// Why [`Engine::every_app_reads`] is false, or none where it is true.
+    pub fn why_not_every_app_reads(&self, level: u32) -> Option<readers::Unread> {
         if level > readers::READS {
-            return false;
+            return Some(readers::Unread::TooOld);
         }
         let me = self.account.identity().id();
         let own = |id: &str| id == me || self.exchange.own_keys.contains(id);
         let known = |m: &crate::v05::account::MemberInfo| own(&m.member.id);
         if self.account.homes().is_empty() {
-            return self.exchange.only_program && readers::only(&self.account, known);
+            let alone = self.exchange.only_program && readers::only(&self.account, known);
+            return (!alone).then_some(readers::Unread::NoHome);
+        }
+        if !self.lists_are_fresh() {
+            return Some(readers::Unread::NoList);
         }
         let app = &self.exchange.app.0;
         let mut listed = self.listed_readers();
         for row in listed.iter_mut().flat_map(|l| &mut l.readers) {
-            // An app without a name can't be told from another one.
+            // An app without a name can't be told from another one. Two installs of one app don't share a device's key.
             if !app.is_empty() && row.app == *app && row.signer.split_once(':').is_some_and(|(_, id)| own(id)) {
                 row.reads = readers::READS;
             }
         }
-        self.lists_are_fresh() && listed.is_some_and(|l| readers::apps_read(&self.account, &l, level, known))
+        let read = listed.is_some_and(|l| readers::apps_read(&self.account, &l, level, known));
+        (!read).then_some(readers::Unread::TooOld)
     }
 
     /// Whether every home's list is held and no older than [`readers::LIST_FRESH_MS`].

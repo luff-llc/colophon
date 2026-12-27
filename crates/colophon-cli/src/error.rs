@@ -234,8 +234,9 @@ impl From<colophon_core::v05::Failure> for CliError {
                 Self::refused(&code, detail)
             }
             Failure::Rule(why) => Self::refused("rule", &format!("The change breaks a rule of this kind of record ({why}).")),
-            Failure::Unavailable(why) if why.starts_with("notReadByAll: ") => {
-                Self::refused("notReadByAll", crate::words::reason("notReadByAll").unwrap_or(why))
+            Failure::Unavailable(why) if ["notReadByAll: ", "noHomeToSay: ", "noListYet: "].iter().any(|code| why.starts_with(code)) => {
+                let (code, words) = why.split_once(": ").unwrap_or((why, why));
+                Self::refused(code, crate::words::reason(code).unwrap_or(words))
             }
             _ => Self::Refused {
                 reason: f.code(),

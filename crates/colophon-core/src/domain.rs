@@ -172,6 +172,12 @@ pub trait DomainModule: Send + Sync {
             .find(|(k, _)| *k == kind)
             .map_or(AgentPolicy::Withheld, |(_, p)| *p)
     }
+    /// Whether a record of `kind` by an agent or a server counts only as a suggestion somebody said yes to, whatever its
+    /// grant. One it wrote as a fact is refused before it is signed, and every reader leaves it out of the fold. Only for a
+    /// kind that is new to every version: changing it for an older one changes what a library shows.
+    fn suggested_only(&self, _kind: &str) -> bool {
+        false
+    }
     /// Kinds only an app or device may sign or have folded through the role fence
     /// ([`ModuleRegistry::role_allows`]). Changing this changes which histories are admitted.
     fn role_fenced(&self, _kind: &str) -> bool {
@@ -381,6 +387,12 @@ impl ModuleRegistry {
             })
             .map(|op| op.name.clone())
             .collect()
+    }
+
+    /// Whether this member's records of `kind` count only as accepted suggestions ([`DomainModule::suggested_only`]).
+    pub(crate) fn only_suggests(&self, namespace: &str, kind: &str, member: crate::model::MemberKind) -> bool {
+        use crate::model::MemberKind::{App, Device};
+        !matches!(member, App | Device) && self.module(namespace).is_some_and(|m| m.suggested_only(kind))
     }
 
     /// How a module offers a kind to this member on the tool surface.

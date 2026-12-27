@@ -208,6 +208,8 @@ pub fn image_candidate_id(candidate: &Value) -> Result<String> {
 }
 /// Host must authorize these commands for authenticated `app` or `device` members.
 /// `OperationView` exposes only person/AI, so the reducer can reject agents but cannot distinguish servers.
+/// False doesn't mean that an agent may write the kind: `setQueue` is false, because its accepted suggestion folds as an
+/// agent's, and the core refuses its write (`DomainModule::suggested_only`).
 pub fn protected_kind(kind: &str) -> bool {
     !matches!(
         kind,
@@ -425,6 +427,9 @@ impl DomainModule for ReadingSaved {
             ("captureReading", Withheld),
             ("selectReadingCheckpoint", Withheld),
         ]
+    }
+    fn suggested_only(&self, kind: &str) -> bool {
+        kind == "setQueue"
     }
     fn role_fenced(&self, kind: &str) -> bool {
         protected_kind(kind) && operation_spec(kind).is_some()

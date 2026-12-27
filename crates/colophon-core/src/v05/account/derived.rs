@@ -651,6 +651,9 @@ impl Derived {
             },
             _ => (j.clock, author.clone(), id.clone(), dg.clone()),
         };
+        if j.level != Some(Level::Propose) && self.facts_only_suggested(ns, kind, &plain["payload"], author) {
+            return None;
+        }
         let member = self.auth.member(author);
         let (mk, label) = member.map_or((MemberKind::Device, String::new()), |m| {
             (m.request.kind.clone(), m.request.label.clone())
@@ -1301,25 +1304,46 @@ impl Derived {
         let Some(module) = self.auth.modules().module(ns).filter(|_| self.auth.kinds(ns).is_none()) else {
             return 0;
         };
-        most_asked(&|kind| module.read_since(kind), kind, payload)
+        most_asked(&|kind| module.read_since(kind), kind, payload, 0)
     }
     /// The same of what accepting `proposals` writes. One that isn't held could hold anything.
     pub(super) fn acceptance_asks(&self, ns: &str, proposals: &[String]) -> u32 {
+        if self.auth.modules().module(ns).is_none() || self.auth.kinds(ns).is_some() {
+            return 0;
+        }
         proposals.iter().map(|id| {
             let held = self.judgement.proposals.iter().find(|p| p.namespace == ns && p.id == *id);
             held.map_or(crate::v05::readers::READS, |p| self.asks_of_readers(ns, &p.kind, &p.payload))
         }).max().unwrap_or(0)
     }
+    /// Whether `author` states as a fact what it may only suggest ([`crate::domain::DomainModule::suggested_only`]), by itself
+    /// or in a batch that doesn't say who wrote it first. One that does is judged as its first writer's, as all of a batch
+    /// is: what may bring records in answers for that.
+    pub(super) fn facts_only_suggested(&self, ns: &str, kind: &str, payload: &Value, author: &str) -> bool {
+        let modules = self.auth.modules();
+        if self.auth.kinds(ns).is_some() || modules.module(ns).is_none() {
+            return false;
+        }
+        let Some(member) = self.auth.member(author) else { return false };
+        let states = |kind: &str| modules.only_suggests(ns, kind, model_kind(&member.request.kind));
+        if kind != crate::imports::BATCH_KIND {
+            return states(kind);
+        }
+        payload["evidence"]["written"].is_null()
+            && payload["children"].as_array().into_iter().flatten().any(|c| c["kind"].as_str().is_some_and(states))
+    }
     /// Whether the library has a record in `ns` that asks as much of its readers already: who can't show it is no worse off
-    /// with a suggestion of another.
+    /// with a suggestion of another. Asked only of a suggestion of such a kind; it looks through the section's records.
     pub(super) fn holds_what_asks(&self, ns: &str, level: u32) -> bool {
         let asks = |kind: &str, payload: &Value| self.asks_of_readers(ns, kind, payload) >= level;
         self.judgement.proposals.iter()
             .any(|p| p.namespace == ns && matches!(p.state, ProposalState::Accepted { .. }) && asks(&p.kind, &p.payload))
             || self.judgement.records.iter()
                 .filter(|j| j.outcome == Outcome::Admitted && j.namespace.as_deref() == Some(ns) && j.level != Some(Level::Propose))
-                .filter_map(|j| j.plaintext.as_deref())
-                .any(|plain| plain["kind"].as_str().is_some_and(|kind| asks(kind, &plain["payload"])))
+                .filter_map(|j| Some((j.author.as_deref()?, j.plaintext.as_deref()?)))
+                .any(|(author, plain)| plain["kind"].as_str().is_some_and(|kind| {
+                    asks(kind, &plain["payload"]) && !self.facts_only_suggested(ns, kind, &plain["payload"], author)
+                }))
     }
 
     /// Whether accepting `proposals` would accept the first suggestion of several records in `ns`.
@@ -2036,11 +2060,34 @@ impl Derived {
 #[path = "effective_tests.rs"]
 mod effective_tests;
 
-/// The most that `kind` or any record it carries, at any depth, asks by `read_since`.
-fn most_asked(read_since: &dyn Fn(&str) -> u32, kind: &str, payload: &Value) -> u32 {
+/// The most that `kind` or any record it carries asks by `read_since`. No valid record carries others more than twice over; one
+/// that does could hold anything.
+fn most_asked(read_since: &dyn Fn(&str) -> u32, kind: &str, payload: &Value, depth: u32) -> u32 {
     if kind != suggest::KIND && kind != crate::imports::BATCH_KIND {
         return read_since(kind);
     }
+    if depth > 2 {
+        return crate::v05::readers::READS;
+    }
     let children = payload["children"].as_array().into_iter().flatten();
-    children.filter_map(|child| Some(most_asked(read_since, child["kind"].as_str()?, &child["payload"]))).max().unwrap_or(0)
+    children.filter_map(|child| Some(most_asked(read_since, child["kind"].as_str()?, &child["payload"], depth + 1))).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod most_asked_tests {
+    use super::*;
+    #[test]
+    fn what_carries_records_asks_for_the_most_of_them_however_deep() {
+        let since = |kind: &str| if kind == "later" { 5 } else { 0 };
+        let carry = |kind: &str, child: Value| serde_json::json!({"kind": kind, "payload": {"children": [{"kind": "old", "payload": {}}, child]}});
+        let asked = |v: &Value| most_asked(&since, v["kind"].as_str().unwrap_or_default(), &v["payload"], 0);
+        let later = serde_json::json!({"kind": "later", "payload": {}});
+        let once = carry(suggest::KIND, later.clone());
+        let twice = carry(crate::imports::BATCH_KIND, once.clone());
+        assert_eq!([&later, &once, &twice].map(asked), [5, 5, 5]);
+        assert_eq!(asked(&carry(suggest::KIND, serde_json::json!({"kind": "old", "payload": {}}))), 0);
+        // Nested past anything valid: it could hold anything, and nothing is walked for it.
+        let deep = (0..4).fold(serde_json::json!({"kind": "old", "payload": {}}), |inner, _| carry(suggest::KIND, inner));
+        assert_eq!(asked(&deep), crate::v05::readers::READS);
+    }
 }

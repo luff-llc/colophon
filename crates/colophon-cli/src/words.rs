@@ -183,6 +183,12 @@ pub fn reason(code: &str) -> Option<&'static str> {
         "malformed" => "That isn't something this program can read.",
         "notReadByAll" => "An app or device on this library is too old for this, or hasn't said that it can \
                       read it. Open and update each of them, then try again.",
+        "noHomeToSay" => "This library has no home, so nothing can tell whether another app here is too old for \
+                      this. Give it a home with `colophon home add`, then try again.",
+        "noListYet" => "The library's home hasn't said today which apps follow the library. Run `colophon sync` \
+                      and try again. If that doesn't help, the home needs an update first.",
+        "firstIsYours" => "The first one is yours to make, in an app. After that it can be suggested.",
+        "proposeOnly" => "An agent can only suggest this. Somebody who keeps the library says yes to it.",
         "awaitingApproval" => "This key is still waiting to be let in.",
         "notJoined" => "This computer has no key for that library yet.",
         _ => return None,
