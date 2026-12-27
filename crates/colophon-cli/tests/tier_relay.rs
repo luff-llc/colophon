@@ -164,7 +164,10 @@ fn a_change_that_is_not_confirmed_says_so_and_the_next_one_is_signed_after_it() 
         assert_eq!((reply.exit, &reply.value["published"], at_home()), (4, &json!(false), json!(held)), "{}", reply.value);
         assert!(reply.value["sync"].is_object(), "{}", reply.value);
         assert_eq!(reply.value["sync"]["reason"] == "rateLimited", matches!(uploads, Uploads::Wait), "{}", reply.value);
-        assert_eq!(reply.value["sync"]["retryAfter"], if matches!(uploads, Uploads::Wait) { json!(7) } else { json!(null) }, "{}", reply.value);
+        // The seven seconds it asked for, and a quarter more at most.
+        let wait = reply.value["sync"]["retryAfter"].as_u64();
+        assert_eq!(wait.is_some_and(|s| (7..=9).contains(&s)), matches!(uploads, Uploads::Wait), "{}", reply.value);
+        assert_eq!(wait.is_none(), !matches!(uploads, Uploads::Wait), "{}", reply.value);
 
         // While the earlier one can't go out, nothing is signed after it.
         if matches!(uploads, Uploads::Lost) {

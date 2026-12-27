@@ -187,13 +187,13 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
 /// request and are surfaced with their name as given, validated and bounded, never echoing the body; `Retry-After` is
 /// honoured; `503 {"result":"unavailable"}` is the home being unavailable; none of them is a verified state of the account.
 @MainActor struct HomeRefusalTests {
-    private func device(_ home: SimHome) -> Device {
+    private func device(_ home: SimHome, clock: @escaping @Sendable () -> Date = { Date() }) -> Device {
         let make: @Sendable (String) async throws -> Data = { account in
             home.setAccount(account)
             return try home.memberRequest(account: account, createdMs: Int64(Date().timeIntervalSince1970 * 1000) - 5000)
         }
         return Device(homes: [HomeConfiguration(endpoint: URL(string: home.base + "/")!, label: "Home", request: make, transport: home)],
-                      createWithoutHome: false)
+                      createWithoutHome: false, clock: clock)
     }
 
     @Test func theResultGrammarIsBoundedAndNothingElseIsRead() {
@@ -384,8 +384,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
     @Test(arguments: [(507, "refused:historyQuota", .homeFull), (507, nil, .refused), (402, nil, .refused), (500, nil, .offline), (429, nil, .offline),
                       (403, nil, .notAccepted), (200, "not an answer", .notAccepted)] as [(UInt32, String?, NotSynced)])
     func aHomeThatTakesNothingDidNotSync(status: UInt32, result: String?, expected: NotSynced) async throws {
-        let home = SimHome()
-        let device = device(home)
+        let home = SimHome(), clock = Clock()
+        let device = device(home, clock: { clock.now })
         await device.session.create()
         device.session.stopSync()
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
@@ -406,6 +406,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         }
         #expect(shown == words, "\(shown)")
         home.answer = nil
+        // A 429 that names no time is waited out for five seconds, and a quarter more at most.
+        if status == 429 { clock.advance(by: 7) }
         #expect(await device.session.syncNow())
         #expect(try #require(device.session.lastSynced) > last)
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
