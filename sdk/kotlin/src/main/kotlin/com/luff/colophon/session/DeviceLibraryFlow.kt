@@ -224,7 +224,7 @@ class DeviceLibraryFlow(
     internal val waitingKeyFile get() = File(app.privateDirectory, ColophonDevice.WAITING_KEY_FILE)
     /** The keys whose removal the person asked for here and that waited ([askedRemovals]). */
     private val askedRemovalsFile get() = File(app.privateDirectory, "library-key-removals.json")
-    internal val earlierMembers: List<String> get() = ColophonDevice.earlierMembers(original)
+    internal val earlierMembers: List<String> get() = ColophonDevice.earlierMembers(original).orEmpty()
     /** This app's own owner key's ID in the library, once known. */
     internal var deviceOwnerId: String? = null
         private set

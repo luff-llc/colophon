@@ -931,6 +931,18 @@ impl KindState {
         }
     }
 
+    /// The operation this record stands on: what a write over it names as its basis.
+    pub(crate) fn latest(&self, kind: &str, id: &str) -> Option<&str> {
+        Some(self.records.get(kind)?.get(id)?.latest()?.stamp.id.as_str())
+    }
+
+    /// What this record says now, and whether a write of it takes the place of the whole.
+    pub(crate) fn stands(&self, kind: &str, id: &str) -> Option<(Map<String, Value>, bool)> {
+        let record = self.records.get(kind)?.get(id)?;
+        let fields = record.fields.keys().filter_map(|name| Some((name.clone(), record.get(name)?.clone())));
+        Some((fields.collect(), record.whole.is_some()))
+    }
+
     /// Whether an accepted write has made this record.
     fn there(&self, kind: &str, id: &Value) -> bool {
         id.as_str().is_some_and(|id| self.records.get(kind).is_some_and(|all| all.contains_key(id)))

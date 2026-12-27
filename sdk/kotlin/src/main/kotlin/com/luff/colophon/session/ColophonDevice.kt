@@ -180,6 +180,7 @@ class DeviceApp(
             libraryNamespaces = (libraryNamespaces + DeviceRecordsTerms.DEVICE_NAMESPACE).distinct(), medium = medium, privateDirectory = privateDirectory, keys = memberKeys,
             ownerController = owner, recoveryKeys = recoveryKeys, homes = listOfNotNull(home), createWithoutHome = home == null,
             additionalControllers = additional, deviceSecrets = deviceSecrets, now = now, scheduler = scheduler, appName = appName, appVersion = appVersion)
+            .also { it.earlierMembers = ColophonDevice.earlierMembers(this) }
 }
 
 /** What [ColophonDevice.openOwn] found: this app's library open, or this app not let in yet. */
@@ -475,10 +476,12 @@ object ColophonDevice {
     /** One at a time, however many [DeviceApp]s this process has over the same files. */
     private val settling = Mutex()
 
-    /** The keys this app had before the one it has now, oldest first: what they wrote is this app's own. */
+    /** The keys this app had before the one it has now, oldest first: what they wrote is this app's own. Null when the note can't be read. */
     private fun earlierKeysFile(app: DeviceApp) = File(app.own.privateDirectory, "library-earlier-keys.json")
-    internal fun earlierMembers(app: DeviceApp): List<String> = earlierKeysFile(app).takeIf { it.isFile }
-        ?.let { Json.obj(it.readText())?.get("members") as? List<*> }?.filterIsInstance<String>() ?: listOf()
+    internal fun earlierMembers(app: DeviceApp): List<String>? {
+        val file = earlierKeysFile(app).takeIf { it.isFile } ?: return listOf()
+        return (runCatching { Json.obj(file.readText()) }.getOrNull()?.get("members") as? List<*>)?.filterIsInstance<String>()
+    }
 
     /** The library [account] removed this app's key: the app owes itself a new one, and [asks] that library again when given. */
     internal suspend fun owe(app: DeviceApp, account: String?, asks: LibraryAddress?) =
@@ -498,11 +501,11 @@ object ColophonDevice {
             // again that this key was removed before anything is asked with it.
             val member = app.memberKeyId()
             val owed = owed(app) ?: app.notes.read().let { note ->
-                OwedKey(member, note?.account, null).takeIf { note == null || member in earlierMembers(app) }
+                OwedKey(member, note?.account, null).takeIf { note == null || member in earlierMembers(app).orEmpty() }
             } ?: return owedFile(app).gone()
             if (member == owed.member) {
                 AtomicFile.write(earlierKeysFile(app),
-                    Json.write(mapOf("members" to earlierMembers(app) - owed.member + owed.member)).toByteArray())
+                    Json.write(mapOf("members" to earlierMembers(app).orEmpty() - owed.member + owed.member)).toByteArray())
                 if (app.notes.read()?.account == owed.account) leaveLibrary(app)
                 for (kept in listOf(PASSKEY_FILE, WAITING_KEY_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()

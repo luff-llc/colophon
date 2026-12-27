@@ -205,12 +205,14 @@ public struct DeviceKeychain: Sendable {
             // and was removed again since has a third key there, which stays.
             if try await KeyCustody.keyID(of: keys) == member { try items.replace(current, with: next) }
         }
+        // Only a key this device had: another was never here to be swapped.
+        let had = try items.read(earlierKey(member)) != nil
         let new = try await KeyCustody.keyID(of: keys)
         guard new != member else { throw SessionError.staleRevision }
         try changeNote { note in
             guard note.removedKey == member else { return }
             note.removedKey = nil
-            note.earlierMembers = (note.earlierMembers ?? []).filter { $0 != member } + [member]
+            if had { note.earlierMembers = (note.earlierMembers ?? []).filter { $0 != member } + [member] }
             for index in note.accounts.indices where note.accounts[index].memberID == nil { note.accounts[index].memberID = new }
             if note.asked != nil, note.asked?.memberID == nil { note.asked?.memberID = new }
         }
