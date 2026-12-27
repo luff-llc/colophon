@@ -5,7 +5,7 @@
 use super::envelope::embedded_bytes;
 use super::state::{self, HeadSet, Outcome, Pending, RECEIPT_WINDOW};
 use super::{keyring::Keyring, Entry, MemberRecord, Objects, Persisted, State};
-use crate::v05::calls::{HISTORY_READ, HOME_PURPOSES, HOME_WRITE};
+use crate::v05::calls::{HISTORY_READ, HOME_PURPOSES, HOME_READ, HOME_WRITE};
 use crate::v05::descriptor::{Controller, KeyForm, MemberRule, Role};
 use crate::v05::encoding::{bounds, canonical, Obj};
 use crate::v05::heads::{verify_head, HeadContext};
@@ -949,6 +949,17 @@ impl State {
                     && model::speaks(&self.world(), &keys, &self.law_in_force().amend)))
     }
 
+    /// Whether this is a key that `recovery` names and that may not read records at a home: it takes the
+    /// history from there, hands in its change of law, and asks for nothing else.
+    pub(crate) fn only_recovers(&self, id: &str, at_ms: i64) -> bool {
+        self.is_v1()
+            && self.recovery_key(id)
+            && self
+                .signer_directory()
+                .get(id)
+                .is_some_and(|c| self.controller_answers_call(c, "", HOME_READ, at_ms) != Answer::Yes)
+    }
+
     /// The controller's call permission after standing, expiry and suspension are checked.
     pub fn controller_allows_call(
         &self,
@@ -1024,6 +1035,7 @@ impl State {
 
     pub(super) fn call_signer_in_law(&self, id: &String, at_ms: i64) -> bool {
         !self.adopted()
+            || (self.is_v1() && self.recovery_key(id))
             || !self
                 .law_call_signers(Some(at_ms), std::iter::once(id))
                 .is_empty()
@@ -1063,6 +1075,7 @@ impl State {
     /// Principals sharing a home's replay table, including provisional appointments.
     pub fn replay_principal_count(&self, at_ms: i64) -> usize {
         let mut ids = self.call_signer_ids(Some(at_ms));
+        ids.extend(self.law_in_force().recovery.keys());
         for m in &self.members {
             if m.revoked_seq.is_none() && m.expires_ms.is_none_or(|expires| at_ms <= expires) {
                 let id = m.request.member_id();

@@ -34,13 +34,14 @@ export const DEFAULT_LIMITS = Object.freeze({
   bodyRequestsPerAddress: 4,
   replayRows: 65536, // replay rows per slot, shared out per principal by the home module
   requestsPerMinute: 1200, // per address; 0 = unlimited
+  carriedBytesPerDay: 64 * 1024 * 1024, // per member: records others signed, or that the law refuses; 0 = unlimited
   // Forwarding to the account's other homes (§13.1), bounded in memory and in concurrency:
   peerAnswerBytes: 1024 * 1024, // the most decoded bytes read of one peer's answer
   forwardPeersPerSlot: 8, // passes running at once for one slot
   forwardPasses: 64, // passes running at once for the whole home
 });
 /** Limits that are the home's own business, not published at `GET {base}`. */
-const UNPUBLISHED = ['slotBytes', 'historyBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'inFlightBodyBytes', 'bodyRequestsPerAddress', 'replayRows', 'requestsPerMinute', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
+const UNPUBLISHED = ['slotBytes', 'historyBytes', 'authorityBodyBytes', 'pendingBodyBytes', 'inFlightBodyBytes', 'bodyRequestsPerAddress', 'replayRows', 'requestsPerMinute', 'carriedBytesPerDay', 'peerAnswerBytes', 'forwardPeersPerSlot', 'forwardPasses'];
 
 const SLOT = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** A released slot's directory, renamed aside before it is removed (never a slot name: slots

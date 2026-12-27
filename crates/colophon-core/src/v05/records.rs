@@ -789,6 +789,11 @@ impl RecordAuthority {
         ))
     }
 
+    /// Whether member `id` may hand records of `namespace` to a home now ([`crate::v05::calls::verify_home_write`]).
+    pub fn member_may_store(&self, id: &str, namespace: &str, at_ms: i64) -> bool {
+        [Access::Propose, Access::Write].into_iter().any(|need| self.state().may_store(id, namespace, need, at_ms))
+    }
+
     /// What the law says of a member's record at its date: the law before entry `seq`, or
     /// today's. Yes where the law before it could refuse nothing the entry keeps.
     pub(crate) fn answers_before(&self, seq: Option<u64>, id: &str, ns: &str, need: Access, at_ms: i64) -> Answer {

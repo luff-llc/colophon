@@ -2456,15 +2456,23 @@ fn check_record(req: &Value) -> R<Value> {
             if OperationHeader::verify(&env, &m.request.signing).is_err() {
                 return refuse("badSignature");
             }
-            // In a 1.0 library later clocks are measured from this record whatever the law says of
-            // it (`recordClocks` in `format.json`), so a home takes it from whoever carries it.
-            // Its writer is told what no reader will take from it.
-            let writer = format!("member:{}", header.author);
-            if ra.state().is_v1() && req.get("by").and_then(Value::as_str).is_some_and(|by| by != writer) {
-                return Ok(json!({"allowed": true}));
-            }
             // The law at the record's own date, as whoever reads the record will judge it.
-            match ra.law_on_record(&header) {
+            let lawful = ra.law_on_record(&header);
+            // In a 1.0 library later clocks are measured from this record whatever the law says of it
+            // (`recordClocks` in `format.json`), so whoever may write there now hands it in, its writer
+            // too (`access` judged who carries another's). `charged`: what a member hands in so counts toward its limit.
+            let by = req.get("by").and_then(Value::as_str).unwrap_or_default();
+            let (kind_of_signer, id) = by.split_once(':').unwrap_or_default();
+            if ra.state().is_v1() && matches!(kind, Kind::Op { .. }) {
+                let member = kind_of_signer == "member";
+                let writes_now =
+                    !member || id != header.author || ra.member_may_store(id, &header.namespace, now_ms);
+                if writes_now || matches!(lawful, Ok(true)) {
+                    let charged = member && (id != header.author || !matches!(lawful, Ok(true)));
+                    return Ok(json!({"allowed": true, "charged": charged}));
+                }
+            }
+            match lawful {
                 Ok(true) => Ok(json!({"allowed": true})),
                 Ok(false) => refuse("notGranted"),
                 Err(f) => Ok(json!({"allowed": false, "code": f.code(), "why": f.detail()})),

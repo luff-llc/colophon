@@ -3419,6 +3419,11 @@ fn record_entry(n: &mut State, e: &Entry) {
     // Track control standing and descriptor keys that can sign calls.
     let mut signers = n.controller_ids();
     signers.extend(n.call_signer_ids(None));
+    // One that is named for recovery alone calls a home for that. A keyring entry of a library from
+    // before 1.0 is judged by this list too, and reads as before.
+    if n.is_v1() {
+        signers.extend(n.law_in_force().recovery.keys());
+    }
     let current: Vec<_> = n
         .signer_directory()
         .iter()

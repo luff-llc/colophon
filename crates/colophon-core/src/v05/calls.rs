@@ -1399,8 +1399,8 @@ pub enum HomeWrite {
 
 /// [`verify_call`] at a home for a `colophon.home.write` call that writes `writes` (§14: "to
 /// any member writing only paths under its own author ID"). Besides what [`verify_call`] allows,
-/// a current member is allowed when every write is under its own author ID in a namespace its
-/// terms grant (`propose` or more for a record, `write` for a live value), or is a blob chunk
+/// a current member is allowed when every write is under its own author ID (in a 1.0 library a
+/// record may be under anyone's, and its own needs no grant any more) in a namespace its terms grant (`propose` or more for a record, `write` for a live value), or is a blob chunk
 /// and its terms grant `propose` or more in some namespace; through links, every link's terms
 /// must also grant `colophon.home.write` at the audience. Nothing else changes: the member must
 /// pass steps 1–6 as for any call, so a revoked, expired or ended member is refused there.
@@ -1764,12 +1764,15 @@ pub fn is_route_upkeep(method: &str, path: &str) -> bool {
 }
 
 /// Whether a member's grants cover a home write, before checking links and conditions. `law` says
-/// what the library's law lets the member write, which may be less than its terms.
+/// what the library's law lets the member write, which may be less than its terms. In a 1.0 library
+/// (`v1`) whoever may write in a section also hands in what others signed there, and anyone what it
+/// signed itself: later clocks are measured from it (`recordClocks` in `format.json`).
 pub(crate) fn member_allows_home_write(
     id: &str,
     terms: &Terms,
     endpoint: &str,
     writes: &[HomeWrite],
+    v1: bool,
     law: impl Fn(&str, super::terms::Access) -> bool,
 ) -> bool {
     if terms.allows(endpoint, HOME_WRITE) {
@@ -1789,7 +1792,8 @@ pub(crate) fn member_allows_home_write(
     !writes.is_empty()
         && writes.iter().all(|w| match w {
             HomeWrite::Record { author, namespace } => {
-                author == id && grants(namespace, Access::Propose)
+                (v1 && author == id)
+                    || ((v1 || author == id) && grants(namespace, Access::Propose))
             }
             HomeWrite::Live { author, namespace } => {
                 author == id && grants(namespace, Access::Write)
@@ -2188,7 +2192,8 @@ fn verify_parsed(
                         .as_deref()
                         .is_none_or(|state| state.may_store(&m.id, ns, need, cfg.now_ms))
                 };
-                member_allows_home_write(&m.id, &m.terms, &call.audience, writes, law)
+                let v1 = view.state.as_deref().is_some_and(|state| state.is_v1());
+                member_allows_home_write(&m.id, &m.terms, &call.audience, writes, v1, law)
                     || (mode.route_write && call.links.is_empty())
             } else {
                 m.terms.allows(&call.audience, &call.purpose)

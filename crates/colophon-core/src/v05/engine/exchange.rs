@@ -1060,6 +1060,7 @@ impl<S: RecordSource> Engine<S> {
                 Phase::PullAuthority => Phase::PushAuthority,
                 Phase::PushAuthority if self.account.is_combined_frozen() => Phase::Done,
                 Phase::PushAuthority => Phase::Pending,
+                Phase::Pending if self.account.only_recovers() => Phase::Done,
                 Phase::Pending => Phase::Changes,
                 Phase::Changes => Phase::Readers,
                 Phase::Readers => Phase::PushBlobs,
@@ -1906,7 +1907,8 @@ impl<S: RecordSource> Engine<S> {
                     .strip_prefix("/records/")
                     .and_then(home_record_writes)
                     .unwrap_or_default();
-                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes, |ns, need| {
+                let v1 = state.is_v1();
+                member_allows_home_write(identity.id(), &m.terms, endpoint, &writes, v1, |ns, need| {
                     state.may_store(identity.id(), ns, need, self.account.now_ms())
                 })
             }

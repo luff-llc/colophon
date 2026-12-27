@@ -310,6 +310,23 @@ export class RateLimit {
   }
 }
 
+/** Bytes a member handed in within a day, of records that others signed or that the law refuses
+ * (`check_record`'s `charged`). In memory: a restart starts the day again. */
+class DayBytes {
+  constructor(max) { this.max = max; this.rows = new Map(); }
+  /** Milliseconds until `bytes` more fit, 0 when they do now. */
+  wait(who, bytes, now) {
+    const row = this.rows.get(who);
+    if (!this.max || !row || now - row.start >= 86_400_000 || row.bytes + bytes <= this.max) return 0;
+    return row.start + 86_400_000 - now;
+  }
+  add(who, bytes, now) {
+    const row = this.rows.get(who);
+    if (!row || now - row.start >= 86_400_000) this.rows.set(who, { start: now, bytes });
+    else row.bytes += bytes;
+  }
+}
+
 /** A promise-chain lock. */
 function chain() {
   let tail = Promise.resolve();
@@ -341,6 +358,7 @@ export class HomeSlot {
     this.logLines = 0;
     this.forward = { peers: {} };
     this.rate = new RateLimit(o.limits.requestsPerMinute);
+    this.carried = new DayBytes(o.limits.carriedBytesPerDay);
     this.said = new Map();
     this.routes = new Map();
     this.noticeSeq = 0;
@@ -1412,10 +1430,14 @@ export class HomeSlot {
   }
 
   /** Store a record write the module allowed. Under the lock (see lockedWrite). `by`: who sent it. */
-  async putRecord(req, res, recordPath, body, digest = sha(body), by = undefined) {
+  /** `by` is who signed the call. */
+  async putRecord(req, res, recordPath, body, digest, by) {
     const { HttpError, send } = this.deps;
-    const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body), ...(by ? { by } : {}) });
+    const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body), by });
     if (!check.allowed) { send(res, 422, { result: check.code, ...(check.why ? { why: check.why } : {}) }); return; }
+    const charged = check.charged && !this.slot.current.has(recordPath);
+    const wait = charged ? this.carried.wait(by, body.length, this.clock()) : 0;
+    if (wait) throw new HttpError(429, 'Too many records of others today', { 'retry-after': String(Math.ceil(wait / 1000)) }, { result: 'refused:overQuota' });
     const conditional = req.headers['if-none-match'];
     let status;
     if (conditional === '*') status = await this.slot.putImmutable(recordPath, body, digest);
@@ -1425,6 +1447,7 @@ export class HomeSlot {
       if (!expected || !/^"[0-9a-f]{64}"$/.test(expected)) throw new HttpError(428, 'Live replacement requires If-Match');
       status = await this.slot.replaceRequest(recordPath, body, expected, digest);
     } else throw new HttpError(428, 'Immutable records require If-None-Match: *');
+    if (charged) this.carried.add(by, body.length, this.clock());
     res.writeHead(status, { etag: `"${digest}"`, 'content-length': 0 });
     res.end();
   }

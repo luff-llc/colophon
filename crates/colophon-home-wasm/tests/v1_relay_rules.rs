@@ -175,22 +175,16 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
         assert!(faults.is_empty(), "{faults:?}");
         laptop_src.put(&path, bytes);
         laptop.refresh(laptop_src.listing()).unwrap();
-        // The clocks of later records are measured from it whatever the law says, so the home
-        // takes from an owner what it refused the writer.
-        if answer.0 == 422 {
-            let body = laptop_src.get(&path).unwrap();
-            let carried = asked(&relay, host, ("controller", &me), laptop, ("PUT", &format!("/records/{path}"), &body), at + SEC);
-            assert_eq!(carried.0, 201, "{}", carried.1);
-        }
         (answer, laptop.record_verdict(&path).unwrap())
     };
     let desk_reads = |host: &Host, asof: &Device, at: i64| {
         asked(&relay, host, ("controller", &desk), asof, ("GET", "/changes?limit=10", b""), at)
     };
 
-    // Before nine the rule says no.
+    // Before nine the rule says no. The home keeps the record all the same: the clocks of later
+    // ones are measured from it.
     let ((status, body), seen) = written(&mut host, &mut laptop, CLOSED);
-    assert_eq!((status, &body["result"]), (422, &json!("notGranted")), "{body}");
+    assert_eq!(status, 201, "{body}");
     assert_eq!(seen, "refused:notGranted");
     let (status, body) = desk_reads(&host, &laptop, CLOSED);
     assert_eq!(status, 403, "{body}");
@@ -202,15 +196,14 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     let (status, body) = desk_reads(&host, &laptop, OPEN);
     assert_eq!(status, 200, "{body}");
 
-    // A rule no engine here can run: nobody takes it for a yes, and the home says why.
+    // A rule no engine here can run: nobody takes it for a yes, and the home says why where it is asked.
     let mut law = law_of(&owner.engine);
     grant(&mut law, "app:")["holder"] = json!({"both": [app_holder, unknown()]});
     *grant(&mut law, "front-desk") = front(unknown());
     law["amend"] = json!({"either": [law["amend"], {"both": [{"key": desk}, unknown()]}]});
     owner.amend(&host, &law, vec![], &[foreign()], OPEN + MINUTE);
     let ((status, body), seen) = written(&mut host, &mut laptop, OPEN + 2 * MINUTE);
-    assert_eq!((status, &body["result"]), (422, &json!("newerFormat")), "{body}");
-    assert_eq!(body["why"], authority::RULE_NOT_RUN);
+    assert_eq!(status, 201, "{body}");
     assert!(seen.contains("newerFormat"), "{seen}");
     let (status, body) = desk_reads(&host, &laptop, OPEN + 2 * MINUTE);
     assert_eq!((status, &body["result"], &body["why"]), (403, &json!("newerFormat"), &json!(authority::RULE_NOT_RUN)));

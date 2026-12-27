@@ -104,6 +104,57 @@ fn at_the_other_home(name: &str, access: &str, out: bool) {
     assert_eq!(says(&mut reader, &later.0), "refused:invalidPayload");
 }
 
+/// `gone` wrote `early`, which reached one device and no home. That device, a member like any other, wrote `later`
+/// on it. Once `gone` is out, or may only read, no one but that device has both.
+#[test]
+fn a_member_hands_in_what_its_own_records_build_on() {
+    if prerequisites().is_none() {
+        return;
+    }
+    let key = HomeKeys::new(0x77);
+    let mut f = create_public(&[NS]);
+    appoint_homes(&mut f, &[(&key, BASE_A)]);
+    let (gone, phone, laptop) = (f.host.identity(31), f.host.identity(32), f.host.identity(33));
+    for (id, access) in [(&gone, "write"), (&phone, "write"), (&laptop, "read")] {
+        admit(&mut f, id, "Device", "device", terms_for(&[(NS, access)]), terms_for(&[(NS, access)]));
+    }
+    let account = f.account.id().as_str().to_owned();
+    let scratch = Scratch::new("member-carries");
+    let start = f.account.now_ms();
+    let home = Relay::start(&key, &account, BASE_A, scratch.path(), start, &[]);
+    first_upload(&home, &f, start + SEC);
+    let at = start + 60 * SEC;
+    let early = record(&f, &gone, "write", 1000, at);
+    let later = record(&f, &phone, "write", 2000, at);
+    f.account.advance(at + 2 * SEC).unwrap();
+    act(&mut f, "device.remove", json!({"key": gone}));
+    let owners = MemSource::new();
+    owners.store_account(&f.account);
+    let mut owner = controller_engine(&f, &f.host, &owners, &f.d.clone(), at + 3 * SEC);
+    let faults = relay_pass(&mut owner, &owners, &key.id, &mut RealRelay::new(&home), &f.host, at + 4 * SEC);
+    assert!(faults.is_empty(), "{faults:?}");
+
+    // Whoever may only read the section hands in nothing that others signed.
+    assert_eq!(sent(&home, &f, &laptop, &early, at + 5 * SEC).0, 403);
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    for (path, bytes) in [&early, &later] {
+        src.put(path, bytes.clone());
+    }
+    let mut writer = member_engine(&f, &f.host, &src, &phone, at + 6 * SEC);
+    let faults = relay_pass(&mut writer, &src, &key.id, &mut RealRelay::new(&home), &f.host, at + 7 * SEC);
+    assert!(faults.is_empty(), "{faults:?}");
+    let own = MemSource::new();
+    own.store_account(&f.account);
+    let mut reader = member_engine(&f, &f.host, &own, &laptop, at + 8 * SEC);
+    let faults = relay_pass(&mut reader, &own, &key.id, &mut RealRelay::new(&home), &f.host, at + 9 * SEC);
+    assert!(faults.is_empty(), "{faults:?}");
+    for (path, _) in [&early, &later] {
+        assert!(own.get(path).is_some(), "{path} isn't at the home");
+        assert_eq!(reader.record_verdict(path).unwrap(), writer.record_verdict(path).unwrap());
+    }
+}
+
 #[test]
 fn a_home_takes_what_someone_who_left_had_written() {
     at_the_other_home("left", "write", true);
@@ -113,4 +164,100 @@ fn a_home_takes_what_someone_who_left_had_written() {
 fn a_home_takes_what_goes_beyond_its_writers_terms() {
     at_the_other_home("beyond", "propose", false);
     at_the_other_home("beyond-left", "propose", true);
+}
+
+/// A key that a later law names for recovery and for nothing else. Its device has the history from the day it was
+/// named, takes the rest from the home, and hands in its change of law there.
+#[test]
+fn a_recovery_key_alone_takes_a_library_back_through_its_home() {
+    use colophon_core::v05::account::{Identity, LawChange};
+    use colophon_core::v05::engine::EngineOptions;
+    use colophon_law::{Law, Validator};
+    if prerequisites().is_none() {
+        return;
+    }
+    let keys = HomeKeys::new(0x77);
+    let mut f = create_with(&[NS], "members", 1);
+    let home = appoint_home_keys(&mut f, &keys, BASE_A);
+    let account = f.account.id().as_str().to_owned();
+    let scratch = Scratch::new("recovery");
+    let start = f.account.now_ms();
+    let relay = Relay::start(&keys, &account, BASE_A, scratch.path(), start, &[]);
+    first_upload(&relay, &f, start + SEC);
+
+    let paper = f.host.identity(61);
+    let law_of = |account: &colophon_core::v05::account::Account| -> Law {
+        let (me, world) = account.law_world();
+        world.law(&me).unwrap().clone()
+    };
+    let begin = |account: &colophon_core::v05::account::Account, host: &Host, change: LawChange, keys: Vec<Value>, by: &String| {
+        let mut evidence = account.begin_law_evidence(change, keys, std::slice::from_ref(by)).unwrap();
+        for key in evidence.unproven_keys().unwrap() {
+            let signature = host.ids[&key.id].sign(&key.statement).to_vec();
+            let proof = colophon_core::v05::write::SignatureResult { signature, assertion: None };
+            evidence = evidence.prove_key(&key.id, &proof).unwrap();
+        }
+        let proofs = host.vote(&evidence);
+        account.begin_law(evidence, proofs).unwrap()
+    };
+    let owners = MemSource::new();
+    owners.store_account(&f.account);
+    let mut at = start + 60 * SEC;
+    let mut owner = controller_engine(&f, &f.host, &owners, &f.d.clone(), at);
+    let mut law = law_of(owner.account());
+    law.recovery = Validator::Key(paper.clone());
+    law.recovery_delay = 3_600;
+    let descriptor = f.host.raw_controller(&paper, "Paper", &["recover"]);
+    let action = begin(owner.account(), &f.host, LawChange::Amend(law), vec![descriptor], &f.d);
+    engine_finish(&mut owner, &f.host, &owners, action);
+    let faults = relay_pass(&mut owner, &owners, &home, &mut RealRelay::new(&relay), &f.host, at);
+    assert!(faults.is_empty(), "{faults:?}");
+    let (src, other) = (MemSource::new(), MemSource::new());
+    src.store_account(owner.account());
+    other.store_account(owner.account());
+    at += 60 * SEC;
+    owner.advance(at).unwrap();
+    let mut law = law_of(owner.account());
+    law.recovery_delay = 7_200;
+    let action = begin(owner.account(), &f.host, LawChange::Amend(law), vec![], &f.d);
+    engine_finish(&mut owner, &f.host, &owners, action);
+    let faults = relay_pass(&mut owner, &owners, &home, &mut RealRelay::new(&relay), &f.host, at);
+    assert!(faults.is_empty(), "{faults:?}");
+    drop(owner);
+
+    // It opens no vault: it holds no key to what is sealed.
+    let open = |src: &MemSource, at: i64| {
+        let options = EngineOptions::new(&account, DEVICE_KEY).with_modules(data_modules::registry());
+        let mut engine = Engine::open(src.clone(), src.listing(), Identity::Controller(paper.clone()), options, None, at).unwrap();
+        engine.load().unwrap();
+        engine
+    };
+    let mut rescuer = open(&src, at);
+    let pass = |rescuer: &mut Engine<MemSource>, src: &MemSource, at: i64| {
+        relay.tick();
+        let faults = relay_pass(rescuer, src, &home, &mut RealRelay::new(&relay), &f.host, at);
+        assert!(faults.is_empty(), "{faults:?}");
+    };
+    at += 60 * SEC;
+    pass(&mut rescuer, &src, at);
+    let mut law = law_of(rescuer.account());
+    assert_eq!(law.recovery_delay, 7_200, "what came since was at the home alone");
+    let only = Validator::Key(paper.clone());
+    (law.use_, law.sensitive, law.amend) = (only.clone(), only.clone(), only.clone());
+    let action = begin(rescuer.account(), &f.host, LawChange::ProposeRecovery(law), vec![], &paper);
+    engine_finish(&mut rescuer, &f.host, &src, action);
+    let proposal = rescuer.account().head().1;
+    at += 60 * SEC;
+    pass(&mut rescuer, &src, at);
+    at += 7_300 * SEC;
+    pass(&mut rescuer, &src, at);
+    let enact = rescuer.account().begin_law_enact(&proposal).unwrap();
+    engine_finish(&mut rescuer, &f.host, &src, enact);
+    pass(&mut rescuer, &src, at + SEC);
+    drop(rescuer);
+
+    // The home took all of it: with the same old copy, another device of the key finds itself the owner.
+    let mut again = open(&other, at + 60 * SEC);
+    pass(&mut again, &other, at + 60 * SEC);
+    assert_eq!(law_of(again.account()).amend, only);
 }

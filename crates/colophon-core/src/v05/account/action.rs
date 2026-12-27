@@ -2104,6 +2104,11 @@ impl Account {
         self.home_call(key, links, &call, paths, request_id)
     }
 
+    /// Whether this session's key is here to recover the library and may not read its records.
+    pub(crate) fn only_recovers(&self) -> bool {
+        matches!(&self.me, super::Identity::Controller(id) if self.d.auth.state().only_recovers(id, self.now_ms))
+    }
+
     fn home_call(
         &self,
         key: &[u8],
@@ -2147,6 +2152,11 @@ impl Account {
                 )
             }
         };
+        let purposes = crate::v05::calls::home_purposes(&call.method, &call.path);
+        let purpose = match purposes {
+            [_, history] if self.only_recovers() => history,
+            _ => purposes[0],
+        };
         let created = format_date(self.now_ms);
         let prepared = prepare_call(&CallSpec {
             account: self.d.auth.account(),
@@ -2155,7 +2165,7 @@ impl Account {
             key,
             links,
             audience: &call.audience,
-            purpose: crate::v05::calls::home_purposes(&call.method, &call.path)[0],
+            purpose,
             args: crate::v05::calls::home_call_args(&call.method, &call.path, &call.body_sha256),
             request_id,
             created: &created,
