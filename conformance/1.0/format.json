@@ -1,6 +1,6 @@
 {
   "format": "1.0",
-  "reads": 7,
+  "reads": 9,
   "state": "candidate",
   "open": [],
   "markers": {
@@ -40,6 +40,7 @@
     "colophon/notes-import-run/1": "derived",
     "colophon/notes-import/1": "derived",
     "colophon/notes-prefix/1": "derived",
+    "colophon/opening-screen/1": "local",
     "colophon/operation-id/3": "derived",
     "colophon/operation/5": "signed",
     "colophon/pair-code/5": "derived",
@@ -47,12 +48,14 @@
     "colophon/pair/5": "carried",
     "colophon/pairing-ledger/5": "local",
     "colophon/persisted-verifier-state/5": "local",
+    "colophon/push-web/topic/1": "local",
     "colophon/reading.saved/image/1": "derived",
     "colophon/reading.saved/import/1": "derived",
     "colophon/reading.saved/source/1": "derived",
     "colophon/receipt/5": "signed",
     "colophon/recovery/3": "derived",
-    "colophon/request-check/2": "derived",
+    "colophon/relay/3": "carried",
+    "colophon/request-check/3": "derived",
     "colophon/request/5": "signed",
     "colophon/rule/1": "carried",
     "colophon/session-frame/6": "derived",
@@ -86,7 +89,74 @@
       "vault"
     ],
     "retiringInPart": {},
-    "retiring": []
+    "retiring": [],
+    "fieldsRule": "The fields of the entries that are not of the law, beside the header's. Each has the required ones and no others but the optional. What the first entry holds is in `conformance/1.0/founding`, and an entry of the law in `lawEntry`.",
+    "fields": {
+      "endSessions": {
+        "required": [
+          "member"
+        ],
+        "optional": []
+      },
+      "keyring": {
+        "required": [
+          "keyring"
+        ],
+        "optional": []
+      },
+      "kind.update": {
+        "required": [
+          "namespace",
+          "document"
+        ],
+        "optional": []
+      },
+      "library.combined": {
+        "required": [
+          "into",
+          "address",
+          "at"
+        ],
+        "optional": [
+          "label"
+        ]
+      },
+      "namespace.add": {
+        "required": [
+          "namespaces",
+          "epochs"
+        ],
+        "optional": []
+      },
+      "rekey": {
+        "required": [
+          "epochs"
+        ],
+        "optional": []
+      },
+      "renew": {
+        "required": [
+          "member",
+          "shares"
+        ],
+        "optional": []
+      },
+      "vault": {
+        "required": [
+          "vault",
+          "slots",
+          "previousVault"
+        ],
+        "optional": []
+      }
+    }
+  },
+  "vault": {
+    "when": "A change of law that no longer names a key which can open the vault takes that key's ways in away. No section key is made from then on until a `vault` entry gives the library a new vault. While no such key is out, a `vault` entry is malformed.",
+    "by": "Whom the law permits the act `vault`, as many together as it asks. One of them may read alone or change the law alone, as for a section key.",
+    "holds": "Two keys that nobody in the library has used, 1 to `slots` ways in for keys that the library's own law names, one of them for a signer, and the old vault's key sealed to the new vault. What that seal holds no reader can check.",
+    "keyring": "A `keyring` entry repeats the library's keyring but for `slots`, or it is malformed. The keyring is what the first entry said: its keys stay for good. A change of law adds each key that `use`, `sensitive` or `amend` names and that has a descriptor, with the one role `approve`, takes out each added key that the law no longer names anywhere, and changes no way in but those it takes away. Its keys are in the order of their IDs. A `vault` entry replaces `vault` and `slots`.",
+    "ways": "In `slots` every way in that is there stays, though its `label` may change, and a new one is for keys that the library's own law names."
   },
   "lawEntry": {
     "header": [
@@ -389,6 +459,8 @@
     "refused:clockJump",
     "refused:invalidPayload",
     "refused:duplicateID",
+    "refused:outOfScope",
+    "refused:budgetSpent",
     "held:unavailable",
     "held:authorityBehind",
     "held:revokedBackdated"
@@ -453,9 +525,12 @@
     "conformance/1.0/import",
     "conformance/1.0/law",
     "conformance/1.0/records",
+    "conformance/chat-sign-in.json",
     "conformance/device",
-    "crates/colophon-law/conformance"
+    "crates/colophon-law/conformance",
+    "crates/colophon-rules/conformance/cedar-4.json"
   ],
+  "suitesRule": "Once the format is frozen, no file of these changes and none goes. A case may be added, for a rule that is there already. The two programs that read them are not among these: they may be mended, or judge more, and still have to answer every case.",
   "newKey": {
     "domain": "colophon-law/key/v1",
     "fields": [
@@ -548,6 +623,7 @@
     "stays": "In a change of law, retained may also have a row for a permission that stays and that the new law gives only where a rule says yes. It closes nothing: what it names stays, and the rest is asked about under the rules in force.",
     "otherEntries": "What an entry keeps that is no change of law, in retained or in removed, stays only if the law before that entry allowed it, rules and all, asked at the record's own date. So does what was written before a permission ran out that a change of law gives again."
   },
+  "linkRule": "A member link says that a member is one of the owner's devices. A key that speaks for the library's `sensitive` or `amend` signs it, directly or through an account that rule names. It names an entry of this history, its place in `seq`, at which the key was there: from the first entry on for the keys in it, and for any other from the entry that puts a law in force whose own `use`, `sensitive` or `amend` names the key itself. So a key that only an account has ever named signs no link, and an entry with one is malformed.",
   "import": {
     "output": "colophon/import-output/1",
     "outputOf": ["the first 32 hex digits of the library's ID", "section", "key", "child"],
@@ -575,6 +651,7 @@
     "clockAhead": 1024,
     "largest": 16777216
   },
+  "recordClocks": "A record's clock is at most `record.clockAhead` above the highest one before it, in the order of the fold, that counts in its section, or above 0 where none does. The clock of a record counts if the record is signed by someone who is or was a member, cites the entry that let its writer in or a later one, and is not itself too far ahead. Nothing else that is said of the record matters: one that is refused or held counts too, and one that is let go of later still does. A record that is malformed, has a wrong signature or is by nobody of the library doesn't count. One that is `newerFormat` counts, since its header is read. A live value (`state/`) is measured the same way, against the records of its section, and none is measured against it. Who was let in only on a branch that didn't stand is nobody of the library. So the same records and the same history give the same answer in whatever order they came. While a reader lacks a record, or the entry that lets its writer in, those after it can be too far ahead: it shows them as `refused:clockJump`, without effect, keeps them, and judges them again when more arrives. So whoever stores a library's records, a home, a device or a backup, keeps every signed record of anyone who is or was a member, whatever is said of it, and a home takes one from any member that may write or suggest in its section and from any key of the library (`calls.store`).",
   "recordNumbers": "Every number in a record is a double, written as JavaScript writes it (RFC 8785, 3.2.2.3). The names in an object are in the order of their code points, which RFC 8785 sorts otherwise. A field of the type integer holds a whole number within `largestInteger`.",
   "rule": {
     "required": [
@@ -673,11 +750,9 @@
     }
   },
   "requestCheck": {
-    "label": "colophon/request-check/2",
-    "of": [
-      "label",
-      "request"
-    ],
+    "label": "colophon/request-check/3",
+    "derive": "PBKDF2 with HMAC-SHA-256 (RFC 8018): the request is the password and the label the salt. The check is the first `bits` bits, five to a letter.",
+    "rounds": 65536,
     "request": "The exact bytes the asking device sent, with its signature: a request to join, or a request to add a key with its proof. Both devices read the same bytes; a request with any byte changed is another request.",
     "bits": 60,
     "groups": [
@@ -690,35 +765,63 @@
       {
         "why": "a request to join",
         "request": "eyJib2R5IjoiZXlKaFkyTnZkVzUwSWpvaU16RTFZekV6WVdVM04ySmtPR0psTm1VNU5HWmtZV0l4WkRJNU1qZzJZVEEwWldRNU1qZG1ZemMxT1dJMllUazFaRFE0WmpnMlpqZzNOVE0xTlRNNFpDSXNJbU55WldGMFpXUWlPaUl5TURJMkxURXhMVEV4VkRBNE9qQXdPakF3V2lJc0ltdHBibVFpT2lKa1pYWnBZMlVpTENKc1lXSmxiQ0k2SWxCb2IyNWxJaXdpYldWdFltVnlJanA3SW1GbmNtVmxiV1Z1ZENJNklrSkljVU5PVERsallsQmxPVmd5YUd4M1FqSTVXblZQUWtsQlYzaEphMVYwWlVwWFNFbHhiMmhvZG5GcmQxaEtZWE13ZGpGRk1qQTVOVm9yUVhCVWRsb3ZXR2hoVWpKU2IxVkVVMmR2UkcxcVFpdEVRbWsxVVQwaUxDSnphV2R1YVc1bklqb2lRa2MzYVU5dWRtSndjRFpGUkRWTWJUbG1WbWhSZW14M1NIbFNNemwyYm5WNVFWRm5ORWhUY1VGYVJHNXNZV000Y0haQmVrc3dWMXBuVkhCWFFXUktZbGQwVkhWYVoyTlpWVVpQUms1WllrOUZlRXN3YmswMFBTSjlMQ0p3Y205MGIyTnZiQ0k2SW1OdmJHOXdhRzl1TDNKbGNYVmxjM1F2TlNJc0luUmxjbTF6SWpwN0luSmxZMjl5WkhNaU9sdDdJbUZqWTJWemN5STZJbmR5YVhSbElpd2libUZ0WlhOd1lXTmxJam9pYm05MFpYTWlmVjE5ZlE9PSIsInNpZ25hdHVyZSI6ImR0VW1FWmExb2xiek9xOTg3UUEzcklWd1laYjBXdlVtVG1SYmNnNW5tcTRRZVhiVGNwUzFGWC9JZVN2Y0ZmNkp6L0J5ZWFIQ0E1eTNtSDc4ZFpvUWpRPT0ifQ==",
-        "check": "AKHV 6MAB 4JSB"
+        "check": "NLLD HSPK 2FPA"
       },
       {
         "why": "the same request, its signature written in the other valid form",
         "request": "eyJib2R5IjoiZXlKaFkyTnZkVzUwSWpvaU16RTFZekV6WVdVM04ySmtPR0psTm1VNU5HWmtZV0l4WkRJNU1qZzJZVEEwWldRNU1qZG1ZemMxT1dJMllUazFaRFE0WmpnMlpqZzNOVE0xTlRNNFpDSXNJbU55WldGMFpXUWlPaUl5TURJMkxURXhMVEV4VkRBNE9qQXdPakF3V2lJc0ltdHBibVFpT2lKa1pYWnBZMlVpTENKc1lXSmxiQ0k2SWxCb2IyNWxJaXdpYldWdFltVnlJanA3SW1GbmNtVmxiV1Z1ZENJNklrSkljVU5PVERsallsQmxPVmd5YUd4M1FqSTVXblZQUWtsQlYzaEphMVYwWlVwWFNFbHhiMmhvZG5GcmQxaEtZWE13ZGpGRk1qQTVOVm9yUVhCVWRsb3ZXR2hoVWpKU2IxVkVVMmR2UkcxcVFpdEVRbWsxVVQwaUxDSnphV2R1YVc1bklqb2lRa2MzYVU5dWRtSndjRFpGUkRWTWJUbG1WbWhSZW14M1NIbFNNemwyYm5WNVFWRm5ORWhUY1VGYVJHNXNZV000Y0haQmVrc3dWMXBuVkhCWFFXUktZbGQwVkhWYVoyTlpWVVpQUms1WllrOUZlRXN3YmswMFBTSjlMQ0p3Y205MGIyTnZiQ0k2SW1OdmJHOXdhRzl1TDNKbGNYVmxjM1F2TlNJc0luUmxjbTF6SWpwN0luSmxZMjl5WkhNaU9sdDdJbUZqWTJWemN5STZJbmR5YVhSbElpd2libUZ0WlhOd1lXTmxJam9pYm05MFpYTWlmVjE5ZlE9PSIsInNpZ25hdHVyZSI6ImR0VW1FWmExb2xiek9xOTg3UUEzcklWd1laYjBXdlVtVG1SYmNnNW5tcTd2aG9rcmpXdEs2NEEzaHRRajZnRjE3UGFJTkFWVm11ZzhJVXZHaHNrVXhBPT0ifQ==",
-        "check": "KW25 NR38 5LPQ"
+        "check": "ZB5A D9X9 UQJP"
       },
       {
         "why": "a request to add a key, with its proof",
         "request": "eyJrZXlSZXF1ZXN0IjoxLCJhY2NvdW50IjoiMzExNTNjMTNhNTczYmQ4ZmU2ZTk0ZmRhYjFkMjkyODZhMDRlZDkyN2ZjNzU5Yjk1YTVkNDhmODZmODc1MzU1MyIsImNvbnRyb2xsZXIiOnsia2V5Ijp7ImZvcm0iOiJyYXciLCJzaWduaW5nIjoiQklNRjZqQUJaejVOanV2YUdmMFQrc254NTFmM3Bybm0rVkxUSWZybG11WGNuQXBVNDRIMjlValZueVh5S2hDb0crQUhaNUo0aXRMc2c4WXpRMlpkdDZFPSIsImFncmVlbWVudCI6IkJBeVFIVUk4Z3h5b1hpZkhQQ1k3b1RKeUc3blhxRXhQQTRDeXBuVnYxZ0V6SElod0kwM3NoNFVFd1hRVVQ2U3hTMmFtVVdrV0J0Z1hQbFc5TitPQlZwND0ifSwibGFiZWwiOiJMYXB0b3AiLCJyb2xlcyI6WyJhcHByb3ZlIiwiY29udHJvbCJdfSwicHJvb2YiOiIzcFRvNGpkZmNhYTlReE5xUTNIZGpMMHh5S3dVcS9qcTE2aGhnSHJGRjlPTGhicXBBVWpUY1VZZVZrMXJIWnc0aE91dDZkcUxVVE04bGRFVCtxQ0hKdz09In0=",
-        "check": "FLY7 QUAP MXVC"
+        "check": "WPTS V85Z JLRV"
       },
       {
         "why": "that request to add a key, with spaces and line breaks between its parts",
         "request": "ewogImtleVJlcXVlc3QiOiAxLAogImFjY291bnQiOiAiMzExNTNjMTNhNTczYmQ4ZmU2ZTk0ZmRhYjFkMjkyODZhMDRlZDkyN2ZjNzU5Yjk1YTVkNDhmODZmODc1MzU1MyIsCiAiY29udHJvbGxlciI6IHsKICAia2V5IjogewogICAiZm9ybSI6ICJyYXciLAogICAic2lnbmluZyI6ICJCSU1GNmpBQlp6NU5qdXZhR2YwVCtzbng1MWYzcHJubStWTFRJZnJsbXVYY25BcFU0NEgyOVVqVm55WHlLaENvRytBSFo1SjRpdExzZzhZelEyWmR0NkU9IiwKICAgImFncmVlbWVudCI6ICJCQXlRSFVJOGd4eW9YaWZIUENZN29USnlHN25YcUV4UEE0Q3lwblZ2MWdFekhJaHdJMDNzaDRVRXdYUVVUNlN4UzJhbVVXa1dCdGdYUGxXOU4rT0JWcDQ9IgogIH0sCiAgImxhYmVsIjogIkxhcHRvcCIsCiAgInJvbGVzIjogWwogICAiYXBwcm92ZSIsCiAgICJjb250cm9sIgogIF0KIH0sCiAicHJvb2YiOiAiM3BUbzRqZGZjYWE5UXhOcVEzSGRqTDB4eUt3VXEvanExNmhoZ0hyRkY5T0xoYnFwQVVqVGNVWWVWazFySFp3NGhPdXQ2ZHFMVVRNOGxkRVQrcUNISnc9PSIKfQo=",
-        "check": "VYND N4UR 52PW"
+        "check": "CGKX 74TG E3U4"
       }
     ]
+  },
+  "signed": {
+    "fields": {
+      "colophon/request/5": {"required": ["protocol", "account", "member", "label", "kind", "terms", "created"], "optional": ["custody", "operator", "service"]},
+      "colophon/receipt/5": {"required": ["protocol", "account", "object", "received", "by"], "optional": []},
+      "colophon/head/5": {"required": ["protocol", "account", "authority", "issued", "by"], "optional": []},
+      "colophon/member.link/1": {"required": ["protocol", "person", "project", "member", "home", "by", "seq", "head"], "optional": []}
+    },
+    "rule": "What is signed beside the history. A receipt, a head or a member link with a field more or less is not used. A request that lacks one is none, and one with more is of a later version, as an entry that lets its member in then is: a `member` in it has `signing` and `agreement`, and a `service` has `endpoints`. The `authority` of a head has `seq` and `digest`."
+  },
+  "files": {
+    "marker": "colophon/blob/1",
+    "chunkBytes": 65536,
+    "mostChunks": 8192,
+    "manifest": {
+      "descriptor": ["digest", "size", "mediaType"],
+      "chunk": ["path", "digest", "size", "nonce"],
+      "rest": ["epoch", "upload"]
+    },
+    "rule": "A file is cut into at most `mostChunks` chunks of 1 to `chunkBytes` bytes, and one of no bytes has none. A record in the section names them in its manifest: `descriptor`, `epoch`, `upload` and `chunks`, in order. `upload` is 64 lowercase hex digits, new for every file that is stored. Chunk number n, counted from 0, is sealed with AES-256-GCM under the section's key of that epoch. Its nonce is the 12 bytes in the manifest, written as a list of 12 whole numbers from 0 to 255, which a writer takes from the start of the SHA-256 over the canonical JSON of [`upload`, n]. Its associated data is the canonical JSON of [the marker, the first 32 hex digits of the library's ID, the section, `epoch`, `upload`, n]. What is stored is the ciphertext with its 16-byte tag, at `blobs/` and the SHA-256 of those bytes. A chunk is read only if its path, its tag, and the `digest` (SHA-256) and `size` of its plaintext all agree, and the file is whole only if the plaintexts, one after another, have the `digest` and `size` of the `descriptor`."
+  },
+  "calls": {
+    "homePurposes": ["colophon.history.read", "colophon.home.read", "colophon.home.write", "colophon.home.stream"],
+    "keys": "A key of the library calls alone, and its law says whether it may: the purpose is asked of the law as an act, at the time of the call. No law can name an act that begins with `colophon.`, so for those it is the law's default level that answers, and no grant. The roles in the key's descriptor say nothing of it. A key that no rule of the law and no grant names any more, is `refused:revoked`, and so is a call that names one key and is signed by another. A key that is named and may not is `refused:outOfScope`. At a home of the library more is allowed. A key that the law's `recovery` names may use `colophon.history.read`, and `colophon.home.write` for `POST /authority` and `POST /pending`, also when nothing else in the law names it. While the law gives it no `colophon.home.read` there by one of the rules after this, every other request with `colophon.home.write` is `refused:outOfScope`. A key that `sensitive` or `amend` names, itself or through an account, and that the law lets `read`, may use every home purpose, also where owners decide the rest together. So may a key that the law lets do `member.add`. What anyone writes at a home is still judged by the law as an entry or a record.",
+    "links": "A member hands a call on by links as deep as `depth` in its terms says, and only while its own grant in the law has `passOn`. That is the one with its ID, which every member that is in has, also one that was let in under someone else's grant: whether that other grant has `passOn` doesn't matter here. Without it a call through links is `refused:notNarrower`, whatever the terms say. A change of law that writes the member's own grant anew ends the links it made before, as `endSessions` does: the `session` of a first link counts both, and a call through an older one is `refused:ended`.",
+    "home": "At a home a call takes `colophon.home.stream` for `POST /stream/ticket`; `colophon.home.read` for every GET and HEAD, among them `GET /readers` and `GET /requests`, and for `POST /records/batch` and `POST /requests/` with a member's ID and `/decline`; `colophon.history.read` too for a GET or HEAD of the history; and `colophon.home.write` for the rest. A batch is allowed only if a GET of each of its paths is. The call is judged like any other, in the same order. Another purpose is `refused:outOfScope` after the signature, the audience, the time and the replay are judged; only a home that can't read the library's history any further says `unavailable` before that. That the call is for this very request is asked last, so a call for another one is `refused:outOfScope` only if nothing else is wrong with it.",
+    "store": "A member stores under `ops/` whatever it signed itself, also when it may no longer write there, and what anyone signed in a section where it may write or suggest now, in both cases if its links allow `colophon.home.write`. Under `history/` it stores only what it signed itself, where it may write or suggest now, and under `state/` only that, where it may write. A chunk of a file (`blobs/`) it stores if it may write or suggest in some section now. A member whose own permission is `colophon.home.write` at this home stores in every section, whoever signed it. The home then takes a record under `ops/` if someone who is or was a member signed it, whatever the law says of it (`recordClocks`). It asks the law only of a record that the member who signed it hands in itself where it may not write or suggest now: 422 if the law did not allow it at its date. With the 201 for one that it takes although it sees that the law refuses it, the home gives that `result`. A record that the home has already is only compared. A home may limit how many records, and how many bytes of them, it takes in a day of those that the law refuses or whose writer may not write there now, from one writer, from one member that hands them in, and in all; over a limit it answers 429 `refused:overQuota` with `Retry-After`. A key that `sensitive` or `amend` names stores without that limit. One that only recovers stores no record (`keys`).",
+    "membership": "`colophon.membership` says only that its signer is a member now. It is signed by a member's own key, without links, needs no grant, and only a service that asks for exactly that takes it."
   },
   "later": {
     "ways": [
       "A law in a later version of its language, which may name keys, accounts, grants and acts in forms this one refuses and bring keys of another form.",
       "An entry of a kind this version does not have, by any name.",
       "A rule for another engine, or in a later format.",
-      "A member written with a field or with terms this version does not have.",
+      "A member written with a field or with terms this version does not have, or `access` with such terms or shares.",
       "A rule's document with a field more.",
       "For one record alone: a header field, a `v` or a `colophon.` kind this version does not have."
     ],
-    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. For an entry of a kind it does not have, the law is asked about the act `kind:` and the kind's name, which is at the level `amend` unless the law names it. It stops whatever else is held at that place, unless heads of `headQuorum` homes cover another entry there. Anything else a reader does not know in an entry after the first is malformed and set aside. A new library may start in a later format or with anything new in its first entry.",
+    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. For an entry of a kind it does not have, the law is asked about the act `kind:` and the kind's name, which is at the level `amend` unless the law names it. It stops whatever else is held at that place, unless heads of `headQuorum` homes cover another entry there. Anything else a reader does not know in an entry after the first is malformed and set aside. `genesis` is the first entry alone: a later one is malformed, whoever signed it. A new library may start in a later format or with anything new in its first entry.",
     "forGood": "What the first entry says of the policy and of the daily limits. No later entry of this version changes them.",
     "meansNothing": [
       "addThreshold, which is 1",
@@ -729,10 +832,9 @@
   "ownSessionsRule": "A member that is no owner ends its own sessions twice in a day at most. A third time it has to wait, also in an emergency, and whoever holds a stolen key can use up the two. Whoever may end the sessions of others still ends them, and may put the member out.",
   "boundsRule": "Sizes of single fields, such as a label or a passkey's client data, are in the signed cases, each at its edge where one is refused. What has no bound here or there ends with the size of its entry or record, and every whole number at `largestInteger`.",
   "oneReader": {
-    "rule": "What a second reader does not judge yet. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",
+    "rule": "What the reader in `conformance/1.0/verifier` does not judge by itself. More of it is in `conformance/1.0/second`, with cases of its own that the freeze does not lock. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",
     "parts": {
       "access": "`access` in an entry of the law: more records or a later end for a member that is in.",
-      "entries": "Entries of the kinds `vault` and `keyring`: who may write them, their fields and what they do.",
       "foundedBefore": "A library founded before 1.0.",
       "linkByAccount": "A link signed by a key that speaks for its library through another account.",
       "oneFirstEntry": "Entries with no first one, or with several: which library they are.",
@@ -742,6 +844,10 @@
       "takeBack": "What `colophon.takeBack` does to the records of an import.",
       "terms": "A member's terms with `conditions`, `writes`, `depth` or, for a section, `kinds`: what they let it do."
     },
+    "recordResults": [
+      "refused:outOfScope",
+      "refused:budgetSpent"
+    ],
     "answers": [
       "amend",
       "amendStatement",
@@ -785,6 +891,7 @@
       "colophon/reading.saved/import/1",
       "colophon/reading.saved/source/1",
       "colophon/recovery/3",
+      "colophon/relay/3",
       "colophon/session-frame/6",
       "colophon/session-key/6",
       "colophon/session/5",
@@ -798,7 +905,7 @@
       "colophon/vault/4"
     ],
     "more": [
-      "Live values.",
+      "Live values, which may also be `refused:caveatedLive`.",
       "Sessions, links and calls to a service, and what a home answers.",
       "Pairing, the vault, recovery and files."
     ]

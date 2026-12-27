@@ -1203,7 +1203,7 @@ fn an_authenticated_read_verifies_the_history_once_and_keeps_its_refusal_order()
 /// A home stores for a member what the library's law lets it write, which may be less than the
 /// terms it was let in under.
 #[test]
-fn a_member_held_to_reading_stores_nothing_at_the_home() {
+fn a_member_held_to_reading_stores_nothing_new_at_the_home() {
     let mut f = create_with(&[NS], "members", 1);
     let writer = f.host.identity(31);
     admit(&mut f, &writer, "Writer", "device", terms_for(&[(NS, "write")]), terms_for(&[(NS, "write")]));
@@ -1242,7 +1242,9 @@ fn a_member_held_to_reading_stores_nothing_at_the_home() {
         .approve_final_sync(ends.as_array().unwrap()).unwrap();
     run(&mut f.account, &f.host, limit);
     let now = push(&f, &mut home);
-    assert_eq!(stores(&f, &home, now), [false; 3]);
+    // It may still hand in what it wrote itself. The home asks the law about each such record (`check_record`), and
+    // takes none that it wrote at an access it no longer has.
+    assert_eq!(stores(&f, &home, now), [true, false, false]);
 }
 
 /// `call`, without asserting the module answered `ok` (a refusal is still an answer).

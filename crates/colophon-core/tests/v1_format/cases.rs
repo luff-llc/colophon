@@ -3,6 +3,7 @@
 //! Nothing here calls the verifier or the law crate. The expected law after each accepted entry
 //! is computed by [`install`] below, from the rule alone.
 mod bringing;
+mod clocks;
 mod closing;
 mod combined;
 mod ending;
@@ -15,6 +16,7 @@ mod recording;
 pub mod records;
 mod rules;
 pub mod second;
+mod vault;
 pub mod limits;
 
 use crate::kit::*;
@@ -247,6 +249,8 @@ struct Case {
     /// Signed records, in the order they arrive, and what each is and they make together.
     records: Vec<Value>,
     made: Value,
+    /// What only one reader judges in it, by its name in `oneReader.parts`.
+    one_reader: Option<&'static str>,
 }
 
 fn fstr_in(value: &Value, field: &str) -> String {
@@ -291,6 +295,7 @@ impl Case {
             engine: vec![],
             records: vec![],
             made: Value::Null,
+            one_reader: None,
         }
     }
     fn id(&self) -> String {
@@ -634,6 +639,9 @@ impl Case {
                 "answers": self.answers,
             },
         });
+        if let Some(part) = self.one_reader {
+            case["oneReader"] = json!(part);
+        }
         if !self.epochs.is_empty() {
             case["expect"]["epochs"] = json!(self.epochs);
             case["expect"]["readers"] = json!(self.readers);
@@ -729,6 +737,8 @@ pub fn build(format: &Value) -> Out {
     recording::cases(&mut out);
     records::cases(&mut out);
     rules::cases(&mut out);
+    vault::cases(&mut out);
+    clocks::cases(&mut out);
     limits::cases(&mut out);
     members(&mut out);
     approvers(&mut out);

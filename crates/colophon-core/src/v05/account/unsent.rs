@@ -86,6 +86,10 @@ pub struct UnsentChange {
     pub newer: Option<NewerWrite>,
     /// Why it can't be written again, if everything it needs were.
     pub refused: Option<UnsentRefusal>,
+    /// Something this device wrote since is measured from its clock, and has no effect for others until this one is picked
+    /// or the clocks at the home have caught up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub holds_back: bool,
 }
 
 /// What an earlier key of this device wrote and the library never took.
@@ -209,9 +213,15 @@ impl Account {
                 needs,
                 newer: self.newer_write(found, &gathered, &ours),
                 refused,
+                holds_back: false,
             });
         }
         Ok(UnsentChanges { changes, unreadable: gathered.unreadable, unsettled: gathered.unsettled })
+    }
+
+    /// The IDs of those that were written again.
+    pub(crate) fn written_again(&self, of: Unsent<'_>, at_a_home: &dyn Fn(&str) -> bool) -> Result<BTreeSet<String>> {
+        Ok(if of.again.is_empty() { BTreeSet::new() } else { self.gather_unsent(of, at_a_home)?.renamed.into_keys().collect() })
     }
 
     /// Write again the oldest of `picked` that is left and still fits. Only when the person asks: `picked` has the ID

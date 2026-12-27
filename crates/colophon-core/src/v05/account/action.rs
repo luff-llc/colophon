@@ -174,7 +174,7 @@ enum Plan {
     /// A vault entry from a new seed.
     VaultEntry {
         new_seed: VaultSeed,
-        signer: String,
+        entry_signers: Vec<String>,
         seal: [u8; 32],
     },
     /// A transition that removes controllers and rotates at once.
@@ -1142,6 +1142,17 @@ impl Account {
         plans: Option<Vec<SlotPlan>>,
         entropy: [u8; 32],
     ) -> Result<PendingAction> {
+        self.begin_rotate_vault_with_signers(&[signer.to_string()], new_seed, plans, entropy)
+    }
+
+    /// The same, signed by all whom the law asks of the act `vault` (in a 1.0 library).
+    pub fn begin_rotate_vault_with_signers(
+        &self,
+        entry_signers: &[String],
+        new_seed: [u8; 32],
+        plans: Option<Vec<SlotPlan>>,
+        entropy: [u8; 32],
+    ) -> Result<PendingAction> {
         self.require_writable()?;
         require(
             self.d.auth.state().vault_retiring(),
@@ -1182,7 +1193,7 @@ impl Account {
             builds,
             Plan::VaultEntry {
                 new_seed: new,
-                signer: signer.to_string(),
+                entry_signers: entry_signers.to_vec(),
                 seal,
             },
         )
@@ -1281,7 +1292,7 @@ impl Account {
             }
             Plan::VaultEntry {
                 new_seed,
-                signer,
+                entry_signers,
                 seal,
             } => {
                 let old = self.current_seed()?;
@@ -1298,7 +1309,7 @@ impl Account {
                         previous_vault: previous.to_value(),
                     },
                     self.issue_ms(),
-                    &[signer],
+                    &entry_signers,
                 )?;
                 let mut a = self.batch_action("vault", batch);
                 if let Stage::Sign(s) = &mut a.stage {
@@ -2093,6 +2104,11 @@ impl Account {
         self.home_call(key, links, &call, paths, request_id)
     }
 
+    /// Whether this session's key is here to recover the library and may not read its records.
+    pub(crate) fn only_recovers(&self) -> bool {
+        matches!(&self.me, super::Identity::Controller(id) if self.d.auth.state().only_recovers(id, self.now_ms))
+    }
+
     fn home_call(
         &self,
         key: &[u8],
@@ -2136,6 +2152,11 @@ impl Account {
                 )
             }
         };
+        let purposes = crate::v05::calls::home_purposes(&call.method, &call.path);
+        let purpose = match purposes {
+            [_, history] if self.only_recovers() => history,
+            _ => purposes[0],
+        };
         let created = format_date(self.now_ms);
         let prepared = prepare_call(&CallSpec {
             account: self.d.auth.account(),
@@ -2144,7 +2165,7 @@ impl Account {
             key,
             links,
             audience: &call.audience,
-            purpose: crate::v05::calls::home_purposes(&call.method, &call.path)[0],
+            purpose,
             args: crate::v05::calls::home_call_args(&call.method, &call.path, &call.body_sha256),
             request_id,
             created: &created,
@@ -2478,6 +2499,7 @@ impl Account {
             }
         }
         finished.changes = self.commit(d, objects, records, persisted, now);
+        self.may_lose.clear();
         Ok(finished)
     }
 
@@ -2542,6 +2564,30 @@ impl Account {
                     d.verified_pending.contains(b),
                     "the current history does not accept the finished transition or veto",
                 )?;
+            }
+        }
+        // Before 1.0 a record's clock is measured from those that count, so a change that keeps nothing of a
+        // member can leave what others wrote after it too far ahead, for good. A courtesy to whoever makes the
+        // change, not a rule: a reader takes such a change, and a person who saw the records can go ahead.
+        self.would_lose.clear();
+        if !finished.entries.is_empty() && !d.auth.state().is_v1() {
+            use crate::v05::records::Outcome;
+            let was: BTreeSet<_> = self.d.judgement.records.iter()
+                .filter(|j| j.outcome == Outcome::Admitted).map(|j| (&j.path, &j.digest)).collect();
+            let lost: Vec<String> = d.judgement.records.iter()
+                .filter(|j| j.outcome == Outcome::Refused(Reason::ClockJump.as_str()) && was.contains(&(&j.path, &j.digest)))
+                .map(|j| j.path.clone())
+                .collect();
+            if lost.iter().any(|path| !self.may_lose.contains(path)) {
+                let first: Vec<&str> = lost.iter().take(5).map(String::as_str).collect();
+                let more = if lost.len() > first.len() { ", …" } else { "" };
+                let why = format!(
+                    "{} later records of others would lose their effect with this change ({}{more}): keep what this member \
+                     wrote, move the library to 1.0 first, or say that they may",
+                    lost.len(), first.join(", "),
+                );
+                self.would_lose = lost;
+                return Err(unavailable(&why));
             }
         }
         // A record is returned only if the account's current history admits it.

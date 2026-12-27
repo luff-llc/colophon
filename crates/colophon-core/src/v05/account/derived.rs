@@ -168,6 +168,8 @@ pub(super) struct Inputs<'a> {
     /// Namespace folds a sealed checkpoint carried: `(print in hex, fold)`. Used only when the
     /// print and the operations folded match.
     pub fold_seed: &'a BTreeMap<String, (String, Folded)>,
+    /// The records whose clocks don't count here ([`super::Account::uncounted_now`]).
+    pub uncounted: &'a Arc<BTreeSet<String>>,
 }
 
 /// One admitted record on its way into a fold: its position `(clock, author, id, digest)`, its
@@ -367,8 +369,8 @@ impl WriteIndex {
 }
 
 /// A hash of everything the judgement of records reads from the verified state besides the
-/// branch's own entries: the fork seq and every member with its terms, expiry,
-/// revocation and provisional standing.
+/// branch's own entries: the fork seq, every member with its terms, expiry, revocation and
+/// provisional standing, and the records whose clocks don't count here.
 fn auth_print(verdict: &crate::v05::history::Verdict, auth: &RecordAuthority) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
@@ -381,6 +383,10 @@ fn auth_print(verdict: &crate::v05::history::Verdict, auth: &RecordAuthority) ->
     match serde_json::to_vec(members) {
         Ok(b) => h.update(b),
         Err(_) => h.update(format!("{members:?}").as_bytes()),
+    }
+    for path in auth.uncounted().iter() {
+        h.update(b"\nuncounted:");
+        h.update(path.as_bytes());
     }
     h.finalize().into()
 }
@@ -452,7 +458,8 @@ impl Derived {
         }
         let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())
             .ok()?
-            .with_modules(prior.auth.modules().clone());
+            .with_modules(prior.auth.modules().clone())
+            .leaving_uncounted(inputs.uncounted.clone());
         if auth_print(&verdict, &auth) != prior.print {
             return None;
         }
@@ -508,7 +515,8 @@ impl Derived {
             return Err(malformed("the folded state and its branch disagree"));
         }
         let auth = RecordAuthority::from_verdict(inputs.objects, verdict.clone())?
-            .with_modules(modules.clone());
+            .with_modules(modules.clone())
+            .leaving_uncounted(inputs.uncounted.clone());
         let account = auth.account().clone();
         // Epoch keys: carried over, then every missing one a seed opens.
         let mut keys = EpochKeys::new();
@@ -611,7 +619,8 @@ impl Derived {
     ) -> Result<(Judgement, crate::v05::live::LiveJudgement)> {
         let verdict = verify_history(objects, &Persisted::default(), now_ms);
         let auth = RecordAuthority::from_verdict(objects, verdict.clone())?
-            .with_modules(self.auth.modules().clone());
+            .with_modules(self.auth.modules().clone())
+            .leaving_uncounted(self.auth.uncounted().clone());
         auth.require_clean()?;
         let print = auth_print(&verdict, &auth);
         let mut cache = self.cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

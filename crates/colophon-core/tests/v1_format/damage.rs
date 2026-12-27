@@ -12,6 +12,9 @@ use std::io::Write as _;
 /// xorshift64*: the same seed makes the same histories.
 pub struct Dice(u64);
 impl Dice {
+    pub fn seeded(seed: u64) -> Self {
+        Self(seed.wrapping_mul(2) + 1)
+    }
     fn roll(&mut self) -> u64 {
         self.0 ^= self.0 >> 12;
         self.0 ^= self.0 << 25;
@@ -310,7 +313,7 @@ fn why(case: &Value) -> Option<Value> {
 fn damaged_histories_and_the_answers_of_the_core() {
     let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let signers = Signers(everyone().into_iter().map(|k| (k.id(), k)).collect());
-    let mut dice = Dice(set("COLOPHON_FUZZ_SEED").parse::<u64>().unwrap().wrapping_mul(2) + 1);
+    let mut dice = Dice::seeded(set("COLOPHON_FUZZ_SEED").parse().unwrap());
     let rounds: usize = set("COLOPHON_FUZZ_ROUNDS").parse().unwrap();
     let mut paths = Vec::new();
     files(&home().join("law"), &mut paths);

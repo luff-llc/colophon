@@ -51,6 +51,7 @@ use super::ids::{key_id, AccountId};
 use super::vault::{malformed, AgreementKey, SealedBox, VResult, VaultPublic, VaultSeed};
 use super::{Failure, Reason};
 use crate::crypto::Entropy;
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -135,23 +136,34 @@ pub fn code(
     Ok(format!("{n:06}"))
 }
 
-/// Domain label of a request's check.
-pub const CHECK_LABEL: &[u8] = b"colophon/request-check/2";
+/// Domain label of a request's check, and the salt of its derivation.
+pub const CHECK_LABEL: &[u8] = b"colophon/request-check/3";
+/// How many rounds a check takes. A person compares only 60 bits, so each one is made slowly.
+pub const CHECK_ROUNDS: u32 = 65_536;
 /// What a check is written with: no 0, 1, I or O, which people misread.
 pub const CHECK_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
 
 /// What both screens show when a request reached the approving device through someone else, a
 /// home's meeting place or its list of requests: twelve characters in three groups, the first 60
-/// bits of `SHA-256("colophon/request-check/2" ‖ request)`, `request` the exact bytes the asking
-/// device sent, its signature with them. So the check stands for this one request and no other: the
+/// bits of PBKDF2-HMAC-SHA-256 with `request` as the password, [`CHECK_LABEL`] as the salt and
+/// [`CHECK_ROUNDS`] rounds, `request` the exact bytes the asking device sent, its signature with them. So the check stands for this one request and no other: the
 /// same key asking again has another one, and so has the same request with its signature in the
 /// second valid form. The person compares it before letting the member in, and on the joining
 /// device before it opens the library. A request to add a key, with its proof, has the same check.
 pub fn request_check(request: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(CHECK_LABEL);
-    h.update(request);
-    let d: [u8; 32] = h.finalize().into();
+    // The first block of the derivation, which is all that is read of it.
+    let keyed = Hmac::<Sha256>::new_from_slice(request).expect("a key of any length");
+    let mac = |parts: &[&[u8]]| -> [u8; 32] {
+        let mut mac = keyed.clone();
+        parts.iter().for_each(|part| mac.update(part));
+        mac.finalize().into_bytes().into()
+    };
+    let mut round = mac(&[CHECK_LABEL, &1u32.to_be_bytes()]);
+    let mut d = round;
+    for _ in 1..CHECK_ROUNDS {
+        round = mac(&[&round]);
+        d.iter_mut().zip(round).for_each(|(all, one)| *all ^= one);
+    }
     let bits = d[..8].iter().fold(0u64, |n, b| n << 8 | u64::from(*b)) >> 4;
     let letter = |i: u32| char::from(CHECK_ALPHABET[(bits >> (55 - 5 * i) & 31) as usize]);
     let group = |from: u32| (from..from + 4).map(letter).collect::<String>();

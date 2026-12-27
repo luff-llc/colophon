@@ -11,7 +11,7 @@
 //! 1. a pass asked for `/authority` before `/head`, so no call could be built under
 //!    `policy.history: members` (`a_member_syncs_the_history_with_calls_when_the_history_is_for_members`);
 //! 2. a member's `colophon.home.write` call for its own records was refused at build
-//!    (`a_member_writes_its_own_records_with_calls_and_nothing_else`);
+//!    (`a_member_hands_in_records_with_calls_and_one_that_may_only_read_none`);
 //! 3. a member approved by another device was refused at build: its own history did not hold its
 //!    approval, and fetching it needs a call (`a_device_approved_elsewhere_learns_its_approval_through_the_home`).
 #![allow(
@@ -365,10 +365,10 @@ fn a_member_syncs_the_history_with_calls_when_the_history_is_for_members() {
 }
 
 /// Gap 2. A member writes and pushes its own records with `colophon.home.write` calls although
-/// its terms grant no such purpose (§14: "any member writing only paths under its own author
-/// ID"); and for every request the engine's own check and the home's rule agree.
+/// its terms grant no such purpose (§14, `calls.store` in
+/// `conformance/1.0/format.json`); and for every request the engine's own check and the home's rule agree.
 #[test]
-fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
+fn a_member_hands_in_records_with_calls_and_one_that_may_only_read_none() {
     let mut f = fixture("members");
     let home = appoint_home(&mut f);
     let a = f.host.identity(30);
@@ -469,7 +469,9 @@ fn a_member_writes_its_own_records_with_calls_and_nothing_else() {
             Ok(w) => home_w.judge(&host, w.artifact.as_ref().unwrap(), method, path, body, NOW),
             Err(_) => Err("not built".into()),
         };
-        let expect_ok = (path == own && member == a)
+        // Who may write in the section also hands in what another signed there, and anyone what it signed itself:
+        // the home asks the law about such a record.
+        let expect_ok = member == a
             || path.starts_with("/changes")
             || path.is_empty()
             || path == "/routes";

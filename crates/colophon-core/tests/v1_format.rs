@@ -27,7 +27,7 @@ use colophon_core::v05::history::home::{admit, authority_receipts, HomeState};
 use colophon_core::v05::history::law::{enact_body, always_recorded, VerifiedLibraries, OPERATIONS};
 use colophon_core::v05::history::{verify_history, Objects, Persisted, Stop};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{Account, EpochSecret, Identity};
+use colophon_core::v05::account::{Account, Incoming, EpochSecret, Identity};
 use colophon_core::v05::records::{judge_records, operation_path, EpochKeys, HeldRecord, ProposalState, RecordAuthority};
 use colophon_core::v05::vault::EcdhOutput;
 use colophon_core::v05::Failure;
@@ -81,6 +81,28 @@ fn sources() -> Vec<String> {
         .collect()
 }
 
+/// The shipped sources in other languages: the SDKs' own, and the relay's. What is generated from Rust says nothing new.
+fn other_sources() -> Vec<String> {
+    let mut found = Vec::new();
+    for folder in ["relay", "js/src", "swift/Sources", "sdk/kotlin/src/main"] {
+        let out = std::process::Command::new("git")
+            .args(["ls-files", "-z", "--", folder])
+            .current_dir(repo())
+            .output()
+            .expect("git lists the sources");
+        found.extend(String::from_utf8(out.stdout).unwrap().split('\0').map(|p| repo().join(p)));
+    }
+    let shipped = |p: &PathBuf| {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        p.extension().is_some_and(|e| ["js", "mjs", "ts", "swift", "kt"].iter().any(|x| e == *x))
+            && !name.contains(".test.")
+            && !["test", "tests", "Generated"].iter().any(|dir| p.iter().any(|part| part == *dir))
+    };
+    let sources: Vec<_> = found.iter().filter(|p| shipped(p)).map(|p| std::fs::read_to_string(p).unwrap()).collect();
+    assert!(sources.len() > 50, "the other sources were not found");
+    sources
+}
+
 /// `colophon…/name/N` or `colophon-law/…/vN` as it stands anywhere in a source file.
 fn markers_in(text: &str, out: &mut BTreeSet<String>) {
     for (at, _) in text.match_indices("colophon") {
@@ -123,7 +145,7 @@ fn held_libraries(held: &Value, now: i64) -> VerifiedLibraries {
 #[test]
 fn the_list_names_every_version_marker_the_source_has() {
     let mut found = BTreeSet::new();
-    for text in sources() {
+    for text in sources().into_iter().chain(other_sources()) {
         markers_in(&text, &mut found);
     }
     let format = format();
@@ -216,6 +238,64 @@ fn an_import_batch_is_read_as_the_cases_say() {
 
 /// A record nobody can read yet keeps what an import brought from being taken back, except where an
 /// agent wrote it in a form of its own making: whoever may only suggest would stop the owner.
+/// A request, a head and a member link have the fields `signed` lists: without any one of them it is none.
+#[test]
+fn what_is_signed_beside_the_history_has_the_fields_listed() {
+    use colophon_core::v05::heads::{verify_head, HeadContext};
+    use colophon_core::v05::{ids::AccountId, member_link::MemberLink, members::Request};
+    let account = "ab".repeat(32);
+    let (day, id) = ("2026-11-11T08:00:00Z", AccountId::parse(&account).unwrap());
+    let homes = [(A.id.clone(), A.point.clone())];
+    let history = [account.clone()];
+    let context = HeadContext { account: &id, history: &history, homes: &homes, now_ms: parse_date(day).unwrap() };
+    let request = json!({"protocol": "colophon/request/5", "account": account, "label": "Phone", "kind": "server", "created": day,
+        "member": {"signing": b64(&A.point), "agreement": b64(&B.point)}, "terms": {"serves": ["home"]},
+        "custody": "hardware", "operator": "me", "service": {"endpoints": ["https://home.example/v1"]}});
+    let head = json!({"protocol": "colophon/head/5", "account": account, "authority": {"seq": 1, "digest": account}, "issued": day, "by": A.id});
+    let link = json!({"protocol": "colophon/member.link/1", "person": account, "project": account, "member": B.id, "home": "",
+        "by": A.id, "seq": 1, "head": account});
+    let canon = |v: &Value| colophon_core::v05::encoding::canonical(v).unwrap();
+    let read = |body: &Value| {
+        let signed = envelope(body, &A);
+        match body.get("protocol").and_then(Value::as_str).unwrap_or_default() {
+            "colophon/request/5" => Request::parse(&canon(&signed), false).map(drop),
+            "colophon/head/5" => verify_head(&canon(&signed), context).map(drop),
+            _ => MemberLink::parse(&signed).map(drop),
+        }
+    };
+    let listed = &format()["signed"]["fields"];
+    for whole in [request, head, link] {
+        let marker = whole["protocol"].as_str().unwrap();
+        let (required, optional) = (strings(&listed[marker]["required"]), strings(&listed[marker]["optional"]));
+        let fields: BTreeSet<String> = whole.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(fields, required.union(&optional).cloned().collect(), "{marker}");
+        read(&whole).unwrap_or_else(|e| panic!("{marker}: {e:?}"));
+        for field in fields {
+            let mut without = whole.clone();
+            without.as_object_mut().unwrap().remove(&field);
+            // Who serves says where, so of the optional ones this request needs that.
+            let needed = required.contains(&field) || field == "service";
+            assert_eq!(read(&without).is_err(), needed, "{marker} without {field}");
+        }
+    }
+}
+
+#[test]
+fn a_file_has_the_sizes_listed() {
+    use colophon_core::blobs::BlobManifest;
+    let listed = &format()["files"];
+    let (bytes, most) = (listed["chunkBytes"].as_u64().unwrap(), listed["mostChunks"].as_u64().unwrap());
+    let digest = "ab".repeat(32);
+    let manifest = |chunks: u64, size: u64| {
+        let chunk = json!({"path": format!("blobs/{digest}"), "digest": digest, "size": size, "nonce": vec![7; 12]});
+        let whole = json!({"descriptor": {"digest": digest, "size": chunks * size, "mediaType": "text/plain"},
+            "epoch": 1, "upload": digest, "chunks": vec![chunk; chunks as usize]});
+        serde_json::from_value::<BlobManifest>(whole).unwrap().validate().is_ok()
+    };
+    assert!(manifest(most, bytes) && manifest(1, 1) && manifest(0, bytes));
+    assert!(!manifest(most + 1, bytes) && !manifest(1, bytes + 1) && !manifest(1, 0));
+}
+
 #[test]
 fn an_agents_record_in_a_later_form_holds_up_nothing() {
     let case: Value = serde_json::from_slice(&std::fs::read(home().join("law/record-later.json")).unwrap()).unwrap();
@@ -288,7 +368,7 @@ fn a_known_kind_with_a_field_nobody_has_is_set_aside() {
     let verdict = verify_history(&objects, &Persisted::default(), parse_date(&ts(120)).unwrap());
     assert!(verdict.stop.is_none(), "{:?}", verdict.stop);
     let why: Vec<_> = verdict.set_aside.values().map(Failure::code).collect();
-    assert_eq!(why, ["newerFormat"]);
+    assert_eq!(why, ["malformed"]);
 }
 
 #[test]
@@ -297,6 +377,7 @@ fn a_request_that_someone_carried_has_the_check_listed() {
     let listed = &format()["requestCheck"];
     assert_eq!(listed["label"].as_str().unwrap().as_bytes(), pairing::CHECK_LABEL);
     assert_eq!(listed["alphabet"].as_str().unwrap().as_bytes(), pairing::CHECK_ALPHABET);
+    assert_eq!(listed["rounds"], pairing::CHECK_ROUNDS);
     let mut read = 0;
     for v in listed["values"].as_array().unwrap() {
         use base64::Engine as _;
@@ -564,6 +645,56 @@ fn records(case: &Value, objects: &Objects) -> Value {
         .collect();
     let verdicts: Vec<String> = judged.records.iter().map(|r| r.outcome.code()).collect();
     json!({"verdicts": verdicts, "sections": sections})
+}
+
+/// Records and entries arrive one at a time, in several orders, and are judged as they come. In the end every
+/// reader says what the case says, and on the way each says what one would that opened the library with the same.
+#[test]
+fn records_that_arrive_in_any_order_end_the_same() {
+    let mut dice = damage::Dice::seeded(41);
+    let mut asked = 0;
+    for file in std::fs::read_dir(home().join("law")).unwrap() {
+        let path = file.unwrap().path();
+        if !path.file_name().unwrap().to_str().unwrap().starts_with("clock-") {
+            continue;
+        }
+        asked += 1;
+        let case: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let now = parse_date(case["now"].as_str().unwrap()).unwrap();
+        let entries = envelopes(case.get("entries"));
+        let records = held_records(&case);
+        let expected: Vec<String> = serde_json::from_value(case["expect"]["records"]["verdicts"].clone()).unwrap();
+        for round in 0..12 {
+            // Every other time the last entry comes among the records, which is where a member is put out.
+            let late = round % 2 == 1;
+            let first = entries.len() - usize::from(late);
+            let objects = Objects { entries: entries[..first].to_vec(), ..Objects::default() };
+            let mut account = opened(&case, &objects, vec![]);
+            let mut order: Vec<Option<usize>> = (0..records.len()).map(Some).collect();
+            if late {
+                order.push(None);
+            }
+            for i in (1..order.len()).rev() {
+                order.swap(i, dice.below(i + 1));
+            }
+            for next in order {
+                let incoming = match next {
+                    Some(i) => Incoming { records: vec![records[i].clone()], ..Incoming::default() },
+                    None => Incoming {
+                        objects: Objects { entries: entries[first..].to_vec(), ..Objects::default() },
+                        ..Incoming::default()
+                    },
+                };
+                account.merge(incoming, now).unwrap();
+                account.verify_derivation().unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            }
+            // A record by nobody of the library waits outside it, in case an entry lets its writer in.
+            let of = |r: &HeldRecord| account.verdict_of(&r.path, &r.bytes).unwrap_or_else(|| "refused:notGranted".into());
+            let says: Vec<String> = records.iter().map(of).collect();
+            assert_eq!(says, expected, "{} in round {round}", path.display());
+        }
+    }
+    assert!(asked >= 6, "the cases for clocks are there");
 }
 
 #[test]
@@ -909,7 +1040,10 @@ fn digests(format: &Value) -> BTreeMap<String, String> {
     let root = repo();
     let mut paths = vec![home().join("format.json")];
     for suite in strings(&format["suites"]) {
-        files(&root.join(suite), &mut paths);
+        match root.join(suite) {
+            file if file.is_file() => paths.push(file),
+            folder => files(&folder, &mut paths),
+        }
     }
     paths
         .iter()
@@ -940,6 +1074,30 @@ fn blockers(format: &Value) -> Vec<String> {
     out
 }
 
+/// The files that changed or went since the lock was written, and those that joined.
+fn since_the_lock<'a>(locked: &'a BTreeMap<String, String>, now: &'a BTreeMap<String, String>) -> (Vec<&'a str>, Vec<&'a str>) {
+    let moved = locked.iter().filter(|(p, digest)| now.get(*p) != Some(digest)).map(|(p, _)| p.as_str());
+    let joined = now.keys().filter(|p| !locked.contains_key(*p)).map(String::as_str);
+    (moved.collect(), joined.collect())
+}
+
+#[test]
+fn a_lock_takes_a_new_case_and_no_change() {
+    let files = |all: &[(&str, &str)]| all.iter().map(|(p, d)| (p.to_string(), d.to_string())).collect::<BTreeMap<_, _>>();
+    let locked = files(&[("a", "1"), ("b", "2")]);
+    assert_eq!(since_the_lock(&locked, &locked), (vec![], vec![]));
+    assert_eq!(since_the_lock(&locked, &files(&[("a", "1"), ("b", "2"), ("c", "3")])), (vec![], vec!["c"]));
+    assert_eq!(since_the_lock(&locked, &files(&[("a", "1"), ("b", "3")])), (vec!["b"], vec![]));
+    assert_eq!(since_the_lock(&locked, &files(&[("a", "1")])), (vec!["b"], vec![]));
+    // Everything the format names as part of itself is there, the cases of each rule engine among them.
+    let format = format();
+    let now = digests(&format);
+    for engine in format["ruleEngines"].as_object().unwrap().values() {
+        assert!(now.contains_key(engine["cases"].as_str().unwrap()), "{engine}");
+    }
+    assert!(now.contains_key("conformance/chat-sign-in.json"));
+}
+
 #[test]
 fn a_frozen_format_has_nothing_open_and_does_not_move() {
     let format = format();
@@ -961,24 +1119,21 @@ fn a_frozen_format_has_nothing_open_and_does_not_move() {
                 left.join("\n  ")
             );
             let now = digests(&format);
-            if writes("lock") && !lock.exists() {
+            let locked: BTreeMap<String, String> = match std::fs::read(&lock) {
+                Ok(bytes) => serde_json::from_slice(&bytes).unwrap(),
+                Err(_) => {
+                    assert!(writes("lock"), "a frozen format has a lock.json");
+                    BTreeMap::new()
+                }
+            };
+            let (moved, unlocked) = since_the_lock(&locked, &now);
+            assert!(moved.is_empty(), "1.0 is frozen; these files changed or are gone: {moved:?}");
+            // A case may join, and is locked from then on like the others.
+            if writes("lock") {
                 std::fs::write(&lock, serde_json::to_vec_pretty(&now).unwrap()).unwrap();
+            } else {
+                assert!(unlocked.is_empty(), "lock the cases that joined, with COLOPHON_WRITE_V1=lock: {unlocked:?}");
             }
-            let locked: BTreeMap<String, String> = serde_json::from_slice(
-                &std::fs::read(&lock).expect("a frozen format has a lock.json"),
-            )
-            .unwrap();
-            let moved: Vec<_> = locked
-                .keys()
-                .chain(now.keys())
-                .filter(|p| locked.get(*p) != now.get(*p))
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            assert!(
-                moved.is_empty(),
-                "1.0 is frozen; these files changed: {moved:?}"
-            );
         }
         other => panic!("unknown state {other}"),
     }

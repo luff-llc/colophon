@@ -920,18 +920,18 @@ pub fn validate_slots(
 }
 
 /// The slots of a `vault` entry (§8.3, §8.4): valid against the controllers that remain, at
-/// least one, and one of them names the signer.
+/// least one, and one of them names a signer.
 pub fn validate_vault_entry_slots(
     controllers: &BTreeMap<String, Controller>,
     slots: &[Value],
-    signer: &str,
+    signers: &[String],
 ) -> VResult<Vec<Slot>> {
     let parsed = validate_slots(controllers, slots, 1)?;
     require(
         parsed
             .iter()
-            .any(|s| s.controllers().iter().any(|id| id == signer)),
-        "vault: no slot names its signer",
+            .any(|s| s.controllers().iter().any(|id| signers.contains(id))),
+        "vault: no slot names a signer",
     )?;
     Ok(parsed)
 }

@@ -142,9 +142,13 @@ impl<S: RecordSource> Engine<S> {
     /// What an earlier key of this device wrote and the library never took ([`UnsentChanges`]). Only after a pass in
     /// which a home gave everything it holds: a record that only didn't arrive yet looks the same. `apart_files`: the
     /// paths of the file chunks held in the folder the records of `of.apart` are from.
-    pub fn unsent_changes(&self, of: Unsent<'_>, apart_files: &BTreeSet<String>) -> Result<UnsentChanges> {
+    pub fn unsent_changes(&mut self, of: Unsent<'_>, apart_files: &BTreeSet<String>) -> Result<UnsentChanges> {
         self.check_ready()?;
-        self.account.unsent_changes(of, &|_, manifest| {
+        // Also where the app stopped after such a write and before it saved.
+        for id in self.account.written_again(of, &|path| self.exchange.at_a_home(path))? {
+            self.note_picked(&id);
+        }
+        let mut found = self.account.unsent_changes(of, &|_, manifest| {
             for chunk in manifest.chunks.iter().filter(|chunk| !apart_files.contains(&chunk.path)) {
                 let read = self.source.read_blob(&chunk.path);
                 if !matches!(read.map_err(|e| crate::v05::Failure::Unavailable(e.0))?, BlobRead::Available(_)) {
@@ -152,7 +156,12 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
             Ok(None)
-        }, &|path| self.exchange.at_a_home(path))
+        }, &|path| self.exchange.at_a_home(path))?;
+        let holds: BTreeSet<String> = self.hold_back().iter().filter_map(|path| super::exchange::id_of(path)).collect();
+        for change in &mut found.changes {
+            change.holds_back = holds.contains(&change.id);
+        }
+        Ok(found)
     }
 
     /// Write again the oldest of `picked` that is left and still fits. Only when the person asks: `picked` has the ID

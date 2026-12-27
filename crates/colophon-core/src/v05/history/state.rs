@@ -398,6 +398,10 @@ pub struct State {
     pub(super) meta: BTreeMap<String, CtrlMeta>,
     /// Every controller ever present, with the seqs it was present at.
     pub(crate) ever: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
+    /// In a 1.0 library, every key that could ever sign a call, those named for recovery alone too, with the
+    /// seqs. Only calls are judged by it.
+    #[serde(default)]
+    pub(crate) callers: BTreeMap<String, Vec<(u64, Option<Controller>)>>,
     pub(super) namespaces: Vec<String>,
     /// The kind documents of each namespace a `namespace.add` declared with them.
     #[serde(default, with = "kinds_by_namespace")]
@@ -1601,7 +1605,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
     let rule0 = (keyring.threshold, keyring.holders);
     let policy = keyring.policy.clone();
     let epochs = namespaces.iter().map(|n| (n.clone(), 0)).collect();
-    Ok(State {
+    let mut state = State {
         constitution: super::law::Constitution::derive(&keyring, e.is_v1()),
         libraries: Default::default(),
         prepared: prepared.clone(),
@@ -1620,6 +1624,7 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         rule_at: vec![rule0],
         policies: vec![(1, policy)],
         meta,
+        callers: ever.clone(),
         ever,
         namespaces,
         kinds: BTreeMap::new(),
@@ -1640,7 +1645,10 @@ pub(crate) fn genesis(e: &Entry, now_ms: i64, prepared: &PreparedKeys) -> Step<S
         resolved: Vec::new(),
         before: BTreeMap::new(),
         raises: Vec::new(),
-    })
+    };
+    let signers = state.ever.keys().cloned().collect();
+    state.note_callers(signers, 1);
+    Ok(state)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2737,8 +2745,11 @@ fn previous_vault_shape(v: &Value, unknown: &mut crate::v05::Unknown) -> Result<
 fn check_keyring_keys(s: &State, k: &Keyring) -> Result<()> {
     use crate::v05::members::{check_principals, Principal, Usage};
     if s.adopted() && k.slots != s.keyring.slots {
-        let mut named = s.controller_ids();
-        named.extend(colophon_law::law_keys(s.law_in_force()));
+        let mut named: BTreeSet<String> = colophon_law::law_keys(s.law_in_force()).into_iter().collect();
+        // In a 1.0 library the law's own names, for only when it drops one does the vault retire.
+        if !s.is_v1() {
+            named.extend(s.controller_ids());
+        }
         crate::v05::require(
             k.slots
                 .iter()
@@ -3102,11 +3113,13 @@ fn check_kept_in_v1(s: &State, e: &Entry) -> Step<()> {
         "activate" | "vetoed" | "final" => false,
         // The shares form seals epochs a member lacks. A later end is an act of the law.
         "renew" => v.get("expires").is_none(),
-        // A way into the vault. The keys and the policy are the law's.
+        // A way into the vault. Everything else it repeats: the keys and the policy are the law's.
         "keyring" => {
-            let old = &s.keyring;
+            check_fields(s, "keyring", v)?;
             let new = Keyring::parse_kept(v.get("keyring").cloned().unwrap_or(Value::Null), 0, true)?;
-            new.controllers == old.controllers && new.raw.get("policy") == old.raw.get("policy")
+            let mut same = new.raw;
+            same["slots"] = s.keyring.raw["slots"].clone();
+            same == s.keyring.raw
         }
         _ => true,
     };
@@ -3395,6 +3408,26 @@ fn finish_entry(previous: &State, n: &mut State, e: &Entry) -> Step<()> {
     Ok(())
 }
 
+impl State {
+    /// Bring [`State::callers`] up to `seq`: `signers`, and in a 1.0 library the keys of the law's recovery,
+    /// which call a home for that alone.
+    fn note_callers(&mut self, mut signers: BTreeSet<String>, seq: u64) {
+        if !self.is_v1() {
+            self.callers.clear();
+            return;
+        }
+        signers.extend(self.law_in_force().recovery.keys());
+        let mut callers = std::mem::take(&mut self.callers);
+        note_present(&mut callers, self.signer_directory(), &signers, seq);
+        self.callers = callers;
+    }
+
+    /// Every key that could ever sign a call, with the seqs from which it could and could not.
+    pub(crate) fn ever_callers(&self) -> &BTreeMap<String, Vec<(u64, Option<Controller>)>> {
+        if self.is_v1() { &self.callers } else { &self.ever }
+    }
+}
+
 fn record_entry(n: &mut State, e: &Entry) {
     // A new kind or law operation is raised in `readers` in the change that adds it here.
     debug_assert!(crate::v05::readers::needs(&e.env.value) <= crate::v05::readers::READS);
@@ -3414,26 +3447,33 @@ fn record_entry(n: &mut State, e: &Entry) {
     // Track control standing and descriptor keys that can sign calls.
     let mut signers = n.controller_ids();
     signers.extend(n.call_signer_ids(None));
-    let current: Vec<_> = n
-        .signer_directory()
-        .iter()
-        .filter(|(id, _)| signers.contains(*id))
-        .map(|(id, c)| (id.clone(), c.clone()))
-        .collect();
-    let present: BTreeSet<_> = current.iter().map(|(id, _)| id.clone()).collect();
-    for (id, c) in current {
-        let list = n.ever.entry(id).or_default();
-        if list.last().and_then(|(_, x)| x.as_ref()) != Some(&c) {
-            list.push((e.seq, Some(c)));
-        }
-    }
-    for (id, list) in n.ever.iter_mut() {
-        if !present.contains(id) && list.last().is_some_and(|(_, c)| c.is_some()) {
-            list.push((e.seq, None));
-        }
-    }
+    let mut ever = std::mem::take(&mut n.ever);
+    note_present(&mut ever, n.signer_directory(), &signers, e.seq);
+    n.ever = ever;
+    n.note_callers(signers, e.seq);
     for member in n.local_link_signers.keys().cloned().collect::<Vec<_>>() {
         n.record_controller_member(member, e.seq, e.issued);
+    }
+}
+
+/// Bring a list of keys and the seqs they were there up to `seq`, where those of `ids` are.
+fn note_present(
+    ever: &mut BTreeMap<String, Vec<(u64, Option<Controller>)>>,
+    directory: &BTreeMap<String, Controller>,
+    ids: &BTreeSet<String>,
+    seq: u64,
+) {
+    for (id, c) in directory.iter().filter(|(id, _)| ids.contains(*id)) {
+        let list = ever.entry(id.clone()).or_default();
+        if list.last().and_then(|(_, x)| x.as_ref()) != Some(c) {
+            list.push((seq, Some(c.clone())));
+        }
+    }
+    for (id, list) in ever.iter_mut() {
+        let present = ids.contains(id) && directory.contains_key(id);
+        if !present && list.last().is_some_and(|(_, c)| c.is_some()) {
+            list.push((seq, None));
+        }
     }
 }
 
@@ -3921,49 +3961,61 @@ fn suspend(s: &State, e: &Entry) -> Step<State> {
 
 fn vault_entry(s: &State, e: &Entry, asked: Asked) -> Step<State> {
     let v = &e.env.value;
-    crate::v05::require(!s.is_v1() || e.env.cosignatures.is_empty(), "vault: one signer")?;
-    let by = s
-        .signer_directory()
-        .get(&e.by)
-        .ok_or_else(|| bad_signature("by is not a controller"))?;
     let primary = e
         .env
         .primary
         .as_ref()
         .ok_or_else(|| bad_signature("vault is unsigned"))?;
+    // In a library from before 1.0 one key does it, and nobody asked what else is signed.
+    let signers = if s.is_v1() { e.env.signer_ids() } else { vec![e.by.clone()] };
     let mut undecidable = false;
-    check_item(
-        by,
-        &e.env.body,
-        primary,
-        AuthorityRule::KeyringEntry,
-        &mut undecidable,
-        &s.prepared,
-    )?;
-    let claim = Claim::Controller {
-        roles: if s.adopted() {
-            &[]
-        } else {
-            &[Role::Control, Role::Recover]
-        },
-        suspended_ok: false,
-    };
-    let ok = (!s.adopted() || s.decides_at(std::slice::from_ref(&e.by), "vault", asked)?)
-        && s.current_principal(&e.by, claim, e.issued).is_ok()
-        // In a 1.0 library the law alone says who may, however late the key came.
-        && s.retiring
-            .as_ref()
-            .is_some_and(|r| s.is_v1() || r.current_at_anchor.contains(&e.by));
-    if !ok {
-        return Err(bad_signature("vault: the signer may not rotate the vault now").into());
+    for item in std::iter::once(primary).chain(e.env.cosignatures.iter().filter(|_| s.is_v1())) {
+        let c = s
+            .signer_directory()
+            .get(&item.signer)
+            .ok_or_else(|| bad_signature("a signer is not a controller"))?;
+        check_item(
+            c,
+            &e.env.body,
+            item,
+            AuthorityRule::KeyringEntry,
+            &mut undecidable,
+            &s.prepared,
+        )?;
     }
-    super::prescan("vault", v).check()?;
+    if s.is_v1() {
+        // The law alone says who may, however late the key came. Whoever makes a vault opens every
+        // key sealed to it, so as with an epoch's key one of the signers may read alone.
+        s.check_immediate_votes("vault", &signers, asked)?;
+        if !signers.iter().any(|id| s.controller_may_read(id, asked)) {
+            return Err(bad_signature("a vault is made only by who may read with it").into());
+        }
+        crate::v05::require(s.retiring.is_some(), "vault: no key that opens the vault is out")?;
+    } else {
+        let claim = Claim::Controller {
+            roles: if s.adopted() {
+                &[]
+            } else {
+                &[Role::Control, Role::Recover]
+            },
+            suspended_ok: false,
+        };
+        let ok = (!s.adopted() || s.decides_at(&signers, "vault", asked)?)
+            && s.current_principal(&e.by, claim, e.issued).is_ok()
+            && s.retiring
+                .as_ref()
+                .is_some_and(|r| r.current_at_anchor.contains(&e.by));
+        if !ok {
+            return Err(bad_signature("vault: the signer may not rotate the vault now").into());
+        }
+    }
+    check_fields(s, "vault", v)?;
     let slots = v
         .get("slots")
         .and_then(Value::as_array)
         .ok_or_else(|| malformed("vault: slots"))?;
-    if !slots.iter().any(|sl| Keyring::slot_ids(sl).contains(&e.by)) {
-        return Err(malformed("vault: no slot names its signer").into());
+    if !slots.iter().any(|sl| Keyring::slot_ids(sl).iter().any(|id| signers.contains(id))) {
+        return Err(malformed("vault: no slot names a signer").into());
     }
     let Some(previous) = v.get("previousVault") else {
         return Err(malformed("vault: previousVault missing").into());
@@ -3981,11 +4033,16 @@ fn vault_entry(s: &State, e: &Entry, asked: Asked) -> Step<State> {
     let mut n = s.clone();
     n.keyring = Keyring::parse_kept(raw, 1, s.is_v1())?;
     check_keyring_keys(s, &n.keyring)?;
+    crate::v05::require(
+        !s.is_v1() || n.keyring.vault != s.keyring.vault,
+        "vault: the vault there is already",
+    )?;
     n.retiring = None;
     charge_rate(&mut n, e, None)?;
     // Unknown content in `previousVault`, the new vault or slots (§2.3), as for a `keyring`
-    // entry.
+    // entry. A 1.0 library's marker says which fields there are.
     unknown.0.extend(n.keyring.unknown.0.iter().cloned());
+    crate::v05::require(!s.is_v1() || unknown.is_empty(), "vault: unexpected field")?;
     unknown.check()?;
     record_points(&mut n);
     Ok(n)
@@ -4600,11 +4657,11 @@ fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
 /// The fields of a kind this reader knows. A 1.0 library's marker says which it has; in an
 /// earlier library another one asks for a newer reader.
 fn check_fields(s: &State, kind: &str, v: &Value) -> Result<()> {
-    let unknown = super::prescan(kind, v);
     if s.is_v1() {
+        let unknown = crate::v05::prescan::entry_fields(kind, v);
         return crate::v05::require(unknown.is_empty(), &format!("{kind}: unexpected field"));
     }
-    unknown.check()
+    super::prescan(kind, v).check()
 }
 
 pub(super) fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bool) -> Step<State> {
@@ -4929,8 +4986,11 @@ fn keyring_entry(
         "keyring: more than 56 controllers",
     )
     .map_err(Outcome::from)?;
-    crate::v05::require(new.slots.len() <= 224, "keyring: more than 224 slots")
-        .map_err(Outcome::from)?;
+    crate::v05::require(
+        s.is_v1() || new.slots.len() <= 224,
+        "keyring: more than 224 slots",
+    )
+    .map_err(Outcome::from)?;
     unknown.check()?;
     // Rate, charged to the adder for planted keys. In 1.0 it brings no keys, and counts for its
     // signer alone, as every entry that is neither of the law nor a `renew`.

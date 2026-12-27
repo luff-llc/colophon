@@ -1,7 +1,7 @@
 //! Cases for what only the core read before (`oneReader` in the format): conformance/1.0/second
 //! answers them too. They are not part of what the freeze locks.
 
-use super::bringing::{batch, library_of, MOVER, OTHER};
+use super::bringing::{batch, library_held, library_of, JUDGED, MOVER, OTHER};
 use super::closing::{GUEST, GUEST_A};
 use super::epochs::{epoch_key, sealed, NS};
 use super::records::{card, draft, lets_in_until, row, text, Draft, Records, ANN, HELPER, PHONE};
@@ -12,11 +12,16 @@ pub fn build() -> Out {
     kinds(&mut out);
     conditions(&mut out);
     writes(&mut out);
+    held_importer(&mut out);
     under_a_grant(&mut out);
     through_an_account(&mut out);
     taken_back(&mut out);
     taken_back_by_kinds(&mut out);
     first_entries(&mut out);
+    given_more(&mut out);
+    given_longer(&mut out);
+    given_under_a_grant(&mut out);
+    given_in_a_later_way(&mut out);
     out
 }
 
@@ -119,8 +124,21 @@ fn writes(out: &mut Out) {
     r.add(&draft(&GUEST, 4, "card", text(&titled("c"))), "refused:budgetSpent");
     r.add(&draft(&GUEST, 1_000, "card", text(&titled("c"))), "refused:budgetSpent");
     let d = r.write(&PHONE, 5, "card", titled("d"));
-    r.add(&draft(&PHONE, 5 + 1_025, "card", text(&titled("c"))), "refused:clockJump");
+    // What was refused is still there to measure from.
+    r.add(&draft(&PHONE, 1_000 + 1_025, "card", text(&titled("c"))), "refused:clockJump");
     r.done(out, "terms-writes", json!({"card": [row("a", &a, json!({"title": "a"})), row("d", &d, json!({"title": "d"}))]}), 0);
+}
+
+fn held_importer(out: &mut Out) {
+    let tally = json!({"name": "tally", "version": 1, "language": 2, "merge": "counter"});
+    let always = json!({"conditions": [{"not": {"eq": ["title", "never"]}}]});
+    let mut r = library_held("An importer that is held to conditions", JUDGED, json!([card(), tally]), always);
+    let (first, _) = batch(&r.c, 1, "card", &ANN, titled("a"));
+    let (second, made) = batch(&r.c, 2, "card", &ANN, titled("b"));
+    // It meets them, and may still not import.
+    r.add(&brings(&OTHER, 1, &first), "refused:notGranted");
+    r.add(&brings(&MOVER, 2, &second), "admitted");
+    r.done(out, "import-held-to-conditions", json!({"card": [row("b", &made, json!({"title": "b"}))]}), 0);
 }
 
 fn under_a_grant(out: &mut Out) {
@@ -295,4 +313,186 @@ fn first_entries(out: &mut Out) {
     start("first-of-two", "Two first entries", [&mine[..], &[other]].concat(), "fork");
     start("first-of-none", "Two first entries, and neither valid", vec![broken, with(&mine[0], json!({"signature": b64(&[1; 64])})), mine[1].clone()], "nothing");
     c.write(out, "first-beside-others");
+}
+
+const GIVEN: &str = "access gives a member that is in more records, a later end, or both, by an admit whose act is member.access or by a change of law. A section's new entry gives all the old one did and something more. A record is judged by what its writer had at the entry it cites. The shares are of sections the entry adds, unless it gives a later end too, and an admit sends none that the member has.";
+
+/// `access` in an admit.
+fn gives(c: &Case, by: &Key, access: &Value, at: i64) -> Value {
+    let mut e = c.act("admit", "member.access", &[by], at);
+    e.fields["access"] = access.clone();
+    c.sign(&e)
+}
+fn more(member: &Key, records: Value) -> Value {
+    json!([{"member": member.id, "records": records, "shares": []}])
+}
+fn until(member: &Key, at: i64) -> Value {
+    json!([{"member": member.id, "expires": ts(at), "shares": []}])
+}
+fn here(access: &str) -> Value {
+    json!([{"namespace": NS, "access": access}])
+}
+
+fn given_more(out: &mut Out) {
+    let mut r = Records::new("A member that is given more records", GIVEN, json!([card(), memo()]));
+    let some = |kinds: &[&str]| json!([{"namespace": NS, "access": "write", "kinds": kinds}]);
+    lets_in_until(&mut r.c, (&GUEST, &GUEST_A), "app", "write", 95, json!({"records": some(&["card"])}));
+    let before = Some(r.c.chain.envs.len());
+    let share = |c: &Case| {
+        let seal = sealed(c, NS, 1, &AGENT_K.id, &AGENT_A.point, epoch_key(1, false));
+        json!([{"namespace": NS, "epoch": 1, "seals": {AGENT_K.id.clone(): seal}}])
+    };
+    for wrong in [
+        json!([]), json!({}), more(&AGENT_K, json!([])), more(&AGENT_K, here("propose")), more(&AGENT_K, here("read")),
+        more(&derived("v1/nobody"), here("write")), more(&AGENT_K, json!([{"namespace": "diary", "access": "read"}])),
+        more(&GUEST, some(&["memo"])), more(&GUEST, some(&["card"])), more(&HELPER, some(&["card"])),
+        json!([{"member": AGENT_K.id, "shares": []}]), json!([{"member": AGENT_K.id, "records": here("write")}]),
+        json!([{"member": AGENT_K.id, "records": here("write"), "shares": [], "note": 1}]),
+        json!([{"member": AGENT_K.id, "records": here("write"), "shares": share(&r.c)}]),
+        // It has no end, so no later one.
+        until(&AGENT_K, 500),
+    ] {
+        r.c.refuse(gives(&r.c, &A, &wrong, 100), "malformed");
+    }
+    r.c.refuse(gives(&r.c, &B, &more(&AGENT_K, here("write")), 100), "badSignature");
+    let env = gives(&r.c, &A, &json!([more(&AGENT_K, here("write"))[0], more(&GUEST, some(&["card", "memo"]))[0]]), 101);
+    r.c.accept(env);
+    let since = Some(r.c.chain.envs.len());
+    let written = |by, clock, authority, kind, id: &str| Draft { level: "write", authority, ..draft(by, clock, kind, text(&titled(id))) };
+    r.add(&written(&AGENT_K, 1, before, "card", "a"), "refused:notGranted");
+    let b = r.add(&written(&AGENT_K, 2, since, "card", "b"), "admitted");
+    r.add(&written(&GUEST, 3, before, "memo", "c"), "refused:outOfScope");
+    let d = r.add(&written(&GUEST, 4, since, "memo", "d"), "admitted");
+    // A change of law gives it too: every kind there is.
+    let same = r.c.next(json!({}));
+    let mut e = r.c.change("amend", &same, sg![A], 110);
+    e.fields["access"] = more(&GUEST, here("write"));
+    let env = r.c.sign(&e);
+    r.c.installed(env, &same);
+    let answered = r.suggest(5, "memo", titled("e"), "accepted");
+    r.answer(&GUEST, 6, true, &[&answered]);
+    let shown = |id: &str, operation: &str| row(id, operation, json!({"title": id}));
+    r.done(out, "access-more", json!({"card": [shown("b", &b)], "memo": [shown("d", &d), shown("e", &answered)]}), 0);
+}
+
+fn given_longer(out: &mut Out) {
+    const RULE: &str = "A later end is later than the one a member has, and than the entry. A change of law that gives it closes nothing that ran out. Where an earlier one had closed that, writing opens again from the later end's entry on, and what it did not keep stays refused.";
+    let mut r = Records::new("A member that is given a later end", RULE, json!([card()]));
+    lets_in_until(&mut r.c, (&GUEST, &GUEST_A), "app", "write", 95, json!({"expires": ts(150)}));
+    let first = Some(r.c.chain.envs.len());
+    let written = |clock, authority, at, id: &str| Draft { authority, at: Some(at), ..draft(&GUEST, clock, "card", text(&titled(id))) };
+    r.add(&written(1, first, 140, "not named"), "refused:notGranted");
+    let kept = written(2, first, 141, "kept");
+    let digest = r.digest(&kept);
+    let k = r.add(&kept, "admitted");
+    let same = r.c.next(json!({}));
+    let mut e = r.c.change("amend", &same, sg![A], 200);
+    let closed = |level: &str, digests: Value| json!({"member": GUEST.id, "namespace": NS, "level": level, "digests": digests, "heads": []});
+    e.fields["retained"] = json!([closed("write", json!([digest])), closed("propose", json!([]))]);
+    let env = r.c.sign(&e);
+    r.c.installed(env, &same);
+    let closed_at = Some(r.c.chain.envs.len());
+    for at in [140, 150, 210] {
+        r.c.refuse(gives(&r.c, &A, &until(&GUEST, at), 210), "malformed");
+    }
+    r.c.accept(gives(&r.c, &A, &until(&GUEST, 300), 210));
+    let opened = Some(r.c.chain.envs.len());
+    r.add(&written(3, closed_at, 205, "between"), "refused:notGranted");
+    let o = r.add(&written(4, opened, 300, "open"), "admitted");
+    // The next change of law gives the writing again, and says it had run out at 300.
+    r.add(&written(5, opened, 301, "late"), "refused:notGranted");
+    // It ran out once more, and the change of law that renews it has nothing to say of that.
+    let same = r.c.next(json!({}));
+    let renews = |c: &Case, retained: Value| {
+        let mut e = c.change("amend", &same, sg![A], 400);
+        e.fields["access"] = until(&GUEST, 500);
+        if !retained.is_null() {
+            e.fields["retained"] = retained;
+        }
+        c.sign(&e)
+    };
+    r.c.refuse(renews(&r.c, json!([closed("write", json!([])), closed("propose", json!([]))])), "malformed");
+    let env = renews(&r.c, Value::Null);
+    r.c.installed(env, &same);
+    let again = Some(r.c.chain.envs.len());
+    let p = r.add(&written(6, opened, 299, "in time"), "admitted");
+    let q = r.add(&written(7, again, 450, "again"), "admitted");
+    let shown = |id: &str, operation: &str| row(id, operation, json!({"title": id}));
+    r.done(out, "access-longer", json!({"card": [shown("again", &q), shown("in time", &p), shown("kept", &k), shown("open", &o)]}), 0);
+}
+
+fn given_under_a_grant(out: &mut Out) {
+    const RULE: &str = "Who lets members in only under a grant gives more only to those it let in under that same grant, and never more, with what they have, than the grant covers. An owner who gives such a member a later end takes it over: it stays when the grant goes.";
+    let mut c = Records::new("What an approver gives later", RULE, json!([card()])).c;
+    let mut l = c.next(json!({}));
+    let acts = json!(["member.access", "member.add", format!("{NS}.propose"), format!("{NS}.read")]);
+    l["grants"].as_array_mut().unwrap().extend([&*K1, &*K2].map(|k| {
+        json!({"id": format!("lets in {}", k.id), "holder": key(k), "acts": acts, "passOn": true, "reach": "sensitive", "since": 0})
+    }));
+    c.amend_with(&l, vec![descriptor(&*K1, "K1"), descriptor(&*K2, "K2")], sg![A], 100);
+    let keys: Vec<Key> = (0..4).map(|n| derived(&format!("v1/second/given/{n}"))).collect();
+    for (n, at) in [(0, 101), (2, 102)] {
+        let (who, agreement) = (&keys[n], &keys[n + 1]);
+        let terms = json!({"records": here("read"), "expires": ts(5_000)});
+        let item = json!({"request": request(&c.id(), who, agreement, "agent", json!({"records": here("read")}), "Agent", None), "terms": terms, "shares": []});
+        let mut e = c.act("admit", "member.add", sg![K1], at);
+        e.fields["members"] = json!([item]);
+        let env = c.sign(&e);
+        c.admitted(env, who);
+    }
+    let (one, other) = (&keys[0], &keys[2]);
+    for (by, access) in [
+        (&*K1, more(one, here("write"))), (&*K1, more(&AGENT_K, here("write"))), (&*K1, more(&HELPER, here("propose"))),
+        (&*K2, more(one, here("propose"))), (&*K2, until(one, 6_000)),
+    ] {
+        let env = gives(&c, by, &access, 110);
+        c.refuse(env, "badSignature");
+    }
+    let env = gives(&c, &K1, &more(one, here("propose")), 111);
+    c.accept(env);
+    let env = gives(&c, &K1, &until(other, 6_000), 112);
+    c.accept(env);
+    let env = gives(&c, &A, &until(one, 6_000), 113);
+    c.accept(env);
+    // The grant goes, and with it the one its holder still holds.
+    let mut next = c.next(json!({}));
+    next["grants"].as_array_mut().unwrap().retain(|g| g["id"] != json!(format!("lets in {}", K1.id)));
+    let drops = |c: &Case, removed: Value| {
+        let mut e = c.change("amend", &next, sg![A], 120);
+        e.fields["removed"] = removed;
+        c.sign(&e)
+    };
+    let env = drops(&c, json!([nothing_kept(one), nothing_kept(other)]));
+    c.refuse(env, "malformed");
+    let env = drops(&c, json!([nothing_kept(other)]));
+    c.installed(env, &next);
+    c.law["grants"].as_array_mut().unwrap().retain(|g| g["id"] != json!(other.id));
+    c.members.retain(|id| *id != other.id);
+    c.write(out, "access-under-a-grant");
+}
+
+fn given_in_a_later_way(out: &mut Out) {
+    const RULE: &str = "What a later version may say in access stops a reader only if the entry's signers may give access, or change the law. From anyone else the entry is set aside, and the history goes on.";
+    for (op, name) in [("admit", "access-later-admit"), ("amend", "access-later-amend")] {
+        let mut c = Records::new("Access that a later version gives", RULE, json!([card()])).c;
+        let mut l = c.next(json!({"use": at_least(1, &[key(&*A), key(&*K1)])}));
+        l["levels"]["member.access"] = json!("sensitive");
+        c.amend_with(&l, vec![descriptor(&*K1, "K1")], sg![A], 101);
+        let same = c.next(json!({}));
+        let later = |c: &Case, by: &Key, records: Value, at: i64| {
+            let mut e = if op == "admit" { c.act("admit", "member.access", &[by], at) } else { c.change("amend", &same, &[by], at) };
+            e.fields["access"] = more(&AGENT_K, records);
+            c.sign(&e)
+        };
+        for records in [here("own"), json!([{"namespace": NS, "access": "write", "more": 1}])] {
+            let env = later(&c, &K1, records, 110);
+            c.refuse(env, "badSignature");
+        }
+        c.installed(c.sign(&c.change("amend", &same, sg![A], 120)), &same);
+        let same = c.next(json!({}));
+        let mut e = if op == "admit" { c.act("admit", "member.access", sg![A], 130) } else { c.change("amend", &same, sg![A], 130) };
+        e.fields["access"] = more(&AGENT_K, here("own"));
+        c.stops = Some((c.sign(&e), "newerFormat"));
+        c.write(out, name);
+    }
 }

@@ -31,23 +31,23 @@ export function holds(condition, payload) {
 }
 
 /** The terms of one member, as what they let it write and answer. */
-export function terms({ records, conditions, writes }) {
-  const kindsIn = (section) => records.find((r) => r.namespace === section)?.kinds;
+/** `given` is the member's entry for the section, at the place a record cites. */
+export function terms({ conditions, writes }) {
   /** The records inside one. A later version may write them in another way: then none are seen here. */
   const inside = (payload) => (Array.isArray(payload?.children) ? payload.children : []);
   /** A suggestion is each record in it. An import is the batch and the record in it. */
-  const lets = ({ kind, payload }, section) => {
-    if (kind === "colophon.suggest") return inside(payload).every((child) => lets(child, section));
-    const kinds = kindsIn(section);
+  const lets = ({ kind, payload }, given) => {
+    if (kind === "colophon.suggest") return inside(payload).every((child) => lets(child, given));
+    const { kinds } = given;
     if (kinds && !kinds.includes(kind)) return false;
-    if (kind === "colophon.importBatch" && !inside(payload).every((child) => lets(child, section))) return false;
+    if (kind === "colophon.importBatch" && !inside(payload).every((child) => lets(child, given))) return false;
     return (conditions ?? []).every((c) => holds(c, payload));
   };
   /** Who answers a suggestion may write each kind in it, and to say yes, just what it says. */
-  const answers = (suggested, section, yes) => {
-    const kinds = kindsIn(section);
+  const answers = (suggested, given, yes) => {
+    const { kinds } = given;
     const records = suggested.kind === "colophon.suggest" ? inside(suggested.payload) : [suggested];
-    return (!kinds || records.every(({ kind }) => kinds.includes(kind))) && (!yes || lets(suggested, section));
+    return (!kinds || records.every(({ kind }) => kinds.includes(kind))) && (!yes || lets(suggested, given));
   };
   return { writes, conditions, lets, answers };
 }

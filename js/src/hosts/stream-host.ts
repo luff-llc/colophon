@@ -126,12 +126,14 @@ export class HomeStreamHost {
   start(): void {
     if (this.started || this.stopped) return;
     this.started = true;
+    this.account.listens?.(true);
     this.pump();
   }
   /** Stops: closes the socket (1000), cancels the timer and the call in flight, and frees the client. */
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    if (this.started) this.account.listens?.(false);
     this.life.abort();
     this.timer.clear();
     const socket = this.socket;
