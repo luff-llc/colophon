@@ -95,6 +95,8 @@ import Observation
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
+    /// The soonest time a home asked to be contacted again, from the last exchange (the engine's time for a busy home).
+    @ObservationIgnored private var homeRetryAt: Date?
     /// Whether the scheduler's exchange in progress brought something, and how many in a row did.
     @ObservationIgnored private var syncBrought = false
     @ObservationIgnored private(set) var syncsThatBrought = 0
@@ -1363,6 +1365,7 @@ import Observation
             // However it ended: what a home acknowledged stands.
             await worker.keepKnownHistory()
             guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: lease lost"); return .failed }
+            homeRetryAt = result.retryAt
             let offline = result.offline
             if result.unauthorized || result.failed || offline {
                 DeviceLibraryFlow.trace("sync: unauthorized \(result.unauthorized) failed \(result.failed) unavailable \(offline) changed \(result.changed) stopped \(result.stopped) issues \(result.issues) faults \(result.faults)")
@@ -1494,10 +1497,13 @@ import Observation
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
     /// home says when something changed. Without one, the fallback poll, in the foreground only. One that brought something
     /// is followed by another soon (`nextSync`), since there may be something to send for it. A failure backs off
-    /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
+    /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again. A home
+    /// that asked for time (`Retry-After`; the engine caps and jitters a busy home's) is not tried sooner, and a lasting
+    /// refusal still slows down. With several homes the busy one stays paused in the engine, so its wait holds back no other.
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
         syncBrought = false
+        homeRetryAt = nil
         let ok = await sync(asking: nil) != .failed
         guard syncOn else { return .idle }
         if phase.isStopped { syncFailures = 0; return .idle }
@@ -1512,7 +1518,8 @@ import Observation
             if homesLive { return .idle }
             return .after(poll, inBackground: false)
         }
-        let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
+        var backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
+        if let at = homeRetryAt, homes.count <= 1 { backoff = max(backoff, at.timeIntervalSince(worker.configuration.now())) }
         return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)
     }
 

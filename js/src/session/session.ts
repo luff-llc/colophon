@@ -97,6 +97,9 @@ export class ColophonSession {
   /** The record store changed and this session has not read it since. */
   private changedOutside = false;
   private readonly exchanges = new Set<ExchangeObserver>();
+  /** How long until a home that asked for time (`Retry-After`; the engine caps and jitters it) may be contacted again,
+   *  from the last exchange, in ms. */
+  private homeRetryInMs: number | undefined;
   /** In-progress blob downloads by digest. @internal */
   readonly blobDownloads = new Map<string, { completed: number; total: number }>();
 
@@ -812,6 +815,7 @@ export class ColophonSession {
     const ended = (why?: LibraryReason): void => { for (const tell of finished) tell(why); finished = []; };
     try {
       const result = await this.worker.exchange(signal, maxPasses, () => { more = true; });
+      this.homeRetryInMs = result.retryInMs;
       ended(exchangeReason(result, this.current.homes) ?? (more ? { code: 'notSyncing' } : undefined));
       if (result.stopped) { this.set({ syncState: { kind: 'disabled' } }); await this.refreshKeeping(true); return { ok: true, more }; }
       // Keep records received from a reachable home, but only date a successful exchange: a refused write is no sync.
@@ -864,11 +868,16 @@ export class ColophonSession {
     const signal = this.syncing?.signal;
     if (!signal || signal.aborted) return undefined;
     await this.finishLoad();
+    this.homeRetryInMs = undefined;
     const ok = this.phase.kind === 'locked' ? true : await this.syncNow(signal);
     this.syncFailures = ok ? 0 : this.syncFailures + 1;
     // Stopped or locked: nothing to repeat. Only an event asks again, and a stopped pass returns without contacting a home.
     if (this.phase.kind === 'stopped' || this.phase.kind === 'locked') return undefined;
-    return { afterMs: ok ? this.duties.pollIntervalMs : Math.min(60, 2 ** Math.max(0, this.syncFailures - 1)) * (0.5 + Math.random() / 2) * 1000 };
+    const backoff = ok ? this.duties.pollIntervalMs : Math.min(60, 2 ** Math.max(0, this.syncFailures - 1)) * (0.5 + Math.random() / 2) * 1000;
+    // A home's `Retry-After` never shortens the backoff, so a lasting refusal still slows down. With several homes the busy
+    // one stays paused in the worker, and the others are not held back by its wait.
+    const retryIn = this.current.homes.length > 1 ? undefined : this.homeRetryInMs;
+    return { afterMs: retryIn === undefined ? backoff : Math.max(backoff, retryIn) };
   }
   /** Records what came due when it comes due, without waiting for an exchange. */
   private async runDueJob(): Promise<JobNext> {

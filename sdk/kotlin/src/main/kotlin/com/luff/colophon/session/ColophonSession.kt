@@ -92,6 +92,8 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             field = value
             if (lost) requestSync(JobTrigger.HOME_EVENT)
         }
+    /** The soonest time (ms) a home asked to be contacted again, from the last exchange (the engine's time for a busy home). */
+    @Volatile private var homeRetryAtMs: Long? = null
     private var watchJob: Job? = null
     private var batchJob: Job? = null
     private var usable = false
@@ -874,6 +876,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         set { copy(syncState = HomeSyncState.Syncing) }
         return try {
             val result = worker.exchange()
+            homeRetryAtMs = result?.retryAtMs
             // Locking can discard the engine after the phase check. Keep the last real exchange.
             if (result == null || phase == SessionPhase.Locked) {
                 set { copy(syncState = previous) }
@@ -940,6 +943,7 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
      */
     private suspend fun syncPass(): JobNext {
         if (!syncOn) return JobNext.Idle
+        homeRetryAtMs = null
         val ok = syncNow()
         return facade {
             if (!syncOn || phase.isStopped) { syncFailures = 0; return@facade JobNext.Idle }
@@ -947,7 +951,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
             when {
                 ok && homesLive -> JobNext.Idle
                 ok -> JobNext.After(duties.pollIntervalMs)
-                else -> JobNext.After((minOf(60.0, Math.pow(2.0, (syncFailures - 1).toDouble())) * Random.nextDouble(0.5, 1.0) * 1000).toLong())
+                else -> {
+                    val backoff = (minOf(60.0, Math.pow(2.0, (syncFailures - 1).toDouble())) * Random.nextDouble(0.5, 1.0) * 1000).toLong()
+                    // A home's `Retry-After` never shortens the backoff, so a lasting refusal still slows down. With several
+                    // homes the busy one stays paused in the worker, and the others are not held back by its wait.
+                    val retryAt = homeRetryAtMs
+                    val retryIn = if (retryAt == null || homes.size > 1) 0L else retryAt - worker.configuration.now()
+                    JobNext.After(maxOf(backoff, retryIn))
+                }
             }
         }
     }

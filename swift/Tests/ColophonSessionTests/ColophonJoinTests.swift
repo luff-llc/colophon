@@ -73,7 +73,7 @@ import ColophonKeys
     }
     private func refusedByHome(_ code: String, _ body: () async throws -> Void) async {
         do { try await body(); Issue.record("expected the home to refuse with \(code)") }
-        catch let JoinError.refused(status, c) { #expect(status == 403 && c == code, "\(status) \(c ?? "-")") }
+        catch let JoinError.refused(status, c) { #expect(status == (code == "unavailable" ? 503 : 403) && c == code, "\(status) \(c ?? "-")") }
         catch { Issue.record("expected \(code), got \(error)") }
     }
     private func makeOwner(_ relay: RelayHome, _ base: String, passkey: TestPasskey? = nil) -> Device {

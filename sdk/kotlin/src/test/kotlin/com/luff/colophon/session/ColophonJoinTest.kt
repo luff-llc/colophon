@@ -69,7 +69,7 @@ class ColophonJoinTest {
         try { block(); fail("expected $code") } catch (e: JoinError.Rejected) { assertTrue(e.code == code || e.code.startsWith("$code:"), "expected $code, got ${e.message}") }
     }
     private suspend fun refusedByHome(code: String, block: suspend () -> Unit) {
-        try { block(); fail("expected the home to refuse with $code") } catch (e: JoinError.Refused) { assertEquals(403, e.status); assertEquals(code, e.code) }
+        try { block(); fail("expected the home to refuse with $code") } catch (e: JoinError.Refused) { assertEquals(if (code == "unavailable") 503 else 403, e.status); assertEquals(code, e.code) }
     }
     private suspend fun settle(device: Device) {
         repeat(40) { if (device.session.syncNow() && device.session.homeIssues.isEmpty() && device.session.homeFaults.isEmpty()) return; delay(150) }

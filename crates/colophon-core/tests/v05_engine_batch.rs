@@ -786,3 +786,50 @@ fn a_batch_reading_pass_still_skips_other_authors_records() {
         assert!(!s.sim.files.contains_key(p), "{p}");
     }
 }
+
+/// A home that says it is busy (503 with `Retry-After`) on a batch read is asked nothing more
+/// that pass: the batch is not split into single reads against it. The engine hands the host the
+/// time to try again, from the home's `Retry-After` plus at most a quarter more, and the next
+/// pass after it reads everything.
+#[test]
+fn a_busy_home_ends_the_pass_and_names_when_to_try_again() {
+    struct Busy<'a>(&'a mut SimHome);
+    impl Wire for Busy<'_> {
+        fn call(&mut self, host: &Host, req: &Request, now: i64) -> Response {
+            if req.url.ends_with("/records/batch") {
+                return Response {
+                    status: 503,
+                    headers: vec![("Retry-After".into(), "30".into())],
+                    body: br#"{"result":"unavailable"}"#.to_vec(),
+                };
+            }
+            self.0.call(host, req, now)
+        }
+    }
+    let w = world(4);
+    let (mut e, src) = w.reader();
+    let mut sim = w.s.sim.clone();
+    sim.batch = true;
+    sim.requests.clear();
+    let at = NOW + 1_000;
+    let faults = sync_pass(&mut e, &src, &w.s.home, &mut Busy(&mut sim), &w.host, at);
+    assert!(
+        faults.contains(&Fault::Status {
+            home: w.s.home.clone(),
+            status: 503
+        }),
+        "{faults:?}"
+    );
+    assert_eq!(count(&sim.requests, "Get /records/"), 0, "no single reads");
+    let retry = e.exchange_retry_at(&w.s.home).expect("a time to try again");
+    assert!(
+        (at + 30_000..=at + 37_500).contains(&retry),
+        "{retry} is 30 s after {at}, jittered"
+    );
+    assert_eq!(notebooks(&e), 0);
+    // Once that time has passed, the home is asked again and serves everything.
+    let f = sync_pass(&mut e, &src, &w.s.home, &mut sim, &w.host, retry);
+    assert!(f.is_empty(), "{f:?}");
+    assert_eq!(e.exchange_retry_at(&w.s.home), None);
+    assert_eq!(notebooks(&e), 4);
+}
