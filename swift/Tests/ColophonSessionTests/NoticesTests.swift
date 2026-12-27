@@ -91,6 +91,33 @@ import Testing
         #expect(!session.libraryKeys.contains { ["Watch", "Television"].contains($0.label) })
         await world.lock()
     }
+    /// Finishing a waiting change can ask about devices it would leave behind. Whoever stops all that waits instead has
+    /// answered: the question goes, and the change isn't made after all.
+    @Test func aStopAnswersTheQuestionAboutDevicesLeftBehind() async throws {
+        let world = try await JoinCheckTests.World()
+        let flow = world.owner, session = try #require(world.owner.session)
+        session.stopSync()
+        try await makeChangesWait(session, owner: world.ownerApp.keychain.ownerKeys)
+        try await session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        let change = try #require(flow.waitingChanges.first)
+        // As `finishChange` runs it, for a change that a device couldn't follow.
+        await flow.manage { session in
+            guard session.notices.waiting.contains(where: { $0.id == change.id }) else {
+                flow.notice = LibraryNotice(kind: .changeNoLongerWaits)
+                return
+            }
+            throw SessionError.leavesBehind([LibraryLeftBehind(id: "m1", name: "iPad")])
+        }
+        try #require(flow.leavingBehind != nil)
+        await flow.stopAllChanges()
+        #expect(flow.leavingBehind == nil && flow.waitingChanges.isEmpty)
+        await flow.continueLeavingBehind()
+        #expect(flow.waitingChanges.isEmpty && flow.leavingBehind == nil && !session.libraryKeys.contains { $0.label == "Tablet" })
+        // Asked for by its old row, it says why nothing happens.
+        await flow.finishChange(change)
+        #expect(flow.notice?.kind == .changeNoLongerWaits, "\(String(describing: flow.notice))")
+        await world.lock()
+    }
     /// Another app of the owner's device, over the same records, adds a key: the change waits.
     private func addKeyElsewhere(_ world: JoinCheckTests.World, label: String) async throws {
         var app = world.ownerApp
