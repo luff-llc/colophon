@@ -60,13 +60,14 @@ export function librarySyncStatus(state: SessionState, homesConfigured: boolean)
   if (!homesConfigured) return { kind: 'deviceOnly' };
   const { settledSyncState: settled, homeIssues, homeFaults } = state;
   const last = state.lastSyncedMs === undefined ? {} : { lastMs: state.lastSyncedMs };
+  // A stopped library exchanges nothing, so what the last exchange met says nothing: only a later version goes on with it.
+  if (state.phase.kind === 'stopped' || settled.kind === 'disabled') return { kind: 'updateNeeded', ...last };
   const unavailable = isUnavailable(state);
   if (homeIssues.some(({ problem: p }) => p.kind === 'offline' || p.kind === 'tooSlow') || settled.kind === 'offline' && !unavailable) return { kind: 'offline', ...last };
   if (unavailable) return { kind: 'homeUnavailable', ...last };
   const refusal = refusalOf(state);
   if (refusal) return { kind: 'refused', refusal, ...last };
-  // A stopped library exchanges nothing: only a later version goes on with it.
-  if (settled.kind === 'disabled' || homeFaults.some(({ fault }) => cannotReadHistory(fault))) return { kind: 'updateNeeded', ...last };
+  if (homeFaults.some(({ fault }) => cannotReadHistory(fault))) return { kind: 'updateNeeded', ...last };
   if (settled.kind === 'unauthorized' || settled.kind === 'error' || isCallRefused(state)) return { kind: 'notAccepted', ...last };
   if (fellShort(state) || settled.kind !== 'idle') return { kind: 'unfinished', ...last };
   return state.lastSyncedMs === undefined ? { kind: 'notYet' } : { kind: 'synced', lastMs: state.lastSyncedMs };

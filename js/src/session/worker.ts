@@ -11,6 +11,7 @@ import type {
   AccountDenial, AccountMember, AccountStop, CallNeed, Controller, Created, EpochAgreement, ExchangeStep, HistoryReport, Home, KeyDescriptor, LostChange, Notices, Policy,
   PrfRequest, RemovalFollowUp, Report, RequestInfo, SealedSeed, SigningStep, SlotInfo, Standing, Status, Store, UnlockInput, Written, NamespaceRevision, HttpRequest,
 } from './records.js';
+import type { PushHome } from './web-push.js';
 import { closeAll, withEntropy } from './secrets.js';
 import { FetchHomeTransport, homeRefusal, HomeLimits, type HomeAnswer, type HomeIssue, type HomeProblem, type HomeRequest, type HomeTransport } from './transport.js';
 import {
@@ -724,6 +725,9 @@ export class SessionWorker {
       return raw;
     });
   }
+
+  /** The request `requestJoin` keeps for `account`, as it is: nothing is signed, and no turn of the gate is waited for. */
+  keptRequest(account: string): Promise<Uint8Array | undefined> { return this.configuration.privateStore.read(`join-${account}.request`); }
 
   /** The same signed history read and genesis pin as the native join flow. */
   join(account: string, signal: AbortSignal): Promise<SessionSnapshot> {
@@ -1885,7 +1889,7 @@ export class SessionWorker {
     return this.gated(async () => {
       await this.loadJournal();
       this.engine?.lock(); this.engine = undefined;
-      this.journal.left = true; await this.saveJournal();
+      this.journal.left = true; this.journal.push = false; await this.saveJournal();
     });
   }
   rejoin(keys: AsyncKeyProvider): Promise<SessionSnapshot> {
@@ -2409,6 +2413,42 @@ export class SessionWorker {
         new glue.CallTarget([audience], [], [], [audience]), entropy)), undefined, this.waiting(signal));
       if (!written.artifact) throw makeFault('Internal', 'internal', 'a call returned no envelope');
       return { call: written.artifact, home };
+    });
+  }
+
+  /** The homes that may hold this browser's push address, the one that orders the library's changes first. Undefined while the library isn't open. */
+  pushHomes(): Promise<PushHome[] | undefined> {
+    return this.gated(async () => {
+      const engine = this.engine;
+      if (!engine || this.lockedFlag || this.lastPhase.kind !== 'ready') return undefined;
+      return plain<Home[]>(engine.run(e => e.exchange_homes())).sort((a, b) => Number(b.primary) - Number(a.primary)).flatMap(({ id, endpoints }) => {
+        const home = this.homes.find(configured => endpoints.some(e => trimSlashes(e) === trimSlashes(configured.endpoint)));
+        return home?.isAllowed ? [{ id, home, paused: this.retryFor(id) !== undefined }] : [];
+      });
+    });
+  }
+  /** Whether the person turned pushes on here; with `on`, that they did now, or turned them off. */
+  pushAsked(on?: boolean): Promise<boolean> {
+    return this.gated(async () => {
+      await this.loadJournal();
+      if (on !== undefined && on !== this.journal.push) { this.journal.push = on; await this.saveJournal(); }
+      return this.journal.push;
+    });
+  }
+  /** The home asked for time: neither a sync nor anything else contacts it before then. */
+  pauseHome(id: string, seconds: number): void {
+    this.retry.set(id, { until: this.nowMs + seconds * 1000, problem: { kind: 'homeUnavailable', retryAfterSeconds: seconds }, denied: false });
+  }
+  /** The call for a request this device makes itself, for exactly what is sent, by its member key and judged by the core with the home's own rule. */
+  homeCall(home: ConfiguredHome, method: 'GET' | 'POST' | 'DELETE', path: string, body: Uint8Array, signal?: AbortSignal): Promise<Uint8Array> {
+    return this.gated(async () => {
+      const engine = this.engine, custody = this.memberCustody, id = this.memberId;
+      if (!engine || !custody || id === undefined || this.lockedFlag) throw new SessionError('notReady');
+      const signing = (await custody.provider(id).publicKeys()).signing;
+      plain(engine.run(e => e.advance(BigInt(this.nowMs))));
+      const written = await engine.execute(custody, e => withEntropy(32, entropy => e.begin_home_call(base(home.endpoint), method, path, body, signing, entropy)), undefined, this.waiting(signal));
+      if (!written.artifact) throw makeFault('Internal', 'internal', 'a call returned no envelope');
+      return written.artifact;
     });
   }
 

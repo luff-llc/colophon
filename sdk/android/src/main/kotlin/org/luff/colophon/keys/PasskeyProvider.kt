@@ -91,13 +91,18 @@ class PasskeyProvider private constructor(descriptor: ByteArray, private val cre
  * otherwise it allows only that credential. Once the history names the passkey, restore it with
  * [PasskeyProvider.restore] from [com.luff.colophon.session.OwnerPasskey.registrationDescriptor].
  */
-class CredentialManagerPasskeys(override val rp: String, private val credentials: CredentialClient) : com.luff.colophon.session.PasskeyAuthenticator {
-    override suspend fun get(challenge: String, credential: ByteArray?): com.luff.colophon.session.PasskeyGet {
-        val allow = credential?.let { ",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":\"${url(it)}\"}]" }.orEmpty()
+class CredentialManagerPasskeys(override val rp: String, credentials: CredentialClient) : com.luff.colophon.session.PasskeyAuthenticator {
+    private val client = credentials
+    override suspend fun get(challenge: String, credential: ByteArray?) = getAmong(challenge, listOfNotNull(credential))
+
+    /** Any passkey of [rp] when [credentials] is empty. */
+    override suspend fun getAmong(challenge: String, credentials: List<ByteArray>): com.luff.colophon.session.PasskeyGet {
+        val allow = if (credentials.isEmpty()) "" else
+            credentials.joinToString(",", ",\"allowCredentials\":[", "]") { "{\"type\":\"public-key\",\"id\":\"${url(it)}\"}" }
         val request = """{"challenge":${keyQuote(challenge)},"rpId":${keyQuote(rp)}$allow,"userVerification":"required"}"""
-        val result = keyObject(keyCall { credentials.get(request) }.toByteArray())
+        val result = keyObject(keyCall { client.get(request) }.toByteArray())
         val raw = decode(required(result, "rawId"))
-        if (credential != null && !raw.contentEquals(credential)) keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Unexpected credential")
+        if (credentials.isNotEmpty() && credentials.none(raw::contentEquals)) keyFailure(KeyOutcome.CREDENTIAL_MISSING, "Unexpected credential")
         val response = obj(result, "response")
         return com.luff.colophon.session.PasskeyGet(raw, decode(required(response, "signature")),
             decode(required(response, "authenticatorData")), decode(required(response, "clientDataJSON")), response.string("userHandle")?.let(::decode))

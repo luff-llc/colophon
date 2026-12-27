@@ -33,7 +33,7 @@ export { type JoinRequest, type JoinRequestList, type JoinRequests } from './joi
 export { HomeInboxError, postRequest, requestEndsMs, requestStatus, REQUEST_LIFETIME_MS, type HomeInboxStatus } from './home-inbox.js';
 export { LibraryFlow, type LibraryFlowCause, type LibraryFlowNotice, type LibraryFlowOptions, type LibraryFlowState } from './library-flow.js';
 export { type LibrarySuggestion, type LibrarySuggestions, type SuggestionAnswer, type SuggestionList } from './library-suggestions.js';
-export { AccessWords, KeysWords, LeavingBehindWords, LetInWords, LibraryFlowWords, partWords, SuggestionsWords } from './library-words.js';
+export { AccessWords, KeysWords, LeavingBehindWords, LetInWords, LibraryFlowWords, partWords, PushWords, SuggestionsWords } from './library-words.js';
 export { type LibraryPasskeys, type PendingPasskey } from './library-passkeys.js';
 export { type AccessEnd, type LibraryAccess, type LibraryAppAccess, type MoreAccess, type RenewalResult } from './library-access.js';
 export { type LibraryDevice, type LibraryDevices, type MemberAccess } from './library-devices.js';
@@ -49,5 +49,6 @@ export { type LibraryRefusal, type LibrarySyncStatus } from './sync-status.js';
 export { canLeave, libraryProblem, problemFor, triesAgain, type LibraryProblem } from './library-problem.js';
 export { attachPageEvents, LibraryJob, libraryBudgetMs, LibraryScheduler, type JobNext, type JobRun, type JobTrigger, type LibraryMode, type PageEventsOptions } from './scheduler.js';
 export { Library, LibraryUnavailable, type LibraryHandle, type LibraryOptions, type LibraryWriteOptions } from './library.js';
+export { type PushOptions, type PushState } from './web-push.js';
 export { LibraryJourney, type ApprovalRoute, type BringInPlan, type JourneyOptions, type JourneyState, type JourneyStep, type TakeOutPlan } from './journey.js';
 export { deviceNamespace, keepPairDecisions, pairDecisions, workingSide, type LibraryPair, type PairDecisions } from './decisions.js';

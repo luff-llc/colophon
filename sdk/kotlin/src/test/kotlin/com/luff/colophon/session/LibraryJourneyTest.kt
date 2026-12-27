@@ -1,6 +1,8 @@
 package com.luff.colophon.session
 
+import com.luff.colophon.Header
 import com.luff.colophon.HttpAnswer
+import com.luff.colophon.HttpRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,6 +19,10 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -39,6 +45,8 @@ class LibraryJourneyTest {
     private inner class Phone(val name: String, transport: HomeTransport?, private val passkey: TestPasskey) {
         lateinit var old: RelayHome
         @Volatile var oldRuns = false
+        /** What this phone had a home delete, and the answer. */
+        val deleted = CopyOnWriteArrayList<Pair<String, Int>>()
         /** The library this phone makes gets a home of its own, with its passkey. */
         @Volatile var ownHome = false
         val dir: File = Files.createTempDirectory("colophon-journey-").toFile()
@@ -58,10 +66,13 @@ class LibraryJourneyTest {
         }
         private val settings = LibraryFlowSettings(appName = name, relyingParty = passkey.rp, homeFor = { if (ownHome) "$oldBase/" else "$base/" }, homeLabel = "Test home",
             homeRequest = { account, _ -> check(ownHome); old.start(account); oldRuns = true; old.memberRequest(account) }, now = now)
-        private val transport = transport?.let { inner -> HomeTransport { request ->
-            val close = request.ticket == 0uL && request.url.endsWith("/authority")
-            if (refusesClose && close) HttpAnswer(503u, listOf(), ByteArray(0))
-            else inner.send(request).also { if (losesAnswer && close) throw HomeTransportException.Offline("the answer was lost") }
+        private val transport = transport?.let { inner -> object : HomeTransport {
+            override suspend fun send(request: HttpRequest): HttpAnswer {
+                val close = request.ticket == 0uL && request.url.endsWith("/authority")
+                if (refusesClose && close) return HttpAnswer(503u, listOf(), ByteArray(0))
+                return inner.send(request).also { if (losesAnswer && close) throw HomeTransportException.Offline("the answer was lost") }
+            }
+            override suspend fun delete(url: String, headers: List<Header>) = inner.delete(url, headers).also { deleted += url to it.status.toInt() }
         } }
         /** The app as this process has it: its own scheduler, so nothing of the last one runs on. */
         fun device() = DeviceApp(appName = name, deviceLabel = "Test phone", namespaces = listOf("notes"), medium = medium,
@@ -81,17 +92,20 @@ class LibraryJourneyTest {
     }
 
     /** [ownKey]: the other library was made with its computer's own key, which signs the shared collections without asking. */
-    private fun journey(ownKey: Boolean = false, body: suspend (Phone, ColophonSession) -> Unit) = runBlocking<Unit> {
+    private fun journey(ownKey: Boolean = false, pushes: Boolean = false, body: suspend (Phone, ColophonSession) -> Unit) = runBlocking<Unit> {
         val relay = RelayHome(base, clockSource = now)
         val passkey = TestPasskey()
         val computer = Phone("Sepia", relay.transport(), passkey)
         // The home of the phone's own library, once a test gives it one.
         val old = RelayHome(oldBase, clockSource = now)
         val (toKept, toOld) = relay.transport() to old.transport()
-        val phone = Phone("Taupe", { request ->
-            if (request.url.startsWith(oldBase)) toOld.send(request) else toKept.send(request)
+        val phone = Phone("Taupe", object : HomeTransport {
+            private fun to(url: String) = if (url.startsWith(oldBase)) toOld else toKept
+            override suspend fun send(request: HttpRequest) = to(request.url).send(request)
+            override suspend fun delete(url: String, headers: List<Header>) = to(url).delete(url, headers)
         }, passkey)
         phone.old = old
+        if (pushes) relay.settings = pushSettings(phone)
         var ticks: Job? = null
         try {
             coroutineScope {
@@ -200,6 +214,68 @@ class LibraryJourneyTest {
         assertNull(flow.journey.value)
         // What this app decided is in the library the person kept.
         assertTrue(open(flow).pairDecisions(pair)?.closed != null, "${open(flow).pairDecisions(pair)}")
+        flow.session!!.shutdown()
+    }
+
+    /** A home's settings with which it pushes. */
+    private fun pushSettings(phone: Phone): Map<String, Any?> {
+        val file = Files.createTempFile(phone.dir.toPath(), "push", ".pem").toFile()
+        val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+        file.writeText("-----BEGIN PRIVATE KEY-----\n${Base64.getMimeEncoder().encodeToString(pair.private.encoded)}\n-----END PRIVATE KEY-----\n")
+        return mapOf("push" to mapOf("web" to mapOf("keyFile" to file.path, "contact" to "mailto:home@example.org")))
+    }
+    private suspend fun registerForPush(session: ColophonSession) =
+        assertTrue(session.setPush(PushRequest("Taupe", "https://fcm.googleapis.com/fcm/send/one", session.pushKey())))
+
+    /** The phone's own library, at a home of its own that has this app's push address. */
+    private suspend fun pushesAtItsOwnHome(phone: Phone, flow: DeviceLibraryFlow) {
+        phone.old.settings = pushSettings(phone)
+        phone.ownHome = true
+        flow.start(); flow.startNewLibrary()
+        flow.addPasskey()
+        val own = open(flow)
+        assertTrue(own.homesConfigured, "${flow.notice.value} ${flow.reason.value?.code}")
+        write(own, "a")
+        settle(own)
+        registerForPush(own)
+    }
+
+    /** The library the app no longer works on: its home stops pushing to this app, though the session that registered the address is gone. */
+    @Test(timeout = 600_000)
+    fun keepingThemSeparateEndsThePushesOfTheEarlierLibrary() = journey { phone, kept ->
+        val flow = phone.flow()
+        pushesAtItsOwnHome(phone, flow)
+        flow.useExistingLibrary("${kept.libraryId} $base/")
+        assertIs<LibraryFlowState.OtherLibrary>(flow.state.value, "${flow.state.value} ${flow.notice.value}")
+        assertTrue(phone.deleted.isEmpty())
+        flow.keepSeparate(LibrarySide.KEPT)
+        assertEquals(kept.libraryId, open(flow).libraryId)
+        val (url, status) = phone.deleted.single()
+        assertTrue(url.startsWith("$oldBase/routes/") && status == 204, "$url $status")
+        flow.session!!.shutdown()
+    }
+
+    /** The home of the library whose records went into the other one forgets the address; taken out again, the other one's home does. */
+    @Test(timeout = 600_000)
+    fun onlyTheLibraryTheAppWorksOnPushesAfterABringIn() = journey(ownKey = true, pushes = true) { phone, kept ->
+        fun deletedAt(home: String) {
+            val (url, status) = phone.deleted.single()
+            assertTrue(url.startsWith("$home/routes/") && status == 204, "$url $status")
+            phone.deleted.clear()
+        }
+        val flow = phone.flow()
+        pushesAtItsOwnHome(phone, flow)
+        flow.useExistingLibrary("${kept.libraryId} $base/")
+        flow.reviewBringIn()
+        assertTrue(phone.deleted.isEmpty())
+        flow.bringIn()
+        assertEquals(LibraryJourney.Step.BroughtIn, flow.journey.value?.step, "${flow.journey.value}")
+        deletedAt(oldBase)
+        registerForPush(open(flow))
+        flow.reviewTakeOut()
+        flow.takeOutAgain()
+        assertEquals(LibraryJourney.Step.NotNow, flow.journey.value?.step, "${flow.journey.value}")
+        deletedAt(base)
         flow.session!!.shutdown()
     }
 

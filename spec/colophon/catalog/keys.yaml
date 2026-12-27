@@ -203,6 +203,139 @@
     ]
   },
   {
+    "id": "keys.push",
+    "title": "A change that waits is pushed while the app is closed",
+    "summary": "The person turns on notifications, and each home that can push to the app gets this device's address: through Apple's push service, or a browser's by the Web Push standard. A push says only that a change waits. It is registered again at each launch or open, deleted when the person turns it off or leaves the library, and a home that couldn't be asked is asked after the next sync. A browser is asked for its permission only in the person's click, and not at all when no home can push. On Android the app brings the address, from a push service it chose itself.",
+    "surfaces": [
+      "library"
+    ],
+    "interactions": [
+      {
+        "trigger": "The person chooses Turn On Notifications in a browser, and another device then adds a key that waits",
+        "result": "The browser shows one notification, also while the page is closed; a click opens the app"
+      }
+    ],
+    "states": [
+      "not supported",
+      "blocked by the browser's or system's settings",
+      "no home can push",
+      "no home can use this browser's push service",
+      "off",
+      "on, home not told yet",
+      "on"
+    ],
+    "settings": [
+      "push.apns and push.web of the home"
+    ],
+    "data": {
+      "reads": [
+        "what each home can push to"
+      ],
+      "writes": [
+        "this device's push address, at the library's homes"
+      ]
+    },
+    "copy": [
+      "A change to your library is waiting",
+      "Open the app to see it.",
+      "Turn On Notifications",
+      "Turn Off Notifications",
+      "To get notifications here, add Sepia to your Home Screen and open it from there."
+    ],
+    "accessibility": {
+      "label": "",
+      "identifier": "",
+      "notes": [
+        "The words name no device or key: a notification can show on a locked screen."
+      ]
+    },
+    "design": [],
+    "depends_on": [
+      "keys.waiting"
+    ],
+    "impact": "high",
+    "platforms": {
+      "core": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      },
+      "swift": {
+        "status": "implemented",
+        "source": [
+          "swift/Sources/ColophonHosts/Library.swift#registerForPush",
+          "swift/Sources/ColophonHosts/Library.swift#turnOffPush",
+          "swift/Sources/ColophonSession/PushRoute.swift#PushRoute"
+        ],
+        "tests": [
+          "swift/Tests/ColophonSessionTests/PushTests.swift#aHomeThatListsTheAppGetsTheAddress",
+          "swift/Tests/ColophonSessionTests/PushTests.swift#leavingTheLibraryDeletesTheAddress"
+        ]
+      },
+      "kotlin": {
+        "status": "implemented",
+        "source": [
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#registerForPush",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/Library.kt#turnOffPush",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/PushRoutes.kt#PushRoutes",
+          "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/PushRoutes.kt#PushState"
+        ],
+        "tests": [
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#anAddressIsRegisteredReplacedAndDeleted",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingDeletesTheAddress",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#aHomeThatDroppedTheAddressHasItAgainAfterTheFirstSyncAnHourLater",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#accessGivenAgainRegistersTheAddressAgainAtOnce",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingAfterARelaunchDeletesTheAddress",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#leavingEndsWithoutTheHome",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/PushTest.kt#anAddressTheHomeCannotSendToIsNotOn",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#keepingThemSeparateEndsThePushesOfTheEarlierLibrary",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#onlyTheLibraryTheAppWorksOnPushesAfterABringIn"
+        ]
+      },
+      "js": {
+        "status": "implemented",
+        "source": [
+          "js/src/session/session.ts#turnOnPush",
+          "js/src/session/web-push.ts#BrowserPush",
+          "js/src/service-worker/index.ts#showPushNotices"
+        ],
+        "tests": [
+          "js/test05/web-push.test.ts#a click turns it on at the home, the next open keeps it, and turning off leaves nothing",
+          "js/test05/web-push.test.ts#leaving the library ends it, also while the home is offline",
+          "js/test05/web-push.test.ts#a home that dropped the address has it again after the first sync an hour later",
+          "js/test05/web-push.test.ts#a home that can’t use this browser’s push service gets no address, and says so"
+        ]
+      },
+      "cli": {
+        "status": "missing",
+        "source": [],
+        "tests": []
+      }
+    },
+    "acceptance": [
+      {
+        "given": "A home that can push to browsers, and a browser with the library",
+        "when": "The person turns notifications on, then off",
+        "then": "The home holds the browser's address in between, and none afterwards"
+      },
+      {
+        "given": "Notifications on, and a home whose key has changed",
+        "when": "The app is opened again",
+        "then": "The browser has a new address made with the new key, and the home holds only that one"
+      },
+      {
+        "given": "A library whose homes can't push to this app",
+        "when": "The person looks at Notifications",
+        "then": "The app says so, and the system's permission is not asked for"
+      },
+      {
+        "given": "Notifications on, and a home that is offline",
+        "when": "The person leaves the library",
+        "then": "The library is left, and the device gives its address up"
+      }
+    ]
+  },
+  {
     "id": "keys.list-remove",
     "title": "List and remove keys from the computer",
     "summary": "`colophon keys` lists every key with its name, kind, the date it was added, whether it can change keys and any waiting change's date; `colophon keys remove` removes a lost one after asking.",
@@ -448,7 +581,8 @@
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aComputerMakesAnAppAKey",
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#thePasskeyMakesAnAppAKeyAndIsReplaced",
           "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#aKeyThatWaitsLetsNobodyInBeforeItsDate",
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#wherePasskeyChangesWaitNothingIsStarted"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#wherePasskeyChangesWaitNothingIsStarted",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/DeviceKeysTest.kt#ofSeveralPasskeysTheOneOnThisDeviceSigns"
         ]
       },
       "js": {
@@ -539,7 +673,9 @@
           "sdk/kotlin/src/main/kotlin/com/luff/colophon/session/LibraryFlowWords.kt#removedDeviceKey"
         ],
         "tests": [
-          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aRemovedDeviceTakesItsKeyWithIt"
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aRemovedDeviceTakesItsKeyWithIt",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aKeyWhoseRemovalHasToWaitIsSaid",
+          "sdk/kotlin/src/test/kotlin/com/luff/colophon/session/RemoveDeviceTest.kt#aKeyWithOnlyADevicesNameStays"
         ]
       },
       "js": {
@@ -566,6 +702,9 @@
         "when": "It is removed from Devices",
         "then": "Its key is removed too"
       }
+    ],
+    "notes": [
+      "JavaScript: only a key that names the device as its holder goes with it. A key with only its name stays, and the question and the notice say to check Keys."
     ]
   },
   {

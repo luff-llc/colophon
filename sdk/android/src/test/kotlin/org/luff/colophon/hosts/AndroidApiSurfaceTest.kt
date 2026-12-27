@@ -28,6 +28,7 @@ class AndroidApiSurfaceTest {
 
     /** This artifact's own allowances, each with its reason. */
     private val android = mapOf(
+        "org.luff.colophon.KeystoreKeys\$Companion#openOrCreate" to "the application opens its own key pair in Android Keystore",
         "org.luff.colophon.session.AndroidSession#memberKeys" to "the application's member key in Android Keystore, made for its own configuration",
         "org.luff.colophon.device.AndroidDevice#memberKeys" to "the same key, for the app's `DeviceApp`",
         "org.luff.colophon.device.AndroidDevice#ownerKeys" to "the application's own owner key in Android Keystore, for its library flow",

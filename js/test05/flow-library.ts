@@ -1,10 +1,19 @@
 // A library over the real relay, on a clock the test moves, whose home records what it takes at once (as one with its own
 // timer does a moment later), for tests of what a person does with it (`LibraryFlow`).
-import { glue, type HomeTransport, KeyCustodyError, keyIdOf, LibraryFlow, type MemoryMedium, plain, type RequestInfo, type ServiceTerms } from '../src/session/index.js';
+import { type AsyncKeyProvider, glue, type HomeTransport, KeyCustodyError, keyIdOf, LibraryFlow, type MemoryMedium, plain, type RequestInfo, type ServiceTerms } from '../src/session/index.js';
+import { descriptorView, keyDescriptorOf } from '../src/session/keys.js';
 import { authorityOnly } from './journey.ts';
 import { approveByScan, Device, RelayHome, type RelayHost, SoftPasskey } from './support.ts';
 
 export const HOUR = 3_600_000, DAY = 24 * HOUR;
+
+/** Makes `key` a key of the library that names `device` as its holder, as Make This Device a Key does on a phone. */
+export async function addHeldKey(owner: Device, device: Device, key: AsyncKeyProvider, label: string): Promise<void> {
+  const account = owner.session.libraryId!;
+  const offered = glue.account_controller_json(new glue.ControllerSpec(descriptorView(await keyDescriptorOf(key)), label, [glue.ControllerRole.Approve, glue.ControllerRole.Control], false, device.session.memberId, []));
+  const proof = new glue.Signature(await key.sign(glue.account_new_key_statement(account, offered)), undefined, undefined);
+  await owner.session.performAct('device.add', { key: JSON.parse(glue.account_proven_key_json(account, offered, proof)) as unknown, standing: 'owner' });
+}
 
 export async function flowLibrary(host: RelayHost, namespaces: string[] = ['notes', 'tasks']) {
   let now = Date.parse('2026-12-01T09:00:00Z');
