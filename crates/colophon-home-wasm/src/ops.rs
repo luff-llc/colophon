@@ -1690,9 +1690,6 @@ fn own_latest_head(objects: &Objects, home: &str) -> Option<(u64, String, i64)> 
         .max_by_key(|(_, _, i)| *i)
 }
 
-/// Whether a head is due, and if so its body to sign, after the §13.3 guard, with the state that
-/// records the drafted head. An answer with nothing to sign changes nothing and carries no
-/// `state`: the host keeps the one it gave.
 /// Whether the verified state names this slot's home now, so that it may sign heads.
 fn is_current_home(state: &State, home: &str, now_ms: i64) -> bool {
     state
@@ -1701,6 +1698,9 @@ fn is_current_home(state: &State, home: &str, now_ms: i64) -> bool {
         .any(|m| m.request.member_id() == home && m.expires_ms.is_none_or(|e| now_ms <= e))
 }
 
+/// Whether a head is due, and if so its body to sign, after the §13.3 guard, with the state that
+/// records the drafted head. An answer with nothing to sign changes nothing and carries no
+/// `state`: the host keeps the one it gave.
 fn head_request(req: &Value) -> R<Value> {
     let kept = load(req)?;
     let now_ms = i64_of(req, "now")?;
