@@ -37,8 +37,8 @@ class PhonesAtAHome(name: String, service: HomeTransport? = null, val base: Stri
         @Volatile var heard: (HttpRequest) -> HttpAnswer? = { null }
         /** What this phone makes of its home's answer. */
         @Volatile var answered: (HttpRequest, HttpAnswer) -> HttpAnswer = { _, answer -> answer }
-        /** What this phone sent, as "METHOD path". */
-        val sent: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+        /** What this phone sent, as "METHOD path". A test reads it while the app goes on sending. */
+        val sent: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
         /** The app's records, in storage of its own making. While [storageFull] nothing can be stored there. */
         private val records = File(dir, "records")
         @Volatile var storageFull = false
