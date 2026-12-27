@@ -174,10 +174,17 @@ public enum HomeProblem: Error, Equatable, Sendable {
     /// device is waiting for approval, not revoked. A device that holds its own verified revocation is `denied`.
     case waitingForApproval
 
-    var isUnavailable: Bool {
+    var isUnavailable: Bool { bearing == .unavailable }
+    /// What the issue says of the sync it came up in.
+    var bearing: SyncBearing {
         switch self {
-        case .offline, .tooSlow, .homeUnavailable, .remoteCallRefused(_, .some): true
-        default: false
+        case .insecureEndpoint, .responseTooLarge, .tooManySteps, .callNotBound, .callRefused, .stillWaiting: .fails
+        case .tooSlow, .offline, .homeUnavailable: .unavailable
+        case .remoteCallRefused(_, let retry): retry == nil ? .refused : .unavailable
+        // The home can't read a change to the library yet, and has everything else.
+        case .authorityDeferred: .leavesOpen(read: true)
+        // Nobody let this device in yet: it asks again, and nothing went wrong.
+        case .waitingForApproval: .leavesOpen(read: false)
         }
     }
     /// The pass stopped at its own step limit: it moved forward and the next pass carries on. Not a slow pass, which a
@@ -247,6 +254,40 @@ public struct HomeFault: Equatable, Sendable {
     var stopsAtHistory: Bool { fault.kind == .noProgress && fault.feed == "authority" }
     /// It stops there because this version can't read an entry that the library's own keys signed: an update may.
     var cannotReadHistory: Bool { stopsAtHistory && fault.code == "newerFormat" }
+    /// What the fault says of the sync it came up in. Every kind is named, so a new one has to be placed before it builds.
+    var bearing: SyncBearing {
+        switch fault.kind {
+        // These two codes are about one record, which is left out while the rest goes on. Any other is about the home's
+        // signed head, and nothing after that was exchanged.
+        case .badObject: ["notARecord", "notALiveValue"].contains(fault.code) ? .none : .fails
+        case .rollback, .fork, .foreignAccount, .noProgress, .mismatch, .redirect, .malformed: .fails
+        // Lists again at once, and that is all it takes. Twice in one pass gets nowhere (`ExchangeResult.failed`).
+        case .cursorReset: .none
+        // The rest is for the next pass.
+        case .more, .headAhead: .leavesOpen(read: false)
+        // The home holds something else there, and this device's is not in it. A race is run again by the next sync.
+        case .conflict, .race: .leavesOpen(read: true)
+        case .unauthorized: .unauthorized
+        case .refused: .refused
+        case .status: fault.isRefusal ? .refused : fault.isUnavailable ? .unavailable : .fails
+        }
+    }
+}
+
+/// What a fault or an issue says of the sync it came up in. A sync counts only when nothing says otherwise.
+enum SyncBearing: Equatable, Sendable {
+    /// Everything else was exchanged.
+    case none
+    /// What the home has could not be read or trusted, or nothing was sent: no sync, whatever a later pass did.
+    case fails
+    /// Something is left when it stands in the last pass with a home. `read`: only of what this device sends.
+    case leavesOpen(read: Bool)
+    /// The home said no, and waiting won't fix it: what it refused is not synced.
+    case refused
+    /// No answer, or one that says later.
+    case unavailable
+    /// The home wants a call it accepts. The exchange makes one, and `ExchangeResult.unauthorized` says when none was.
+    case unauthorized
 }
 
 /// Words a host may show for a home's state.

@@ -92,8 +92,9 @@ extension DeviceLibraryFlow {
         let observed = session.observedRevision
         let waiting = try await session.suggestions(in: suggestion.namespace)
         let current = await Self.review(waiting, session: session)
-        guard current.contains(suggestion), self.session === session else { return false }
-        if accept, !suggestion.canAccept { throw SessionError.notReady }
+        // What it is about, and whether it may be accepted, is read from the library now, never from the caller's copy.
+        guard let now = current.first(where: { $0.id == suggestion.id }), now == suggestion, self.session === session else { return false }
+        if accept, !now.canAccept { throw SessionError.notReady }
         let selected = waiting.filter { $0.id == suggestion.id || $0.id == suggestion.registrationID }
         try await session.resolve(selected, accept: accept, observed: observed)
         return true
@@ -158,17 +159,21 @@ extension DeviceLibraryFlow {
             if item.namespace == "library", item.kind == "app" {
                 row.line = "The suggested app is unavailable."
                 if let app = try? JSONDecoder().decode(LibraryApp.self, from: item.payload),
-                   !app.name.isEmpty, !app.link.isEmpty, app.id == item.proposer {
+                   !app.name.isEmpty, app.opens, app.id == item.proposer {
                     do {
                         let existing = try await session.libraryApp(id: app.id)
-                        row.destination = existing ?? app
+                        row.destination = app
+                        row.replaces = existing
+                        row.destinationIsClaimed = existing != app
                         if let existing, existing != app, existing.name == app.name, existing.publisher == app.publisher {
                             // The same app with a new way in: say it changed, never show the link itself.
-                            row.line = "\(app.name) by \(app.publisher) changed how it opens items"
+                            row.line = "\(LibraryFlowWords.Suggestions.known(app)) changed how it opens items"
                         } else if let existing, existing != app {
-                            row.line = "Open items with \(app.name) by \(app.publisher) instead of \(existing.name) by \(existing.publisher)"
+                            row.line = "\(LibraryFlowWords.Suggestions.known(existing)) now calls itself \(LibraryFlowWords.Suggestions.quoted(app))"
+                        } else if existing == app {
+                            row.line = "Use \(LibraryFlowWords.Suggestions.known(app)) to open items"
                         } else {
-                            row.line = "Use \(app.name) by \(app.publisher) to open items"
+                            row.line = "Use \(LibraryFlowWords.Suggestions.claimed(app)) to open items"
                         }
                     } catch {
                         // A failed lookup cannot be treated as a new registration.
@@ -185,12 +190,13 @@ extension DeviceLibraryFlow {
                     if id == item.proposer, item.chatApp == nil, let group = groups[id], group.count == 2,
                        let registration = group.first(where: { $0.kind == "app" }),
                        let offered = try? JSONDecoder().decode(LibraryApp.self, from: registration.payload),
-                       offered.id == id, !offered.name.isEmpty, !offered.link.isEmpty,
+                       offered.id == id, !offered.name.isEmpty, offered.opens,
                        existing == nil || existing == offered {
                         row.registrationID = registration.id
                         row.destination = offered
+                        row.destinationIsClaimed = existing == nil
                         paired.insert(registration.id)
-                    } else if let existing, !existing.name.isEmpty, !existing.link.isEmpty {
+                    } else if let existing, !existing.name.isEmpty, existing.opens {
                         row.destination = existing
                     }
                 } catch {
@@ -198,8 +204,8 @@ extension DeviceLibraryFlow {
                 }
                 let subject = LibraryFlowWords.part(part)
                 if let app = row.destination {
-                    let action = row.registrationID == nil ? "Open" : "Add this app and open"
-                    row.line = "\(action) \(subject) with \(app.name) by \(app.publisher)"
+                    row.line = row.destinationIsClaimed ? "Add \(LibraryFlowWords.Suggestions.claimed(app)), and open \(subject) with it"
+                        : "Open \(subject) with \(LibraryFlowWords.Suggestions.known(app))"
                 } else {
                     row.line = "The suggested app for \(subject) is unavailable."
                 }

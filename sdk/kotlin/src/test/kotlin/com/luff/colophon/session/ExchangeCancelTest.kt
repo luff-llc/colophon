@@ -2,6 +2,9 @@ package com.luff.colophon.session
 
 import com.luff.colophon.AccountMemberKind
 import com.luff.colophon.AccountRequest
+import com.luff.colophon.ControllerRole
+import com.luff.colophon.ExchangeFault
+import com.luff.colophon.ExchangeFaultKind
 import com.luff.colophon.ExchangeStep
 import com.luff.colophon.ExchangeStepKind
 import com.luff.colophon.HttpAnswer
@@ -134,6 +137,73 @@ class ExchangeCancelTest {
             settle()
             assertTrue(assertNotNull(d.session.state.value.lastSyncedMs) > last)
         } finally { d.close(); relay.stop() }
+    }
+
+    /** A home that went back to an earlier head was not synced with, and says so until it is right again. */
+    @Test fun aHomeThatWentBackDidNotSync() = runBlocking<Unit> {
+        val relay = RelayHome("https://back.test/v1/accounts/kotlin-${UUID.randomUUID().toString().take(8)}")
+        var head: HttpAnswer? = null
+        var older: HttpAnswer? = null
+        val real = relay.transport()
+        val home = HomeConfiguration("${relay.base}/", request = { account -> relay.start(account); relay.memberRequest(account) }, transport = HomeTransport { request ->
+            val isHead = request.url.endsWith("/head")
+            older?.takeIf { isHead } ?: real.send(request).also { if (isHead && it.status == 200u) head = it }
+        })
+        val d = Device(homes = listOf(home), createWithoutHome = false)
+        suspend fun settle() { repeat(40) { if (d.session.syncNow() && d.session.homeIssues.isEmpty() && d.session.homeFaults.isEmpty()) return; delay(100) }; error(d.describe()) }
+        try {
+            d.session.create()
+            d.session.stopSync()
+            settle()
+            val before = assertNotNull(head)
+            d.session.addController(SoftwareKeys(), "Tablet", listOf(ControllerRole.APPROVE, ControllerRole.CONTROL))
+            settle()
+            val last = assertNotNull(d.session.state.value.lastSyncedMs)
+            older = before
+            assertFalse(d.session.syncNow(), d.describe())
+            assertTrue(d.session.homeFaults.any { it.fault.kind == ExchangeFaultKind.ROLLBACK }, d.describe())
+            assertEquals(HomeSyncState.Error("A home exchange could not finish."), d.session.state.value.syncState)
+            assertEquals(last, d.session.state.value.lastSyncedMs, "the last sync stays when it was")
+            older = null
+            settle()
+        } finally { d.close(); relay.stop() }
+    }
+
+    private fun fault(kind: ExchangeFaultKind, code: String? = null, status: UInt? = null, feed: String? = null) =
+        HomeFault("home", ExchangeFault(kind, "home", null, feed, code, null, null, null, null, listOf(), status))
+
+    /** Every kind of fault and issue, by what is left of the sync it stands in. */
+    @Test fun everyFaultAndIssueIsWeighed() {
+        fun weighed(faults: List<HomeFault>, standing: Boolean = true, issue: HomeProblem? = null): SessionWorker.ExchangeResult =
+            SessionWorker.ExchangeResult(faults = faults.toMutableList()).apply {
+                if (standing) this.standing.addAll(faults)
+                issue?.let { issues.add(HomeIssue("home", it)) }
+            }
+        fun SessionWorker.ExchangeResult.outcome() = Triple(failed, offline, leftOpen)
+        val synced = Triple(false, false, false); val open = Triple(false, false, true); val offline = Triple(false, true, false)
+        val failing = listOf(fault(ExchangeFaultKind.ROLLBACK), fault(ExchangeFaultKind.FORK), fault(ExchangeFaultKind.FOREIGN_ACCOUNT),
+            fault(ExchangeFaultKind.MISMATCH), fault(ExchangeFaultKind.MALFORMED), fault(ExchangeFaultKind.REDIRECT),
+            fault(ExchangeFaultKind.NO_PROGRESS, feed = "authority"), fault(ExchangeFaultKind.NO_PROGRESS, feed = "changes"),
+            fault(ExchangeFaultKind.BAD_OBJECT, "badSignature"), fault(ExchangeFaultKind.BAD_OBJECT), fault(ExchangeFaultKind.STATUS, status = 302u))
+        for (each in failing) for (standing in listOf(true, false)) assertTrue(weighed(listOf(each), standing).failed, "$each")
+        for (code in listOf("notARecord", "notALiveValue")) assertEquals(synced, weighed(listOf(fault(ExchangeFaultKind.BAD_OBJECT, code))).outcome())
+        for (kind in listOf(ExchangeFaultKind.MORE, ExchangeFaultKind.HEAD_AHEAD, ExchangeFaultKind.CONFLICT, ExchangeFaultKind.RACE)) {
+            assertEquals(open, weighed(listOf(fault(kind))).outcome(), "$kind")
+            assertEquals(synced, weighed(listOf(fault(kind)), standing = false).outcome(), "a later pass did it")
+        }
+        val reset = fault(ExchangeFaultKind.CURSOR_RESET)
+        assertEquals(synced, weighed(listOf(reset)).outcome(), "it listed again at once")
+        assertTrue(weighed(listOf(reset, reset)).failed)
+        assertEquals(open, weighed(listOf(fault(ExchangeFaultKind.REFUSED, "refused:notGranted"))).outcome())
+        for (status in listOf(403u, 413u, 507u)) assertEquals(open, weighed(listOf(fault(ExchangeFaultKind.STATUS, status = status))).outcome(), "$status")
+        for (status in listOf(408u, 429u, 500u, 503u)) assertEquals(offline, weighed(listOf(fault(ExchangeFaultKind.STATUS, status = status))).outcome(), "$status")
+
+        for (problem in listOf(HomeProblem.InsecureEndpoint("http://a"), HomeProblem.ResponseTooLarge(1), HomeProblem.TooManySteps(1),
+            HomeProblem.CallNotBound("a"), HomeProblem.CallRefused("refused:revoked"), HomeProblem.StillWaiting)) assertTrue(weighed(listOf(), issue = problem).failed, "$problem")
+        for (problem in listOf(HomeProblem.AuthorityDeferred("an older home"), HomeProblem.WaitingForApproval, HomeProblem.RemoteCallRefused("refused:closed")))
+            assertEquals(open, weighed(listOf(), issue = problem).outcome(), "$problem")
+        for (problem in listOf(HomeProblem.Offline, HomeProblem.TooSlow(1), HomeProblem.HomeUnavailable(null), HomeProblem.RemoteCallRefused("refused:window", 60)))
+            assertEquals(offline, weighed(listOf(), issue = problem).outcome(), "$problem")
     }
 
     /** The entry after the device's own last one, as the owner's key signs it on a later version. */

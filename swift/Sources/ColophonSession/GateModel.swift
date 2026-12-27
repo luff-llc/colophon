@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 /// What a notice's control does. The view's buttons call `GateModel.perform` with it; nothing else is wired in the view.
 public enum GateAction: Hashable, Sendable {
@@ -7,7 +8,10 @@ public enum GateAction: Hashable, Sendable {
     case answerCameSecond([String])
     case retryHeldOff
     case writeAgain
-    case cancelChanges
+    /// Calls off all that waits, which are these when the card was made.
+    case cancelChanges([String])
+    /// Calls off all that waits, read or not. Does nothing unless the model offers it (`LibraryActionModel.offersStopAll`).
+    case cancelAllChanges
     case removeFollowUp(UInt64)
     case keepFollowUp(UInt64)
 }
@@ -19,9 +23,12 @@ public struct GateControl: Equatable, Identifiable, Sendable {
     public let title: String
     public let identifier: String
     public let weight: Weight
+    /// What to ask before `perform`. Nil: nothing to ask.
+    public let confirmation: Confirmation?
+    public struct Confirmation: Equatable, Sendable { public let title, message, button: String }
     public var id: String { identifier }
-    init(_ action: GateAction, _ title: String, _ identifier: String, _ weight: Weight = .normal) {
-        self.action = action; self.title = title; self.identifier = identifier; self.weight = weight
+    init(_ action: GateAction, _ title: String, _ identifier: String, _ weight: Weight = .normal, confirmation: Confirmation? = nil) {
+        self.action = action; self.title = title; self.identifier = identifier; self.weight = weight; self.confirmation = confirmation
     }
 }
 
@@ -57,8 +64,10 @@ public enum GateModel {
     /// is waiting (with its way to stop it, which the screen confirms first), changes took effect.
     /// Keys and devices are named by `names` (`LibrarySessionSource.keyNames`), never by ID; `mine` are the keys this
     /// device holds or is adding (`LibraryFlow.ownKeyIDs`), so the person's own change doesn't read like someone else's.
+    /// Pass `LibraryActionModel.offersStopAll`: a card then offers to stop everything too, so that whoever keeps making
+    /// changes can't hold off a stop.
     public static func notices(_ notices: SessionNotices, duties: HostDuties = .none, names: [String: String] = [:],
-                               mine: Set<String> = [], now: Date = Date()) -> [NoticeCard] {
+                               mine: Set<String> = [], offersStopAll: Bool, now: Date = Date()) -> [NoticeCard] {
         var cards: [NoticeCard] = []
         func name(_ id: String, _ label: String? = nil) -> String {
             let known = (label?.isEmpty == false ? label : nil) ?? names[id]
@@ -94,7 +103,17 @@ public enum GateModel {
             if notices.mayCancelWaiting, notices.waiting.count > 1 { lines.append(NoticeWords.stopsAll) }
             if notices.mayCancelWaiting { lines.append(NoticeWords.stopCounts) }
             lines.append(NoticeWords.waiting)
-            let controls = notices.mayCancelWaiting ? [GateControl(.cancelChanges, LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive)] : []
+            var controls: [GateControl] = []
+            if notices.mayCancelWaiting {
+                controls.append(GateControl(.cancelChanges(notices.waiting.map(\.id)), LibraryFlowWords.StopChange.button, "library.notice.cancel.\(change.id.prefix(8))", .destructive,
+                                            confirmation: .init(title: LibraryFlowWords.StopChange.title, message: LibraryFlowWords.StopChange.message(bringIn: notices.stopsBringIn),
+                                                                button: LibraryFlowWords.StopChange.button)))
+                if offersStopAll {
+                    controls.append(GateControl(.cancelAllChanges, LibraryFlowWords.StopAllChanges.button, "library.notice.cancelAll.\(change.id.prefix(8))", .destructive,
+                                                confirmation: .init(title: LibraryFlowWords.StopAllChanges.title, message: LibraryFlowWords.StopAllChanges.message(bringIn: notices.stopsBringIn),
+                                                                    button: LibraryFlowWords.StopAllChanges.button)))
+                }
+            }
             cards.append(NoticeCard(id: "library.notice.waiting.\(change.id.prefix(8))", title: title(change, mine: mine), lines: lines, controls: controls))
         }
         if let second = notices.cameSecond {
@@ -172,9 +191,38 @@ public enum GateModel {
         case .answerCameSecond(let changes): await model.run { await session.answerCameSecond(changes) }
         case .retryHeldOff: await model.run { await session.retryHeldOff() }
         case .writeAgain: await model.run { try await session.writeAgain() }
-        case .cancelChanges: await model.run { try await session.cancelChanges() }
+        case .cancelChanges(let shown): await stop(session, model) { try await session.cancelChanges(only: shown) }
+        case .cancelAllChanges:
+            guard model.offersStopAll else { return }
+            await stop(session, model) { try await session.cancelAllChanges() }
         case .removeFollowUp(let seq): await model.run { try await session.removeFollowUp(seq: seq) }
         case .keepFollowUp(let seq): await model.run { try await session.keepFollowUp(seq: seq) }
         }
+    }
+    @MainActor private static func stop(_ session: any LibrarySessionSource, _ model: LibraryActionModel,
+                                        _ cancel: @MainActor () async throws -> StoppedChanges) async {
+        await model.run {
+            do {
+                let stopped = try await cancel()
+                model.offersStopAll = stopped.moreWaits
+                if !stopped.isPlain { model.tell(NoticeWords.stopped(stopped)) }
+            } catch SessionError.waitingChanged {
+                model.offersStopAll = !session.notices.waiting.isEmpty
+                guard model.offersStopAll else {
+                    return model.tell(session.notices.stopsBringIn ? NoticeWords.onlyBringInWaits : NoticeWords.noLongerWaits)
+                }
+                throw SessionError.waitingChanged
+            }
+        }
+        if model.offersStopAll { endOffer(session, model) }
+    }
+    /// The offer to stop everything ends when nothing waits any more, whoever saw to that.
+    @MainActor private static func endOffer(_ session: any LibrarySessionSource, _ model: LibraryActionModel) {
+        let again: @MainActor @Sendable () -> Void = { [weak session, weak model] in
+            guard let session, let model, model.offersStopAll else { return }
+            endOffer(session, model)
+        }
+        let waits = withObservationTracking { !session.notices.waiting.isEmpty } onChange: { Task { @MainActor in again() } }
+        if !waits { model.offersStopAll = false }
     }
 }

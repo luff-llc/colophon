@@ -18,10 +18,12 @@ extension DeviceLibraryFlow {
     private static func isOffline(_ session: ColophonSession) -> Bool {
         if case .offline = session.settledSyncState { return true }
         return session.homeIssues.contains { $0.problem.isUnavailable }
-            || session.homeFaults.contains { isUnavailable(status: $0.fault) }
+            || session.homeFaults.contains { $0.fault.isUnavailable }
     }
 
     static func syncStatus(of session: ColophonSession, now: Date = Date()) -> LibrarySyncStatus {
+        // The library went on in a form that this version can't read, so it exchanges nothing here (spec §1 "A stop").
+        if session.phase.isStopped { return .updateNeeded(lastSynced: session.lastSynced) }
         guard session.hasConfiguredHomes else { return .deviceOnly }
         let last = session.lastSynced
         if isOffline(session) { return .offline(lastSynced: last) }
@@ -54,18 +56,20 @@ extension DeviceLibraryFlow {
         for issue in session.homeIssues {
             if case .remoteCallRefused(let code, nil) = issue.problem { return LibraryRefusal(code: code) }
         }
-        return session.homeFaults.contains { $0.fault.kind == .refused || isRefusal(status: $0.fault) } ? .other : nil
+        return session.homeFaults.contains { $0.fault.isRefusal } ? .other : nil
     }
+}
 
-    /// A home answering 4xx said no; a 5xx, a timeout or "busy" is a home that will answer later: not syncing, not refused.
-    private static func isRefusal(status fault: ExchangeFault) -> Bool {
-        guard fault.kind == .status, let status = fault.status else { return false }
-        return (400..<500).contains(status) && !isUnavailable(status: fault)
+extension ExchangeFault {
+    /// The home said no: a 4xx, or a 507, which is a home without room. Waiting doesn't fix it.
+    var isRefusal: Bool {
+        guard kind == .status, let status else { return kind == .refused }
+        return status == 507 || (400..<500).contains(status) && !isUnavailable
     }
-
-    private static func isUnavailable(status fault: ExchangeFault) -> Bool {
-        guard fault.kind == .status, let status = fault.status else { return false }
-        return status >= 500 || status == 408 || status == 429
+    /// A 5xx, a timeout or "busy": a home that will answer later. Not syncing, not refused.
+    var isUnavailable: Bool {
+        guard kind == .status, let status else { return false }
+        return status >= 500 && status != 507 || status == 408 || status == 429
     }
 }
 

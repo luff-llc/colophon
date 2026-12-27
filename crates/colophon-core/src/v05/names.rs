@@ -53,6 +53,19 @@ pub fn shown(label: &str) -> String {
     label.chars().map(|c| if restyles(c) { ' ' } else { c }).collect()
 }
 
+/// A label as it reads: without what doesn't show, without differences of case, width or accents' encoding, and with single spaces.
+fn reads(label: &str) -> String {
+    let fold = |c: char| c.to_uppercase().flat_map(char::to_lowercase);
+    let text: String = label.nfkc().filter(|c| !invisible(*c)).flat_map(fold).nfkc().collect();
+    text.split(|c: char| c.is_whitespace() || c.is_control() || c == '\u{2800}').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a person would take two labels for the same one, for a rule that must hold when someone chose a label to look
+/// like another's. Labels that match exactly are still what says which key or device is meant.
+pub fn read_alike(a: &str, b: &str) -> bool {
+    a == b || reads(a) == reads(b)
+}
+
 /// Whether a text shows nothing.
 pub(crate) fn is_blank(text: &str) -> bool {
     text.chars().all(|c| c.is_whitespace() || invisible(c) || c == '\u{2800}')
@@ -169,6 +182,17 @@ mod tests {
         assert_eq!(super::shown("Phone\u{1b}[2K\r\nreads: nothing\u{202e}"), "Phone [2K  reads: nothing ");
         assert!(super::check_label("Ada\u{2019}s iPhone \u{1f4f1}\u{fe0f}").is_ok());
         assert!(super::check_label("Phone\nreads: nothing").is_err());
+    }
+
+    #[test]
+    fn labels_that_differ_only_where_nobody_looks_read_alike() {
+        for same in ["phone", "PHONE", "Pho\u{200b}ne", " Phone\u{a0}", "\u{ff30}hone", "Phone\u{fe0f}\u{e0041}"] {
+            assert!(super::read_alike("Phone", same), "{same:?}");
+        }
+        assert!(super::read_alike("Rene\u{301}\u{2019}s  iPad", "Ren\u{e9}\u{2019}s iPad"));
+        assert!(super::read_alike("Stra\u{df}e", "STRASSE"));
+        assert!(!super::read_alike("Phone", "Phone 2"));
+        assert!(!super::read_alike("iPhone", "iPad"));
     }
 
     #[test]

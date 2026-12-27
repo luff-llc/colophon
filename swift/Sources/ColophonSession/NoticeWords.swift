@@ -59,6 +59,17 @@ enum NoticeWords {
     static let offline = "Couldn’t reach your home, so nothing was sent. Try again when this device is online."
     static let needsKey = "Only a device that can change your library’s keys can do this, such as the one that made it."
     static let changed = "Your library changed while this was open. Look at it again and try once more."
+    static let waitingChanged = "What waits changed since you read it, so nothing was stopped. Read all of it again, then stop it."
+    static let noLongerWaits = "That change isn’t waiting any more: it took effect, or someone stopped it."
+    static let onlyBringInWaits = "That change isn’t waiting any more: it took effect, or someone stopped it. What still waits is what you asked for here: permission to bring your items in."
+    /// Everything there is to say of a stop that was made, never one part in place of another.
+    static func stopped(_ stopped: StoppedChanges) -> String {
+        var lines = ["Everything " + (stopped.gone.isEmpty ? "that was" : "still") + " waiting was stopped" + (stopped.isAtHome ? "." : " on this device.")]
+        if !stopped.isAtHome { lines.append("Your home hasn’t confirmed it yet, so it could still take effect. Keep this device online.") }
+        if !stopped.gone.isEmpty { lines.append("Something you read wasn’t waiting any more: it took effect, or someone stopped it. Check your keys and devices.") }
+        if stopped.moreWaits { lines.append("Something else is waiting now. Read it, then stop it.") }
+        return lines.joined(separator: " ")
+    }
     static let leavesBehind = "Some of your devices couldn’t follow your library after this, so nothing changed. Update the app on them, then try again."
     static let wontShow = "Some of your devices wouldn’t show this, so nothing changed. Update the app on them, then try again."
     /// `home` is its name; empty when it isn't known.

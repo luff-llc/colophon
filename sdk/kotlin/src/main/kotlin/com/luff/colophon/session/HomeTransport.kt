@@ -263,6 +263,51 @@ data class HomeFault(val home: String, val fault: ExchangeFault) {
     internal val stopsAtHistory: Boolean get() = fault.kind == ExchangeFaultKind.NO_PROGRESS && fault.feed == "authority"
     /** It stops there because this version can't read an entry that the library's own keys signed: an update may. */
     internal val cannotReadHistory: Boolean get() = stopsAtHistory && fault.code == "newerFormat"
+    /** What the fault says of the sync it came up in. Every kind is named, so a new one has to be placed before it builds. */
+    internal val bearing: SyncBearing get() = when (fault.kind) {
+        // These two codes are about one record, which is left out while the rest goes on. Any other is about the home's
+        // signed head, and nothing after that was exchanged.
+        ExchangeFaultKind.BAD_OBJECT -> if (fault.code == "notARecord" || fault.code == "notALiveValue") SyncBearing.NONE else SyncBearing.FAILS
+        ExchangeFaultKind.ROLLBACK, ExchangeFaultKind.FORK, ExchangeFaultKind.FOREIGN_ACCOUNT, ExchangeFaultKind.NO_PROGRESS,
+        ExchangeFaultKind.MISMATCH, ExchangeFaultKind.REDIRECT, ExchangeFaultKind.MALFORMED -> SyncBearing.FAILS
+        // Lists again at once, and that is all it takes. Twice in one pass gets nowhere (`ExchangeResult.failed`).
+        ExchangeFaultKind.CURSOR_RESET -> SyncBearing.NONE
+        // The rest is for the next pass; or the home holds something else there, and this device's is not in it.
+        ExchangeFaultKind.MORE, ExchangeFaultKind.HEAD_AHEAD, ExchangeFaultKind.CONFLICT, ExchangeFaultKind.RACE -> SyncBearing.LEAVES_OPEN
+        ExchangeFaultKind.UNAUTHORIZED -> SyncBearing.UNAUTHORIZED
+        ExchangeFaultKind.REFUSED -> SyncBearing.REFUSED
+        ExchangeFaultKind.STATUS -> when (val status = fault.status?.toInt() ?: 0) {
+            408, 429 -> SyncBearing.UNAVAILABLE
+            // A home without room said no, and one that fails will answer later.
+            507, in 400..499 -> SyncBearing.REFUSED
+            else -> if (status >= 500) SyncBearing.UNAVAILABLE else SyncBearing.FAILS
+        }
+    }
+}
+
+/** What a fault or an issue says of the sync it came up in. A sync counts only when nothing says otherwise. */
+internal enum class SyncBearing {
+    /** Everything else was exchanged. */
+    NONE,
+    /** What the home has could not be read or trusted, or nothing was sent: no sync, whatever a later pass did. */
+    FAILS,
+    /** Something is left when it stands in the last pass with a home. */
+    LEAVES_OPEN,
+    /** The home said no, and asking again won't change that. */
+    REFUSED,
+    /** The home will answer later. */
+    UNAVAILABLE,
+    /** The home wants a call it accepts. */
+    UNAUTHORIZED,
+}
+
+internal val HomeProblem.bearing: SyncBearing get() = when (this) {
+    is HomeProblem.InsecureEndpoint, is HomeProblem.ResponseTooLarge, is HomeProblem.TooManySteps, is HomeProblem.CallNotBound,
+    is HomeProblem.CallRefused, HomeProblem.StillWaiting -> SyncBearing.FAILS
+    is HomeProblem.TooSlow, HomeProblem.Offline, is HomeProblem.HomeUnavailable -> SyncBearing.UNAVAILABLE
+    is HomeProblem.RemoteCallRefused -> if (retryAfterSeconds == null) SyncBearing.REFUSED else SyncBearing.UNAVAILABLE
+    // The home can't read a change to the library yet; or nobody let this device in yet, and it asks again.
+    is HomeProblem.AuthorityDeferred, HomeProblem.WaitingForApproval -> SyncBearing.LEAVES_OPEN
 }
 
 sealed class HomeSyncState {

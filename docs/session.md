@@ -236,14 +236,18 @@ it as removed, and Ask Again then replaces the key.
     the person there, by `appointHomes`.
   * **Every change that waited** takes in what every home holds before it takes effect, whatever it does: someone let in
     meanwhile, or whose access changed by itself, may have written what it would take back. While a home can't be heard it
-    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: `cancelChanges()` and make it again to keep that, or
+    waits. If it would take back what someone wrote, or access given to someone since, it stays waiting: call it off (`cancelChanges(only:)`) and make it again to keep that, or
     `enactChange(_:asSigned: true)` to leave it out, so nobody can hold off their own removal by writing. That is also the
     way when a home is gone for good. `endsWriting` says when a change is likely to end someone's writing.
   * **What the core refuses** while it plans an act or puts a change in force was never signed. The call throws
     `invalidCommand` with the core's own words and the session stays as it was. `enactChange` throws
     `SessionError.wouldTakeBack` (Kotlin: `SessionError.WouldTakeBack`) when only `asSigned` would do it.
   * **For a screen**, the library flow lists the same changes with all each does (`waitingChanges`, in words by
-    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges()` for all.
+    `LibraryFlowWords.waitingChange`), and has `finishChange(_:)` for the one the person read and `stopChanges(_:)` for all of them, as they were shown.
+    After the notice `waitingChanged` a screen offers `stopAllChanges()` too, asked with `LibraryFlowWords.StopAllChanges`. The notice
+    `changesStopped` says what a stop left open: something the person read had taken effect or was called off before, the home doesn't have the
+    stop yet, or something else waits by now (offer `stopAllChanges()` then too). `stopsBringIn` says that a stop also ends this device's own
+    permission to bring items in, which `waitingChanges` leaves out: pass it to `StopChange.message(bringIn:)`.
   * **A removal never waits for new keys.** When the key that signs it may not give the parts the member read a new epoch,
     the removal takes effect all the same: homes stop serving the member at once, and what is written next stays under the old
     epoch until an owner that may make one next changes the library, or syncs it from the command line. Refusing would leave
@@ -267,7 +271,10 @@ judged at what it holds, and the home decides. A brand-new device with nothing c
 cannot name an `asOf`): it needs the history from the shared folder or another source. `More` and every other fault are the engine's: faults are published as `homeFaults`.
 A connection failure aborts that pass (`exchange_abort`). Ordinary multi-home sync tries the other homes.
 An unreachable peer can still prevent a required quorum. Records verified during a partial sync remain
-available, but `syncNow()` returns false and `lastSynced` stays unchanged. An owner collecting the final
+available, but `syncNow()` returns false and `lastSynced` stays unchanged. In Swift the same holds for a home that
+answers `5xx` or what can't be read. A refusal (`4xx`, `507`) leaves `lastSynced` too, and `syncNow()` returns true when
+what the home has was read, false when the home refused that as well. So neither true nor `syncState` at `.idle` means synced:
+`lastSynced` and `LibrarySyncStatus` say that. An owner collecting the final
 edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. A local change or
 `requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four).
 
@@ -378,10 +385,18 @@ refused:revoked` at the door, or refused by its own check once it has synced the
 `session.notices` (`SessionNotices`):
 
 * `waiting`: each change of law waiting out the library's delay (`WaitingChange`): the key that signed it, when it is due, whom
-  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges()` calls
-  off every waiting change, and `mayCancelWaiting` says whether this device holds a key that may. `enactChange(_:)` puts one in
-  force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here on the device whose own
-  bring-in it allows.
+  it lets in or removes, the library's own keys it adds or removes, and whether it changes the homes. `cancelChanges(only:)`
+  calls off every waiting change once the person read them all (`only`, their IDs), and `mayCancelWaiting` says whether this device holds a key
+  that may. When another one waits by then, or none does, it throws `SessionError.waitingChanged`, calls nothing off, and `waiting` has what
+  waits now. It returns `StoppedChanges`: those of `only` that no longer waited (`gone`: each took effect, or someone called it off), whether the
+  homes have the stop (`isAtHome`; until then what waited can still take effect), and whether something else waits by now (`moreWaits`). After `waitingChanged` offer
+  `cancelAllChanges()` (Kotlin and JavaScript have only this one, as `cancelChanges()`) too, which calls off whatever waits, read or not, so that nobody who keeps making changes can hold off a stop. The entry
+  that calls changes off names none of them, but it goes on from the changes this device has. When another device recorded one that this one hasn't received yet,
+  the homes refuse the stop (`changeRefused("fork")`) and nothing is called off; `cancelAllChanges()` then syncs and signs again, a few times. Where no home answers, one of the two comes second
+  later, and the device that made it says so (`cameSecond`). `enactChange(_:)` puts one in
+  force once it is due (`recorded`: before a home recorded it, `dueMs` is only the earliest it can be); the device that signed it does so by itself. A change is not shown here in the app whose own
+  bring-in it allows; that one is called off with the rest (`stopsBringIn`). The control of a notice card carries the IDs its card was made with
+  (`GateAction.cancelChanges([String])`), and `LibrarySessionSource` has both calls.
 * `pending`: transitions of a library from before changes of law, still waiting, with their signers, veto deadline and
   `vetoable`. `veto(_:)` signs a veto, stores it and submits it to every home, retrying until each has receipted it or 300 s
   have passed.

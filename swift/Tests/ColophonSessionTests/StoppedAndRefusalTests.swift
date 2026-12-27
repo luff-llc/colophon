@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 import ColophonKeys
-import ColophonSession
+@testable import ColophonSession
 
 /// **Test-only, below the 0.5 builders**: a transition raising the account's layout to 3 (spec §20 "The upgrade door"),
 /// signed by the owner controller and written to the device's store. 0.5's write side deliberately builds no `layout`
@@ -89,6 +89,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(try device.medium.listing().filter { $0.path.hasPrefix("ops/") }.count == 1, "nothing new was written")
         // No exchange runs: not a failure, and the home is never contacted.
         #expect(await device.session.syncNow())
+        #expect(await device.session.sync() != .synced)
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .updateNeeded(lastSynced: device.session.lastSynced))
         #expect(device.session.syncState == .disabled)
         #expect(home.requestLog.isEmpty, "\(home.requestLog)")
 
@@ -308,6 +310,132 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(!device.session.phase.isStopped && device.session.hasUsableContent, "\(device.session.phase)")
         home.answer = nil
         #expect(await device.session.syncNow(), "it recovers when the home is back")
+    }
+
+    enum NotSynced: Sendable { case homeFull, refused, offline, notAccepted }
+    /// A home without room said no, whether it says why or not; one that fails will answer later; and an answer that can't
+    /// be read, or a bare 403, is neither. None synced anything. Only a no leaves nothing to try again.
+    @Test(arguments: [(507, "refused:historyQuota", .homeFull), (507, nil, .refused), (402, nil, .refused), (500, nil, .offline), (429, nil, .offline),
+                      (403, nil, .notAccepted), (200, "not an answer", .notAccepted)] as [(UInt32, String?, NotSynced)])
+    func aHomeThatTakesNothingDidNotSync(status: UInt32, result: String?, expected: NotSynced) async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        let last = try #require(device.session.lastSynced)
+        let body = status == 200 ? Data("no".utf8) : result.map(refusalBody) ?? Data()
+        home.answer = { _ in HttpAnswer(status: status, headers: [], body: body) }
+        #expect(await device.session.syncNow() == false, "\(device.session.syncState) \(device.session.homeFaults)")
+        let refused = expected == .homeFull || expected == .refused
+        let outcome: ColophonSession.SyncOutcome = refused ? .refused(read: false) : .failed
+        #expect(await device.session.sync() == outcome)
+        #expect(device.session.lastSynced == last)
+        let shown = DeviceLibraryFlow.syncStatus(of: device.session)
+        let words: LibrarySyncStatus = switch expected {
+        case .homeFull: .refused(.homeFull, lastSynced: last)
+        case .refused: .refused(.other, lastSynced: last)
+        case .offline: .offline(lastSynced: last)
+        case .notAccepted: .notAccepted(lastSynced: last)
+        }
+        #expect(shown == words, "\(shown)")
+        home.answer = nil
+        #expect(await device.session.syncNow())
+        #expect(try #require(device.session.lastSynced) > last)
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
+    }
+
+    /// A home that went back, or that names another history, was not synced with, and says so until it is right again.
+    @Test(arguments: [(.earlier, .rollback), (.other, .fork)] as [(SimHome.WrongHead, ExchangeFaultKind)])
+    func aHomeWithAnotherHistoryDidNotSync(head: SimHome.WrongHead, kind: ExchangeFaultKind) async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try await device.session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
+        try #require(await device.session.sync() == .synced, "\(device.session.homeFaults)")
+        let last = try #require(device.session.lastSynced)
+        home.wrongHead = head
+        #expect(await device.session.sync() == .failed, "\(device.session.homeFaults)")
+        #expect(device.session.homeFaults.contains { $0.fault.kind == kind }, "\(device.session.homeFaults)")
+        #expect(device.session.lastSynced == last)
+        #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .notAccepted(lastSynced: last))
+        home.wrongHead = nil
+        #expect(await device.session.sync() == .synced, "\(device.session.homeFaults)")
+    }
+
+    private func fault(_ kind: ExchangeFaultKind, feed: String? = nil, code: String? = nil, status: UInt32? = nil) -> HomeFault {
+        HomeFault(home: "home", fault: ExchangeFault(kind: kind, home: "home", path: nil, feed: feed, code: code, what: nil, why: nil,
+                                                     purpose: nil, audience: nil, endpoints: [], status: status))
+    }
+    /// What a sync's outcome is made of: whether it failed, whether something is still open (`leftOpen`), and what the home said.
+    private struct Weighed: Equatable { var failed = false; var open: Bool?; var refused = false; var offline = false }
+    /// Every kind of fault, by what is left of the sync it stands in: whether it failed, and whether something is still open.
+    @Test func everyFaultIsWeighed() {
+        func weighed(_ faults: [HomeFault], standing: Bool = true) -> Weighed {
+            var result = SessionWorker.ExchangeResult()
+            result.faults = faults
+            if standing { result.standing = faults }
+            return Weighed(failed: result.failed, open: result.leftOpen, refused: result.refused, offline: result.offline)
+        }
+        let failing = [fault(.rollback), fault(.fork), fault(.foreignAccount), fault(.mismatch), fault(.malformed), fault(.redirect),
+                       fault(.noProgress, feed: "authority"), fault(.noProgress, feed: "changes"), fault(.badObject, code: "badSignature"),
+                       fault(.badObject), fault(.status, status: 0), fault(.status, status: 302)]
+        for each in failing {
+            for standing in [true, false] { #expect(weighed([each], standing: standing).failed, "\(each)") }
+        }
+        for code in ["notARecord", "notALiveValue"] {
+            #expect(weighed([fault(.badObject, code: code)]) == Weighed(), "one record is left out, and the rest is synced")
+        }
+        for (each, read) in [(fault(.more), false), (fault(.headAhead), false), (fault(.conflict), true), (fault(.race), true)] {
+            #expect(weighed([each]) == Weighed(open: read), "\(each)")
+            #expect(weighed([each], standing: false) == Weighed(), "a later pass did it")
+        }
+        #expect(weighed([fault(.race), fault(.more)]) == Weighed(open: false))
+        #expect(weighed([fault(.cursorReset)]) == Weighed(), "it listed again at once")
+        #expect(weighed([fault(.cursorReset), fault(.cursorReset)]).failed)
+        #expect(weighed([fault(.unauthorized)]) == Weighed(), "the exchange says itself whether a call was accepted")
+        for each in [fault(.refused, code: "refused:notGranted"), fault(.status, status: 413), fault(.status, status: 507)] {
+            #expect(weighed([each]) == Weighed(refused: true), "\(each)")
+        }
+        for status in [408, 429, 500, 503] as [UInt32] { #expect(weighed([fault(.status, status: status)]) == Weighed(offline: true), "\(status)") }
+    }
+
+    /// Every issue of the exchange itself, the same way.
+    @Test func everyIssueIsWeighed() {
+        func weighed(_ problem: HomeProblem) -> Weighed {
+            var result = SessionWorker.ExchangeResult()
+            result.record(HomeIssue(home: "home", problem: problem))
+            return Weighed(failed: result.failed, open: result.leftOpen, refused: result.refused, offline: result.offline)
+        }
+        for problem in [.insecureEndpoint("http://a"), .responseTooLarge(limit: 1), .tooManySteps(1), .callNotBound("a"),
+                        .callRefused(code: "refused:revoked"), .stillWaiting] as [HomeProblem] {
+            #expect(weighed(problem).failed, "\(problem)")
+        }
+        #expect(weighed(.authorityDeferred(warning: "an older home")) == Weighed(open: true))
+        #expect(weighed(.waitingForApproval) == Weighed(open: false))
+        for problem in [.offline, .tooSlow(seconds: 1), .homeUnavailable(retryAfterSeconds: nil),
+                        .remoteCallRefused(code: "refused:closed", retryAfterSeconds: 5)] as [HomeProblem] {
+            #expect(weighed(problem) == Weighed(offline: true), "\(problem)")
+        }
+        #expect(weighed(.remoteCallRefused(code: "refused:closed")) == Weighed(refused: true))
+    }
+
+    /// A home that takes nothing but answers what it has was read: that is enough to open a library, and no sync.
+    @Test func aFullHomeThatCanBeReadIsReadAndDidNotSync() async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        device.session.stopSync()
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        let last = try #require(device.session.lastSynced)
+        home.answer = { $0.method == .get ? nil : HttpAnswer(status: 507, headers: [], body: refusalBody("refused:historyQuota")) }
+        _ = try await device.session.perform(.saveLink(url: try #require(URL(string: "https://example.org/a")), title: "A"), observed: device.session.observedRevision)
+        #expect(await device.session.sync() == .refused(read: true), "\(device.session.homeFaults)")
+        #expect(await device.session.syncNow())
+        #expect(device.session.lastSynced == last)
+        home.answer = nil
+        #expect(await device.session.sync() == .synced)
     }
 
     /// A device that asked to join and holds no grant for itself is waiting for approval, not revoked, when a home answers

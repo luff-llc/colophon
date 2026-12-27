@@ -24890,6 +24890,19 @@ public func nowPlayingProjection(bytes: Data, nowMs: Int64, offsetMs: Int64, err
 })
 }
 /**
+ * Whether a person would take two labels for the same one: they may differ in case, width, spaces and characters that
+ * don't show. For a rule that must hold when someone chose a label to look like another's.
+ */
+public func accountLabelsReadAlike(a: String, b: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_func_account_labels_read_alike(
+        FfiConverterString.lower(a),
+        FfiConverterString.lower(b),uniffiCallStatus
+    )
+})
+}
+/**
  * What a home has to read (`account_reads_of`) to keep a library made now: what the 1.0 format asks of every
  * reader, which stays when a later build reads more.
  */
@@ -25461,6 +25474,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_now_playing_projection() != 43322) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_func_account_labels_read_alike() != 6662) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_func_account_new_library_reads() != 49291) {
