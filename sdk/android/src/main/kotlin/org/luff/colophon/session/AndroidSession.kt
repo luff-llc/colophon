@@ -47,9 +47,9 @@ object AndroidSession {
     /**
      * This app's member key: a non-exportable P-256 signing key and agreement key in Android Keystore (StrongBox
      * first, then the TEE; API 31+ for the agreement key), from the 0.4 `KeystoreKeys`. The first use, not this call,
-     * touches Keystore; the session calls it off the main thread.
+     * touches Keystore; the session calls it off the main thread. `KeystoreKeys.inSecureHardware` tells what keeps them.
      */
-    fun memberKeys(context: Context, aliasPrefix: String, presence: KeystorePresence? = null): AsyncKeyProvider =
+    fun memberKeys(context: Context, aliasPrefix: String, presence: KeystorePresence? = null): KeystoreKeys =
         KeystoreKeys.openOrCreate(context, aliasPrefix, presence)
 
     /** The device key store, wrapped by an Android Keystore AES key, in app-private storage. */

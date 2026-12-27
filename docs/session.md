@@ -495,6 +495,8 @@ builds can't read is in [older-builds.md](older-builds.md).
 
 ### Pushes of waiting changes
 
+This is the Apple side. For browsers see [js-session.md](js-session.md), for Android [android-device.md](android-device.md#pushes).
+
 A home with an Apple push key tells a device through Apple's push service that a change waits, also while the app isn't
 running ([colophon-0.6-stream.md §6](colophon-0.6-stream.md#6-notices-and-routes)). It is opt-in for an app:
 

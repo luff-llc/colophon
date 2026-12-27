@@ -19,7 +19,7 @@ use colophon_core::v05::account::{
 use colophon_core::v05::engine::blobs::BlobAvailability as CoreAvail;
 use colophon_core::v05::engine::exchange::{Fault, Method, Report as CoreReport, Response, Step};
 use colophon_core::v05::engine::live::PendingLive;
-use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode as CoreOpen, Saved};
+use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode as CoreOpen, Saved, VerifyBatchError};
 use colophon_core::v05::live::LiveVerdict as CoreLive;
 use colophon_core::v05::pairing::ConfirmedPairing;
 use colophon_core::v05::records::{HeldRecord, Level};
@@ -554,6 +554,10 @@ impl AccountEngine {
     /// has become unusable is reported as `Integrity`.
     /// Runs `f` on the engine, after the load a fast open deferred (`unlock_epochs_before_load`): every call that
     /// may need the records sees them loaded.
+    /// Whether a read of the current call was refused because the host's app is being suspended.
+    fn suspended(&self) -> bool {
+        self.fault.lock().is_ok_and(|f| f.as_ref().is_some_and(AccountError::is_storage_suspended))
+    }
     pub(crate) fn run<T>(&self, f: impl FnOnce(&mut Engine<Source>) -> R<T>) -> R<T> {
         self.run_with(true, f)
     }
@@ -611,9 +615,10 @@ impl AccountEngine {
                             poisoned.detail()
                         )));
                     }
-                    if matches!(e, AccountError::Unavailable { .. }) {
-                        if let Some(h) = self.fault.lock().ok().and_then(|mut h| h.take()) {
-                            return Err(AccountError::host(h));
+                    // Whatever the core made of a read the host's suspension refused: it was only not read.
+                    if let Some(h) = self.fault.lock().ok().and_then(|mut h| h.take()) {
+                        if matches!(e, AccountError::Unavailable { .. }) || h.is_storage_suspended() {
+                            return Err(h);
                         }
                     }
                     Err(e)
@@ -771,7 +776,7 @@ impl AccountEngine {
                 Err(e) => {
                     if matches!(e, AccountError::Unavailable { .. }) {
                         if let Some(h) = fault.lock().ok().and_then(|mut h| h.take()) {
-                            return Err(AccountError::host(h));
+                            return Err(h);
                         }
                     }
                     return Err(e);
@@ -2260,7 +2265,10 @@ impl AccountEngine {
     pub fn verify_batch(&self, limit: u64) -> Result<VerifyProgress, AccountError> {
         let l = usize::try_from(limit).map_err(|_| AccountError::bound("limit"))?;
         self.run(|e| {
-            let p = e.verify_batch(l)?;
+            let p = e.verify_batch(l).map_err(|error| match error {
+                VerifyBatchError::Suspended => AccountError::storage_suspended(),
+                VerifyBatchError::Failed(error) => error.into(),
+            })?;
             Ok(VerifyProgress {
                 checked: p.checked as u64,
                 remaining: p.remaining as u64,
@@ -2339,7 +2347,12 @@ impl AccountEngine {
         digest: String,
     ) -> Result<BlobAvailability, AccountError> {
         self.run(|e| {
-            Ok(match e.blob_availability(&namespace, &digest)? {
+            let held = e.blob_availability(&namespace, &digest)?;
+            // A chunk nobody could look at isn't a missing one: that would be downloaded again.
+            if self.suspended() {
+                return Err(AccountError::storage_suspended());
+            }
+            Ok(match held {
                 CoreAvail::Complete => BlobAvailability {
                     state: BlobState::Complete,
                     present: 0,

@@ -18,7 +18,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -125,8 +127,9 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     }
 
     internal val context: String get() = _state.value.context
-    private inline fun set(change: SessionState.() -> SessionState) = _state.update { st ->
-        st.change().let { if (it.syncState == HomeSyncState.Syncing) it else it.copy(settledSyncState = it.syncState) }
+    private inline fun set(change: SessionState.() -> SessionState) {
+        _state.update { st -> st.change().let { if (it.syncState == HomeSyncState.Syncing) it else it.copy(settledSyncState = it.syncState) } }
+        if (phase == SessionPhase.Denied) push.accessEnded = true
     }
 
     internal suspend fun <T> facade(body: suspend () -> T): T = withContext(lane) { body() }
@@ -530,8 +533,14 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
     suspend fun testLibraryEndMs(): Long? = facade { try { worker.testLibraryEndMs() } catch (e: CancellationException) { throw e } catch (_: Exception) { null } }
 
     /** Leaves locally; does not revoke the member or delete the person's records. */
-    suspend fun leave() = facade {
-        restore(); worker.leave(); stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }
+    suspend fun leave() = leave(endsPushes = true)
+    /** [endsPushes]: the library's homes delete this app's push address first. False when they were just asked to. */
+    internal suspend fun leave(endsPushes: Boolean) = facade {
+        restore()
+        val pushed = push.registered
+        if (endsPushes) endPush()
+        try { worker.leave() } catch (e: Exception) { pushed?.let { scope.launch { push.set(it) } }; throw e }
+        stopSync(); invalidateContext(); set { copy(phase = SessionPhase.NoLibrary) }
     }
     /** A revoked identity needs fresh keys. */
     suspend fun rejoin(keys: AsyncKeyProvider) = facade {
@@ -835,6 +844,32 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         catch (e: CancellationException) { throw e } catch (e: Exception) { if (lease == context) fail(e) }
     }
 
+    // Push
+
+    private val push = PushRoutes.over(worker)
+    /** The app has an address for pushes of waiting changes, or turned them off ([Library.registerForPush], [Library.turnOffPush]). Whether every home did it. */
+    internal suspend fun setPush(asked: PushRequest): Boolean = facade { restore(); push.set(asked) }
+    /** The key an address for pushes is to be made with. */
+    internal suspend fun pushKey(): String? = facade { restore(); push.key() }
+    /** How pushes stand; null until this session was asked for any. */
+    internal val pushState: StateFlow<PushState?> get() = push.state
+    /**
+     * This app is done with the library: its homes delete every address this app has there, also one an earlier start
+     * registered. Never fails, and is over after 5 seconds whatever a home does: a blocked request can't be cancelled, so
+     * it is left to end by itself.
+     */
+    internal suspend fun endPush() {
+        val pass = scope.async {
+            try {
+                // A home takes no call that names an old head of its own: a library just opened may have to sync first.
+                if (!setPush(PushRequest(null, null, null))) { syncNow(); push.round() }
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { /* a home that can't be told keeps the address */ }
+        }
+        try { withTimeoutOrNull(5_000) { pass.await() } }
+        catch (_: CancellationException) { currentCoroutineContext().ensureActive() /* else only the session ended */ }
+        finally { pass.cancel() }
+    }
+
     // Exchange with the homes
 
     /**
@@ -847,8 +882,15 @@ class ColophonSession(configuration: SessionConfiguration) : AutoCloseable {
         return syncMutex.withLock { facade {
             worker.startsReadingHomes()
             runSync().also { tellWhatHomesShowed() }
-        } }
+        } }.also { scope.launch { try { push.afterSync(state.value) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
     }
+    /**
+     * [syncNow], true only when it left nothing undone at any home, by the rule of [SessionState.syncStatus]. `syncNow` is also
+     * true for an exchange that a home cut short or refused in part.
+     */
+    internal suspend fun syncWhole(): Boolean =
+        syncNow() && state.value.let { settledWhole(it.settledSyncState, it.homeIssues, it.homeFaults) }
+
     /** Called after an exchange in which a home showed all its history, before the next one starts, with the notices it left. */
     internal var onNoticesSynced: (suspend (SessionNotices) -> Unit)? = null
     /** The notices of the last exchange that ended before anyone listened: the launch syncs before its session is handed out. */

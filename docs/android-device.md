@@ -146,7 +146,7 @@ val typed = flow.letInByShortCode("k7q4 mp2x")                   // as from read
 paid for, access ended), not accepted, or an update needed, each with the last sync. `words.rowStatus` is the Library row and
 `words.syncLine` the line under it. Only an
 exchange that ended with nothing left undone at any home is `Synced` and moves `lastSyncedMs`; before the first one ended it is
-`NotYet`, one that left something undone is `Unfinished`, and a stopped library is `Off`.
+`NotYet`, one that left something undone is `Unfinished`, and a stopped library (moved to a newer format) is `UpdateNeeded`.
 
 ## Keys that wait
 
@@ -165,9 +165,41 @@ removed again or kept with `keepKey(id)`.
 A change of keys, homes or access that waits is one the person should hear of on every phone. Give
 `AndroidLibrary.start(…, notices = WaitingChangeNotifications(context, icon))` and call `AndroidLibrary.refreshRegularly(context, hours)`:
 when a sync in the background finds such a change that this app didn't make, the person gets one notification, once per app.
-On screen show `facts(…).waitingChanges`; what still waits when the app leaves the screen is told then. There is no push: Android
-decides when the sync runs. The app declares and asks for `POST_NOTIFICATIONS`; without it nothing is shown, and it is told once
+On screen show `facts(…).waitingChanges`; what still waits when the app leaves the screen is told then. Android decides
+when the sync runs; a push makes it sooner (below). The app declares and asks for `POST_NOTIFICATIONS`; without it nothing is shown, and it is told once
 it may be. Any other way to show it is a `WaitingChangeNotices` of the app's own.
+
+### Pushes
+
+Android has no push of its own. An app that wants one brings a service that delivers it: UnifiedPush, for which the person
+installs a distributor app, or Google's, which needs Google Play services. The SDK holds neither. What it needs from the service is an address by the Web Push standard,
+an `https` URL made with the home's key:
+
+```kotlin
+val key = library.pushKey()                  // null: no home of this library sends such pushes, so offer nothing
+// Ask the service for an endpoint with this key (its "VAPID" or application server key), then:
+library.registerForPush(endpoint, key)       // at every start, and whenever the service gives another endpoint
+library.turnOffPush()                        // the person turned them off; end the endpoint at its service too
+```
+
+- `registerForPush` returns at once. An offline home is asked again after the next sync. An address works with one key only,
+  so a home that pushes with another key isn't told of it, and deletes the one it had: compare `pushKey()` at each start with
+  the key you used, and ask for a new endpoint when it differs.
+- A home drops an address when a push to it fails for good, and when this app's access ends. The SDK registers it again by
+  itself: at the first sync an hour after the last time, and at once when access that had ended is given again.
+- `library.pushState` says how it stands. Show pushes as on only at `ON`: a home has the address and sends to its push
+  service. `WAITING`: no home answered yet. `NO_HOME`: no home sends such pushes. `OTHER_KEY`: ask for a new endpoint with
+  `pushKey()`. `NO_SERVICE`: the home doesn't send to this push service; say so, and that whoever runs the home can add it.
+- On a push, call `library.backgroundRefresh()`. The push has no content, may be late and may never come, so keep
+  `refreshRegularly` too.
+- `turnOffPush` returns false when a home couldn't be asked. It is asked again after the next sync while the app runs.
+  Leaving the library deletes the address as well, also one an earlier start registered, and waits at most 5 seconds for that.
+  Keeping two libraries separate, bringing one into the other and taking it out again do the same at the homes of the library
+  the app no longer works on. A home that is offline then keeps the address: end the endpoint at
+  its service, and register the new one, when that matters.
+- The home needs `push.web` in its settings, and pushes only to the push services it knows: the browsers' own, Google's among
+  them. For another UnifiedPush server the operator adds its host to `push.web.services` (relay/README.md).
+- A `HomeTransport` of your own implements `delete(url, headers)` too, or the address stays at the home.
 
 ## Make This Device a Key
 
@@ -199,6 +231,10 @@ When the access is not what the person read any more, nothing is signed: `Access
 
 `replaceKey(id)` makes a new passkey or security key, adds it, then removes the old one. Stopped by a closed prompt or a
 crash, the same call goes on with the key already made. The other apps on the device take the new passkey from the history.
+
+When another app or device replaced the passkey this app came in with, the app follows the library's history. If that names
+several passkeys, only the person's answer tells which one is on this device: the next step that needs a passkey offers them
+all in one prompt, and the one that answered is used from then on.
 
 ## What apps and agents suggest
 

@@ -11,11 +11,11 @@ import android.os.Binder
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import com.luff.colophon.session.AsyncKeyProvider
 import com.luff.colophon.session.DeviceApp
 import com.luff.colophon.session.DeviceLibraryFlow
 import com.luff.colophon.session.LibraryFlowSettings
 import com.luff.colophon.session.ReplaceableKeyProvider
+import org.luff.colophon.KeystoreKeys
 import org.luff.colophon.keys.CredentialClient
 import com.luff.colophon.session.DeviceAuthority
 import com.luff.colophon.session.DeviceNote
@@ -63,11 +63,16 @@ object AndroidDevice {
      * This app's member key: made on first use in Android Keystore (StrongBox first, then the TEE), never exported. An app
      * that was removed from its library goes on with another one; the earlier stays in Keystore.
      */
-    fun memberKeys(context: Context): AsyncKeyProvider = NumberedKeys(context.applicationContext)
+    fun memberKeys(context: Context): MemberKeys = MemberKeys(context.applicationContext)
 
-    /** The member key with the highest number in Keystore; the first has none. Keystore alone says which that is. */
-    private class NumberedKeys(private val context: Context) : ReplaceableKeyProvider {
-        private var opened: Pair<Int, AsyncKeyProvider>? = null
+    /**
+     * The member key with the highest number in Keystore; the first has none. Keystore alone says which that is.
+     * [securityLevel] and [inSecureHardware] tell what keeps it, as in [KeystoreKeys]: not on the main thread.
+     */
+    class MemberKeys internal constructor(private val context: Context) : ReplaceableKeyProvider {
+        private var opened: Pair<Int, KeystoreKeys>? = null
+        val securityLevel: Int get() = current().securityLevel
+        val inSecureHardware: Boolean get() = current().inSecureHardware
 
         private fun aliases(): Set<String> =
             KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.aliases().toList().toSet()
@@ -75,10 +80,10 @@ object AndroidDevice {
         private fun numbers(aliases: Set<String>): List<Int> =
             aliases.mapNotNull { NUMBERED.matchEntire(it)?.groupValues?.get(1)?.toIntOrNull() }
 
-        @Synchronized private fun current(): AsyncKeyProvider {
+        @Synchronized private fun current(): KeystoreKeys {
             val aliases = aliases()
-            // A pair whose making was cut short is none.
-            val number = numbers(aliases).filter { n -> listOf("signing", "agreement").all { "${prefix(n)}.$it" in aliases } }.maxOrNull() ?: 0
+            // A pair whose making was cut short is none, and so is one still marked as being made.
+            val number = numbers(aliases).filter { n -> listOf("signing", "agreement").all { "${prefix(n)}.$it" in aliases } && "${prefix(n)}.making" !in aliases }.maxOrNull() ?: 0
             opened?.takeIf { it.first == number }?.let { return it.second }
             return AndroidSession.memberKeys(context, prefix(number)).also { opened = number to it }
         }
@@ -89,6 +94,8 @@ object AndroidDevice {
             // The first use makes the pair, and from then on it is the highest.
             withContext(Dispatchers.IO) { AndroidSession.memberKeys(context, prefix((numbers(aliases()).maxOrNull() ?: 0) + 1)) }.publicKeys()
         }
+        // Its name has no number, so it is never taken for a member key.
+        override suspend fun checkReplace() = withContext(Dispatchers.IO) { KeystoreKeys.check(context, "$KEY_ALIAS.check") }
 
         private companion object {
             val NUMBERED = Regex(Regex.escape(KEY_ALIAS) + "\\.([0-9]+)\\.(?:signing|agreement)")
@@ -98,8 +105,9 @@ object AndroidDevice {
     /**
      * This app's owner key: the controller of a library this app makes, so the library is made without a prompt, as on
      * Apple. Android Keystore (StrongBox first, then the TEE), never exported, used without asking the person.
+     * Off the main thread, `inSecureHardware` of either pair tells whether to warn (`LibraryFlowWords.keysInSoftware`).
      */
-    fun ownerKeys(context: Context): AsyncKeyProvider = AndroidSession.memberKeys(context, OWNER_ALIAS)
+    fun ownerKeys(context: Context): KeystoreKeys = AndroidSession.memberKeys(context, OWNER_ALIAS)
 
     /** The shared library flow for this app: `start()` at launch, then show its state. */
     fun flow(context: Context, app: DeviceApp, settings: LibraryFlowSettings, credentials: CredentialClient): DeviceLibraryFlow =

@@ -496,7 +496,7 @@ async function main(): Promise<void> {
     finally { frame.remove(); }
   });
 
-  await run('a browser with no address shows a short code, and the device that types it lets it in after the check', async () => {
+  await run('a browser with no address shows a short code, and the device that types it lets it in after the check; it opens again offline', async () => {
     const port = await host.freePort();
     const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
     const owner = await Device.make({ history: 'public', memberKind: glue.AccountMemberKind.Device, homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
@@ -505,16 +505,17 @@ async function main(): Promise<void> {
     assert(await settle(owner), () => owner.describe());
     const prefix = `code-${crypto.randomUUID().slice(0, 8)}`;
     const views: WebLibraryScreen[] = [];
-    let opened = false;
-    await mountWebLibrary(document.createElement('main'), {
+    let opened = false, over: string[] = [], page: string[] = [];
+    const mount = () => mountWebLibrary(document.createElement('main'), {
       appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes', meetingHome: location.origin,
       wasm: new URL('/colophon_wasm_bg.wasm', location.href),
       renderer: {
         screen: view => { views.push(view); return document.createElement('div'); },
-        status: () => document.createElement('div'), page: () => document.createElement('div'),
+        status: view => { over = view.lines; return document.createElement('div'); }, page: view => { page = view.lines; return document.createElement('div'); },
       },
-      content: () => { opened = true; return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
+      content: (_session, handle) => { opened = true; handle.page(); return { root: document.createElement('div'), refresh: () => {}, dispose: () => {} }; },
     });
+    await mount();
     views.at(-1)!.actions.find(a => a.id === 'join.anotherDevice')!.run();
     for (let n = 0; n < 200 && !views.at(-1)!.shortCode; n++) await sleep(25);
     const flow = new LibraryFlow(owner.session, { appName: 'Sepia', meetingHome: location.origin, transport: new FetchHomeTransport() });
@@ -537,6 +538,19 @@ async function main(): Promise<void> {
     for (let n = 0; n < 400 && !opened; n++) await sleep(50);
     assert(opened, 'it opens after They Match');
     await flow.close();
+    Library.shared!.close();
+
+    // The next load, while no home answers and the session is busy from the start: what this browser keeps is enough.
+    const online = globalThis.fetch, { requestJoin } = ColophonSession.prototype;
+    opened = false;
+    globalThis.fetch = Object.assign(() => new Promise<Response>(() => {}), { preconnect: () => {} });
+    ColophonSession.prototype.requestJoin = () => new Promise(() => {});
+    try {
+      await Promise.race([mount(), sleep(10_000)]);
+      assert(opened, () => `it opens again offline, not ${views.at(-1)!.id}`);
+      equal(page.join(), 'Not synced yet since you opened Sepia. Changes stay on this browser until it has.', 'its Library section says so');
+      equal(over.join(), '', 'and nothing over the content, as nothing is wrong');
+    } finally { globalThis.fetch = online; ColophonSession.prototype.requestJoin = requestJoin; }
     Library.shared!.close(); owner.close();
     localStorage.removeItem(`${prefix}.library`);
   });
@@ -717,6 +731,24 @@ async function main(): Promise<void> {
       equal(views.at(-1)!.id, 'join.landing', 'the first screen stays');
       equal(localStorage.getItem(`${prefix}.library`), null, 'no library is asked');
     } finally { globalThis.fetch = real; }
+  });
+
+  await run('every push shows the one notification of a change that waits', async () => {
+    const registration = await navigator.serviceWorker.register('/push-worker.js');
+    try {
+      await navigator.serviceWorker.ready;
+      equal(Notification.permission, 'granted', 'the run allows notifications');
+      // Seldom, and not at once: Chrome drops a notification that it is asked about before it is on the screen.
+      const shown = async (): Promise<(Notification & { renotify?: boolean })[]> => { for (let n = 0; n < 5; n++) { await sleep(1000); const all = await registration.getNotifications(); if (all.length > 0) return all; } return []; };
+      await control('push');
+      const [notice] = await shown();
+      equal([notice?.title, notice?.body].join(' / '), 'A change to your library is waiting / Open the app to see it.', 'its words');
+      await control('push');
+      const after = await shown();
+      equal(after.length, 1, 'a second push replaces it');
+      equal(after[0]!.renotify, true, 'and alerts again, as it can be another change');
+      notice?.close();
+    } finally { await registration.unregister(); }
   });
 
   await run('a passkey without PRF is refused: there is no fallback secret', async () => {

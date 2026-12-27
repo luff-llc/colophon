@@ -73,6 +73,18 @@ jobs:
         run: npm ci --prefix js && npm --prefix js run build
       - name: Check the size of the browser module
         run: npm --prefix js run check:size
+      # The module that ships has no function names, so this copy reads a panic's stack (docs/performance.md).
+      # On main and the release lines, where every tag is made.
+      - name: Make the copy with function names
+        if: github.event_name == 'push'
+        run: wasm-bindgen --target web --out-dir "$RUNNER_TEMP/named" --out-name colophon_wasm target/wasm32-unknown-unknown/release-wasm/colophon_wasm.wasm
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'push'
+        with:
+          name: colophon-wasm-named-${{ github.sha }}
+          path: ${{ runner.temp }}/named/colophon_wasm_bg.wasm
+          if-no-files-found: error
+          retention-days: 90
       # Exercise the 0.5 session against real relays without the browser/helper
       # cleanup race documented for scripts/test-js.sh in docs/known-issues.md.
       - name: Build the home module for JS session journeys
