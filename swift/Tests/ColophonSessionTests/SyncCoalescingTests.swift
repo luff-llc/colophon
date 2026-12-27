@@ -156,6 +156,52 @@ import ColophonSavedKit
         #expect(passes - before == (pastTheBudget ? 1 : 2))
     }
 
+    /// The person's own change never waits for the CPU a minute allows, also when it is made while a sync runs, and one
+    /// change asks for one sync.
+    @Test(.timeLimit(.minutes(1)))
+    func aWriteDuringASyncGoesOutPastTheBudget() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let home = SimHome(), medium = CountingMedium(hints: false)
+        let transport = PausingTransport(home: home)
+        var configuration = SessionConfiguration(memberLabel: "Device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: root, keys: SoftwareKeys(), ownerController: SoftwareKeys(), homes: [try appointing(home, transport: transport)],
+            createWithoutHome: false, deviceSecrets: MemoryDeviceSecrets())
+        configuration.scheduler = LibraryScheduler(allowance: .seconds(-1))
+        let session = ColophonSession(configuration: configuration)
+        var passes = 0
+        session.onPass = { passes += 1 }
+        defer { transport.release.finish(); session.onPass = nil; session.stopSync() }
+        func quiet() async {
+            var before: Int
+            repeat { before = passes; await session.drainSync() } while passes != before
+        }
+        func atHome() -> Bool {
+            let held = Set(home.holds(prefix: "ops/"))
+            return medium.inner.snapshot().keys.filter { $0.hasPrefix("ops/") }.allSatisfy { held.contains($0) }
+        }
+        await session.create()
+        try #require(session.phase == .ready, "\(session.phase) \(session.lastError ?? "")")
+        await quiet()
+
+        var before = passes
+        try await session.perform(try .saveLink(id: "a", url: URL(string: "https://example.org/a")!, title: "A"), observed: session.observedRevision)
+        await quiet()
+        #expect(passes - before == 1)
+        #expect(atHome())
+
+        before = passes
+        await transport.arm()
+        session.requestSync()
+        var held = transport.started.makeAsyncIterator()
+        try #require(await held.next() != nil)
+        try await session.perform(try .saveLink(id: "b", url: URL(string: "https://example.org/b")!, title: "B"), observed: session.observedRevision)
+        transport.release.finish()
+        await quiet()
+        #expect(passes - before == 2, "the sync that ran and the one for the write")
+        #expect(atHome())
+    }
+
     /// A record the engine could not read when it was listed is not covered by the folder mark: the next hint, with the
     /// folder unchanged, reconciles and reads it.
     @Test(.timeLimit(.minutes(1)))

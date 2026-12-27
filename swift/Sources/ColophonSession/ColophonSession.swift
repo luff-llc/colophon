@@ -405,7 +405,7 @@ import Observation
     private func publishAfterWrite(_ snapshot: Result<SessionSnapshot, any Error>, lease: UUID) {
         guard lease == context else { return }
         switch snapshot {
-        case .success(let snapshot): apply(snapshot)
+        case .success(let snapshot): apply(snapshot, own: true)
         case .failure(let error):
             lastError = error.localizedDescription
             let generation = lockGeneration
@@ -413,8 +413,8 @@ import Observation
                 guard let self, canPublish(lease, generation) else { return }
                 await refresh()
             }
+            if homesConfigured { requestSync() }
         }
-        if homesConfigured { requestSync() }
     }
     /// Approves a member's request with the owner controller (a passkey owner is asked to confirm), spending
     /// `pairing`: confirmed on this device for exactly this request's key (spec §9.1), by the six-digit code
@@ -449,7 +449,7 @@ import Observation
         let lease = context
         do {
             let snapshot = try await worker.approve(request, pairing: pairing, terms: try terms())
-            if lease == context { apply(snapshot) }
+            if lease == context { apply(snapshot, own: true) }
         } catch { if lease == context { handleCommandError(error) }; throw error }
     }
 
@@ -669,7 +669,7 @@ import Observation
         do {
             let snapshot = try await worker.renew(member: memberID, expiresMs: Int64((end.timeIntervalSince1970 * 1000).rounded()),
                                                   reviewed: reviewed, extendingActive: extendingActive)
-            if canPublish(lease, generation) { apply(snapshot) }
+            if canPublish(lease, generation) { apply(snapshot, own: true) }
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }
             throw error
@@ -696,7 +696,7 @@ import Observation
         do {
             let snapshot = try await worker.performAct(act, arguments: arguments, mode: mode, reviewed: reviewed,
                                                        confirmFinalSync: confirmFinalSync)
-            if canPublish(lease, generation) { apply(snapshot) }
+            if canPublish(lease, generation) { apply(snapshot, own: true) }
         } catch SessionError.finalSyncDeclined {
             throw SessionError.finalSyncDeclined
         } catch is CancellationError {
@@ -728,14 +728,14 @@ import Observation
         let lease = context
         // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
         guard let snapshot = try await worker.ensureCatalog(catalog, for: app) else { return }
-        if lease == context { apply(snapshot) }
+        if lease == context { apply(snapshot, own: true) }
     }
     func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
         await restore()
         let lease = context
         let snapshot = try await worker.removeLibraryKey(id, replacement: replacement, keeping: keys)
         guard lease == context else { throw SessionError.destinationChanged }
-        apply(snapshot)
+        apply(snapshot, own: true)
     }
     /// Leaves locally; does not revoke the member or delete the person's records.
     public func leave() async throws {
@@ -897,7 +897,7 @@ import Observation
         await restore()
         let descriptor = try await key.keyDescriptor()
         let spec = ControllerSpec(key: descriptor, label: label, roles: roles, verification: descriptor.form == .webauthn, holder: nil, audiences: [])
-        do { apply(try await worker.addController(spec, possession: key)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.addController(spec, possession: key), own: true) } catch { handleCommandError(error); throw error }
     }
     /// Lets in `homes`, and with `adding` adds that key (a passkey, say, with roles `[.approve, .control]`), in ONE change of
     /// law the owner signs with the new key's own proof. It takes effect at once: the new key then builds its own slot, so
@@ -920,7 +920,7 @@ import Observation
             added = (ControllerSpec(key: d, label: adding.label, roles: adding.roles, verification: d.form == .webauthn, holder: nil, audiences: []), adding.key)
         }
         let outcome: HomesAppointment
-        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot) }
+        do { let (o, snapshot) = try await worker.appointHomes(homes, adding: added); outcome = o; apply(snapshot, own: true) }
         catch { handleCommandError(error); throw error }
         if !homes.isEmpty, !homesConfigured { homesConfigured = true; syncState = .idle }
         startSyncLoop()
@@ -933,19 +933,19 @@ import Observation
     /// The new device's half: takes the sealed seed and builds this controller's own slot.
     public func acceptSeedTransfer(key: PairingTransferKey, pairing: AccountPairing, sealed: SealedSeed, label: String) async throws {
         await restore()
-        do { apply(try await worker.acceptSeedTransfer(key: key, pairing: pairing, sealed: sealed, label: label)) }
+        do { apply(try await worker.acceptSeedTransfer(key: key, pairing: pairing, sealed: sealed, label: label), own: true) }
         catch { handleCommandError(error); throw error }
     }
     /// The removal follow-up (§17.5, `duties.removals`): in one action, revokes the members and removes the controllers a
     /// removed key admitted since its removal's anchor.
     public func removeFollowUp(seq: UInt64) async throws {
         await restore()
-        do { apply(try await worker.removeFollowUp(seq: seq)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.removeFollowUp(seq: seq), own: true) } catch { handleCommandError(error); throw error }
     }
     /// The person keeps what a removed key admitted; the follow-up is not shown again.
     public func keepFollowUp(seq: UInt64) async throws {
         await restore()
-        do { apply(try await worker.keepFollowUp(seq: seq)) } catch { handleCommandError(error); throw error }
+        do { apply(try await worker.keepFollowUp(seq: seq), own: true) } catch { handleCommandError(error); throw error }
     }
     /// One call to veto a pending transition (§17.5): signs with the keys this device holds, stores the
     /// veto, and submits it to every home until all acknowledge it, the change settles or 300 s pass.
@@ -1002,7 +1002,7 @@ import Observation
             let made: (snapshot: SessionSnapshot, gone: [String], stopped: Set<String>)
             do {
                 made = try await worker.cancelChanges(only: only)
-                apply(made.snapshot)
+                apply(made.snapshot, own: true)
             } catch SessionError.waitingChanged {
                 // So the person reads what waits now, and can stop that.
                 await refresh()
@@ -1030,23 +1030,22 @@ import Observation
     /// Records that the person was told of these changes that came second (`notices.cameSecond` and `madeAfterAll`, by ID). Who they would
     /// have ended may stay, so what was held back for that goes out.
     public func answerCameSecond(_ changes: [String]) async {
-        do { apply(try await worker.answerCameSecond(changes)); requestSync() } catch { lastError = error.localizedDescription }
+        do { apply(try await worker.answerCameSecond(changes), own: true) } catch { lastError = error.localizedDescription }
     }
     /// Tries now what the homes refused of this device's own work for the library (`notices.heldOff`), for a person who
     /// doesn't want to wait.
     public func retryHeldOff() async {
         do {
             guard let snapshot = try await worker.retryHeldOff() else { return }
-            apply(snapshot)
+            apply(snapshot, own: true)
         } catch { lastError = error.localizedDescription; return }
-        requestSync()
         let job = dueJob
         schedule { await $0.fire(job, .foreground) }
     }
     /// Writes again, with its date, what this device wrote after a change that came second and the library can't take
     /// (`cameSecond.again`). Only when the person asks. Files stay.
     public func writeAgain() async throws {
-        do { let again = try await worker.writeAgain(); apply(again.snapshot); if again.made { requestSync() } } catch { handleCommandError(error); throw error }
+        do { let again = try await worker.writeAgain(); apply(again.snapshot, own: again.made) } catch { handleCommandError(error); throw error }
     }
     /// What this device wrote before its library removed it, and that never got there, once it is let in again. It syncs
     /// first and needs every home's whole answer, because a change that only didn't arrive yet looks the same. Show the
@@ -1063,8 +1062,7 @@ import Observation
         try await wholeSync()
         do {
             let again = try await worker.writeUnsent(picked)
-            apply(again.snapshot)
-            if again.made { requestSync() }
+            apply(again.snapshot, own: again.made)
             return try await worker.unsentChanges().refused(again.refused)
         } catch { handleCommandError(error); throw error }
     }
@@ -1294,8 +1292,8 @@ import Observation
         syncRefusals = 0
         if syncState == .disabled, !phase.isStopped { syncState = .idle }
         if !suspended, !syncPaused, !phase.isStopped {
-            startSyncLoop()
-            requestSync()
+            // Starting it runs one.
+            if syncOn { requestSync() } else { startSyncLoop() }
         }
     }
 
@@ -1647,9 +1645,12 @@ import Observation
         !suspended && usable && ([.ready, .refreshing, .waitingForDownload, .retry].contains(phase) || phase.isStopped)
     }
 
-    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false, asking: JobTrigger = .write) {
+    /// `own`: a change made on this device, which asks for an exchange as a write even when a sync that ran meanwhile showed
+    /// it first. That sync asked as something nobody waits for.
+    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false, asking: JobTrigger = .write, own: Bool = false) {
+        if own, homesConfigured { requestSync() }
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
-        if homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync(asking) }
+        if !own, homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync(asking) }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
         let revisionBefore = revision
