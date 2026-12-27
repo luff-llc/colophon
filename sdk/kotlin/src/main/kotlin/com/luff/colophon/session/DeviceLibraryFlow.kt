@@ -1039,11 +1039,11 @@ class DeviceLibraryFlow(
         val home = note.home ?: throw SessionError.NoHome()
         if (!removed.readItsRemoval) {
             // Only the home's word so far: it must say so again now. After an exchange that broke off, the state still
-            // holds the refusal of the one before.
+            // holds the refusal of the one before. The last one that ended counts: a sync of its own can start meanwhile.
             removed.syncNow()
             val now = removed.state.value
-            (now.syncState as? HomeSyncState.Offline)?.let { throw HomeTransportException.Offline(it.reason) }
-            if (!removed.readItsRemoval && (now.syncState != HomeSyncState.Unauthorized || !now.removedAtHome))
+            (now.settledSyncState as? HomeSyncState.Offline)?.let { throw HomeTransportException.Offline(it.reason) }
+            if (!removed.readItsRemoval && (now.settledSyncState != HomeSyncState.Unauthorized || !now.removedAtHome))
                 throw SessionError.DestinationChanged()
         }
         ColophonDevice.owe(app, note.account, LibraryAddress(note.account, home))
