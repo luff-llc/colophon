@@ -105,6 +105,9 @@ import Testing
         await #expect(throws: SessionError.destinationChanged) {
             try await flow.openRehearsal(address: "\(wrongAccount) \(base)", keyFile: launch.keyFile, scratch: scratch)
         }
+        await #expect(throws: SessionError.invalidCommand) {
+            try await flow.openRehearsal(address: "\(account) https://h\u{f6}me.example", keyFile: launch.keyFile, scratch: scratch)
+        }
         await flow.start()
         #expect(flow.session == nil)
         #expect(!FileManager.default.fileExists(atPath: scratch.path))

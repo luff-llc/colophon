@@ -130,6 +130,7 @@ code made from it. Exactly three pairings approve:
    opens the library only once the person says the two are the same.
    A sentence that quotes the asker's name takes it from `account_shown_name(name)`, between “ and ”: the asker chose it. A name that shows nothing
    comes back as `(no name)`. `account_labels_read_alike(a, b)` says whether a person would take two names for the same one.
+   `account_typed_address(typed, loopback_http)` gives a typed home address in the one spelling that signed calls use, or nothing, and `account_typed_library` does it for `<library ID> <home>`, where the home may be any that signed calls can name. Pass the text as typed, not a parsed URL.
    `account_request_is_plain(request)` says beforehand whether pairing would refuse the request's words.
 
 `begin_approve(request, terms_json, signers, pairing, entropy)` and `begin_grant_transition(change_json,
