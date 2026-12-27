@@ -598,7 +598,18 @@ fn stale_orders_are_bounded_and_answered_by_name() {
     assert_eq!(aside(&restored), left);
 
     add(&mut s, 36, "setQueue", json!({"items":[],"expect":"op35","resolves":["op22","op22"]}));
-    assert_eq!(q(&s, "invalid", json!({}))["total"], 1);
+    let many: Vec<_> = (0..21).map(|n| format!("op{n}")).collect();
+    add(&mut s, 37, "setQueue", json!({"items":[],"expect":"op35","resolves":many}));
+    add(&mut s, 38, "setQueue", json!({"items":["i".repeat(1025)],"expect":"op35"}));
+    assert_eq!(q(&s, "invalid", json!({}))["total"], 3);
+    assert_eq!(q(&s, "queue", json!({}))["revision"], "op35");
+
+    // What an agent suggested says nothing of the orders set aside, and takes none away.
+    let mut agent = op(39, "setQueue", json!({"items":[],"expect":"op35","resolves":["op22"]}));
+    agent.origin = "ai".into();
+    ReadingSaved.apply(&mut s, &agent);
+    assert_eq!(q(&s, "queue", json!({}))["revision"], "op39");
+    assert!(aside(&s).contains(&"op22".to_owned()));
 }
 #[test]
 fn an_agent_suggests_a_queue_and_never_replaces_it() {

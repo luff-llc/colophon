@@ -4,14 +4,17 @@
 #![allow(clippy::unwrap_used)]
 #[path = "v05_engine_support/mod.rs"]
 mod support;
+use colophon_core::domain::{AdmittedOperation, AuthorContext, DomainModule, ModuleRegistry, ModuleState, Spec};
 use colophon_core::model::Outcome;
-use colophon_core::v05::account::{PendingAction, ToolCall};
+use colophon_core::v05::account::{Identity, PendingAction, ToolCall};
 use colophon_core::v05::engine::exchange::{Method, Request, Response};
-use colophon_core::v05::engine::Engine;
-use colophon_core::v05::readers::{HEADER, IN_USE_MS, LIST_FRESH_MS, QUEUES, READS};
+use colophon_core::v05::engine::{Engine, EngineOptions, OpenMode, Saved};
+use colophon_core::v05::readers::{HEADER, IN_USE_MS, LIST_FRESH_MS, QUEUES, READS, V1_ASKS};
 use colophon_core::v05::records::Level;
 use colophon_core::v05::write::format_date;
 use colophon_core::v05::Failure;
+use colophon_saved::ReadingSaved;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 use support::*;
 
@@ -48,6 +51,21 @@ impl World {
     fn new(members: &[(&str, u8, &str)]) -> Self {
         let (s, ids) = setup(SAVED, members);
         Self::over(s, ids)
+    }
+    /// A person's device and an agent that may write.
+    fn with_agent() -> Self {
+        let mut f = create(&[SAVED]);
+        let home = appoint_home(&mut f);
+        let ids = [("Phone", 31, "device"), ("Helper", 32, "agent")].map(|(label, seed, kind)| {
+            let id = f.host.identity(seed);
+            let terms = terms_for(&[(SAVED, "write")]);
+            admit(&mut f, &id, label, kind, terms.clone(), terms);
+            id
+        });
+        let authority = MemSource::new();
+        authority.store_account(&f.account);
+        let sim = SimHome::new(&f, &home, "https://home.example", f.account.now_ms());
+        Self::over(Setup { f, home, sim, authority }, ids.into())
     }
     fn over(s: Setup, ids: Vec<String>) -> Self {
         let src = device_source(&s);
@@ -145,18 +163,86 @@ fn it_is_asked_again_when_the_record_is_finished() {
     assert!(matches!(account.finish(action, signatures), Err(Failure::Unavailable(why)) if why.starts_with(NOT)));
 }
 
-/// Nobody else has an app on it, so a new library has its queue from the first day, home or none.
+/// Another app can share the only device's key. A home that has kept readers since the library was made has met it, so a new
+/// library has its queue from the first day; without a home nobody can say.
 #[test]
-fn the_only_device_waits_for_no_list() {
+fn the_only_device_waits_for_a_list_too() {
     let mut w = World::new(&[("Phone", 31, "write")]);
-    let first = w.queue().unwrap();
-    // This app's own row from before it was updated says nothing of this build; another app under its key does.
+    assert_eq!(w.queue(), Err(NOT.into()), "no home has said");
     w.e.set_app("Reader", "2.0");
-    w.listed(HOUR, &[Some(0)]);
-    w.queue().unwrap();
+    // This app's own row from before it was updated says nothing of this build; another app under its key does.
+    let founded = w.now - T0 + 25 * HOUR;
+    w.listed(founded, &[Some(0)]);
+    let first = w.queue().unwrap();
     w.e.set_app("Player", "1.0");
     assert_eq!(w.queue(), Err(NOT.into()));
-    assert_ne!(w.shown()["revision"], json!(first));
+    // An app without a name can't tell which row is its own.
+    w.e.set_app("", "");
+    assert_eq!(w.queue(), Err(NOT.into()));
+    assert_eq!(w.shown()["revision"], json!(first));
+
+    // A home that began later can have missed one that hasn't called since.
+    w.e.set_app("Reader", "2.0");
+    w.listed(HOUR, &[Some(READS)]);
+    assert_eq!(w.queue(), Err(NOT.into()));
+    w.listed(IN_USE_MS + HOUR, &[Some(READS)]);
+    w.queue().unwrap();
+    // And a list a day old says nothing of today.
+    w.now += LIST_FRESH_MS;
+    w.e.advance(w.now).unwrap();
+    assert_eq!(w.queue(), Err(NOT.into()));
+}
+
+/// Reading the library gives nobody its queue to change.
+#[test]
+fn who_only_reads_sets_no_queue() {
+    let mut w = World::new(&[("Phone", 31, "read"), ("Tablet", 32, "write")]);
+    w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
+    for level in [Level::Write, Level::Propose] {
+        let refused = w.begin("setQueue", json!({"items": [], "expect": null}), level).err().unwrap();
+        assert_ne!(refused, NOT, "for want of access, whoever reads it");
+    }
+}
+
+/// Without a home only the host can know that no other program opens the library.
+#[test]
+fn a_library_without_a_home_asks_its_host() {
+    let mut f = create(&[SAVED]);
+    let id = f.host.identity(31);
+    admit(&mut f, &id, "Phone", "device", terms_for(&[(SAVED, "write")]), terms_for(&[(SAVED, "write")]));
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    let mut e = member_engine(&f, &f.host, &src, &id, NOW);
+    assert!(!e.every_app_reads(QUEUES));
+    e.set_only_program(true);
+    assert!(e.every_app_reads(QUEUES));
+    assert!(!e.every_app_reads(READS + 1), "what this build doesn't read itself");
+}
+
+/// An app from before the rule asks nobody when it says yes to a suggestion, and an agent can't tell whether one is there.
+/// So the first queue is a person's. From then on every app has met one, and an agent may suggest the next.
+#[test]
+fn the_first_queue_is_never_a_suggestion() {
+    let mut w = World::with_agent();
+    let order = json!({"items": ["a"], "expect": null});
+    let grouped = json!({"children": [{"kind": "setQueue", "payload": order}]});
+    assert_eq!(w.begin("setQueue", order.clone(), Level::Propose).err(), Some(NOT.into()));
+    assert_eq!(w.begin("colophon.suggest", grouped.clone(), Level::Propose).err(), Some(NOT.into()));
+    w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
+    let first = w.queue().unwrap();
+    w.begin("colophon.suggest", json!({"children": [{"kind": "setQueue", "payload": {"items": [], "expect": first}}]}), Level::Propose).unwrap();
+
+    // The agent: its write is refused, since nobody tells it who follows the library, and its tool call is a suggestion.
+    let mut agent = member_engine(&w.s.f, &w.s.f.host, &w.src, &w.ids[1], w.now);
+    let next = json!({"items": [], "expect": first});
+    let refused = agent.begin_write(SAVED, "setQueue", next.clone(), Level::Write, w.s.f.host.fresh()).unwrap();
+    assert_eq!(refused.err().unwrap().reason, NOT);
+    let called = agent.begin_tool_call(&format!("{SAVED}__setQueue"), next, Some("r-1"), w.s.f.host.fresh()).unwrap();
+    let Outcome::Success { value: ToolCall::Sign(pending), .. } = called else { panic!("refused") };
+    let signatures = w.s.f.host.sign(pending.steps());
+    agent.finish_tool_call(pending, signatures).unwrap();
+    let Outcome::Success { value, .. } = agent.query(SAVED, "queue", json!({})).unwrap() else { panic!("no answer") };
+    assert_eq!(value["value"]["revision"], json!(first), "nothing changes until somebody says yes");
 }
 
 #[test]
@@ -173,7 +259,11 @@ fn a_tool_call_an_import_and_a_yes_to_a_suggestion_wait_too() {
     assert_eq!(reason, NOT);
     assert!(w.e.account().tool_ledger().is_empty(), "the request ID is free again");
 
-    // Suggesting shows nothing as fact: anyone may, and the yes is what waits.
+    // With a queue there, suggesting shows nothing as fact: the yes is what waits.
+    w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
+    let first = w.queue().unwrap();
+    let order = json!({"items": [], "expect": first});
+    w.listed(2 * IN_USE_MS, &[Some(READS), Some(0)]);
     let action = w.begin("setQueue", order.clone(), Level::Propose).unwrap();
     let suggested = w.finish(action).unwrap();
     let grouped = json!({"children": [{"kind": "setQueue", "payload": order}]});
@@ -191,7 +281,9 @@ fn a_tool_call_an_import_and_a_yes_to_a_suggestion_wait_too() {
 
     // Everyone was updated: the same steps go through.
     w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
-    let Outcome::Success { value: ToolCall::Sign(pending), .. } = call(&mut w) else { panic!("refused") };
+    let seed = w.s.f.host.fresh();
+    let begun = w.e.begin_tool_call(&tool, order.clone(), Some("r-1"), seed).unwrap();
+    let Outcome::Success { value: ToolCall::Sign(pending), .. } = begun else { panic!("refused") };
     // Finished after somebody older came back, it lets the request ID go as any refusal does.
     w.listed(2 * IN_USE_MS, &[Some(READS), Some(0)]);
     let signatures = w.s.f.host.sign(pending.steps());
@@ -211,7 +303,13 @@ fn an_import_waits_like_a_write() {
     // What moves: a queue of another library, by its only device.
     let mut from = World::new(&[("Phone", 41, "write")]);
     from.write("capture", json!({"id": "a", "title": "One"})).unwrap();
-    from.queue().unwrap();
+    from.listed(from.now - T0 + 25 * HOUR, &[Some(READS)]);
+    let first = from.queue().unwrap();
+    // One that was suggested and accepted, and one that answers an order that isn't there.
+    let action = from.begin("setQueue", json!({"items": [], "expect": first}), Level::Propose).unwrap();
+    let suggested = from.finish(action).unwrap();
+    from.write("colophon.accept", json!({"proposals": [suggested]})).unwrap();
+    from.write("setQueue", json!({"items": ["a"], "expect": suggested, "resolves": ["0".repeat(32)]})).unwrap();
     let brought = from.e.account().admitted_operations().unwrap();
 
     let mut f = create_v(&[SAVED], 1);
@@ -232,20 +330,149 @@ fn an_import_waits_like_a_write() {
     authority.store_account(&f.account);
     let sim = SimHome::new(&f, &home, "https://home.example", f.account.now_ms());
     let mut w = World::over(Setup { f, home, sim, authority }, ids);
-    let batches = brought.iter().map(|op| w.e.account().import_operation(op, &Default::default()).unwrap().unwrap());
-    let batch = batches.into_iter().find(|batch| batch.children[0].kind == "setQueue").unwrap();
+    let batches = brought.iter()
+        // The yes itself doesn't move: what it accepted does.
+        .filter_map(|op| w.e.account().import_operation(op, &Default::default()).ok().flatten());
+    let queues: Vec<_> = batches.into_iter().filter(|batch| batch.children[0].kind == "setQueue").collect();
+    assert_eq!(queues.len(), 3);
     for (tablet, taken) in [(0, false), (READS, true)] {
         w.listed(2 * IN_USE_MS, &[Some(READS), Some(tablet)]);
-        let seed = w.s.f.host.fresh();
-        match w.e.begin_import(SAVED, &batch, seed).unwrap() {
-            Ok(action) => {
-                w.finish(action).unwrap();
-                assert!(taken);
+        for batch in &queues {
+            let seed = w.s.f.host.fresh();
+            match w.e.begin_import(SAVED, batch, seed).unwrap() {
+                Ok(action) => {
+                    w.finish(action).unwrap();
+                    assert!(taken);
+                }
+                Err(denial) => assert_eq!((denial.reason.as_str(), taken), (NOT, false)),
             }
-            Err(denial) => assert_eq!((denial.reason.as_str(), taken), (NOT, false)),
         }
         assert_eq!(w.shown()["revision"].is_string(), taken);
     }
+    // The format doesn't change with it: a newcomer to a 1.0 library is asked for no more than before.
+    const { assert!(QUEUES > V1_ASKS) };
+    assert_eq!(w.e.library_needs(), V1_ASKS);
+}
+
+/// The module as it was before it had a queue: it passes over the kind, and notes that it did.
+struct NoQueue;
+struct NoQueueState(Box<dyn ModuleState>);
+const LATER: &str = "setQueueLater";
+impl DomainModule for NoQueue {
+    fn namespace(&self) -> &'static str { SAVED }
+    fn display_name(&self) -> &'static str { "Saved" }
+    fn write_phrase(&self, _: &str) -> Option<&'static str> { None }
+    fn contribution_names(&self, _: &str) -> (&'static str, &'static str) { ("item", "items") }
+    fn operations(&self) -> Vec<Spec> {
+        ReadingSaved.operations().into_iter().filter(|spec| spec.name != "setQueue").collect()
+    }
+    fn queries(&self) -> Vec<Spec> { ReadingSaved.queries() }
+    fn new_state(&self) -> Box<dyn ModuleState> { Box::new(NoQueueState(ReadingSaved.new_state())) }
+    fn restore_state(&self, _: &str) -> colophon_core::Result<Box<dyn ModuleState>> { unreachable!() }
+    fn fold(&self, _: &[AdmittedOperation]) -> Value { unreachable!() }
+}
+impl ModuleState for NoQueueState {
+    fn clone_box(&self) -> Box<dyn ModuleState> { Box::new(Self(self.0.clone_box())) }
+    fn apply(&mut self, op: &AdmittedOperation, author: &AuthorContext, baseline: bool) {
+        let mut op = op.clone();
+        if op.kind == "setQueue" {
+            op.kind = LATER.into();
+        }
+        self.0.apply(&op, author, baseline);
+    }
+    fn query(&self, name: &str, args: &Value) -> colophon_core::Result<Value> { self.0.query(name, args) }
+    fn identity_exists(&self, category: &str, id: &str) -> bool { self.0.identity_exists(category, id) }
+    fn checkpoint(&self) -> colophon_core::Result<Box<RawValue>> {
+        let stored = self.0.checkpoint()?.get().replace(LATER, "setQueue");
+        Ok(RawValue::from_string(stored).unwrap())
+    }
+}
+
+/// An app that held the queue's records before it could show them shows them once it is updated, from what it has stored.
+#[test]
+fn an_updated_app_shows_the_queue_it_had_passed_over() {
+    let mut w = World::new(&[("Phone", 31, "write"), ("Tablet", 32, "write")]);
+    w.write("capture", json!({"id": "a", "title": "One"})).unwrap();
+    w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
+    let first = w.queue().unwrap();
+    let open = |modules, saved: Option<&Saved>| {
+        let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(modules);
+        let who = Identity::Member(w.ids[1].clone());
+        let mut e = Engine::open(w.src.clone(), w.src.listing(), who, options, saved, w.now).unwrap();
+        let steps = e.begin_unlock_epochs();
+        e.finish_unlock_epochs(w.s.f.host.answer_epochs(&w.ids[1], steps)).unwrap();
+        e
+    };
+    let look = |e: &Engine<MemSource>, query: &str| {
+        let Outcome::Success { value, .. } = e.query(SAVED, query, json!({})).unwrap() else { panic!("no answer") };
+        value["value"].clone()
+    };
+    let mut older = open(ModuleRegistry::default().with(&NoQueue), None);
+    assert_eq!(look(&older, "queue")["revision"], Value::Null);
+    let saved = older.save([7; 32]).unwrap();
+    let updated = open(data_modules::registry(), Some(&saved));
+    assert_eq!(*updated.open_mode(), OpenMode::Resumed);
+    assert_eq!(look(&updated, "queue"), w.shown());
+    assert_eq!(look(&updated, "queue")["revision"], json!(first));
+}
+
+/// A third member is asked as ever beside a key of this program.
+#[test]
+fn a_key_of_this_program_answers_for_no_other_member() {
+    let mut w = World::new(&[("Phone", 31, "write"), ("Tablet", 32, "write"), ("Mac", 33, "write")]);
+    w.e.set_own_keys([w.ids[1].clone()]);
+    w.listed(2 * IN_USE_MS, &[Some(READS), None, None]);
+    assert_eq!(w.queue(), Err(NOT.into()), "the third never called");
+    w.listed(2 * IN_USE_MS, &[Some(READS), None, Some(QUEUES - 1)]);
+    assert_eq!(w.queue(), Err(NOT.into()), "the third is older");
+    w.listed(2 * IN_USE_MS, &[Some(READS), None, Some(READS)]);
+    w.queue().unwrap();
+}
+
+/// Two devices replace the same order at once: whichever each hears of first, both show the same one, and both keep the
+/// other aside.
+#[test]
+fn two_orders_at_once_settle_alike_everywhere() {
+    let mut w = World::new(&[("Phone", 31, "write"), ("Tablet", 32, "write")]);
+    w.listed(2 * IN_USE_MS, &[Some(READS), Some(READS)]);
+    w.write("capture", json!({"id": "a", "title": "One"})).unwrap();
+    let first = w.queue().unwrap();
+    // The tablet has its own copy of all that, and the home's list.
+    let copy = MemSource::new();
+    for path in w.src.listing() {
+        copy.put(&path, w.src.get(&path).unwrap());
+    }
+    let mut tablet = member_engine(&w.s.f, &w.s.f.host, &copy, &w.ids[1], w.now);
+    let seq = tablet.account().head().0;
+    let rows: Vec<Value> = w.ids.iter()
+        .map(|id| json!({"signer": format!("member:{id}"), "app": "Reader", "version": "1.0", "reads": READS, "seq": seq, "at": w.now - MINUTE}))
+        .collect();
+    let home = w.s.home.clone();
+    let mut wire = Keeping(&mut w.s.sim, Some(json!({"since": w.now - 2 * IN_USE_MS, "readers": rows})));
+    assert!(sync_pass(&mut tablet, &copy, &home, &mut wire, &w.s.f.host, w.now).is_empty());
+
+    let order = |e: &mut Engine<MemSource>, host: &mut Host, items: Value| {
+        let action = e.begin_write(SAVED, "setQueue", json!({"items": items, "expect": first}), Level::Write, host.fresh()).unwrap().unwrap();
+        let signatures = host.sign(action.steps());
+        e.finish_write(action, signatures).unwrap().stores
+    };
+    let (here, there) = (order(&mut w.e, &mut w.s.f.host, json!([])), order(&mut tablet, &mut w.s.f.host, json!(["a", "b"])));
+    // Each stored its own first, and now hears of the other's.
+    for (e, src, own, other) in [(&mut w.e, &w.src, &here, &there), (&mut tablet, &copy, &there, &here)] {
+        src.publish_stores(own);
+        e.refresh(src.listing()).unwrap();
+        src.publish_stores(other);
+        e.refresh(src.listing()).unwrap();
+    }
+    let look = |e: &Engine<MemSource>, query: &str, args: Value| {
+        let Outcome::Success { value, .. } = e.query(SAVED, query, args).unwrap() else { panic!("no answer") };
+        value["value"].clone()
+    };
+    let aside = |e: &Engine<MemSource>| look(e, "conflicts", json!({"object": "queue"}))["rows"].clone();
+    assert_eq!(look(&w.e, "queue", json!({})), look(&tablet, "queue", json!({})));
+    assert_ne!(look(&w.e, "queue", json!({}))["revision"], json!(first));
+    assert_eq!(aside(&w.e), aside(&tablet));
+    assert_eq!(aside(&tablet).as_array().unwrap().len(), 1);
 }
 
 /// A computer holds more than one key of a library: the program that calls with each of them is this one.
@@ -254,11 +481,12 @@ fn the_other_keys_this_program_holds_are_no_other_app() {
     let mut w = World::new(&[("Phone", 31, "write"), ("Tablet", 32, "write")]);
     w.e.set_app("Reader", "2.0");
     let tablet = w.ids[1].clone();
+    let founded = w.now - T0 + 25 * HOUR;
+    w.listed(founded, &[Some(READS), Some(0)]);
     assert_eq!(w.queue(), Err(NOT.into()));
     w.e.set_own_keys([tablet]);
     w.queue().unwrap();
     // What another app said under one of them counts as ever.
-    w.listed(HOUR, &[Some(READS), Some(0)]);
     w.queue().unwrap();
     w.e.set_app("Player", "1.0");
     assert_eq!(w.queue(), Err(NOT.into()));

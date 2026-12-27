@@ -715,6 +715,8 @@ pub struct State {
     app: (String, String),
     /// The other keys this program holds here ([`Engine::set_own_keys`]).
     own_keys: BTreeSet<String>,
+    /// No other program opens this copy of the library ([`Engine::set_only_program`]).
+    only_program: bool,
 }
 
 /// A home's part of [`CannotFollow`]: the entry held, and the first and last pass that ended there.
@@ -1357,6 +1359,12 @@ impl<S: RecordSource> Engine<S> {
         self.exchange.own_keys = ids.into_iter().collect();
     }
 
+    /// Say that no other program opens this copy of the library: it is in a folder of this program alone. Never where apps
+    /// share a device's library, since one of them can be older than this one.
+    pub fn set_only_program(&mut self, only: bool) {
+        self.exchange.only_program = only;
+    }
+
     /// What the homes noted of who follows the library, one row per key and app (its newest), and
     /// since when the home that began last has kept them. None when no home has said.
     pub fn listed_readers(&self) -> Option<Listed> {
@@ -1494,28 +1502,30 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Whether every app on the library is known to read what asks for `level`, so that a record older ones wouldn't show
-    /// may be written ([`crate::domain::DomainModule::read_since`]). As [`Engine::may_pack`], with three differences. This
+    /// may be written ([`crate::domain::DomainModule::read_since`]). As [`Engine::may_pack`], with two differences. This
     /// app reads what this build does, under each key it holds ([`Engine::set_own_keys`]), whatever its last call said
-    /// before it was updated. A key that only brings records in shows nothing, so it needn't have called. And where that
-    /// leaves no other member there is nobody a list could name but another app under a key: one that said less in the last
-    /// [`readers::IN_USE_MS`] still counts, and no list is waited for. So a new library has its queue from the first day.
+    /// before it was updated. And where no other key is a member, a home that has kept readers since the library was made has
+    /// met every app there is, so a new library has its queue from the first day. Without a home nobody can say who else
+    /// opens the library: then only a host that knows ([`Engine::set_only_program`]) makes this true, and only for its own keys.
     pub fn every_app_reads(&self, level: u32) -> bool {
         if level > readers::READS {
             return false;
         }
         let me = self.account.identity().id();
         let own = |id: &str| id == me || self.exchange.own_keys.contains(id);
-        let known = |m: &crate::v05::account::MemberInfo| own(&m.member.id) || readers::brings_in(&self.account, m);
+        let known = |m: &crate::v05::account::MemberInfo| own(&m.member.id);
+        if self.account.homes().is_empty() {
+            return self.exchange.only_program && readers::only(&self.account, known);
+        }
+        let app = &self.exchange.app.0;
         let mut listed = self.listed_readers();
         for row in listed.iter_mut().flat_map(|l| &mut l.readers) {
-            if row.app == self.exchange.app.0 && row.signer.split_once(':').is_some_and(|(_, id)| own(id)) {
+            // An app without a name can't be told from another one.
+            if !app.is_empty() && row.app == *app && row.signer.split_once(':').is_some_and(|(_, id)| own(id)) {
                 row.reads = readers::READS;
             }
         }
-        if readers::only(&self.account, known) {
-            return !listed.is_some_and(|l| readers::an_older_one_was_here(&self.account, &l.readers, level));
-        }
-        self.lists_are_fresh() && listed.is_some_and(|l| readers::all_read(&self.account, &l, level, known))
+        self.lists_are_fresh() && listed.is_some_and(|l| readers::apps_read(&self.account, &l, level, known))
     }
 
     /// Whether every home's list is held and no older than [`readers::LIST_FRESH_MS`].

@@ -51,6 +51,9 @@ pub const QUEUES: u32 = 8;
 /// start of the detail of a refused finish.
 pub const NOT_READ_BY_ALL: &str = "notReadByAll: some app or device on this library is too old for this change, or hasn't \
 said that it can read it. Open and update each of them, then try again";
+/// Why a first record of such a kind is not taken as a suggestion.
+pub const NOT_SUGGESTED_FIRST: &str = "the first one is the person's own to make, in an app that can tell whether every other \
+app here reads it. After that one can be suggested";
 /// What a reader of the packed storage format says at least: every build that says anything reads it.
 pub const PACKS: u32 = 2;
 /// The request header a build says this in: `<reads>; <app>/<version>`, or `<reads>` alone. A home
@@ -67,6 +70,8 @@ pub const STUCK_MS: i64 = 3_600_000;
 const REPLACED_MS: i64 = 7 * 86_400_000;
 /// How long a version counts as in use after its last call.
 pub const IN_USE_MS: i64 = 30 * 86_400_000;
+/// How long after a library was made its home may begin to keep readers and still have met every app on it.
+const FOUNDING_MS: i64 = 3_600_000;
 /// How old a home's list may be for a host to write a storage format by it ([`devices_read`]).
 pub const LIST_FRESH_MS: i64 = 86_400_000;
 /// How far ahead of this device's clock a call may be dated and still count: clocks differ a little.
@@ -685,14 +690,22 @@ pub fn any_in_use(left: &[LeftBehind], listed: Option<&Listed>, now: i64) -> boo
 /// the home's clock with the one of the device that let the member in ([`since_joined`]). `listed` is a list no
 /// older than [`LIST_FRESH_MS`]: a member let in since may be missing here too.
 pub fn devices_read(account: &Account, listed: &Listed, level: u32) -> bool {
-    all_read(account, listed, level, |_| false)
+    all_read(account, listed, level, |_| false, false)
 }
 
-/// [`devices_read`], where a member that `known` answers for need not have called. What it said still counts.
-pub(crate) fn all_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool) -> bool {
+/// [`devices_read`], where a member that `known` answers for need not have called. What it said still counts. A home that has
+/// kept readers since the library was made has met every app of a library that nobody but `known` is a member of.
+pub(crate) fn apps_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool) -> bool {
+    let founded = Asked::of(account).issued(1);
+    let since_founded = only(account, &known) && founded.is_some_and(|at| listed.since <= at.saturating_add(FOUNDING_MS));
+    all_read(account, listed, level, known, since_founded)
+}
+
+/// `complete`: the list has everyone there ever was, however short it was kept.
+fn all_read(account: &Account, listed: &Listed, level: u32, known: impl Fn(&MemberInfo) -> bool, complete: bool) -> bool {
     let now = account.now_ms();
     let until = noted_until(listed, now);
-    if until.saturating_sub(listed.since) < IN_USE_MS {
+    if !complete && until.saturating_sub(listed.since) < IN_USE_MS {
         return false;
     }
     let calls: Vec<(&Row, i64)> =
@@ -711,23 +724,9 @@ pub(crate) fn all_read(account: &Account, listed: &Listed, level: u32, known: im
     })
 }
 
-/// Whether nobody but `known` is a member of the library: then only a key could have another app on it.
+/// Whether nobody but `known` is a member of the library.
 pub(crate) fn only(account: &Account, known: impl Fn(&MemberInfo) -> bool) -> bool {
     current(account).iter().all(known)
-}
-
-/// Whether a member is only there to bring records in: a key for a few days that shows nobody anything.
-pub(crate) fn brings_in(account: &Account, member: &MemberInfo) -> bool {
-    account.record_authority().member(&member.member.id).is_some_and(|m| m.terms.import())
-}
-
-/// Whether an app that said it reads less than `level` was here within [`IN_USE_MS`], under a key that still has access.
-pub(crate) fn an_older_one_was_here(account: &Account, rows: &[Row], level: u32) -> bool {
-    let now = account.now_ms();
-    let here: BTreeSet<String> = current(account).into_iter().map(|m| format!("member:{}", m.member.id))
-        .chain(keys(account).into_iter().map(|(id, _)| format!("controller:{id}")))
-        .collect();
-    rows.iter().any(|r| r.reads < level && now.saturating_sub(r.at) < IN_USE_MS && here.contains(&r.signer))
 }
 
 /// Whether `me` may read a home's list ([`super::inbox::may_answer_requests`]: the library's keys

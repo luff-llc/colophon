@@ -125,13 +125,16 @@
   summary: >-
     A record of a kind that older apps don't know is written only once every app on the library is known to read it, so no
     device shows the library without it. The first is the listening queue of saved articles. The refusal says so
-    (`notReadByAll`), before anything is signed. Making a suggestion waits for nobody; the yes to it does.
+    (`notReadByAll`), before anything is signed. The first one is never a suggestion. After it a suggestion waits for
+    nobody, and the yes to it does.
   surfaces: [library, saved]
   interactions:
     - trigger: Change the listening queue while a device in use has an older app
       result: Nothing is written, and the reason says to update each app
-    - trigger: Change it on the library's only device
+    - trigger: Change it on a new library's only device, once its home has said that no other app is there
       result: It is written at once
+    - trigger: An agent suggests the first queue
+      result: It is refused, and the reason says a person makes the first one
   states: [every app reads it, an older app in use, not known yet]
   settings: []
   data: {reads: [readers noted by the homes], writes: [reading.saved setQueue]}
@@ -145,8 +148,8 @@
     core:
       status: implemented
       source: [crates/colophon-core/src/domain.rs#read_since, crates/colophon-core/src/v05/engine/exchange.rs#every_app_reads]
-      tests: [crates/colophon-core/tests/v05_engine_read_by_all.rs#a_queue_waits_until_every_app_is_known_to_read_it, crates/colophon-core/tests/v05_engine_read_by_all.rs#a_tool_call_an_import_and_a_yes_to_a_suggestion_wait_too]
-    cli: {status: implemented, source: [crates/colophon-cli/src/words.rs], tests: []}
+      tests: [crates/colophon-core/tests/v05_engine_read_by_all.rs#a_queue_waits_until_every_app_is_known_to_read_it, crates/colophon-core/tests/v05_engine_read_by_all.rs#a_tool_call_an_import_and_a_yes_to_a_suggestion_wait_too, crates/colophon-core/tests/v05_engine_read_by_all.rs#the_only_device_waits_for_a_list_too, crates/colophon-core/tests/v05_engine_read_by_all.rs#the_first_queue_is_never_a_suggestion]
+    cli: {status: implemented, source: [crates/colophon-cli/src/words.rs, crates/colophon-cli/src/host.rs], tests: [crates/colophon-cli/tests/rehearsal.rs#the_listening_queue_is_the_same_after_a_move]}
     swift: {status: partial, source: [swift/Sources/ColophonSession/SessionWorker.swift], tests: []}
     kotlin: {status: partial, source: [], tests: []}
     js: {status: partial, source: [], tests: []}

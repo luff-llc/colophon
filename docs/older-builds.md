@@ -35,10 +35,27 @@ read it. Raise `READS`, name the level as `QUEUES` does (`setQueue`, the listeni
 the module's `read_since`. The engine does the rest for a write, a tool call, an import and the acceptance of a suggestion, in
 every language: it refuses with `notReadByAll`, before anything is signed and again at the finish, unless
 `Engine::every_app_reads` says yes. That is the rule of `devices_read` below, so a library with several devices waits until its
-homes have kept readers for 30 days, and a device that hasn't seen its home for a day waits for it. Where this device is the
-only member it needs no list. Another key that the same program calls with counts as this device (`Engine::set_own_keys`; the
-CLI names the keys in its folder), and a key that only brings records in shows nothing, so nobody waits for it to call. Making a suggestion waits for nobody: an agent can't
-read who follows the library, and what waits shows nowhere as fact. An app from before the rule can still say yes to one. A move into a library where somebody is older stops at that
+homes have kept readers for 30 days, and a device that hasn't seen its home for a day waits for it. What else it knows:
+
+- This app reads what this build does, whatever its last call said before it was updated. An app without a name can't tell
+  which row of the list is its own, so its old row counts.
+- Another key that the same program calls with counts as this device (`Engine::set_own_keys`; the CLI names the keys in its
+  folder that it can sign with).
+- Where this device is the only member, another app can still share its key. A home that has kept readers since the library was
+  made (within an hour of its first entry) has met every app there is, so a new library needn't wait the 30 days, only for the
+  first list. Without a home nobody can say, so it stays refused, unless the host states that no other program opens this copy
+  (`Engine::set_only_program`). The CLI states it. An app never may where apps share a device's library.
+- A key that only brings records in is waited for like any other.
+
+The first such record in a section can't be suggested: an app from before the rule asks nobody when it takes the yes, and an
+agent can't read who follows the library. Once the library holds one, every app has met it, and suggesting another waits for
+nobody, since what waits shows nowhere as fact. The yes to it is asked again.
+
+Two limits, both on purpose. The list is the home's word, as it is for `may_pack`: a home that lies can make an older app show
+less, never read or change more. And a member that never calls its home holds such a record back until somebody removes it. The
+refusal doesn't name who; the library's list of devices does (`left_behind`).
+
+A move into a library where somebody is older stops at that
 record with the same reason; run again once they are updated, it goes on. `library_needs` doesn't ask a newcomer for such a
 level: an older app that joins opens the library and keeps the records, shows everything else, and holds back only the next
 record of that kind.

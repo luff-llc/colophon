@@ -1301,16 +1301,25 @@ impl Derived {
         let Some(module) = self.auth.modules().module(ns).filter(|_| self.auth.kinds(ns).is_none()) else {
             return 0;
         };
-        if kind == suggest::KIND || kind == crate::imports::BATCH_KIND {
-            let children = payload["children"].as_array().into_iter().flatten();
-            return children.filter_map(|child| child["kind"].as_str()).map(|kind| module.read_since(kind)).max().unwrap_or(0);
-        }
-        module.read_since(kind)
+        most_asked(&|kind| module.read_since(kind), kind, payload)
     }
-    /// The same of what accepting `proposals` writes.
+    /// The same of what accepting `proposals` writes. One that isn't held could hold anything.
     pub(super) fn acceptance_asks(&self, ns: &str, proposals: &[String]) -> u32 {
-        let named = self.judgement.proposals.iter().filter(|p| p.namespace == ns && proposals.contains(&p.id));
-        named.map(|p| self.asks_of_readers(ns, &p.kind, &p.payload)).max().unwrap_or(0)
+        proposals.iter().map(|id| {
+            let held = self.judgement.proposals.iter().find(|p| p.namespace == ns && p.id == *id);
+            held.map_or(crate::v05::readers::READS, |p| self.asks_of_readers(ns, &p.kind, &p.payload))
+        }).max().unwrap_or(0)
+    }
+    /// Whether the library has a record in `ns` that asks as much of its readers already: who can't show it is no worse off
+    /// with a suggestion of another.
+    pub(super) fn holds_what_asks(&self, ns: &str, level: u32) -> bool {
+        let asks = |kind: &str, payload: &Value| self.asks_of_readers(ns, kind, payload) >= level;
+        self.judgement.proposals.iter()
+            .any(|p| p.namespace == ns && matches!(p.state, ProposalState::Accepted { .. }) && asks(&p.kind, &p.payload))
+            || self.judgement.records.iter()
+                .filter(|j| j.outcome == Outcome::Admitted && j.namespace.as_deref() == Some(ns) && j.level != Some(Level::Propose))
+                .filter_map(|j| j.plaintext.as_deref())
+                .any(|plain| plain["kind"].as_str().is_some_and(|kind| asks(kind, &plain["payload"])))
     }
 
     /// Whether accepting `proposals` would accept the first suggestion of several records in `ns`.
@@ -2026,3 +2035,12 @@ impl Derived {
 #[cfg(test)]
 #[path = "effective_tests.rs"]
 mod effective_tests;
+
+/// The most that `kind` or any record it carries, at any depth, asks by `read_since`.
+fn most_asked(read_since: &dyn Fn(&str) -> u32, kind: &str, payload: &Value) -> u32 {
+    if kind != suggest::KIND && kind != crate::imports::BATCH_KIND {
+        return read_since(kind);
+    }
+    let children = payload["children"].as_array().into_iter().flatten();
+    children.filter_map(|child| Some(most_asked(read_since, child["kind"].as_str()?, &child["payload"]))).max().unwrap_or(0)
+}

@@ -2228,6 +2228,7 @@ fn a_running_server_answers_nothing_that_was_taken_from_it() {
 #[test]
 fn the_listening_queue_is_the_same_after_a_move() {
     let rig = Rig::new();
+    rig.world.borrow_mut().readers_since = Some(rig.clock.get());
     let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "reading.saved"]);
     let old = made["account"].as_str().unwrap();
     let write = |library: &str, kind: &str, payload: Value| {

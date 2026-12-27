@@ -1731,11 +1731,15 @@ impl Account {
             self.d.check_suggestion(namespace, &payload, &me)?;
         }
         let mut first_group = false;
-        // A suggestion shows nowhere as fact: what it holds is asked of whoever accepts it.
-        let mut asks_readers = match level {
-            Level::Propose => 0,
-            _ => self.d.asks_of_readers(namespace, kind, &payload),
-        };
+        let mut asks_readers = self.d.asks_of_readers(namespace, kind, &payload);
+        if level == Level::Propose && asks_readers > 0 {
+            // A suggestion shows nowhere as fact, and the yes to it is what waits. But an app from before the rule asks nobody
+            // when it takes the yes, and an agent can't tell whether one is there. So the first such record is never a suggestion.
+            if !self.d.holds_what_asks(namespace, asks_readers) {
+                return Ok(Err(crate::model::Denial::new("notReadByAll", readers::NOT_SUGGESTED_FIRST)));
+            }
+            asks_readers = 0;
+        }
         if kind == "colophon.accept" {
             let targets =
                 crate::v05::records::resolution_targets(&json!({"kind": kind, "payload": payload}))

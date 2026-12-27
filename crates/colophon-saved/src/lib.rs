@@ -1005,7 +1005,10 @@ impl SavedState {
                     self.bound_queues();
                     return Ok(());
                 }
-                self.resolve_queues(&arr(&p["resolves"]).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+                // What an agent suggests drops no order of the person's: nobody saw that when saying yes.
+                if o.origin != "ai" {
+                    self.resolve_queues(&arr(&p["resolves"]).iter().filter_map(Value::as_str).map(str::to_owned).collect::<Vec<_>>());
+                }
                 // The whole order is replaced: nothing of the one before stays beside it.
                 self.queue = attributed(o);
                 if let Some(queue) = self.queue.as_object_mut() {
