@@ -4,9 +4,11 @@
 #![deny(missing_docs)]
 
 pub mod import;
+pub mod host;
 mod item_index;
 mod order_index;
 mod queries;
+mod search;
 mod specs;
 mod validate;
 

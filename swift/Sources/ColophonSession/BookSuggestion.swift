@@ -149,6 +149,24 @@ extension LibrarySuggestion {
             show("publicationYear", as: "Published")
             show("pages", as: "Pages")
             show("catalogKey", as: "Catalog entry")
+            // The record that suggested the book. All of it is said, so nothing is accepted unseen.
+            switch fields["suggestedBy"] {
+            case .object(let source)?:
+                guard source.keys.allSatisfy({ ["ref", "label", "url"].contains($0) }), case .string(let label)? = source["label"],
+                      case .object(let ref)? = source["ref"], ref.count == 3, case .string(let from)? = ref["namespace"],
+                      case .string(let sort)? = ref["kind"], case .string(let record)? = ref["id"] else { break }
+                var said = "Suggested by — \(quoted(label)), \(quoted("\(from) \(sort) \(record)"))"
+                if let url = source["url"] {
+                    guard case .string(let address) = url else { break }
+                    said += " at \(quoted(address))"
+                }
+                review.append(said)
+                shown.insert("suggestedBy")
+            case .null? where kind == "editBook":
+                review.append("Suggested by — Remove")
+                shown.insert("suggestedBy")
+            default: break
+            }
         } else if kind == "addNote" || kind == "editNote" {
             show("text", as: "New text")
             if kind == "addNote" {
