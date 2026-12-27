@@ -2975,11 +2975,19 @@ import ColophonHosts
         let row = try #require(flow.devices.first { $0.id == tablet })
         try #require(row.keyID == key)
 
+        // The home takes the device's removal, whose rules still name the key, and refuses the rules without it.
         home.answer = { request in
-            guard request.method == .post, request.url.hasSuffix("/authority"), request.body.range(of: Data("key.remove".utf8)) != nil else { return nil }
+            guard request.method == .post, request.url.hasSuffix("/authority"),
+                  let sent = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any], let entries = sent["entries"] as? [[String: Any]],
+                  entries.contains(where: { entry in
+                      guard let body = (entry["body"] as? String).flatMap({ Data(base64Encoded: $0) }),
+                            let change = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+                      return change["law"] is [String: Any] && body.range(of: Data(key.utf8)) == nil
+                  }) else { return nil }
             return HttpAnswer(status: 403, headers: [], body: refusalBody("refused:notGranted"))
         }
         await flow.removeDevice(row)
+        try #require(home.requestLog.contains("ANSWERED " + home.base + "/authority"), "the home refused nothing")
         #expect(!flow.devices.contains { $0.id == tablet } && session.libraryKeys.contains { $0.id == key })
         #expect(flow.notice?.kind == .removedDeviceKeyStays(device: "Tablet", key: "Tablet", isLastOwner: false), "\(String(describing: flow.notice))")
         // Not by the name of the one other device that is left.
