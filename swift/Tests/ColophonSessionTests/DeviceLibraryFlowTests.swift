@@ -329,9 +329,12 @@ import ColophonHosts
         }
         // The yes, then a change the library refuses: that is a failed add, and the access stays.
         let refused = try DomainCommand(namespace: "reading.books", kind: "addBook", payload: ["id": "one"])
-        #expect(await flow.add(refused, askingPerson: true) == .failed)
+        let first = await flow.add(refused, askingPerson: true)
+        #expect(first == .failed)
         #expect(asked.questions.count == 3)
-        #expect(await flow.add(book) == .added)
+        // Also when the yes came while the app's entry was still being written, as here, right after opening.
+        let second = await flow.add(book)
+        #expect(second == .added, "\(flow.everydayUseWhyNot ?? "")")
         #expect(asked.questions.count == 3)
     }
 

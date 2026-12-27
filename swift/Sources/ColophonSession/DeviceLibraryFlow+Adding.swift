@@ -97,6 +97,9 @@ extension DeviceLibraryFlow {
                 guard asking, canAllow else { return (.needsAccess(canAllow: canAllow), side) }
                 guard await personAllows(space) else { return (.needsAccess(canAllow: true), side) }
                 mayWrite = true
+                // Right after opening, the app's entry may still be on its way, with the access the key had before this yes.
+                // Written behind it, it would leave the new collection out.
+                await keepEverydayUse(open)
                 // The library can have changed while the question was there.
                 guard session === open, !open.holdsWrites, side.libraryID == library,
                       (try? part.keychain.selected())?.account == library else { return (.unavailable, side) }
@@ -131,17 +134,27 @@ extension DeviceLibraryFlow {
     static func widen(to space: String, in session: ColophonSession, for app: String, with owner: any AsyncKeyProvider) async throws {
         await session.worker.useLibraryOwner(owner)
         do {
-            // Already declared, so this only widens what this device may change.
-            try await session.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")])
-            if let entry = try await session.worker.lawApp(nonce: app.lowercased()), entry.scope[space] != "write" {
-                let scope = entry.scope.merging([space: "write"]) { $1 }
-                try await session.performAct("app.access", arguments: everydayAccessArguments(account: entry.account, scope: scope))
+            // Another app's change, or a sync, can land in between. What is done already is not done again.
+            for attempt in 1...3 {
+                do {
+                    try await widenOnce(to: space, in: session, for: app)
+                    break
+                } catch SessionError.staleRevision where attempt < 3 { continue }
             }
         } catch {
             await session.worker.useLibraryOwner(NoOwnerHere())
             throw error
         }
         await session.worker.useLibraryOwner(NoOwnerHere())
+    }
+
+    private static func widenOnce(to space: String, in session: ColophonSession, for app: String) async throws {
+        // Already declared, so this only widens what this device may change.
+        try await session.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")])
+        if let entry = try await session.worker.lawApp(nonce: app.lowercased()), entry.scope[space] != "write" {
+            let scope = entry.scope.merging([space: "write"]) { $1 }
+            try await session.performAct("app.access", arguments: everydayAccessArguments(account: entry.account, scope: scope))
+        }
     }
 
     /// The SDK's question, and the person's answer. No window, a cancelled question or a failure is a no.
