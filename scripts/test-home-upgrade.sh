@@ -14,6 +14,10 @@
 # file this tree's home writes ("unknown checkpoint version"). To go back there, restore the
 # backup made before the upgrade.
 #
+# The client here is always the older release's, and it makes the library too. So a pass does not
+# show that a home can go back after a newer app has written to it: make a backup before moving a
+# real home, whatever this says.
+#
 #   scripts/test-home-upgrade.sh
 #
 # The older release. Nothing is asked of your own checkouts: the script exports the older ref
