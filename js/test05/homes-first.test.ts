@@ -77,6 +77,7 @@ test('a change the home refuses is not kept', async () => {
     await add('two');
     await settled();
 
+    // The sync took the home further than the last answer to an offer did: the next change is still offered first.
     const then = history();
     next = 'taken and refused';
     await refused('three');

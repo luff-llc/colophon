@@ -242,8 +242,11 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     private suspend fun keep(stores: List<Store>, owner: ColophonEngine, automatic: Boolean = false) {
         try {
             val homes = owner.run { it.homes() }
-            val known = engine?.run { it.homesHold() }.orEmpty() +
-                homes.mapNotNull { home -> tookOffer[owner.account to home.id]?.let { HomeHolds(home.id, it) } }
+            // The further of the two for each home: either one can be behind.
+            val synced = engine?.run { it.homesHold() }.orEmpty().associate { it.home to it.seq }
+            val known = homes.mapNotNull { home ->
+                listOfNotNull(synced[home.id], tookOffer[owner.account to home.id]).maxOrNull()?.let { HomeHolds(home.id, it) }
+            }
             val end = System.nanoTime() + HomeLimits.OFFER_TIME_MS * 1_000_000
             val waits = HashMap<String, Retry>()
             val result = owner.run { it.offerChange(stores, known) }.use { offer ->

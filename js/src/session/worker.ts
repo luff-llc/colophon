@@ -219,10 +219,13 @@ export class SessionWorker {
   private async keep(stores: readonly Store[], owner: ColophonEngine, automatic = false): Promise<void> {
     try {
       const homes = plain<Home[]>(owner.run(e => e.homes()));
-      const known = [...(this.engine?.run(e => e.homes_hold()) ?? []), ...homes.flatMap(h => {
-        const seq = this.took.get(`${owner.account} ${h.id}`);
-        return seq === undefined ? [] : [new glue.HomeHolds(h.id, seq)];
-      })];
+      // The further of the two for each home: either one can be behind.
+      const synced = new Map((this.engine?.run(e => e.homes_hold()) ?? []).map(h => [h.home, h.seq]));
+      const known = homes.flatMap(({ id }) => {
+        const [a, b] = [synced.get(id) ?? 0n, this.took.get(`${owner.account} ${id}`) ?? 0n];
+        const seq = a > b ? a : b;
+        return seq > 0n ? [new glue.HomeHolds(id, seq)] : [];
+      });
       const ends = AbortSignal.timeout(HomeLimits.offerTimeMs);
       const offer = owner.run(e => e.offer_change(stores.map(s => new glue.Store(s.path, s.bytes)), known));
       const waits = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
