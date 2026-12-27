@@ -237,7 +237,8 @@ public actor LibraryScheduler {
         let again = job.again
         job.again = nil
         jobs[key] = job
-        if let again { start(key, again); return }
+        // It was asked for while the job ran, so it runs whether or not the job listens to it, as it would have after the run.
+        if let again { start(key, again, explicit: true); return }
         guard !job.paused, case .after(let delay, let inBackground) = next, mode == .foreground || inBackground else { return }
         job.timerInBackground = inBackground
         job.timer = Task { [weak self] in
@@ -279,7 +280,7 @@ public actor LibraryScheduler {
         for (key, job) in jobs {
             if let trigger = job.deferred {
                 jobs[key]?.deferred = nil
-                start(key, trigger)
+                start(key, trigger, explicit: true)
             }
         }
     }
