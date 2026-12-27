@@ -1740,6 +1740,7 @@ function judge(s, e, evidence, now) {
   if (e.body.kind === "endSessions") return endSessions(s, e, world);
   if (e.body.kind === "library.combined") return combine(s, e, world);
   need(!RETIRED.includes(e.body.kind), "a kind a 1.0 library does not have");
+  need(e.body.kind !== "genesis", "a second first entry");
   if (e.body.kind === "keyring") return addSlots(s, e, world);
   if (e.body.kind === "vault") return newVault(s, e, world);
   // A later version may read it, if its signers may make it: then this reader goes no further.
