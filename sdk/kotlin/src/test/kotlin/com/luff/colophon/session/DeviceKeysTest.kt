@@ -22,6 +22,7 @@ import kotlin.test.fail
 class DeviceKeysTest {
     private val homeBase = "https://home-keys.test/v1/libraries/"
     private class PromptClosed : Exception("the person closed the prompt")
+    private class NoPasskeyHere : Exception("the passkey is on another device")
 
     /** A passkey that counts every system prompt: an assertion, or a PRF evaluation of its own. */
     private class Prompted(val key: TestPasskey, val prompts: AtomicInteger) : AsyncKeyProvider by key {
@@ -32,9 +33,13 @@ class DeviceKeysTest {
     }
 
     /** The phone's passkeys, stored and restored by descriptor as Credential Manager's are. */
-    private class Passkeys : LibraryPasskeys {
+    private class Passkeys(val made: MutableList<Prompted> = ArrayList()) : LibraryPasskeys {
         val prompts = AtomicInteger()
-        val made = ArrayList<Prompted>()
+        /** The one this device has, of all that were made; null: every one. */
+        var here: Prompted? = null
+        /** The credentials each prompt offered, where it offered several. */
+        val offered = ArrayList<List<ByteArray>>()
+        private fun isHere(key: Prompted) = here.let { it == null || it === key }
         /** The next passkey is made, but its first prompt after that is closed. */
         var closesNext = false
         override suspend fun register(account: String, name: String): RegisteredPasskey {
@@ -44,11 +49,23 @@ class DeviceKeysTest {
             return RegisteredPasskey(key, descriptor(key))
         }
         suspend fun descriptor(key: Prompted): ByteArray = OwnerPasskey.of(key.keyDescriptor())!!.registrationDescriptor()
-        override fun authenticator(): PasskeyAuthenticator = made.last().key.authenticator()
+        override fun authenticator(): PasskeyAuthenticator = (here ?: made.last()).let { mine -> object : PasskeyAuthenticator by mine.key.authenticator() {
+            override suspend fun getAmong(challenge: String, credentials: List<ByteArray>): PasskeyGet {
+                offered.add(credentials)
+                if (mine.closes) throw PromptClosed()
+                if (credentials.none { it.contentEquals(mine.key.credential) }) throw NoPasskeyHere()
+                return mine.key.authenticator().get(challenge, null)
+            }
+        } }
         override fun restore(descriptor: ByteArray): AsyncKeyProvider {
             val credential = Base64.getDecoder().decode(Json.obj(descriptor.decodeToString())!!.string("credential"))
-            return made.first { it.key.credential.contentEquals(credential) }
+            val key = made.first { it.key.credential.contentEquals(credential) }
+            return if (isHere(key)) key else object : AsyncKeyProvider by key {
+                override suspend fun assert(challenge: String, prfSalt: ByteArray?): KeyAssertion? = throw NoPasskeyHere()
+                override suspend fun prf(salt: ByteArray): SecretBytes? = throw NoPasskeyHere()
+            }
         }
+        override fun isMissing(error: Throwable) = error is NoPasskeyHere
         override fun isCancellation(error: Throwable) = error is PromptClosed
     }
 
@@ -178,6 +195,53 @@ class DeviceKeysTest {
             phone.forEach { it.close() }
             home.relay?.stop()
         }
+    }
+
+    /** The passkey an app came in with is gone, and the library has two others: only the person's answer says which one is here. */
+    @Test(timeout = 600_000)
+    fun ofSeveralPasskeysTheOneOnThisDeviceSigns() = runBlocking<Unit> {
+        val home = Home()
+        val all = Passkeys()
+        val taupe = App("Taupe", mutableListOf(), home.transport); val tawny = App("Tawny", mutableListOf(), home.transport)
+        try {
+            val first = taupe.launch(home.settings("Taupe"), all)
+            first.startNewLibrary(); first.addPasskey()
+            settle(first.open())
+            val here = Passkeys(all.made)
+            var second = tawny.launch(home.settings("Tawny"), here)
+            second.signInWithPasskey(first.page().libraryAddress!!)
+            settle(second.open())
+            val old = first.page().keys.single { it.kind == LibraryKey.Kind.PASSKEY }.id
+            repeat(2) { settle(first.open()); first.addPasskey(); assertEquals(null, first.notice.value) }
+            first.removeKey(old)
+            assertEquals(null, first.notice.value)
+            settle(first.open())
+            // This device has the older of the two; the newest is on another one.
+            val mine = all.made[1]; val newest = all.made[2]; val newestId = KeyCustody.keyId(newest)
+            here.here = mine
+            settle(second.open())
+            eventually("Tawny notes a passkey the library has") { tawny.notes.read()?.passkey == newestId }
+            assertTrue(here.offered.isEmpty(), "nobody is asked before a step needs the passkey")
+
+            // A closed prompt changes nothing, and after a relaunch too the next step offers them all again.
+            mine.closes = true
+            second.makeThisDeviceAKey()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.PasskeyCancelled, second.notice.value)
+            mine.closes = false
+            second = tawny.launch(home.settings("Tawny"), here)
+            second.makeThisDeviceAKey()
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, second.notice.value)
+            assertEquals(List(2) { listOf(newest, mine).map { k -> k.key.credential.toList() } }, here.offered.map { o -> o.map { it.toList() } })
+            // The one that answered is noted, so nobody is asked which again.
+            assertEquals(KeyCustody.keyId(mine), tawny.notes.read()?.passkey)
+            assertEquals(all.descriptor(mine).toList(), File(tawny.device.privateDirectory, "library-passkey.json").readBytes().toList())
+            settle(second.open())
+            second = tawny.launch(home.settings("Tawny"), here)
+            val prompts = mine.prompts.get()
+            second.replaceKey(newestId)
+            assertTrue(mine.prompts.get() > prompts, "the passkey here signs: ${second.notice.value}")
+            assertEquals(2, here.offered.size)
+        } finally { taupe.close(); tawny.close(); home.relay?.stop() }
     }
 
     @Test(timeout = 600_000)

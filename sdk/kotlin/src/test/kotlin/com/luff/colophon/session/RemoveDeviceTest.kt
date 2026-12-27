@@ -5,24 +5,27 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** A device that is also a key of the library loses the key with its place, at the real relay. */
 class RemoveDeviceTest {
+    private suspend fun PhonesAtAHome.sync(phone: PhonesAtAHome.Phone) = repeat(3) { pass(1000); phone.session.syncNow(); relay.tick() }
+    private suspend fun PhonesAtAHome.madeAKey(phone: PhonesAtAHome.Phone, address: String) {
+        phone.flow.start(); phone.flow.signInWithPasskey(address)
+        assertEquals<LibraryFlowNotice?>(null, phone.flow.notice.value)
+        sync(phone)
+        phone.flow.makeThisDeviceAKey()
+        assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, phone.flow.notice.value, "${phone.session.lastError} ${phone.session.state.value.phase}")
+        sync(phone)
+    }
+
     @Test(timeout = 300_000)
     fun aRemovedDeviceTakesItsKeyWithIt() = runBlocking<Unit> {
         val test = PhonesAtAHome("remove-device")
-        suspend fun sync(phone: PhonesAtAHome.Phone) = repeat(3) { test.pass(1000); phone.session.syncNow(); test.relay.tick() }
-        suspend fun PhonesAtAHome.Phone.madeAKey(address: String) {
-            flow.start(); flow.signInWithPasskey(address)
-            assertEquals<LibraryFlowNotice?>(null, flow.notice.value)
-            sync(this)
-            flow.makeThisDeviceAKey()
-            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.BecameKey, flow.notice.value, "${session.lastError} ${session.state.value.phase}")
-            sync(this)
-        }
+        suspend fun sync(phone: PhonesAtAHome.Phone) = test.sync(phone)
         try {
             val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet"); val pad = test.Phone("Pad"); val watch = test.Phone("Watch")
             val words = LibraryFlowWords("Taupe", "notes")
@@ -30,7 +33,7 @@ class RemoveDeviceTest {
             // Another key's lock is made again with each key that goes, which takes a prompt.
             phone.flow.addSecurityKey("Blue key")
             sync(phone)
-            tablet.madeAKey(address); pad.madeAKey(address); watch.madeAKey(address)
+            for (other in listOf(tablet, pad, watch)) test.madeAKey(other, address)
             sync(phone)
             fun device(name: String) = phone.flow.facts(phone.session.state.value).devices.singleOrNull { it.name.endsWith(name) }
             fun holds(key: String) = phone.session.libraryKeys.any { it.id == key }
@@ -76,6 +79,14 @@ class RemoveDeviceTest {
             assertEquals(listOf<Pair<String, String?>>(other.keyId!! to other.name), left())
             val stayed = phone.flow.facts(phone.session.state.value).removedDeviceKeys.single()
             assertTrue("Open Library > Keys" in words.removedDeviceKey(stayed) && "its device was removed" in words.key(stayed))
+            // Remove Key isn't offered for the last key that changes keys, so the way there is another key first.
+            val now = phone.session.state.value
+            val last = phone.flow.facts(now.copy(libraryOwnerSlots = listOf(setOf(other.keyId!!)))).removedDeviceKeys.single()
+            assertTrue("Add another key first" in words.removedDeviceKey(last), words.removedDeviceKey(last))
+            assertTrue("Add another key first" in words.notice(LibraryFlowNotice.RemovedDeviceKeyStays(other.name, last.name, isLastOwner = true)))
+            // A device that is in the library now holds its own key, whatever was removed under its ID before.
+            val again = now.members.single { it.id == other.id }.copy(revokedAt = null)
+            assertTrue(phone.flow.facts(now.copy(members = now.members + again)).removedDeviceKeys.isEmpty())
             // Where changes wait, so does its removal, and the page says until when.
             val own = phone.flow.facts(phone.session.state.value).keys.single { it.kind == LibraryKey.Kind.THIS_DEVICE }.id
             phone.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"$own"}}""")
@@ -93,6 +104,74 @@ class RemoveDeviceTest {
             assertTrue(left().isEmpty())
         } finally { test.close() }
     }
+
+    /** Another device makes the library's changes wait after a device was removed and before its key is: the person hears until when. */
+    @Test(timeout = 300_000)
+    fun aKeyWhoseRemovalHasToWaitIsSaid() = runBlocking<Unit> {
+        val test = PhonesAtAHome("remove-waits")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet"); val watch = test.Phone("Watch")
+            val address = test.library(phone)
+            test.sync(phone)
+            test.madeAKey(tablet, address); test.madeAKey(watch, address)
+            test.sync(phone); test.sync(tablet)
+            val lost = phone.flow.facts(phone.session.state.value).devices.single { it.name.endsWith("Watch") }
+            val veto = tablet.flow.facts(tablet.session.state.value).keys.single { it.kind == LibraryKey.Kind.THIS_DEVICE }.id
+            var came = false
+            phone.before = { r -> if (r.method == HttpMethod.POST && r.url.endsWith("/authority") && !came) {
+                came = true
+                // The home has the removal; before the phone goes on, the tablet's change reaches it.
+                phone.beforeTakingIn = { runBlocking {
+                    test.sync(tablet)
+                    tablet.session.performAct("delay.set", """{"seconds":3600,"veto":{"key":"$veto"}}""")
+                    test.sync(tablet)
+                    val held = phone.medium().listing().map { it.path }.toSet()
+                    val from = tablet.medium()
+                    phone.medium().write(from.listing().map { it.path }.filter { DeviceAuthority.contains(it) && it !in held }.map { MediumWrite(it, from.read(it)) })
+                } }
+            } }
+            phone.flow.removeDevice(lost.id)
+            phone.before = {}
+            assertTrue(came && phone.beforeTakingIn == null)
+            val waits = assertIs<LibraryFlowNotice.RemovedDeviceKeyWaits>(phone.flow.notice.value, "${phone.session.lastError}")
+            assertEquals(lost.name, waits.name)
+            assertTrue(assertNotNull(waits.untilMs) > test.now.get() + 3_000_000)
+            val page = phone.flow.facts(phone.session.state.value)
+            assertTrue(page.devices.none { it.id == lost.id })
+            assertEquals(listOf(true), page.removedDeviceKeys.map { it.isBeingRemoved })
+        } finally { test.close() }
+    }
+
+    /** A key that only shares a device's name is never removed with it: the person is told to look. */
+    @Test(timeout = 300_000)
+    fun aKeyWithOnlyADevicesNameStays() = runBlocking<Unit> {
+        val test = PhonesAtAHome("remove-by-name")
+        try {
+            val phone = test.Phone("Phone"); val tablet = test.Phone("Tablet")
+            val words = LibraryFlowWords("Taupe", "notes")
+            val address = test.library(phone)
+            test.sync(phone)
+            tablet.flow.start(); tablet.flow.signInWithPasskey(address)
+            test.sync(tablet); test.sync(phone)
+            fun page() = phone.flow.facts(phone.session.state.value)
+            val name = page().devices.single { !it.isThisDevice }.name
+            // An older key: it names no holder.
+            val older = SoftwareKeys()
+            phone.session.appointHomes(listOf(), AdditionalController(older, name, ColophonDevice.OWNER_ROLES))
+            test.sync(phone)
+            val key = page().keys.single { it.id == KeyCustody.keyId(older) }
+            val row = page().devices.single { !it.isThisDevice }
+            assertEquals(null to true, row.keyId to row.mayHoldKey)
+            assertTrue("may hold a key" in words.device(row) && words.confirmRemoveDevice(row).lines.any { "which stays" in it })
+            phone.flow.removeDevice(row.id)
+            assertEquals<LibraryFlowNotice?>(LibraryFlowNotice.RemovedDeviceMayHoldKey(name), phone.flow.notice.value, "${phone.session.lastError}")
+            assertTrue(page().devices.none { it.id == row.id } && phone.session.libraryKeys.any { it.id == key.id })
+            val left = page().removedDeviceKeys.single()
+            assertEquals(Triple(key.id, name, true), Triple(left.id, left.removedDevice, left.removedDeviceIsByName))
+            assertTrue("may still hold a key" in words.removedDeviceKey(left))
+        } finally { test.close() }
+    }
+
     /** A device and its key are two changes. When the second one asks who it leaves behind, going ahead does only that one. */
     @Test(timeout = 300_000)
     fun goingAheadWithTheKeyDoesNotRemoveTheDeviceAgain() = runBlocking<Unit> {

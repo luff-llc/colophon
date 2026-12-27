@@ -25,6 +25,10 @@
       "types": "./dist/server/index.d.ts",
       "import": "./dist/server/index.js"
     },
+    "./service-worker": {
+      "types": "./dist/service-worker/index.d.ts",
+      "import": "./dist/service-worker/index.js"
+    },
     "./listening": {
       "types": "./dist/listening/index.d.ts",
       "import": "./dist/listening/index.js"

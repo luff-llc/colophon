@@ -83,12 +83,16 @@ function loadConfig(argv, env) {
   provisionConfig(config.provision);
   clientAddressConfig(config.clientAddress);
   streamOptions(config.stream);
-  // Push notices: `push.apns` in the config file names the signing key's file, never the key.
+  // Push notices: `push.apns` and `push.web` in the config file name the signing key's file, never the key.
   let push;
   if (config.push !== undefined) {
-    const { keyFile, ...apns } = config.push?.apns ?? {};
-    if (typeof keyFile !== 'string' || apns.key !== undefined) throw new Error('push.apns needs keyFile, the path of the .p8 signing key');
-    push = { ...config.push, apns: { ...apns, key: readFileSync(keyFile, 'utf8') } };
+    push = { ...config.push };
+    for (const [name, what] of [['apns', 'the .p8 signing key'], ['web', 'the P-256 private key']]) {
+      if (push[name] === undefined) continue;
+      const { keyFile, ...settings } = push[name] ?? {};
+      if (typeof keyFile !== 'string' || settings.key !== undefined) throw new Error(`push.${name} needs keyFile, the path of ${what}`);
+      push[name] = { ...settings, key: readFileSync(keyFile, 'utf8') };
+    }
     pushConfig(push);
   }
   admissionOptions(config.admission);

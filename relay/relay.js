@@ -648,7 +648,7 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
   const provisioning = provisionConfig(provision);
   streamOptions(streamOptionsIn);
   const pushSettings = pushConfig(push);
-  // `pushHosts` is a test's stand-in for Apple's addresses; no setting reaches it.
+  // `pushHosts` is a test's stand-in for the push services' addresses; no setting reaches it.
   const sender = pushSettings && new PushSender(pushSettings, { clock, ...(pushHosts ? { hosts: pushHosts } : {}) });
   // The address requests count against, for every per-address limit (never for access).
   const clientAddress = clientAddressResolver(clientAddressConfig(addressConfig));
@@ -1534,8 +1534,8 @@ export async function createRelay({ dataDir, libraries, limits = {}, home, clock
       const { slotBytes } = effective;
       return send(res, 200, { protocol: PROTOCOL, slot: name, limits: published, ...(slotBytes ? { quotaBytes: slotBytes } : {}),
         ...(s.home ? { home: { member: s.home.key.memberId }, layouts: homeModule.call({ op: 'limits' }).layouts } : {}),
-        // The apps this home can push to (a `push` route for another app is kept but never sent to).
-        ...(s.home && sender ? { push: { apns: [...sender.topics] } } : {}) });
+        // What this home can push to (a `push` route for anything else is kept but never sent to).
+        ...(s.home && sender ? { push: sender.published() } : {}) });
     }
     if (section === 'changes') return serveChanges(req, res, url, s, recordPath);
     // A home's access decision named the record's kind already.

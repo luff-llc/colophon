@@ -22,6 +22,8 @@ import java.net.URL
  */
 fun interface HomeTransport {
     suspend fun send(request: HttpRequest): HttpAnswer
+    /** A `DELETE`, which the engine never asks for: only turning pushes off does. A transport without it leaves the address at the home. */
+    suspend fun delete(url: String, headers: List<Header>): HttpAnswer = throw HomeTransportException.InvalidRequest("this transport sends no DELETE")
 }
 
 sealed class HomeTransportException(message: String) : IOException(message) {
@@ -109,7 +111,13 @@ class HttpHomeTransport(
     private val connectTimeoutMs: Int = 30_000,
     private val readTimeoutMs: Int = 60_000,
 ) : HomeTransport {
-    override suspend fun send(request: HttpRequest): HttpAnswer = runInterruptible(Dispatchers.IO) {
+    override suspend fun send(request: HttpRequest): HttpAnswer =
+        exchange(request, when (request.method) { HttpMethod.GET -> "GET"; HttpMethod.POST -> "POST"; HttpMethod.PUT -> "PUT" })
+    override suspend fun delete(url: String, headers: List<Header>): HttpAnswer =
+        exchange(HttpRequest(0uL, "", HttpMethod.GET, url, headers, ByteArray(0)), "DELETE")
+
+    /** [method] in place of the request's own, which has no DELETE. */
+    private suspend fun exchange(request: HttpRequest, method: String): HttpAnswer = runInterruptible(Dispatchers.IO) {
         if (!HomeLimits.isAllowed(request.url, allowingLoopbackHttp)) throw HomeTransportException.InsecureEndpoint(request.url)
         val url = try { URL(request.url) } catch (_: Exception) { throw HomeTransportException.InvalidRequest("not a URL") }
         val limit = HomeLimits.responseBytes(request.url)
@@ -119,7 +127,7 @@ class HttpHomeTransport(
             connection.useCaches = false
             connection.connectTimeout = connectTimeoutMs
             connection.readTimeout = readTimeoutMs
-            connection.requestMethod = when (request.method) { HttpMethod.GET -> "GET"; HttpMethod.POST -> "POST"; HttpMethod.PUT -> "PUT" }
+            connection.requestMethod = method
             for (h in request.headers) connection.setRequestProperty(h.name, h.value)
             if (request.method != HttpMethod.GET) {
                 connection.doOutput = true

@@ -360,6 +360,17 @@ describe('CORS on a 0.5 home slot', { skip: ready ? false : `build the module fi
     }
     assert.deepEqual((await readdir(path.join(dir, 'home'))).sort(), before);
   });
+
+  test('a page may ask to list, add and delete its notice routes', async () => {
+    const id = 'a'.repeat(64);
+    for (const [p, method] of [['', 'GET'], ['/routes', 'GET'], ['/routes', 'POST'], [`/routes/${id}`, 'DELETE']]) {
+      const r = await raw(`${home}${p}`, { method: 'OPTIONS', headers: { origin: ORIGIN, 'access-control-request-method': method,
+        'access-control-request-headers': 'authorization, content-type' } });
+      assertListed(r, ORIGIN, `preflight ${method} ${p}`);
+      assert.ok(r.headers['access-control-allow-methods'].split(', ').includes(method), `${method} ${p}`);
+      assert.match(r.headers['access-control-allow-headers'], /Authorization, Content-Type/);
+    }
+  });
 });
 
 describe('the rate limit and preflights', { skip: ready ? false : 'module not built' }, () => {
