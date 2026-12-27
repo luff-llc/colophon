@@ -4,6 +4,8 @@
 #[path = "v05_engine_support/mod.rs"]
 mod support;
 use colophon_core::model::Outcome;
+use colophon_core::v05::account::Identity;
+use colophon_core::v05::engine::{Engine as AccountEngine, EngineOptions as AccountEngineOptions};
 use serde_json::json;
 use support::*;
 
@@ -53,6 +55,53 @@ fn lock_forgets_keys_and_the_device_key_and_leaves_the_history_readable() {
             [3; 32]
         )
         .map_or(true, |r| r.is_err()));
+}
+
+#[test]
+fn lock_does_not_verify_again_the_signatures_the_account_already_verified() {
+    // Every host locks an engine before it frees it (bindings 3b), so a lock that verifies
+    // every held signature again costs each process exit the whole history (Galley #14).
+    let (mut s, ids) = setup(NS, &[("Writer", 31, "write")]);
+    let id = ids[0].clone();
+    let src = device_source(&s);
+    let mut host = std::mem::replace(&mut s.f.host, Host::new());
+    let mut e = member_engine(&s.f, &host, &src, &id, s.f.account.now_ms());
+    for i in 0..4 {
+        engine_write(
+            &mut e,
+            &mut host,
+            &src,
+            NS,
+            "createNotebook",
+            json!({"id": format!("n{i}"), "title": format!("N{i}")}),
+        );
+    }
+    let fresh = member_engine(&s.f, &host, &src, &id, s.f.account.now_ms());
+    let mut e = fresh;
+    assert_eq!(count(&e), 4);
+    let before = e.stats().signatures_verified;
+    assert!(before >= 4, "the open verified the four records");
+    e.lock().unwrap();
+    assert_eq!(
+        e.account().work().last.signatures,
+        0,
+        "the keyless rebuild takes which signatures verified from the account's memory"
+    );
+    assert_eq!(e.stats().signatures_verified, before, "the count stays cumulative");
+    assert_eq!(count(&e), 0, "no key: nothing of the namespace is readable");
+
+    // A program that starts from its sealed state, as most do, verified these signatures the time before.
+    let mut opened = member_engine(&s.f, &host, &src, &id, s.f.account.now_ms());
+    let saved = opened.save([1; 32]).unwrap();
+    let options = AccountEngineOptions::new(s.f.account.id().as_str(), DEVICE_KEY).with_modules(data_modules::registry());
+    let mut resumed =
+        AccountEngine::open(src.clone(), src.listing(), Identity::Member(id.clone()), options, Some(&saved), s.f.account.now_ms())
+            .unwrap();
+    let steps = resumed.begin_unlock_epochs();
+    resumed.finish_unlock_epochs(host.answer_epochs(&id, steps)).unwrap();
+    assert_eq!(count(&resumed), 4);
+    resumed.lock().unwrap();
+    assert_eq!(resumed.stats().signatures_verified, 0);
 }
 
 #[test]
