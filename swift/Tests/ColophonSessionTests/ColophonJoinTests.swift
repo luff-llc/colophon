@@ -71,9 +71,9 @@ import ColophonKeys
         catch let JoinError.rejected(c, d) { #expect(c == code || c.hasPrefix(code + ":"), "\(c) \(d)") }
         catch { Issue.record("expected \(code), got \(error)") }
     }
-    private func refusedByHome(_ code: String, _ body: () async throws -> Void) async {
+    private func refusedByHome(_ code: String, status expected: UInt32 = 403, _ body: () async throws -> Void) async {
         do { try await body(); Issue.record("expected the home to refuse with \(code)") }
-        catch let JoinError.refused(status, c) { #expect(status == (code == "unavailable" ? 503 : 403) && c == code, "\(status) \(c ?? "-")") }
+        catch let JoinError.refused(status, c) { #expect(status == expected && c == code, "\(status) \(c ?? "-")") }
         catch { Issue.record("expected \(code), got \(error)") }
     }
     private func makeOwner(_ relay: RelayHome, _ base: String, passkey: TestPasskey? = nil) -> Device {
@@ -139,7 +139,7 @@ import ColophonKeys
         // An invite head the home does not hold, and another account: the home refuses.
         let home = URL(string: base)!
         await refusedByHome("refused:fork") { _ = try await ColophonJoin(configuration: joiner.configuration, account: account, home: home, seq: seq, head: String(repeating: "ab", count: 32)).fetchHistory() }
-        await refusedByHome("unavailable") { _ = try await ColophonJoin(configuration: joiner.configuration, account: account, home: home, seq: seq + 10, head: head).fetchHistory() }
+        await refusedByHome("unavailable", status: 503) { _ = try await ColophonJoin(configuration: joiner.configuration, account: account, home: home, seq: seq + 10, head: head).fetchHistory() }
         let stranger = Device(homes: [HomeConfiguration(endpoint: URL(string: base + "/")!, transport: relay.transport())], createWithoutHome: false)
         await refusedByHome("unavailable") { _ = try await ColophonJoin(configuration: stranger.configuration, account: String(repeating: "cd", count: 32), home: home, seq: seq, head: head).fetchHistory() }
 

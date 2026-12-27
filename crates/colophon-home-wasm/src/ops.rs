@@ -720,6 +720,8 @@ fn access(req: &Value) -> R<Value> {
         },
         writes,
     };
+    // What no wait changes: a call for another library, and a library closed into another, whose homes sign no more heads.
+    let passes = call.call().account == account_view.account().as_str() && !v.state.combined_frozen();
     // A batch reaches no further than single-record reads: the call's conditions must hold for
     // each path as a single GET of it would carry them, or the whole batch is refused.
     let verified = match &batch {
@@ -732,7 +734,7 @@ fn access(req: &Value) -> R<Value> {
         Ok(vc) => vc,
         // `unavailable` passes (the history or a fresh head is not held yet): the caller is told
         // to come back, not refused.
-        Err(f) if f.code() == "unavailable" => {
+        Err(f) if f.code() == "unavailable" && passes => {
             return Ok(json!({"allowed": false, "status": 503, "result": "unavailable", "retryAfter": 2}))
         }
         Err(f) => return refused_call(&f),

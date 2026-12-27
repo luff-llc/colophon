@@ -68,8 +68,8 @@ class ColophonJoinTest {
     private suspend fun rejected(code: String, block: suspend () -> Unit) {
         try { block(); fail("expected $code") } catch (e: JoinError.Rejected) { assertTrue(e.code == code || e.code.startsWith("$code:"), "expected $code, got ${e.message}") }
     }
-    private suspend fun refusedByHome(code: String, block: suspend () -> Unit) {
-        try { block(); fail("expected the home to refuse with $code") } catch (e: JoinError.Refused) { assertEquals(if (code == "unavailable") 503 else 403, e.status); assertEquals(code, e.code) }
+    private suspend fun refusedByHome(code: String, status: Int = 403, block: suspend () -> Unit) {
+        try { block(); fail("expected the home to refuse with $code") } catch (e: JoinError.Refused) { assertEquals(status, e.status); assertEquals(code, e.code) }
     }
     private suspend fun settle(device: Device) {
         repeat(40) { if (device.session.syncNow() && device.session.homeIssues.isEmpty() && device.session.homeFaults.isEmpty()) return; delay(150) }
@@ -148,8 +148,8 @@ class ColophonJoinTest {
 
             // An invite head the home does not hold: the home refuses (before and after approval alike).
             refusedByHome("refused:fork") { ColophonJoin(joiner.configuration, account, base, seq, "ab".repeat(32)).fetchHistory() }
-            refusedByHome("unavailable") { ColophonJoin(joiner.configuration, account, base, seq + 10, head).fetchHistory() }
-            // Another account at this home: the home holds no history for it.
+            refusedByHome("unavailable", 503) { ColophonJoin(joiner.configuration, account, base, seq + 10, head).fetchHistory() }
+            // Another account at this home: the home holds no history for it, and no wait changes that.
             val stranger = Device(homes = listOf(HomeConfiguration("$base/", transport = relay.transport())), createWithoutHome = false).also { devices.add(it) }
             refusedByHome("unavailable") { ColophonJoin(stranger.configuration, "cd".repeat(32), base, seq, head).fetchHistory() }
 
