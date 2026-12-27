@@ -9893,6 +9893,86 @@ fn an_older_library_opens_with_a_waiting_home_at_an_address_nobody_may_name_now(
     }
 }
 
+/// A library that was combined into one at such an address stays combined, and closes. No new record names one.
+#[test]
+fn an_older_library_stays_combined_into_one_at_an_address_nobody_may_name_now() {
+    for older in [false, true] {
+        if older {
+            before_v1();
+        }
+        let mut f = create(&["notes"]);
+        let fresh = create(&["notes"]);
+        since_v1();
+        let home = appoint_home(&mut f);
+        let into = create_v(&["notes"], 1).account.id().clone();
+        let me = [f.d.clone()];
+        let combined = |f: &Fixture, address: &str| f.account.begin_library_combined(into.clone(), address.into(), None, &me);
+        let before = f.account.objects().clone();
+        let place = f.account.head().0 + 1;
+        let action = combined(&f, "https://home.example").unwrap();
+        run(&mut f.account, &f.host, action);
+        let recorded = |address: &str| {
+            let mut objects = f.account.objects().clone();
+            let entry = objects.entries.iter_mut().find(|e| {
+                let entry: Value = serde_json::from_slice(e).unwrap();
+                let body = STANDARD.decode(entry["body"].as_str().unwrap()).unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()["kind"] == "library.combined"
+            }).unwrap();
+            let mut envelope: Value = serde_json::from_slice(entry).unwrap();
+            let mut body: Value = serde_json::from_slice(&STANDARD.decode(envelope["body"].as_str().unwrap()).unwrap()).unwrap();
+            body["address"] = json!(address);
+            let body = canonical(&body).unwrap();
+            envelope["body"] = json!(b64(&body));
+            envelope["signature"] = json!(b64(&f.host.ids[&f.d].sign(&body)));
+            *entry = canonical(&envelope).unwrap();
+            reopened(&f, objects)
+        };
+        assert!(recorded("https://home.example:8443/x").is_ok());
+        for bad in ["https://good.example@evil.example/", "https://home.example/<x>", "https://", "http://home.example",
+            "https://[fd00::1]", "https://my_home", "https://home.example?x", "https://home.example#x"] {
+            assert!(recorded(bad).is_err(), "{bad}, older: {older}");
+        }
+        for address in NOT_NOW {
+            let Ok(mut account) = recorded(address) else {
+                assert!(!older, "{address}");
+                continue;
+            };
+            assert!(older, "{address} in a 1.0 library");
+            assert_eq!(account.combined_into().unwrap().address, address);
+            // The history is one, whoever holds it: a home that stood before the record takes it, and so does a
+            // reader that saved where it stood.
+            let now = account.now_ms();
+            let entry = account.objects().entries.iter().find(|e| !before.entries.contains(e)).unwrap().clone();
+            let stood = colophon_core::v05::history::home::HomeState::new(home.clone(), &before, vec![], now).unwrap();
+            let takes = colophon_core::v05::history::home::admit(&stood, &entry, &colophon_core::v05::write::format_date(now));
+            assert!(takes.result.is_ok(), "{address}: {:?}", takes.result.err());
+            let saved = Persisted::from_bytes(&Persisted::checkpoint(&before, &Persisted::default(), now).to_bytes().unwrap()).unwrap();
+            let on = colophon_core::v05::history::verify_history(account.objects(), &saved, now);
+            assert_eq!(on.branch.len() as u64, place, "{address}");
+            // Another entry at the same place is a fork, which someone settles.
+            let mut other = Account::open_with_modules(
+                before.clone(), vec![], None, Identity::Controller(f.d.clone()), now, f.account.modules(),
+            ).unwrap();
+            unlock_controller(&f.host, &mut other, &f.d);
+            let rekey = other.begin_rekey(&["notes".to_string()], &me, [9; 32]).unwrap();
+            let rival = run(&mut other, &f.host, rekey).entries[0].1.clone();
+            let mut both = account.objects().clone();
+            both.entries.push(rival);
+            let forked = Account::open_with_modules(both, vec![], None, Identity::Controller(f.d.clone()), now, f.account.modules()).unwrap();
+            assert_eq!((forked.status().code.as_str(), forked.head().0), ("refused:fork", place - 1), "{address}");
+            let closes = LawChange::Amend(colophon_law::Law::single(colophon_law::Validator::Nobody));
+            let evidence = account.begin_law_evidence(closes, vec![], &me).unwrap();
+            run(&mut account, &f.host, evidence);
+            assert!(account.is_combined_frozen(), "{address}");
+            assert!(reopened(&f, account.objects().clone()).unwrap().is_combined_frozen(), "{address}");
+        }
+        for address in NOT_NOW {
+            let refused = fresh.account.begin_library_combined(into.clone(), address.into(), None, std::slice::from_ref(&fresh.d));
+            assert_eq!(refused.err().map(|e| e.code()).as_deref(), Some("malformed"), "{address}");
+        }
+    }
+}
+
 /// A transition that no history holds yet is read by today's rule, before anyone signs it and where a home takes it in.
 #[test]
 fn no_new_transition_names_a_home_nobody_may_name_now() {
