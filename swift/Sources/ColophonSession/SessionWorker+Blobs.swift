@@ -97,7 +97,10 @@ extension SessionWorker {
     }
     func blobAvailability(namespace: String, digest: String) async throws -> BlobAvailability {
         let engine = try requireEngine()
-        guard let manifest = try? await blobManifestLocked(engine, namespace: namespace, digest: digest) else { return .unpublished }
+        let manifest: BlobManifestInfo
+        do { manifest = try await blobManifestLocked(engine, namespace: namespace, digest: digest) }
+        catch let error as ColophonError where error.isStorageSuspended { throw error }
+        catch { return .unpublished }
         let availability = try await engine.run { try $0.blobAvailability(namespace: namespace, digest: digest) }
         switch availability.state {
         case .complete: return .available
@@ -109,7 +112,7 @@ extension SessionWorker {
     func blobChunk(namespace: String, digest: String, index: Int) async throws -> Data {
         let engine = try requireEngine()
         do { return try await engine.run { try $0.blobChunk(namespace: namespace, digest: digest, index: UInt64(index)) } }
-        catch let error as ColophonError {
+        catch let error as ColophonError where !error.isStorageSuspended {
             switch error {
             case .unavailable(_, let detail): throw BlobError.missing(detail)
             case .denied(_, _, _, let detail): throw BlobError.inaccessible(detail)

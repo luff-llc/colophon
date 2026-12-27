@@ -11,7 +11,7 @@ import Foundation
 /// - every `flock` is admitted through `admitLock()` and leaves through `releaseLock()`.
 ///
 /// When the activity expires the app is about to be suspended: from then on no new lock is admitted (the caller gets
-/// `StorageError.busy`, which never starts a batch), and the expiry waits briefly for the locks already held to be
+/// `StorageError.suspended`, which never starts a batch), and the expiry waits briefly for the locks already held to be
 /// released, so the work stops between reads with nothing locked. The next activity the system grants (the app is
 /// back in the foreground, or has background time again) admits locks again, and the session redoes what was refused.
 public enum LockActivity {
@@ -21,9 +21,12 @@ public enum LockActivity {
     /// True after the activity expired and until the system grants a new one: the app is being suspended.
     public static var isStopping: Bool { LockAdmission.shared.isStopping }
 
-    /// Admits one file lock, or refuses it with `StorageError.busy` while the app is being suspended.
+    /// Admits one file lock, or refuses it with `StorageError.suspended` while the app is being suspended.
     public static func admitLock() throws { try LockAdmission.shared.admit() }
     public static func releaseLock() { LockAdmission.shared.release() }
+
+    /// Runs `work` as soon as locks are admitted: now, or when the system next gives the app time.
+    package static func whenAdmitting(_ work: @escaping @Sendable () -> Void) { LockAdmission.shared.whenAdmitting(work) }
 
     public final class Token: @unchecked Sendable {
         private var released = false
@@ -85,6 +88,7 @@ package final class LockAdmission: @unchecked Sendable {
     private var stopping = false
     private var locks = 0
     private var drained: DispatchSemaphore?
+    private var refused: [@Sendable () -> Void] = []
     /// How long an expiry waits for the locks already held: well inside the few seconds iOS allows.
     private let drainTimeout: DispatchTimeInterval
 
@@ -95,7 +99,7 @@ package final class LockAdmission: @unchecked Sendable {
 
     package func admit() throws {
         state.lock(); defer { state.unlock() }
-        guard !stopping else { throw StorageError.busy }
+        guard !stopping else { throw StorageError.suspended }
         locks += 1
     }
 
@@ -106,7 +110,18 @@ package final class LockAdmission: @unchecked Sendable {
     }
 
     /// The system gave time again: locks are admitted.
-    package func grant() { state.lock(); stopping = false; state.unlock() }
+    package func grant() {
+        state.lock(); stopping = false; let redo = refused; refused = []; state.unlock()
+        for work in redo { work() }
+    }
+
+    /// Runs `work` now while locks are admitted, else at the next grant: for work a refused lock left undone.
+    package func whenAdmitting(_ work: @escaping @Sendable () -> Void) {
+        state.lock()
+        if stopping { refused.append(work); state.unlock(); return }
+        state.unlock()
+        work()
+    }
 
     /// The activity expired: refuse new locks and wait (bounded) for the held ones to go.
     package func expire() {

@@ -208,6 +208,7 @@
 - **A member given another part of the library opens it on its next sync** in the CLI, without joining again.
 - **CLI:** `changes`, `conflicts`, `purchases`, `address`, `homes main`, `homes remove`, key removal, and `access` that narrows as well as widens. `COLOPHON_LOOPBACK_ROOT_PEM` trusts a test home's own certificate authority, for this machine's homes only.
 - **Web and Android** have the same library, waiting and approval screens in the same words.
+- **An app that iOS suspends while it checks its records doesn't take them for damaged.** The check stops where it was and goes on when the app is back; before, the library was opened anew (`StorageError.suspended`, `storageSuspended`). What was refused meanwhile is done again without a hint from outside, and a file nobody could look at isn't taken for missing or unreadable. A record that really can't be read still stops the engine.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.
 - **The browser module is 23% smaller to download** (4.5 to 3.5 MB with gzip). It no longer carries its function names, and its size has a budget that CI checks (`js/scripts/check-size.mjs`, docs/performance.md).
 

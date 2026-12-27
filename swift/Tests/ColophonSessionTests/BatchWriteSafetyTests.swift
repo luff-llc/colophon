@@ -69,7 +69,79 @@ private final class CountingMedium: RecordMedium, @unchecked Sendable {
     func changes() -> AsyncStream<Void> { base.changes() }
 }
 
+private final class SuspendingReadMedium: RecordMedium, @unchecked Sendable {
+    private let base: MemoryMedium
+    init(_ base: MemoryMedium = MemoryMedium()) { self.base = base }
+    private let lock = NSLock()
+    private var suspended = false
+    func setSuspended(_ value: Bool) { lock.withLock { suspended = value } }
+    private func admit() throws { if lock.withLock({ suspended }) { throw StorageError.suspended } }
+    func listing() throws -> [MediumEntry] { try admit(); return try base.listing() }
+    func read(_ path: String) throws -> Data { try admit(); return try base.read(path) }
+    func readBlob(_ path: String) throws -> Data { try admit(); return try base.readBlob(path) }
+    func write(_ writes: [MediumWrite]) throws { try base.write(writes) }
+    /// Tells nobody of a change: the session asks by itself, or not at all.
+    func changes() -> AsyncStream<Void> { AsyncStream { _ in } }
+}
+
 @MainActor struct BatchWriteSafetyTests {
+    @Test func checkpointCanRetryAReadRefusedDuringSuspension() async throws {
+        let medium = SuspendingReadMedium()
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let session = ColophonSession(configuration: .init(memberLabel: "Test device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: home, keys: SoftwareKeys(), ownerController: SoftwareKeys(), createWithoutHome: true, deviceSecrets: MemoryDeviceSecrets()))
+        await session.create()
+        try #require(session.phase == .ready)
+        medium.setSuspended(true)
+        let error = await #expect(throws: ColophonError.self) { try await session.flushCheckpoint() }
+        #expect(error?.isStorageSuspended == true)
+        #expect(session.phase == .ready)
+        #expect(session.lastError == nil)
+        medium.setSuspended(false)
+        try await session.flushCheckpoint()
+    }
+
+    /// The refusal reaches the session when the app has its time back: nothing else asks for the refresh again.
+    @Test func aRefreshRefusedDuringSuspensionIsDoneAgainUnasked() async throws {
+        let base = MemoryMedium(), medium = SuspendingReadMedium(base), member = SoftwareKeys(), owner = SoftwareKeys()
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let session = ColophonSession(configuration: .init(memberLabel: "Test device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: home, keys: member, ownerController: owner, createWithoutHome: true, deviceSecrets: MemoryDeviceSecrets()))
+        await session.create()
+        try #require(session.phase == .ready)
+        let other = Device(medium: base, member: member, owner: owner)
+        await other.session.restore()
+        try #require(other.session.phase == .ready, "\(other.session.phase)")
+        medium.setSuspended(true)
+        try await other.session.perform(try link("elsewhere"), observed: other.session.observedRevision)
+        await session.refresh()
+        #expect(session.phase == .ready)
+        #expect(session.lastError == nil)
+        let before = session.revision
+        medium.setSuspended(false)
+        for _ in 0..<200 where session.revision == before { try await Task.sleep(for: .milliseconds(50)) }
+        let elsewhere: Set<String> = ["elsewhere"]
+        #expect(try await ids(session) == elsewhere)
+    }
+
+    @Test func aFileThatSuspensionKeepsFromBeingReadIsNotUnreadable() async throws {
+        let medium = SuspendingReadMedium()
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let session = ColophonSession(configuration: .init(memberLabel: "Test device", namespaces: ["reading.saved"], location: .medium(medium),
+            privateContainer: home, keys: SoftwareKeys(), ownerController: SoftwareKeys(), createWithoutHome: true, deviceSecrets: MemoryDeviceSecrets()))
+        await session.create()
+        let content = Data(repeating: 7, count: 1000)
+        let blob = try await session.putBlob(content, namespace: "reading.saved", mediaType: "text/plain", reference: "image")
+        medium.setSuspended(true)
+        let error = await #expect(throws: ColophonError.self) { _ = try await session.blobData(namespace: "reading.saved", digest: blob.digest) }
+        #expect(error?.isStorageSuspended == true)
+        medium.setSuspended(false)
+        #expect(try await session.blobData(namespace: "reading.saved", digest: blob.digest) == content)
+    }
+
     private func link(_ id: String) throws -> DomainCommand {
         try .saveLink(id: id, url: URL(string: "https://example.org/\(id)")!, title: id.uppercased())
     }

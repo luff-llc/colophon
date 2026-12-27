@@ -22,6 +22,8 @@ public enum StorageError: Error, Equatable, Sendable {
     case downloading(Int)
     /// The folder lock stayed busy. A write returning this error has not started its batch.
     case busy
+    /// Background activity expired before storage access was admitted.
+    case suspended
     case invalidPath(String)
     /// Immutable bytes already exist at the path and differ.
     case conflict(String)
@@ -38,6 +40,7 @@ extension StorageError: LocalizedError {
         case .unavailable(let reason): reason
         case .downloading(let files): "iCloud download pending: \(files) files"
         case .busy: "The library is busy. Try again."
+        case .suspended: "The library is suspending. Try again when it resumes."
         case .invalidPath(let path): "Invalid record path: \(path)"
         case .conflict(let path): "Immutable record conflict: \(path)"
         case .limitExceeded: "Storage limit exceeded"
@@ -91,7 +94,9 @@ public extension RecordMedium {
     }
     func read(_ paths: [String]) throws -> [String: Data] {
         var found: [String: Data] = [:]
-        for path in paths { if let bytes = try? read(path) { found[path] = bytes } }
+        for path in paths {
+            do { found[path] = try read(path) } catch StorageError.suspended { throw StorageError.suspended } catch {}
+        }
         return found
     }
 }
