@@ -5,6 +5,7 @@ import com.luff.colophon.HttpAnswer
 import com.luff.colophon.HttpMethod
 import com.luff.colophon.accountFormatDate
 import com.luff.colophon.accountKeyId
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
