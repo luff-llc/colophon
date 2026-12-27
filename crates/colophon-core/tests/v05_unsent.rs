@@ -360,7 +360,7 @@ fn an_older_suggestion_accepted_since_is_newer() {
     let faults = sync_pass(&mut w.phone, &phone_src, &home, &mut w.s.sim, &w.host, NOW + 4_700);
     assert!(faults.is_empty(), "{faults:?}");
     for in_place in [false, true] {
-        let (e, _, apart, files) = w.laptop(in_place);
+        let (mut e, _, apart, files) = w.laptop(in_place);
         let (earlier, again) = ([w.old.clone()], BTreeMap::new());
         let found = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
         let newer = found.changes.iter().find(|c| c.id == w.ids["answered"]).unwrap().newer.clone().unwrap();
@@ -384,7 +384,7 @@ fn what_got_to_a_home_is_not_listed_as_unsent() {
         // And one the removal kept is served one by one no more.
         w.s.sim.files.remove(&sent);
         w.s.sim.log.retain(|p| *p != sent);
-        let (e, _, apart, files) = w.laptop(in_place);
+        let (mut e, _, apart, files) = w.laptop(in_place);
         let (earlier, again) = ([w.old.clone()], BTreeMap::new());
         let found = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
         assert!(found.changes.iter().all(|c| c.id != w.ids["log"] && c.id != w.sent), "{in_place}");
@@ -396,7 +396,7 @@ fn what_got_to_a_home_is_not_listed_as_unsent() {
 #[test]
 fn a_record_that_was_tampered_with_is_not_listed() {
     let mut w = world();
-    let (e, _, mut apart, files) = w.laptop(false);
+    let (mut e, _, mut apart, files) = w.laptop(false);
     let (earlier, again) = ([w.old.clone()], BTreeMap::new());
     let whole = e.unsent_changes(Unsent { earlier: &earlier, apart: &apart, again: &again }, &files).unwrap();
     for record in &mut apart {
@@ -409,7 +409,7 @@ fn a_record_that_was_tampered_with_is_not_listed() {
     let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
     assert!(!whole.changes.is_empty());
     assert_eq!(e.unsent_changes(of, &files).unwrap(), UnsentChanges::default());
-    let (e, _, mut apart, _) = w.laptop(false);
+    let (mut e, _, mut apart, _) = w.laptop(false);
     for record in &mut apart {
         record.path = record.path.replace("/work/", "/notes/");
     }
@@ -417,7 +417,7 @@ fn a_record_that_was_tampered_with_is_not_listed() {
     let found = e.unsent_changes(of, &files).unwrap();
     assert!(found.changes.iter().all(|c| c.namespace != "work"), "{:?}", found.changes);
     // A file that isn't whole can't be written, nor what names it.
-    let (e, _, apart, _) = w.laptop(false);
+    let (mut e, _, apart, _) = w.laptop(false);
     let of = Unsent { earlier: &earlier, apart: &apart, again: &again };
     let found = e.unsent_changes(of, &BTreeSet::new()).unwrap();
     let code = |name: &str| found.changes.iter().find(|c| c.id == w.ids[name]).unwrap().refused.clone().unwrap().code;
@@ -467,12 +467,12 @@ fn what_an_old_key_never_sent_moves_no_clock() {
     assert_eq!(w.sent_by(&old), before, "nor does what this device writes");
     // One above what the home had: from there the other's is within the bound, for everyone.
     assert!(w.s.sim.files.keys().any(|p| p.contains(&mine) && clock(p) == top + 1));
-    let names_of = |e: &Engine<MemSource>| {
+    let names_of = |e: &mut Engine<MemSource>| {
         let found = e.unsent_changes(of, &files).unwrap();
         (found.changes.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), found.unsettled)
     };
     let all: Vec<_> = listed.changes.iter().map(|c| c.id.clone()).collect();
-    assert_eq!(names_of(&e), (all.clone(), BTreeMap::new()));
+    assert_eq!(names_of(&mut e), (all.clone(), BTreeMap::new()));
     // Also after the app was closed, with what it saved and without, and before it reaches a home again.
     let saved = e.save([3; 32]).unwrap();
     let mut last = mine.clone();
@@ -481,10 +481,10 @@ fn what_an_old_key_never_sent_moves_no_clock() {
         e = Engine::open(src.clone(), src.listing(), Identity::Member(w.new.clone()), options, saved, NOW + 7_000).unwrap();
         unlock(&mut e, &w.host, &w.new);
         e.account().verify_derivation().unwrap();
-        assert_eq!(names_of(&e).0.len() + names_of(&e).1.values().sum::<u64>() as usize, all.len());
+        assert_eq!(names_of(&mut e).0.len() + names_of(&mut e).1.values().sum::<u64>() as usize, all.len());
         last = made(&engine_write(&mut e, &mut w.host, &src, "work", "log", json!({"text": "later"})));
         w.sync(&mut e, &src, NOW + 7_000);
-        assert_eq!((w.sent_by(&old), names_of(&e)), (before, (all.clone(), BTreeMap::new())));
+        assert_eq!((w.sent_by(&old), names_of(&mut e)), (before, (all.clone(), BTreeMap::new())));
     }
 
     // And what it wrote has effect for the others, which have nothing else of the old key.

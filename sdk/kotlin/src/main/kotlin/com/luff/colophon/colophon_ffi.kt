@@ -3355,7 +3355,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() and 0xFFFF) != 6179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() and 0xFFFF) != 45322) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() and 0xFFFF) != 46436) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() and 0xFFFF) != 46348) {
@@ -6368,8 +6368,9 @@ public interface AccountEngineInterface {
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
-     * only didn't arrive yet looks the same.
+     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
+     * holds: a change that only didn't arrive yet looks the same.
      */
     fun `unsentJson`(`of`: Unsent): kotlin.String
     
@@ -9428,8 +9429,9 @@ open class AccountEngine: Disposable, AutoCloseable, AccountEngineInterface
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
-     * only didn't arrive yet looks the same.
+     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
+     * holds: a change that only didn't arrive yet looks the same.
      */
     @Throws(AccountException::class)override fun `unsentJson`(`of`: Unsent): kotlin.String {
             return FfiConverterString.lift(

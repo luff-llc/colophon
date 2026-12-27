@@ -750,7 +750,7 @@ impl AccountEngine {
         open: impl FnOnce(Source, Vec<String>, EngineOptions) -> R<Engine<Source>>,
     ) -> R<Self> {
         let r = guard(|| {
-            let mut k = fixed::<32>(&key, "the sealed-state key")?;
+            let k: &[u8; 32] = key.as_slice().try_into().map_err(|_| AccountError::bound("the sealed-state key must be exactly 32 bytes"))?;
             list_len(&listing, "the listing")?;
             let ns = names(namespaces, "namespaces")?;
             let versions: Versions = Arc::new(Mutex::new(HashMap::new()));
@@ -764,8 +764,7 @@ impl AccountEngine {
                     paths.push(l.path);
                 }
             }
-            let mut options = EngineOptions::new(&account, k);
-            wipe(&mut k);
+            let mut options = EngineOptions::holding(&account, k);
             options.modules = super::modules();
             options.namespaces = ns;
             options.batch = usize::try_from(if batch == 0 { DEFAULT_BATCH } else { batch })
@@ -1569,8 +1568,9 @@ impl AccountEngine {
     /// (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
     /// yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
     /// section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-    /// take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
-    /// only didn't arrive yet looks the same.
+    /// take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+    /// until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
+    /// holds: a change that only didn't arrive yet looks the same.
     pub fn unsent_json(&self, of: Unsent) -> Result<String, AccountError> {
         let (files, of) = (of.apart_files.iter().cloned().collect(), UnsentOf::new(of)?);
         self.run(|e| {
