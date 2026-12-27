@@ -11,18 +11,26 @@ final class MediumSource: HostSource, @unchecked Sendable {
     init(_ medium: any RecordMedium) { self.medium = medium }
 
     // Drain Foundation's autoreleased file reads between callbacks in a long engine job.
-    func read(path: String) throws -> Data { try autoreleasepool { try medium.read(path) } }
+    func read(path: String) throws -> Data { try Self.sayingSuspended { try autoreleasepool { try medium.read(path) } } }
+    /// The app is being suspended and no lock was taken: the engine hears that nothing was read, not that something is
+    /// wrong with what it asked for.
+    private static func sayingSuspended<T>(_ read: () throws -> T) throws -> T {
+        do { return try read() } catch StorageError.suspended {
+            throw AccountError.Unavailable(code: ColophonError.storageSuspendedCode, detail: "storage suspended the read")
+        }
+    }
 
     /// One answer per path, in order. A path the batch left out is read alone, so its own error is the one given.
     func readMany(paths: [String]) throws -> [HostRead] {
-        try autoreleasepool {
+        try Self.sayingSuspended { try autoreleasepool {
             let found = try medium.read(paths)
-            return paths.map { path in
+            return try paths.map { path in
                 if let bytes = found[path] { return HostRead(bytes: bytes, error: nil) }
                 do { return HostRead(bytes: try medium.read(path), error: nil) }
+                catch StorageError.suspended { throw StorageError.suspended }
                 catch { return HostRead(bytes: Data(), error: String(describing: error)) }
             }
-        }
+        } }
     }
 
     func readBlob(path: String) throws -> Data { try autoreleasepool { try medium.readBlob(path) } }
@@ -1066,7 +1074,7 @@ actor SessionWorker {
             state = saved
             mark = current
         } catch let error as ColophonError {
-            // A failed audit makes this engine unusable. Reopen on the next hint, even for an unchanged folder.
+            // An integrity failure needs a fresh engine, even for an unchanged folder.
             if case .integrity = error { await discard(engine) }
             throw error
         }

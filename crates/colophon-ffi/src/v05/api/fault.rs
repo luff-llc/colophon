@@ -94,6 +94,16 @@ fn cap(s: &str) -> String {
     s.chars().take(512).collect()
 }
 impl AccountError {
+    /// The host declined a read before accessing storage because it is being suspended.
+    pub fn storage_suspended() -> Self {
+        Self::Unavailable {
+            code: "storageSuspended".into(),
+            detail: "storage suspended the audit read".into(),
+        }
+    }
+    pub(crate) fn is_storage_suspended(&self) -> bool {
+        matches!(self, Self::Unavailable { code, .. } if code == "storageSuspended")
+    }
     pub fn code(&self) -> String {
         match self {
             Self::Refused { code, .. }

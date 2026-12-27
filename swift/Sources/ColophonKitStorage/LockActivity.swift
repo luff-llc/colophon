@@ -11,7 +11,7 @@ import Foundation
 /// - every `flock` is admitted through `admitLock()` and leaves through `releaseLock()`.
 ///
 /// When the activity expires the app is about to be suspended: from then on no new lock is admitted (the caller gets
-/// `StorageError.busy`, which never starts a batch), and the expiry waits briefly for the locks already held to be
+/// `StorageError.suspended`, which never starts a batch), and the expiry waits briefly for the locks already held to be
 /// released, so the work stops between reads with nothing locked. The next activity the system grants (the app is
 /// back in the foreground, or has background time again) admits locks again, and the session redoes what was refused.
 public enum LockActivity {
@@ -21,7 +21,7 @@ public enum LockActivity {
     /// True after the activity expired and until the system grants a new one: the app is being suspended.
     public static var isStopping: Bool { LockAdmission.shared.isStopping }
 
-    /// Admits one file lock, or refuses it with `StorageError.busy` while the app is being suspended.
+    /// Admits one file lock, or refuses it with `StorageError.suspended` while the app is being suspended.
     public static func admitLock() throws { try LockAdmission.shared.admit() }
     public static func releaseLock() { LockAdmission.shared.release() }
 
@@ -95,7 +95,7 @@ package final class LockAdmission: @unchecked Sendable {
 
     package func admit() throws {
         state.lock(); defer { state.unlock() }
-        guard !stopping else { throw StorageError.busy }
+        guard !stopping else { throw StorageError.suspended }
         locks += 1
     }
 

@@ -3895,10 +3895,10 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_colophon_ffi_checksum_constructor_websocketclient_new() and 0xFFFF) != 30115) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read() and 0xFFFF) != 18026) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read() and 0xFFFF) != 17171) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read_many() and 0xFFFF) != 11497) {
+    if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read_many() and 0xFFFF) != 59661) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_colophon_ffi_checksum_method_hostsource_read_blob() and 0xFFFF) != 4082) {
@@ -26360,7 +26360,9 @@ public interface HostSource {
     
     /**
      * The exact stored bytes at `path`. An error means the path cannot be read now; its
-     * message reaches the caller as `Host`.
+     * message reaches the caller as `Host`. An `Unavailable` with code `storageSuspended`
+     * means the host's app is being suspended and nothing was read: the call fails with the same error, and the
+     * audit takes it for no damage.
      */
     fun `read`(`path`: kotlin.String): kotlin.ByteArray
     
@@ -26368,7 +26370,7 @@ public interface HostSource {
      * The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
      * it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
      * lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
-     * whole call fails every path.
+     * whole call fails every path (`storageSuspended` as in `read`).
      */
     fun `readMany`(`paths`: List<kotlin.String>): List<HostRead>
     
