@@ -1,22 +1,14 @@
 // The devices of a library as a browser with one of its keys lists and removes them, over the real relay.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { type AsyncKeyProvider, glue, init, keyIdOf, WebCryptoKeyProvider } from '../src/session/index.js';
-import { descriptorView, keyDescriptorOf } from '../src/session/keys.js';
-import { flowLibrary } from './flow-library.ts';
+import { glue, init, keyIdOf, WebCryptoKeyProvider } from '../src/session/index.js';
+import { addHeldKey, flowLibrary } from './flow-library.ts';
 import { BunRelayHost } from './relay-bun.ts';
-import { type Device, SoftPasskey } from './support.ts';
+import { SoftPasskey } from './support.ts';
 
 const host = new BunRelayHost();
 beforeAll(async () => { await init(); });
 afterAll(async () => { await host.stopAll(); });
 const OWNER = [glue.ControllerRole.Approve, glue.ControllerRole.Control];
-/** Makes `key` a key of the library that names `device` as its holder, as Make This Device a Key does on a phone. */
-async function addHeldKey(owner: Device, device: Device, key: AsyncKeyProvider, label: string): Promise<void> {
-  const account = owner.session.libraryId!;
-  const offered = glue.account_controller_json(new glue.ControllerSpec(descriptorView(await keyDescriptorOf(key)), label, OWNER, false, device.session.memberId, []));
-  const proof = new glue.Signature(await key.sign(glue.account_new_key_statement(account, offered)), undefined, undefined);
-  await owner.session.performAct('device.add', { key: JSON.parse(glue.account_proven_key_json(account, offered, proof)) as unknown, standing: 'owner' });
-}
 
 test('a device is removed with its key of the library, and only as it was shown', async () => {
   const { owner, clock, settle, join, flowOf } = await flowLibrary(host);
