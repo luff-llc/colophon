@@ -287,8 +287,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
 
     /// The exchange after a busy answer waits for the time the home named, and asks nothing before it.
     @Test func aBusyHomeNamesTheTimeOfTheNextExchange() async throws {
-        let home = SimHome()
-        let device = device(home)
+        let home = SimHome(), clock = Clock()
+        let device = device(home, clock: { clock.now })
         await device.session.create()
         defer { device.session.stopSync() }
         try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
@@ -300,6 +300,14 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
             #expect(delay > .seconds(100) && delay <= .seconds(151) && !inBackground, "\(delay)")
         }
         #expect(home.requestLog.count == sent)
+        // The engine alone knows it now. A pass that may ask nothing is no sync.
+        await device.session.worker.forgetWaits()
+        #expect(await device.session.syncNow() == false)
+        #expect(home.requestLog.count == sent)
+        // A clock set back by a day doesn't make the wait a day longer.
+        clock.advance(by: -86_400)
+        #expect(await device.session.syncNow() == false)
+        #expect(home.requestLog.count == sent + 1)
     }
 
     /// One busy home does not slow the exchange with another: only a home that was asked and failed counts.

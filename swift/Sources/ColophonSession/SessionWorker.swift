@@ -203,8 +203,11 @@ actor SessionWorker {
     private let cache: CheckpointCache
     private var faults: [HomeFault] = []
     private var issues: [HomeIssue] = []
+    private typealias Wait = (until: Date, issue: HomeIssue, denied: Bool)
     /// Keep a home's Retry-After and the reason to show during the wait together.
-    private var retry: [String: (until: Date, issue: HomeIssue, denied: Bool)] = [:]
+    private var retry: [String: Wait] = [:]
+    /// Tests only: the engine alone still knows which homes asked for time.
+    func forgetWaits() { retry = [:] }
     private func pause(_ issue: HomeIssue, seconds: Int, denied: Bool = false) {
         pause(issue, until: now.addingTimeInterval(Double(seconds)), denied: denied)
     }
@@ -222,18 +225,27 @@ actor SessionWorker {
         var failed: Bool
     }
     private func homeWait(among homes: [String], failed: Bool) -> HomeWait? {
-        let times = homes.compactMap { retry[$0]?.until }.filter { $0 > now }
+        let times = homes.filter { waiting(for: $0) }.compactMap { retry[$0]?.until }
         return times.min().map { HomeWait(until: $0, everyHome: times.count == homes.count, failed: failed) }
     }
-    private func waiting(for home: String) -> Bool { retry[home].map { now < $0.until } ?? false }
+    /// A time further ahead than any home is waited for is from before a clock correction, and counts no more.
+    private func waiting(for home: String) -> Bool {
+        guard let left = retry[home]?.until.timeIntervalSince(now) else { return false }
+        // A second more, because the sums of a `Date` are not exact.
+        return left > 0 && left <= HomeLimits.longestWait(asked: HomeLimits.retryAfterCapSeconds) + 1
+    }
 
     private func deferred(_ home: String, in result: inout ExchangeResult) -> Bool {
         guard waiting(for: home), let entry = retry[home] else { return false }
+        noteWaiting(entry, in: &result)
+        return true
+    }
+    /// Notes in `result` that a home was only waited for.
+    private func noteWaiting(_ entry: Wait, in result: inout ExchangeResult) {
         if !result.issues.contains(entry.issue) { result.waited.insert(result.issues.count) }
         result.record(entry.issue)
         result.deferred = true
         if entry.denied { result.unauthorized = true }
-        return true
     }
     /// Homes `appointHomes` appointed while this session runs, beside the configuration's: the exchange reaches them at once.
     private var appointedHomes: [HomeConfiguration] = []
@@ -4817,8 +4829,10 @@ actor SessionWorker {
                 let until = min(Date(timeIntervalSince1970: Double(early) / 1000),
                                 now.addingTimeInterval(HomeLimits.longestWait(asked: HomeLimits.retryAfterCapSeconds)))
                 let seconds = max(1, Int(until.timeIntervalSince(now).rounded(.up)))
-                pause(HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: seconds)), until: until)
-                if deferred(home.id, in: &result) { continue }
+                let entry: Wait = (until, HomeIssue(home: home.id, problem: .homeUnavailable(retryAfterSeconds: seconds)), false)
+                retry[home.id] = entry
+                noteWaiting(entry, in: &result)
+                continue
             }
             let started = ContinuousClock.now
             var progress = true

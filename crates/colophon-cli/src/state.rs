@@ -12,6 +12,7 @@ use crate::dir::{MemberDir, HELD_OFF_FILE, KEY_FILE, MEMBER_FILE, REFUSED_FILE, 
 use crate::error::{CliError, CliResult};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::ToolLedgerEntry;
+use colophon_core::v05::engine::exchange::BUSY_LONGEST_MS;
 use colophon_core::v05::engine::offer::RefusedChange;
 use colophon_core::v05::engine::Saved;
 use serde::{Deserialize, Serialize};
@@ -328,6 +329,14 @@ pub struct StateFile {
     /// How many times a home brought changes of each part, whichever command fetched them (`colophon sync --watch`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub arrived: std::collections::BTreeMap<String, u64>,
+}
+
+impl StateFile {
+    /// The time the home asked to be left alone until, while that is ahead. One further ahead than any home is waited for
+    /// is from before a clock correction, and counts no more.
+    pub fn waits_until(&self, now: i64) -> Option<i64> {
+        self.backoff_until_ms.filter(|until| (1..=BUSY_LONGEST_MS).contains(&until.saturating_sub(now)))
+    }
 }
 
 /// Refused changes a key or device remembers, the newest.

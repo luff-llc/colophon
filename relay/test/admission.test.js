@@ -2,6 +2,7 @@
 // key and per signer, turns and shedding. Unit tests on the class, with real P-256 signatures.
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
@@ -10,7 +11,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Admission, admissionOptions, parseCall } from '../admission.js';
-import { startRelay } from '../relay.js';
+import { createRelay, startRelay } from '../relay.js';
 
 const target = process.env.CARGO_TARGET_DIR ?? path.join(path.dirname(fileURLToPath(import.meta.url)), '../../target');
 const wasm = process.env.COLOPHON_HOME_WASM ?? path.join(target, 'wasm32-unknown-unknown/release/colophon_home_wasm.wasm');
@@ -189,6 +190,26 @@ test('slow uploads to one library keep no other library waiting', appointable, (
   await pause(100);
   assert.equal((await head()).status, 404, 'not 503');
 }));
+
+// A body costs its bytes and no more, however small the pieces it comes in: kept apart, each piece costs far more than it holds.
+test('a body in one-byte pieces takes no more memory than its bytes', { skip: globalThis.Bun ? false : 'needs Bun, to collect garbage first' }, async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'colophon-pieces-'));
+  const relay = await createRelay({ dataDir: dir, libraries: { a: { open: true } }, limits: { requestsPerMinute: 0 } });
+  const body = Object.assign(new EventEmitter(), { method: 'PUT', url: '/v1/libraries/a/records/ops/a/notes/n.json', destroyed: false,
+    headers: { host: 'a', 'if-none-match': '*', 'content-length': '2000000' }, socket: { remoteAddress: '127.0.0.1' },
+    resume() {}, pause() {}, destroy() { this.destroyed = true; } });
+  const answer = Object.assign(new EventEmitter(), { headersSent: false, setHeader() {}, removeHeader() {}, getHeaderNames: () => [], writeHead() { return this; }, end() { this.emit('close'); } });
+  try {
+    relay.listener(body, answer);
+    while (!body.listenerCount('data')) await pause(5);
+    const used = () => { Bun.gc(true); const m = process.memoryUsage(); return m.heapUsed + m.external; };
+    const before = used();
+    for (let i = 0; i < 500_000; i++) body.emit('data', Buffer.allocUnsafeSlow(1));
+    const grown = used() - before;
+    body.emit('aborted');
+    assert.ok(grown < 4 * 500_000, `${grown} bytes for 500000`);
+  } finally { await relay.close(); await rm(dir, { recursive: true, force: true }); }
+});
 
 // The history is taken without a call, so anyone can say that ten megabytes of it are coming and send none.
 test('uploads that never come leave room for those that do', appointable, () => withTwoLibraries({}, async ({ open, url }) => {

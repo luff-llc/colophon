@@ -506,8 +506,8 @@ async function writeDurable(file, bytes, tmpDir) {
   await syncDir(path.dirname(file));
 }
 
-// Bodies in memory, counted as their bytes arrive and until the handler has settled: a length that is only declared
-// takes no room from anyone. The account's history (`authority`, `pending`: anyone may send it, without a call) has
+// Bodies in memory, counted as the room they take while their bytes arrive and until the handler has settled: a length
+// that is only declared takes no room from anyone. The account's history (`authority`, `pending`: anyone may send it, without a call) has
 // its own room, so neither kind can keep the other out.
 const bodyPools = { data: { bytes: 0, whole: 0, uploads: new Set() }, history: { bytes: 0, whole: 0, uploads: new Set() } };
 const bodyRequests = new Map();
@@ -540,6 +540,8 @@ function makeRoom(pool, upload, need, limit) {
   }
   return true;
 }
+/** The least room taken for a body, unless it is shorter. */
+const BODY_ROOM = 4096;
 const uploadsFull = () => new HttpError(503, 'Upload capacity exhausted', { 'retry-after': '1', connection: 'close' });
 
 function receiveBody(req, max, limits, address, kind = 'data') {
@@ -556,10 +558,11 @@ function receiveBody(req, max, limits, address, kind = 'data') {
   if (pool.whole + length > limit || count >= limits.bodyRequestsPerAddress) throw uploadsFull();
   bodyRequests.set(counted, count + 1);
   return new Promise((resolve, reject) => {
-    let chunks = [], over = false;
+    // One buffer, doubled as it fills: the pieces are copied out of what they came in, however small they are.
+    let body = Buffer.alloc(0), filled = 0, over = false;
     const upload = { address, counted, bytes: 0, whole: false,
       drop() {
-        clearTimeout(idle); chunks = [];
+        clearTimeout(idle); body = null;
         pool.bytes -= upload.bytes; if (upload.whole) pool.whole -= upload.bytes;
         upload.bytes = 0; pool.uploads.delete(upload);
       },
@@ -572,25 +575,31 @@ function receiveBody(req, max, limits, address, kind = 'data') {
     const idle = setTimeout(() => upload.refuse(new HttpError(408, 'The upload stopped arriving', { connection: 'close' })), limits.bodyIdleMs);
     idle.unref?.();
     const take = (chunk) => {
-      if (upload.bytes + chunk.length > length) {
+      const end = filled + chunk.length;
+      if (end > length) {
         upload.refuse(new HttpError(400, 'Body exceeds Content-Length'));
         req.destroy();
         return;
       }
-      if (!makeRoom(pool, upload, chunk.length, limit)) { upload.refuse(uploadsFull()); return; }
+      if (end > body.length) {
+        const room = Math.min(length, Math.max(end, body.length * 2, BODY_ROOM)), more = room - body.length;
+        if (!makeRoom(pool, upload, more, limit)) { upload.refuse(uploadsFull()); return; }
+        const larger = Buffer.allocUnsafeSlow(room);
+        body.copy(larger, 0, 0, filled);
+        body = larger; upload.bytes = room; pool.bytes += more;
+      }
       idle.refresh();
-      chunks.push(chunk); upload.bytes += chunk.length; pool.bytes += chunk.length;
+      chunk.copy(body, filled); filled = end;
     };
     pool.uploads.add(upload);
     bodyUploads.set(req, upload);
     req.on('data', take);
     req.on('end', () => {
       if (over) return;
-      if (upload.bytes !== length) { upload.refuse(new HttpError(400, 'Body length does not match Content-Length')); return; }
+      if (filled !== length) { upload.refuse(new HttpError(400, 'Body length does not match Content-Length')); return; }
       over = true; clearTimeout(idle);
       upload.whole = true; pool.whole += upload.bytes;
-      const body = Buffer.concat(chunks, length);
-      chunks = [];
+      // Every byte of it was written: the buffer never grows past the length.
       resolve(body);
     });
     req.on('aborted', () => upload.refuse(new HttpError(400, 'Upload interrupted')));

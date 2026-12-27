@@ -169,6 +169,8 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
     /** A Retry-After deadline always carries the issue to show while the home is deferred. */
     private class Retry(val until: Long, val issue: HomeIssue, var denied: Boolean = false)
     private val retry = HashMap<String, Retry>()
+    /** Tests only: the engine alone still knows which homes asked for time. */
+    internal suspend fun forgetWaits() = gated { retry.clear() }
     /** The homes that asked for time (`Retry-After`), as an exchange left them. */
     internal data class HomeWait(
         /** The soonest of the times (ms) they may be asked again. */
@@ -181,13 +183,18 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
         val times = homes.mapNotNull { pending(it)?.until }
         return times.minOrNull()?.let { HomeWait(it, times.size == homes.size, failed) }
     }
-    private fun pending(home: String) = retry[home]?.takeIf { nowMs < it.until }
+    /** One further ahead than any home is waited for is from before a clock correction, and counts no more. */
+    private fun pending(home: String) =
+        retry[home]?.takeIf { it.until - nowMs in 1..HomeLimits.longestWaitMs(HomeLimits.RETRY_AFTER_CAP_SECONDS) }
     private fun deferred(home: String, result: ExchangeResult): Boolean {
-        val entry = pending(home) ?: return false
+        noteWaiting(pending(home) ?: return false, result)
+        return true
+    }
+    /** Notes in [result] that a home was only waited for. */
+    private fun noteWaiting(entry: Retry, result: ExchangeResult) {
         result.waited.add(result.issues.size)
         result.issues.add(entry.issue)
         if (entry.denied) result.unauthorized = true
-        return true
     }
     /** Homes [appointHomes] appointed while this session runs, beside the configuration's: the exchange reaches them at once. */
     private val appointedHomes = ArrayList<HomeConfiguration>()
@@ -2152,12 +2159,15 @@ internal class SessionWorker(val configuration: SessionConfiguration) {
             }
             // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
             if (isStopped(engine)) { result.stopped = true; break }
-            engine.run { it.exchangeRetryAt(home.id) }?.let { early ->
+            val early = engine.run { it.exchangeRetryAt(home.id) }
+            if (early != null) {
                 // By the engine's clock it is too soon: a pass now would ask nothing and look like a sync.
                 val until = minOf(early.toLong(), nowMs + HomeLimits.longestWaitMs(HomeLimits.RETRY_AFTER_CAP_SECONDS))
-                retry[home.id] = Retry(until, HomeIssue(home.id, HomeProblem.HomeUnavailable(maxOf(1L, (until - nowMs + 999) / 1000).toInt())))
+                val entry = Retry(until, HomeIssue(home.id, HomeProblem.HomeUnavailable(maxOf(1L, (until - nowMs + 999) / 1000).toInt())))
+                retry[home.id] = entry
+                noteWaiting(entry, result)
+                continue
             }
-            if (deferred(home.id, result)) continue
             val started = System.nanoTime()
             var progress = true
             var passIndex = 0

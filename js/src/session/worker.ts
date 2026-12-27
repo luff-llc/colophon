@@ -2123,7 +2123,10 @@ export class SessionWorker {
   private readonly retry = new Map<string, { until: number; problem: HomeProblem; denied: boolean }>();
   private retryFor(home: string) {
     const entry = this.retry.get(home);
-    if (entry && this.nowMs >= entry.until) { this.retry.delete(home); return; }
+    if (!entry) return;
+    // One further ahead than any home is waited for is from before a clock correction, and counts no more.
+    const left = entry.until - this.nowMs;
+    if (left <= 0 || left > HomeLimits.longestWaitMs(HomeLimits.retryAfterCapSeconds)) { this.retry.delete(home); return; }
     return entry;
   }
   private isStopped(engine: ColophonEngine): boolean {
@@ -2388,7 +2391,7 @@ export class SessionWorker {
     }
     const now = this.nowMs;
     const reachable = homes.filter(h => this.transportFor(h));
-    const waits = reachable.map(h => this.retry.get(h.id)?.until ?? 0).filter(until => until > now);
+    const waits = reachable.map(h => this.retryFor(h.id)?.until ?? 0).filter(until => until > now);
     const failed = result.unauthorized || result.failed || result.homeUnavailable === true;
     if (waits.length > 0) result.wait = { inMs: Math.min(...waits) - now, everyHome: waits.length === reachable.length, failed };
     if (waitedFor) result.homeUnavailable = true;

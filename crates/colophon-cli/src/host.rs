@@ -1646,7 +1646,7 @@ impl Session {
             self.persist()?;
             return Ok(out);
         }
-        if let Some(until) = self.state.backoff_until_ms.filter(|u| *u > now) {
+        if let Some(until) = self.state.waits_until(now) {
             return Err(CliError::wait(
                 ASKED_TO_WAIT,
                 now,

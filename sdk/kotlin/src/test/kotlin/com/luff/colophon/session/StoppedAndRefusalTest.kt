@@ -317,7 +317,9 @@ class HomeRefusalTest {
     /** The exchange after a busy answer waits for the time the home named, and asks nothing before it. */
     @Test fun aBusyHomeNamesTheTimeOfTheNextExchange() = runBlocking<Unit> {
         val w = World()
-        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE)
+        val offset = AtomicLong()
+        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE,
+            now = { System.currentTimeMillis() + offset.get() })
         try {
             device.session.create()
             assertTrue(device.session.syncNow(), device.describe())
@@ -329,6 +331,14 @@ class HomeRefusalTest {
                 assertTrue(next.delayMs in 110_000..150_000, "$next")
             }
             assertEquals(asked, w.sent.get())
+            // The engine alone knows it now. A pass that may ask nothing is no sync.
+            device.session.worker.forgetWaits()
+            assertFalse(device.session.syncNow(), device.describe())
+            assertEquals(asked, w.sent.get())
+            // A clock set back by a day doesn't make the wait a day longer.
+            offset.set(-86_400_000)
+            assertFalse(device.session.syncNow(), device.describe())
+            assertEquals(asked + 1, w.sent.get())
         } finally { device.close(); w.relay.stop() }
     }
 

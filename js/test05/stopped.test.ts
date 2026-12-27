@@ -389,7 +389,8 @@ describe("a home's refusals", () => {
   test('the exchange after a busy answer waits for the time the home named, and a pass that only found it waiting is no failure', async () => {
     const { relay, transport, answer, sent } = await world();
     const homes: HomeConfiguration[] = [{ endpoint: `${relay.base}/`, transport, request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }];
-    const device = await Device.make({ homes, history: 'public' });
+    let clockOffset = 0;
+    const device = await Device.make({ homes, history: 'public', now: () => Date.now() + clockOffset });
     await device.session.create();
     expect(await settle(device)).toBe(true);
     answer.fn = () => ({ status: 503, headers: [{ name: 'Retry-After', value: '120' }], body: new Uint8Array() });
@@ -406,6 +407,10 @@ describe("a home's refusals", () => {
     (device.session.worker as unknown as { retry: Map<string, unknown> }).retry.clear();
     expect(await device.session.syncNow()).toBe(false);
     expect(sent.n).toBe(asked);
+    // A clock set back by a day doesn't make the wait a day longer.
+    clockOffset = -86_400_000;
+    expect(await device.session.syncNow()).toBe(false);
+    expect(sent.n).toBe(asked + 1);
     device.close();
   });
 
