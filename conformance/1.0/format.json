@@ -821,7 +821,7 @@
       "A rule's document with a field more.",
       "For one record alone: a header field, a `v` or a `colophon.` kind this version does not have."
     ],
-    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. For an entry of a kind it does not have, the law is asked about the act `kind:` and the kind's name, which is at the level `amend` unless the law names it. It stops whatever else is held at that place, unless heads of `headQuorum` homes cover another entry there. Anything else a reader does not know in an entry after the first is malformed and set aside. A new library may start in a later format or with anything new in its first entry.",
+    "rule": "A library that is there moves to a later format in one of these ways, and a 1.0 reader stops at the entry with newerFormat if its signers may do it. For an entry of a kind it does not have, the law is asked about the act `kind:` and the kind's name, which is at the level `amend` unless the law names it. It stops whatever else is held at that place, unless heads of `headQuorum` homes cover another entry there. Anything else a reader does not know in an entry after the first is malformed and set aside. `genesis` is the first entry alone: a later one is malformed, whoever signed it. A new library may start in a later format or with anything new in its first entry.",
     "forGood": "What the first entry says of the policy and of the daily limits. No later entry of this version changes them.",
     "meansNothing": [
       "addThreshold, which is 1",

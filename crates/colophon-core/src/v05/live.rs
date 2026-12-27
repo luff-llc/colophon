@@ -250,6 +250,19 @@ fn judge_one(
 /// Where a record stands in the order of clocks: its clock, its author and its ID.
 pub(crate) type ClockKey = (u64, String, String);
 
+/// What a device knows of a section at a home, for [`DurableIndex::built_on`].
+#[derive(Default)]
+pub(crate) struct AtHome {
+    /// Records by others that the home lacks.
+    pub lacks: BTreeSet<ClockKey>,
+    /// The device's own that don't go there for now.
+    pub stays: BTreeSet<ClockKey>,
+    /// Records there that the device hasn't read yet.
+    pub unread: BTreeSet<ClockKey>,
+    /// The device's own live values that are there or go there.
+    pub live: BTreeSet<ClockKey>,
+}
+
 /// What the live judgement reads of the judged durable records: the headers of each namespace
 /// whose clocks count, in fold order (for the 1,024 bound), the admitted ones, the digests admitted (an exact retained copy)
 /// and the `(author, id)` pairs admitted (`duplicateID`). It is a function of the judgement,
@@ -310,33 +323,70 @@ impl DurableIndex {
                 .map_or(0, |k| k.0)
         })
     }
-    /// Which of `missing`, records of `ns` that a home lacks, the others there and `live`, the live values, are
-    /// measured from: the fewest that bring each of those within the bound on clocks ([`Reach`]).
-    pub(crate) fn built_on(&self, ns: &str, missing: &BTreeSet<ClockKey>, live: &BTreeSet<ClockKey>) -> BTreeSet<ClockKey> {
-        let records = self.counted.get(ns).into_iter().flatten().map(|key| (key, false));
-        let mut all: Vec<_> = records.chain(live.iter().map(|key| (key, true))).collect();
+    /// Which records of `ns` that a home lacks `me` hands in although others signed them: the fewest that bring what
+    /// `me` wrote within the bound on clocks ([`Reach`]) there.
+    pub(crate) fn built_on(&self, ns: &str, me: &str, home: &AtHome) -> BTreeSet<ClockKey> {
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        enum Is {
+            There,
+            Lacking,
+            Live,
+        }
+        let counted = self.counted.get(ns).into_iter().flatten().filter(|key| !home.stays.contains(*key));
+        let mut all: Vec<(&ClockKey, Is)> = counted
+            .map(|key| (key, if home.lacks.contains(key) { Is::Lacking } else { Is::There }))
+            .chain(home.unread.iter().map(|key| (key, Is::There)))
+            .chain(home.live.iter().map(|key| (key, Is::Live)))
+            .collect();
         all.sort_unstable();
         let mut needed = BTreeSet::new();
-        // The highest clock of a record the home has so far, and what it lacks since then.
+        // The highest clock there that counts, and what lies above it: what the home lacks, and what it has too far ahead.
         let mut highest = 0_u64;
-        let mut between: Vec<&ClockKey> = Vec::new();
-        for (key, is_live) in all {
-            if !is_live && missing.contains(key) {
-                between.push(key);
+        let mut above: Vec<(&ClockKey, bool)> = Vec::new();
+        for (key, is) in all {
+            if key.0 <= highest.saturating_add(CLOCK_AHEAD) {
+                match is {
+                    Is::There => {
+                        highest = key.0;
+                        above.clear();
+                    }
+                    Is::Lacking => above.push((key, false)),
+                    Is::Live => {}
+                }
                 continue;
             }
-            while key.0 > highest.saturating_add(CLOCK_AHEAD) {
-                let bound = highest.saturating_add(CLOCK_AHEAD);
-                let Some(next) = between.iter().rev().find(|k| k.0 > highest && k.0 <= bound) else {
-                    break;
+            // What others wrote too far ahead is theirs to put right.
+            if is == Is::Lacking || (is == Is::There && key.1 != me) {
+                above.push((key, is == Is::There));
+                continue;
+            }
+            let (mut at, mut steps) = (highest, Vec::new());
+            while key.0 > at.saturating_add(CLOCK_AHEAD) {
+                let next = |there: bool| {
+                    let within = |k: &ClockKey| k.0 > at && k.0 <= at.saturating_add(CLOCK_AHEAD);
+                    above.iter().rev().find(|(k, is_there)| *is_there == there && within(k)).map(|(k, _)| *k)
                 };
-                highest = next.0;
-                needed.insert((*next).clone());
+                if let Some(there) = next(true) {
+                    at = there.0;
+                } else if let Some(lacking) = next(false) {
+                    at = lacking.0;
+                    steps.push(lacking.clone());
+                } else {
+                    break;
+                }
             }
-            if !is_live {
-                highest = highest.max(key.0);
-                between.clear();
+            if key.0 <= at.saturating_add(CLOCK_AHEAD) {
+                highest = at;
+                needed.extend(steps);
             }
+            if is == Is::There {
+                if key.0 <= highest.saturating_add(CLOCK_AHEAD) {
+                    highest = key.0;
+                } else {
+                    above.push((key, true));
+                }
+            }
+            above.retain(|(k, _)| k.0 > highest);
         }
         needed
     }
@@ -733,18 +783,27 @@ mod tests {
     }
 
     #[test]
-    fn a_home_needs_the_fewest_records_that_bring_the_later_ones_within_the_bound() {
-        let key = |clock: u64| (clock, "a".to_string(), format!("{clock:04}"));
-        let keys = |clocks: &[u64]| clocks.iter().map(|c| key(*c)).collect::<BTreeSet<_>>();
-        let of = |clocks: &[u64]| DurableIndex { counted: [("notes".to_string(), keys(clocks))].into(), ..DurableIndex::default() };
-        let all = of(&[1, 500, 900, 1_000, 1_900, 2_800]);
-        let needed = |missing: &[u64], live: &[u64]| all.built_on("notes", &keys(missing), &keys(live));
-        assert_eq!(needed(&[500, 900], &[]), keys(&[]), "1,900 is measured from 1,000");
-        assert_eq!(needed(&[500, 900, 1_000], &[]), keys(&[1_000]));
-        assert_eq!(needed(&[500, 900, 1_000, 1_900], &[]), keys(&[1_000, 1_900]), "one rests on the other");
-        assert_eq!(needed(&[1_900, 2_800], &[]), keys(&[]), "nothing there comes after them");
-        assert_eq!(needed(&[1_900, 2_800], &[3_000]), keys(&[1_900, 2_800]), "but for a live value");
-        assert_eq!(needed(&[1_000, 1_900], &[950]), keys(&[1_900]), "and none is measured from that");
-        assert_eq!(all.built_on("elsewhere", &keys(&[1]), &keys(&[])), keys(&[]));
+    fn a_device_hands_in_the_fewest_records_that_its_own_are_measured_from() {
+        let key = |by: &str, clock: u64| (clock, by.to_string(), format!("{clock:04}"));
+        let keys = |by: &str, clocks: &[u64]| clocks.iter().map(|c| key(by, *c)).collect::<BTreeSet<_>>();
+        // `a` and `b` are others.
+        let counted = |b: &[u64], me: &[u64]| {
+            let all = keys("a", &[1, 500, 900, 1_000, 1_900]).into_iter().chain(keys("b", b)).chain(keys("me", me)).collect();
+            DurableIndex { counted: [("notes".to_string(), all)].into(), ..DurableIndex::default() }
+        };
+        let lacks = |clocks: &[u64]| AtHome { lacks: keys("a", clocks), ..AtHome::default() };
+        let needed = |b: &[u64], me: &[u64], home: AtHome| {
+            counted(b, me).built_on("notes", "me", &home).into_iter().map(|k| k.0).collect::<Vec<_>>()
+        };
+        assert_eq!(needed(&[], &[1_950], lacks(&[500, 900])), [0; 0], "1,900 is measured from 1,000");
+        assert_eq!(needed(&[], &[1_950], lacks(&[500, 900, 1_000, 1_900])), [1_000]);
+        assert_eq!(needed(&[], &[2_800], lacks(&[500, 900, 1_000, 1_900])), [1_000, 1_900], "one rests on the other");
+        assert_eq!(needed(&[2_800], &[], lacks(&[500, 900, 1_000, 1_900])), [0; 0], "what others wrote is theirs to put right");
+        assert_eq!(needed(&[1_030], &[2_000], lacks(&[500, 900, 1_000, 1_900])), [1_000], "and helps once it counts");
+        assert_eq!(needed(&[1_030], &[2_000], AtHome { unread: keys("c", &[1_010]), ..lacks(&[500, 900, 1_000, 1_900]) }), [0; 0]);
+        assert_eq!(needed(&[], &[2_800], AtHome { stays: keys("me", &[2_800]), ..lacks(&[1_000, 1_900]) }), [0; 0], "it doesn't go");
+        assert_eq!(needed(&[], &[], AtHome { live: keys("me", &[2_800]), ..lacks(&[1_000, 1_900]) }), [1_900], "a live value");
+        assert_eq!(needed(&[], &[1_960], AtHome { live: keys("me", &[950]), ..lacks(&[1_000, 1_900]) }), [1_900], "none is measured from one");
+        assert!(counted(&[], &[]).built_on("elsewhere", "me", &AtHome::default()).is_empty());
     }
 }

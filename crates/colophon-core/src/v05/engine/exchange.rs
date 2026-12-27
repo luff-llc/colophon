@@ -32,6 +32,7 @@ use crate::v05::account::{Changes, HeldRecords, Identity, Incoming};
 use crate::v05::calls::{home_record_writes, member_allows_home_write, HOME_WRITE};
 use crate::v05::encoding::{canonical, encode_base64url};
 use crate::v05::history::{entry_format_version, parse_entry, Claim, Objects, Principal};
+use crate::v05::live::{AtHome, ClockKey};
 use crate::v05::readers::{self, Asks, Listed};
 use crate::v05::records::{HeldRecord, OperationHeader};
 use crate::v05::{malformed, require, Result};
@@ -455,6 +456,9 @@ struct Home {
     pend_entries: usize,
     /// Receipts (by SHA-256 hex) already submitted to this home.
     sent_receipts: BTreeSet<String>,
+    /// Records by others that this device gave the home because its own are measured from them. Nobody sent those as a
+    /// change, so they don't count as sent ([`State::at_a_home`]).
+    built_on: BTreeSet<String>,
     /// Writers of whose records without effect the home takes no more until then ([`AccountEngine::spares`]).
     full: BTreeMap<String, i64>,
     /// Faults found while planning, reported with the next answer.
@@ -537,6 +541,7 @@ impl Default for Home {
             pend_pages: 0,
             pend_entries: 0,
             sent_receipts: BTreeSet::new(),
+            built_on: BTreeSet::new(),
             full: BTreeMap::new(),
             notes: Vec::new(),
             genesis_asked: BTreeSet::new(),
@@ -624,6 +629,9 @@ pub struct SavedHome {
     /// What the home said it reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reads: Option<u32>,
+    /// Records by others that this device gave it because its own are measured from them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    built_on: BTreeSet<String>,
 }
 
 impl State {
@@ -657,6 +665,7 @@ impl State {
                         readers: h.readers.clone(),
                         readers_at_ms: h.readers_at_ms,
                         reads: h.reads,
+                        built_on: h.built_on.clone(),
                     },
                 )
             })
@@ -690,6 +699,7 @@ impl State {
             e.readers = h.readers;
             e.readers_at_ms = h.readers_at_ms;
             e.reads = h.reads;
+            e.built_on = h.built_on.into_iter().take(super::MAX_LISTING).collect();
         }
     }
 }
@@ -759,9 +769,17 @@ pub struct CannotFollow {
     pub since_ms: i64,
 }
 impl State {
-    /// Whether a home is known to have the file at `path`.
+    /// Whether a home is known to have the file at `path`, from whoever wrote it.
     pub(super) fn at_a_home(&self, path: &str) -> bool {
-        self.homes.values().any(|h| h.remote.contains_key(path))
+        !self.homes.values().any(|h| h.built_on.contains(path)) && self.homes.values().any(|h| h.remote.contains_key(path))
+    }
+}
+
+/// The section of the record at `path`, and where it stands in the order of clocks.
+fn clock_key(path: &str) -> Option<(String, ClockKey)> {
+    match paths::classify(path)? {
+        paths::Kind::Op { author, namespace, clock, id } => Some((namespace, (clock, author, id))),
+        _ => None,
     }
 }
 
@@ -1955,100 +1973,135 @@ impl<S: RecordSource> Engine<S> {
         };
         let mut paths = self.local_paths(blobs);
         paths.retain(|p| !remote.contains_key(p));
-        if !blobs {
-            self.keep_what_is_built_on(endpoint, &mut paths);
-        }
-        for p in paths {
-            let http_path = format!("/records/{p}");
-            if !self.can_push_path(endpoint, &http_path) {
-                continue;
-            }
-            let (bytes, digest) = if blobs {
-                match self.source.read_blob(&p) {
-                    Ok(crate::blobs::BlobRead::Available(b)) if b.len() <= super::MAX_RECORD => {
-                        (b, None)
-                    }
-                    _ => continue,
-                }
-            } else {
-                let Some((bytes, digest)) = self.exchange_record(&p) else {
-                    continue;
-                };
-                (bytes, Some(digest))
-            };
-            // Only what the engine judged a valid object of this account is sent: an admitted
-            // or held record (not junk), evidence whose signature verifies, a chunk an
-            // admitted manifest names. A same-body twin that does not verify is never pushed.
-            let ok = if blobs {
-                chunks.contains(&p)
-            } else if matches!(paths::classify(&p), Some(paths::Kind::History)) {
-                self.history_is_valid(&p, &bytes)
-            } else {
-                self.account
-                    .verdict_of(&p, &bytes)
-                    .is_some_and(|c| !super::is_not_a_record(&c))
-            };
-            if !ok
-                || (!blobs
-                    && (self.record_waits_for_authority(home, &bytes, prefix.as_ref())
-                        || held.holds(&bytes)
-                        || self.spares(home, &p, &bytes)))
-            {
-                continue;
-            }
-            let tag = match digest {
-                Some(sha) => Tag::PutRecord {
-                    path: p.clone(),
-                    sha: super::hex(&sha),
-                },
-                None => Tag::PutBlob { path: p.clone() },
-            };
-            self.enqueue(
-                home,
-                tag,
-                Method::Put,
-                http_path,
-                bytes,
-                vec![
-                    ("If-None-Match".into(), "*".into()),
-                    ("Content-Type".into(), "application/octet-stream".into()),
-                ],
-            );
+        let of_others = if blobs { BTreeMap::new() } else { self.by_others(endpoint, &mut paths) };
+        let push = |engine: &mut Self, p: String| engine.plan_push_path(home, endpoint, p, blobs, (prefix.as_ref(), &held, &chunks));
+        let stays: Vec<String> = paths.into_iter().filter_map(|p| (!push(self, p.clone())).then_some(p)).collect();
+        for p in self.built_on(home, endpoint, of_others, &stays) {
+            push(self, p);
         }
         Ok(())
     }
 
-    /// Leave out of `lacking`, the paths that a home of a 1.0 library lacks, the records by others that a member
-    /// needn't hand in. Their writers do that, or never do: what a device wrote and never sent under a key that is
-    /// out waits for its person. A member hands in one of them only where a record that the home has, or that the
-    /// member wrote, or a live value lies too far ahead without it, and then as few as reach it.
-    fn keep_what_is_built_on(&self, endpoint: &str, lacking: &mut Vec<String>) {
+    /// Send one file the home lacks, unless something keeps it here: then false.
+    fn plan_push_path(
+        &mut self,
+        home: &str,
+        endpoint: &str,
+        p: String,
+        blobs: bool,
+        (prefix, held, chunks): (Option<&crate::v05::history::State>, &HeldRecords, &BTreeSet<String>),
+    ) -> bool {
+        let http_path = format!("/records/{p}");
+        if !self.can_push_path(endpoint, &http_path) {
+            return false;
+        }
+        let (bytes, digest) = if blobs {
+            match self.source.read_blob(&p) {
+                Ok(crate::blobs::BlobRead::Available(b)) if b.len() <= super::MAX_RECORD => {
+                    (b, None)
+                }
+                _ => return false,
+            }
+        } else {
+            let Some((bytes, digest)) = self.exchange_record(&p) else {
+                return false;
+            };
+            (bytes, Some(digest))
+        };
+        // Only what the engine judged a valid object of this account is sent: an admitted
+        // or held record (not junk), evidence whose signature verifies, a chunk an
+        // admitted manifest names. A same-body twin that does not verify is never pushed.
+        let ok = if blobs {
+            chunks.contains(&p)
+        } else if matches!(paths::classify(&p), Some(paths::Kind::History)) {
+            self.history_is_valid(&p, &bytes)
+        } else {
+            self.account
+                .verdict_of(&p, &bytes)
+                .is_some_and(|c| !super::is_not_a_record(&c))
+        };
+        if !ok
+            || (!blobs
+                && (self.record_waits_for_authority(home, &bytes, prefix)
+                    || held.holds(&bytes)
+                    || self.spares(home, &p, &bytes)))
+        {
+            return false;
+        }
+        let tag = match digest {
+            Some(sha) => Tag::PutRecord {
+                path: p.clone(),
+                sha: super::hex(&sha),
+            },
+            None => Tag::PutBlob { path: p.clone() },
+        };
+        self.enqueue(
+            home,
+            tag,
+            Method::Put,
+            http_path,
+            bytes,
+            vec![
+                ("If-None-Match".into(), "*".into()),
+                ("Content-Type".into(), "application/octet-stream".into()),
+            ],
+        );
+        true
+    }
+
+    /// Take the records that others signed out of `lacking`, the paths that a home of a 1.0 library lacks, where this
+    /// device needn't hand them in: their writers do that, or never do. What a device wrote and never sent under a key
+    /// that is out waits for its person.
+    fn by_others(&self, endpoint: &str, lacking: &mut Vec<String>) -> BTreeMap<String, AtHome> {
         let auth = self.account.record_authority();
+        let mut out: BTreeMap<String, AtHome> = BTreeMap::new();
         let Identity::Member(me) = self.account.identity() else {
-            return;
+            return out;
         };
         let carries = |m: &crate::v05::history::MemberRecord| m.terms.allows(endpoint, HOME_WRITE);
         if !auth.state().is_v1() || auth.member(me).is_some_and(carries) {
-            return;
+            return out;
         }
-        let mut of_others: BTreeMap<String, BTreeSet<crate::v05::live::ClockKey>> = BTreeMap::new();
-        for path in lacking.iter() {
-            if let Some(paths::Kind::Op { author, namespace, clock, id }) = paths::classify(path) {
-                if author != *me {
-                    of_others.entry(namespace).or_default().insert((clock, author, id));
-                }
-            }
-        }
-        for (ns, waiting) in &mut of_others {
-            let needed = self.account.built_on(ns, waiting);
-            waiting.retain(|key| !needed.contains(key));
-        }
-        lacking.retain(|path| match paths::classify(path) {
-            Some(paths::Kind::Op { author, namespace, clock, id }) => {
-                !of_others.get(&namespace).is_some_and(|left| left.contains(&(clock, author, id)))
+        lacking.retain(|path| match clock_key(path) {
+            Some((ns, key)) if key.1 != *me => {
+                out.entry(ns).or_default().lacks.insert(key);
+                false
             }
             _ => true,
         });
+        out
+    }
+
+    /// The paths of the records in `sections` that this device hands in although others signed them: the fewest that its
+    /// own there are measured from. `stays`: its own that don't go in this pass.
+    fn built_on(&self, home: &str, endpoint: &str, mut sections: BTreeMap<String, AtHome>, stays: &[String]) -> Vec<String> {
+        if sections.is_empty() {
+            return Vec::new();
+        }
+        let me = self.account.identity().id();
+        for (ns, key) in stays.iter().filter_map(|path| clock_key(path)) {
+            if let Some(section) = sections.get_mut(&ns) {
+                section.stays.insert(key);
+            }
+        }
+        let h = &self.exchange.homes[home];
+        let here = |path: &String| self.ix.have.contains_key(path) || self.ix.listing.contains(path);
+        for (ns, key) in h.remote.keys().filter(|path| !here(path)).filter_map(|path| clock_key(path)) {
+            if let Some(section) = sections.get_mut(&ns) {
+                section.unread.insert(key);
+            }
+        }
+        let goes = |path: &str| h.home_live.contains_key(path) || self.can_push_path(endpoint, &format!("/records/{path}"));
+        for head in self.account.live_heads().iter().filter(|head| head.author == me && goes(&head.path)) {
+            if let Some(section) = sections.get_mut(&head.namespace) {
+                section.live.insert((head.generation, head.author.clone(), head.id.clone()));
+            }
+        }
+        let needed = sections.iter().flat_map(|(ns, section)| {
+            let keys = self.account.built_on(ns, me, section).into_iter();
+            keys.map(move |(clock, author, id)| format!("ops/{author}/{ns}/{clock:012}-{id}.json"))
+        });
+        needed.collect()
     }
 
     /// Whether the home said that it takes no more today of what this record is: one by a writer who may
@@ -4543,7 +4596,14 @@ impl<S: RecordSource> Engine<S> {
                 } else {
                     sha.to_string()
                 };
-                self.home_mut(home).remote.insert(path.to_string(), digest);
+                // 201: it had no such record. Of a member's own none is noted.
+                let others = matches!(self.account.identity(), Identity::Member(me)
+                    if clock_key(path).is_some_and(|(_, key)| key.1 != *me));
+                let h = self.home_mut(home);
+                h.remote.insert(path.to_string(), digest);
+                if r.status == 201 && others {
+                    h.built_on.insert(path.to_string());
+                }
             }
             412 if live => report.faults.push(Fault::Race {
                 home: home.into(),
