@@ -1,9 +1,13 @@
 // The second reader over what conformance/1.0/verifier leaves to the first one:
 //   node conformance/1.0/second/run.mjs
-// The cases in cases/ are made and answered by the core (crates/colophon-core/tests/v1_format).
+// The cases are made and answered by the core too (crates/colophon-core/tests: v1_format, v1_secrets, v1_files).
 import { readFileSync, readdirSync } from "node:fs";
+import { held, judge as judgeCall } from "./calls.mjs";
 import { cedar } from "./cedar.mjs";
+import { files as answerFiles } from "./files.mjs";
 import { NoStart, linkByAccount, oneFirstEntry, recordsUnderAGrant, takeBack } from "./rest.mjs";
+import { secrets } from "./secrets-run.mjs";
+import { sessions } from "./session.mjs";
 import { terms } from "./terms.mjs";
 import { MORE, answer, memberGranted, verify } from "../verifier/history.mjs";
 import { canonical, permits, same } from "../verifier/law.mjs";
@@ -49,6 +53,37 @@ function judge(name, c) {
   for (const [field, is] of Object.entries(got)) if (is !== undefined) expectSame(`${name}: ${field}`, is, c.expect[field] ?? null);
 }
 
+/** Calls to a service and to a home, each at a moment of a library. */
+function answerCalls(name, c) {
+  for (const { why, now, heads, audiences, homes, calls } of c.moments) {
+    const library = held({ ...c, now, heads });
+    const store = new Map();
+    for (const { why: which, call, request, says } of calls)
+      expectSame(`${name}, ${why}, ${which}`, judgeCall(library, call, { audiences, homes, request }, store), says);
+  }
+  return c.moments.reduce((sum, { calls }) => sum + calls.length, 0);
+}
+/** Prints what is wrong and ends. */
+function finish() {
+  if (wrong.length > 0) {
+    console.log(`${wrong.length} wrong:\n${wrong.slice(0, 100).join("\n")}`);
+    process.exit(1);
+  }
+  console.log("all match");
+  process.exit(0);
+}
+// Given a file (scripts/fuzz-format.sh makes them): a library and its calls, or a cell and its frames, on each line.
+if (process.argv[2]) {
+  let calls = 0;
+  for (const line of readFileSync(process.argv[2], "utf8").split("\n").filter(Boolean)) {
+    const c = JSON.parse(line);
+    calls += c.moments ? answerCalls(c.name, c) : sessions(c, expectSame, true);
+  }
+  if (calls === 0) wrong.push("nothing was found");
+  console.log(`second: ${calls} calls or frames changed at random`);
+  finish();
+}
+
 const files = (folder) => readdirSync(new URL(folder, import.meta.url)).filter((f) => f.endsWith(".json")).sort();
 const cases = files("cases/");
 for (const file of cases) judge(file, json(`cases/${file}`));
@@ -68,9 +103,16 @@ for (const path of ["../../../crates/colophon-rules/conformance/cedar-4.json", "
   }
 console.log(`second: ${rules} rules`);
 
+console.log(`second: ${secrets(expectSame)} secrets, codes and ways into a library`);
+
+let calls = 0;
+for (const file of files("calls/")) calls += answerCalls(`calls/${file}`, json(`calls/${file}`));
+console.log(`second: ${calls} calls`);
+
+console.log(`second: ${answerFiles(json("files.json"), expectSame)} files`);
+
+const frames = sessions(json("../../0.6-sessions/wire/vectors.json"), expectSame);
+console.log(`second: ${frames} frames of live sessions`);
+
 for (const name of Object.keys(parts)) if (!asked[name]) wrong.push(`no case asks about ${name}`);
-if (wrong.length > 0) {
-  console.log(`${wrong.length} wrong:\n${wrong.slice(0, 100).join("\n")}`);
-  process.exit(1);
-}
-console.log("all match");
+finish();

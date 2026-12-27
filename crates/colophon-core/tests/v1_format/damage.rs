@@ -1,8 +1,8 @@
 //! The signed cases with something in them changed at random and signed again, each with the
 //! core's answer. `scripts/fuzz-format.sh` asks the second reader the same.
-use super::cases::{everyone, low, records::drawn};
+use super::cases::{calls, everyone, low, records::drawn};
 use super::kit::*;
-use super::{answer, envelopes, files, founds, home};
+use super::{answer, call_answers, envelopes, files, founds, home};
 use colophon_core::v05::encoding::parse_date;
 use colophon_core::v05::history::{verify_history, Objects, Persisted};
 use serde_json::{json, Value};
@@ -346,4 +346,94 @@ fn damaged_histories_and_the_answers_of_the_core() {
             writeln!(out, "{}", serde_json::to_string(&case).unwrap()).unwrap();
         }
     }
+}
+
+/// The calls of `second/calls` with something in a call or in one of its links changed and signed
+/// again by whoever the change leaves to sign it, each with the core's answer.
+#[test]
+#[ignore = "run by scripts/fuzz-format.sh"]
+fn damaged_calls_and_the_answers_of_the_core() {
+    let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let mut dice = Dice(set("COLOPHON_FUZZ_SEED").parse::<u64>().unwrap().wrapping_mul(2) + 1);
+    let rounds: usize = set("COLOPHON_FUZZ_ROUNDS").parse().unwrap();
+    let keys = calls::signers();
+    let mut out = std::io::BufWriter::new(std::fs::File::create(set("COLOPHON_FUZZ_OUT")).unwrap());
+    for _ in 0..rounds {
+        for (name, bytes) in calls::build() {
+            let mut case: Value = serde_json::from_slice(&bytes).unwrap();
+            let mut moments = case["moments"].take();
+            for moment in moments.as_array_mut().unwrap() {
+                let bodies: Vec<Value> = moment["calls"].as_array().unwrap().iter().filter_map(|c| read(&c["call"])).collect();
+                let mut others = calls::others();
+                let links = bodies.iter().flat_map(|b| b["links"].as_array().into_iter().flatten()).filter_map(read_link);
+                for body in links.collect::<Vec<_>>().iter().chain(&bodies) {
+                    let mut at = Vec::new();
+                    places(body, "", &mut at);
+                    others.extend(at.iter().map(|p| (field(p), body.pointer(p).unwrap().clone())));
+                }
+                for c in moment["calls"].as_array_mut().unwrap() {
+                    if let Some(body) = read(&c["call"]) {
+                        c["call"] = damaged_call(body, &others, &keys, &mut dice);
+                    }
+                }
+                let says = call_answers(&case, moment);
+                for (c, (is, _)) in moment["calls"].as_array_mut().unwrap().iter_mut().zip(says) {
+                    c["says"] = json!(is);
+                }
+            }
+            case["moments"] = moments;
+            case["name"] = json!(name);
+            writeln!(out, "{}", serde_json::to_string(&case).unwrap()).unwrap();
+        }
+    }
+}
+/// The last name on the way to a place.
+fn field(place: &str) -> String {
+    place.rsplit('/').find(|step| step.parse::<usize>().is_err()).unwrap_or_default().to_owned()
+}
+/// Mostly another value that stands in the same field elsewhere, which gets furthest.
+fn swap(v: &mut Value, others: &[(String, Value)], dice: &mut Dice) {
+    let mut all = Vec::new();
+    places(v, "", &mut all);
+    if all.is_empty() || dice.one_in(12) {
+        return change(v, &others.iter().map(|(_, x)| x.clone()).collect::<Vec<_>>(), dice);
+    }
+    let place = dice.pick(&all).clone();
+    let like: Vec<&Value> = others.iter().filter(|(name, _)| *name == field(&place)).map(|(_, x)| x).collect();
+    if !like.is_empty() {
+        *v.pointer_mut(&place).unwrap() = (*dice.pick(&like)).clone();
+    }
+}
+fn read_link(link: &Value) -> Option<Value> {
+    let raw = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, link.as_str()?).ok()?;
+    read(&serde_json::from_slice(&raw).ok()?)
+}
+/// What an envelope says, if it is JSON in the one spelling.
+fn read(env: &Value) -> Option<Value> {
+    let raw = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, env["body"].as_str()?).ok()?;
+    serde_json::from_slice(&raw).ok().filter(|v| canonical(v) == raw)
+}
+fn damaged_call(mut body: Value, others: &[(String, Value)], keys: &[Key], dice: &mut Dice) -> Value {
+    let held = |id: &Value| keys.iter().find(|k| *id == k.id.as_str() || *id == b64(&k.point).as_str());
+    let links = body["links"].as_array().map_or(0, Vec::len);
+    for _ in 0..=dice.below(2) {
+        if links > 0 && body["links"].as_array().is_some_and(|l| l.len() == links) && !dice.one_in(3) {
+            let at = dice.below(links);
+            let Some(mut link) = read_link(&body["links"][at]) else { continue };
+            // Mostly in what it allows, where most of the rules are.
+            if dice.one_in(2) { swap(&mut link, others, dice) } else { swap(&mut link["terms"], others, dice) }
+            let by = held(&link["from"]).unwrap_or(&keys[0]);
+            body["links"][at] = json!(emb(&envelope(&link, by)));
+        } else if dice.one_in(3) && body["args"].as_object().is_some_and(|a| !a.is_empty()) {
+            swap(&mut body["args"], others, dice);
+        } else {
+            swap(&mut body, others, dice);
+        }
+    }
+    // What a library's own key may call for is no part of these cases.
+    if body["signer"]["member"].is_null() {
+        body["signer"] = json!({});
+    }
+    let by = held(&body["key"]).unwrap_or(&keys[0]);
+    envelope(&body, by)
 }

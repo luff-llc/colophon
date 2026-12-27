@@ -178,7 +178,7 @@ import Testing
             }
         }
         print("conformance (Swift): wire \(frames.count) frames / \(steps) scenario steps / \(negative.count) negative frames")
-        #expect(frames.count == 19 && steps == 20 && negative.count == 26)
+        #expect(frames.count == 19 && steps == 20 && negative.count == 35)
     }
 
     @Test func sessionInputsAreDecodedStrictly() throws {

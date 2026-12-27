@@ -487,6 +487,69 @@
       "drop": null,
       "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"2iu+y+NuBtjhb2qGz+9mTHoimWAnZdfTPIAFVQXQefe0vJ7zZlY=\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":97,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"signature\":\"vmuYOMuKYqblnZGHk4Dh481JYeRNLcLS6p6juSGld6XGwMyJeOsCBLlcD2hgVwEYZCwjrPIw23gfpNZADUN/mw==\"}",
       "name": "exactly-128-below"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795428060000,
+      "drop": null,
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"40ftK0aPGJ8695eH3Q6ocpFWhGEgxwvGrscFWeio4iK7mrx7Ec5IzRHQpbzuXcJCfnHCZG10aJde8+QCbPKHahIFNBhjfUyXW/Otii6bUGIyPlrsEWsu5Nf0e2VMtlpRWoEnnYRT2bzkQHUzMH78\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":4,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"retain\":true,\"signature\":\"+aSI23KDU2Cu5h0iEy7TRQZkVsnkv8ExORVKvNYYJl8bdV0CzuuBmhGNVCM3okoiREQs6j4On5W5aQ4e2l9Qew==\"}",
+      "name": "clock-a-minute-past-the-window"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795341540000,
+      "drop": null,
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"40ftK0aPGJ8695eH3Q6ocpFWhGEgxwvGrscFWeio4iK7mrx7Ec5IzRHQpbzuXcJCfnHCZG10aJde8+QCbPKHahIFNBhjfUyXW/Otii6bUGIyPlrsEWsu5Nf0e2VMtlpRWoEnnYRT2bzkQHUzMH78\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":4,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"retain\":true,\"signature\":\"+aSI23KDU2Cu5h0iEy7TRQZkVsnkv8ExORVKvNYYJl8bdV0CzuuBmhGNVCM3okoiREQs6j4On5W5aQ4e2l9Qew==\"}",
+      "name": "clock-a-minute-before-the-window"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795428060001,
+      "drop": "delegation",
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"40ftK0aPGJ8695eH3Q6ocpFWhGEgxwvGrscFWeio4iK7mrx7Ec5IzRHQpbzuXcJCfnHCZG10aJde8+QCbPKHahIFNBhjfUyXW/Otii6bUGIyPlrsEWsu5Nf0e2VMtlpRWoEnnYRT2bzkQHUzMH78\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":4,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"retain\":true,\"signature\":\"+aSI23KDU2Cu5h0iEy7TRQZkVsnkv8ExORVKvNYYJl8bdV0CzuuBmhGNVCM3okoiREQs6j4On5W5aQ4e2l9Qew==\"}",
+      "name": "clock-past-window-with-a-new-key"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795341600000,
+      "drop": "delegation",
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"40ftK0aPGJ8695eH3Q6ocpFWhGEgxwvGrscFWeio4iK7mrx7Ec5IzRHQpbzuXcJCfnHCZG10aJde8+QCbPKHahIFNBhjfUyXW/Otii6bUGIyPlrsEWsu5Nf0e2VMtlpRWoEnnYRT2bzkQHUzMH78\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"QOwX8J3TuohLmI1NehquTmAlDr6GsUzCsJUZ3ESzXu3v8iCfb/4g2uZp168ORa89a+LvvEPtx4cM7N1tDt+Y1Q==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":4,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"retain\":true,\"signature\":\"+aSI23KDU2Cu5h0iEy7TRQZkVsnkv8ExORVKvNYYJl8bdV0CzuuBmhGNVCM3okoiREQs6j4On5W5aQ4e2l9Qew==\"}",
+      "name": "delegation-signed-by-another-member"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795341600000,
+      "drop": "fromSelf",
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"POlaLKAKp6WDaTfHfDRzmhGhmxQo3jMfI0bkN30cOnyAYtktrw==\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJQNVR1T1FYS2F0UzNyUmM3Z29PSjhwM0hGa1EyWkRtMzlyNENMOHJsLzNiYnAvb2VKNDY5dG9NcFBtRVZhOXcyVDdoK0VHRmY2eWo2ZWlWcnZ5bmlsaz0iLCJtZW1iZXIiOiJmZTAwYWIwZjM0MTkwMWY4NjNhNDkxNjBjZjU1NDU4OCIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"UyLYUzJ4jdY7/PW/XXNMfq2vAiHh8vgpfWXUNvZtptCkpWCMKUW51A8tepEOEELSa7Ni6oSRja4xfB1c7GJsFQ==\"},\"epoch\":1,\"from\":\"fe00ab0f341901f863a49160cf554588\",\"key\":\"5b2d20791aa1fa663899ead84cbed74d\",\"n\":1,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"signature\":\"ft4STjAl2V61PqYeKOYHSxCh4Mq2diVex+aH4Aa9FeUxqBLyY7dXECIQISibuokVxlB//w2mvmJu/MaXytgdNA==\"}",
+      "name": "from-the-receiver"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795341600000,
+      "drop": "range",
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"kBW0o/dWrVwsJ4dHsa9+DO1g5j3iTYwKclTjS6/MPuvv7VuEAv8BUnhd3bC64S/UufxREihhzIApayd12a8NKgNn/xCWjWYmZQgk9lN4cO3qDHPxO2Mfte2l/fyUF/x1RNQkP6SG5g7PEB6nss5PBKy5knwfzOBWrPOQeVx98qhivumP8goPRueI/kjZ+gZuIUoBZ/I/LjY=\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":226,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"signature\":\"kReZV/W7TwGItXr8ieDgYnmxsX5rnulSq4VGecd7Zaq2VClYT2d4UOdF9jYh7kEMFr9N10zcSNZVCXzu5a6DGQ==\"}",
+      "name": "claim-via-at-rank-0"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795341600000,
+      "drop": "range",
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"LFqJXdsJ5I7h3dGO5gUeoRMI6+moEXrcwq0qdWkdwpoUd9jkmBsdFIro5vtUaT//rxS3kiRvWI7gsCEuiTQHrV308bzPHiV0x8COxxqz40RcwUkdkuVdZ5M/dqQ6QQC+Rb7lo7EU274eGea3MVSt\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":227,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"signature\":\"oa81RbVZo6hmRFL86QxqL4MOGydHH65rNPQwKZE5dRQG5EvhGayZdISw5Tjd27Uv3jlCiw3B8vNbgwbV/MswsQ==\"}",
+      "name": "claim-no-via-at-rank-1"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795341600000,
+      "drop": "range",
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"JygWBcX8IXC6MC97Htms+aNK0uNVP2P671VWlQfw2QFQCOWBEdO824oCVUrL0lpuW6/DMC+ZvR2CVsu3uhDk9e0+94MLbmBzGRoVMaQTjGoIra+S2SImsFB8TGs1pYNhcuCpg5TFhzHV0a8fi0JkWA4nIWAPnkNBJVlJZnZrhoAIGP1mHyO/Z/OxCm4WFUpoda4raTS4zds=\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":228,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"signature\":\"1zTxavXVv5eU55g1tYgdboyQJFR0h3g9InM3szwHwf3AmSKg9KJ/iVHMKaOftRXvttFpBzePLXZ0CK9YssqTtA==\"}",
+      "name": "claim-rank-2"
+    },
+    {
+      "accept": [],
+      "clockMs": 1795341600000,
+      "drop": "range",
+      "frame": "{\"account\":\"c143841cdecb774fa67497a18481d8d0ad76edc8e32490cf7d3377ad59ada5d5\",\"cell\":\"now-playing\",\"ciphertext\":\"AxAkbDmbrrRtxkabMg50v9bAXZm/IB1hggV4KykfYkrKMW2dXAXd1GgA+EvWed2sVXttHbVWyQd5mJ7q+w5nfJ1dq92jCFK/QwiZO6ufNaa43qdwOLgV0x43bnJ+B8WfKhrjN/D8WG2l7onxjl+0\",\"delegation\":{\"body\":\"eyJhY2NvdW50IjoiYzE0Mzg0MWNkZWNiNzc0ZmE2NzQ5N2ExODQ4MWQ4ZDBhZDc2ZWRjOGUzMjQ5MGNmN2QzMzc3YWQ1OWFkYTVkNSIsImV4cGlyZXMiOiIyMDI2LTExLTIzVDEwOjAwOjAwWiIsImtleSI6IkJBSVg1aGZ3dGtRNUtDZVBscG1lYWFJNlR5d1ZLOTl0Yk45bTViZ0NndFR0R1VwOTY4dVhjUzB0Mmp5b1dxaDJXbGIwWDhkWVdaWlM4b2w4WlRCdVY1UT0iLCJtZW1iZXIiOiIyNTZiMWJlMzI3NDVkMWQxYzlkNDkxMjFjYzg3YmM0NSIsIm5hbWVzcGFjZSI6Imxpc3RlbmluZy5wb2RjYXN0cyIsIm5vdEJlZm9yZSI6IjIwMjYtMTEtMjJUMTA6MDA6MDBaIiwicHJvdG9jb2wiOiJjb2xvcGhvbi9zZXNzaW9uLWtleS82Iiwic2Vzc2lvbiI6MH0=\",\"signature\":\"rAq+iGteT/D46PBIAJqEzYhfFpRZTmmTR3wjN5YIRCBQl2X62xoH8hE3ujYberi8U4PNxR3VzeA9JAfPtYCwFg==\"},\"epoch\":1,\"from\":\"256b1be32745d1d1c9d49121cc87bc45\",\"key\":\"2bad0fd610d99eae443e932a26142bca\",\"n\":229,\"namespace\":\"listening.podcasts\",\"protocol\":\"colophon/session/6\",\"signature\":\"T/NZr+UK7eLCGAo6C2+58fdAgbuNNddmPwMXnL0vTHlLn4W76ve2OGHOpF3PqHpvmESGe8sz50i+TvZ/Ubd3Bw==\"}",
+      "name": "claim-term-0"
     }
   ],
   "receiver": "fe00ab0f341901f863a49160cf554588",

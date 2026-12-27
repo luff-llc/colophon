@@ -523,6 +523,31 @@ fn build() -> Value {
         last["drop"] = Value::Null;
     }
 
+    // What the first eight steps say that no case above turns on.
+    let mut more = |name: &str, accept: Vec<String>, frame: Vec<u8>, drop: Option<&str>, clock: i64| {
+        neg.push(json!({"name": name, "accept": accept, "frame": s(&frame), "drop": drop, "clockMs": clock}));
+    };
+    let (day, minute) = (86_400_000, 60_000);
+    more("clock-a-minute-past-the-window", vec![], beat.clone(), None, t0() + day + minute);
+    more("clock-a-minute-before-the-window", vec![], beat.clone(), None, t0() - minute);
+    more("clock-past-window-with-a-new-key", vec![], beat.clone(), Some("delegation"), t0() + day + minute + 1);
+    let mut bare = json(&beat);
+    bare["delegation"]["signature"] = json!(STANDARD.encode(host_sign(&w.b, &dbody)));
+    more("delegation-signed-by-another-member", vec![], enc(&bare), Some("delegation"), t0());
+    let mut own = keyed(&w.b, 0x15, 0, t0(), t0() + day);
+    more("from-the-receiver", vec![], ping(&mut own, &w.b, 1).into_bytes(), Some("fromSelf"), t0());
+    let claims = [
+        ("claim-via-at-rank-0", json!({"holder": w.a.id, "rank": 0, "term": 1, "via": w.b.id})),
+        ("claim-no-via-at-rank-1", json!({"holder": w.a.id, "rank": 1, "term": 1})),
+        ("claim-rank-2", json!({"holder": w.a.id, "rank": 2, "term": 1, "via": w.b.id})),
+        ("claim-term-0", json!({"holder": w.a.id, "rank": 0, "term": 0})),
+    ];
+    for (name, claim) in claims {
+        let plain = enc(&json!({"claim": claim, "kind": "beat", "seq": 1}));
+        let frame = tx.seal_plaintext(None, false, &plain, Attach::Always, &ep, t0()).unwrap();
+        more(name, vec![], frame, Some("range"), t0());
+    }
+
     json!({
         "format": "colophon/session-wire-vectors/6",
         "spec": "colophon-0.6-sessions revision 17, §S2 and §S3",
@@ -942,4 +967,111 @@ fn wire_vectors() {
     check(&serde_json::from_str(&old).unwrap());
     // EpochKeys is object safe for hosts.
     let _: &dyn EpochKeys = &epochs();
+}
+
+/// The frames of the vectors with something in the frame, in what it says or in its delegation
+/// changed at random, and signed and sealed again, each with where this reader drops it.
+/// `scripts/fuzz-format.sh` asks the second reader the same.
+#[test]
+#[ignore = "run by scripts/fuzz-format.sh"]
+fn damaged_frames_and_the_answers_of_the_core() {
+    let set = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
+    let mut rng = Rng(set("COLOPHON_FUZZ_SEED").parse::<u64>().unwrap().wrapping_mul(2) + 1);
+    let rounds: usize = set("COLOPHON_FUZZ_ROUNDS").parse().unwrap();
+    let mut v = build();
+    let frames: Vec<Value> = v["frames"].take().as_array().unwrap().iter().filter(|f| f["writer"] == true).cloned().collect();
+    let read = |text: &Value| serde_json::from_str::<Value>(text.as_str().unwrap()).unwrap();
+    let mut seen = Vec::new();
+    for f in &frames {
+        let delegation = STANDARD.decode(read(&f["frame"])["delegation"]["body"].as_str().unwrap_or("e30=")).unwrap();
+        for part in [read(&f["frame"]), read(&f["plaintext"]), json(&delegation)] {
+            leaves(&part, "", &mut seen);
+        }
+    }
+    let (w, session, table) = (world(), member(SESSION_SCALAR[0]), epochs());
+    let (view, clock, max) = (view(&w), t0(), v["maxPayload"].as_u64().unwrap());
+    let mut out = Vec::new();
+    for round in 0..rounds {
+        for f in &frames {
+            let mut frame = read(&f["frame"]);
+            let mut said = f["plaintext"].as_str().unwrap().as_bytes().to_vec();
+            match rng.below(6) {
+                0 => change(&mut frame, &seen, &mut rng),
+                1 if frame["delegation"].is_object() => {
+                    let mut body = json(&STANDARD.decode(frame["delegation"]["body"].as_str().unwrap()).unwrap());
+                    change(&mut body, &seen, &mut rng);
+                    let body = enc(&body);
+                    frame["delegation"] = json!({"body": STANDARD.encode(&body), "signature": STANDARD.encode(host_sign(&w.a, &body))});
+                }
+                _ => {
+                    let mut body = json(&said);
+                    for _ in 0..=rng.below(2) {
+                        change(&mut body, &seen, &mut rng);
+                    }
+                    said = enc(&body);
+                }
+            }
+            let bytes = resealed(frame, &said, &session);
+            let mut rx = Receiver::new(cell(), v["receiver"].as_str().unwrap());
+            let dropped = rx.open(&bytes, &view, clock, &table, max).err().map(|d| d.reason.code());
+            out.push(json!({"name": format!("{} {round}", f["name"].as_str().unwrap()), "accept": [], "frame": s(&bytes), "drop": dropped}));
+        }
+    }
+    (v["frames"], v["scenarios"], v["negative"]) = (json!([]), json!([]), json!(out));
+    std::fs::write(set("COLOPHON_FUZZ_OUT"), serde_json::to_string(&v).unwrap()).unwrap();
+}
+/// `frame` saying `said`, sealed and signed by the session key where its fields still allow it.
+fn resealed(mut frame: Value, said: &[u8], session: &Member) -> Vec<u8> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    let fields = frame.as_object_mut().unwrap();
+    let delegation = fields.remove("delegation");
+    fields.remove("signature");
+    fields.remove("ciphertext");
+    let key = frame_key(&EPOCH_KEY, &cell(), frame["key"].as_str().unwrap_or(""));
+    let n = nonce(frame["n"].as_u64().unwrap_or(1));
+    let sealed = aes_gcm::Aes256Gcm::new_from_slice(&*key).unwrap().encrypt((&n).into(), Payload { msg: said, aad: &enc(&frame) }).unwrap();
+    frame["ciphertext"] = json!(STANDARD.encode(sealed));
+    let signature = host_sign(session, &enc(&frame));
+    frame["signature"] = json!(STANDARD.encode(signature));
+    if let Some(d) = delegation {
+        frame["delegation"] = d;
+    }
+    enc(&frame)
+}
+/// Every value in `v` with the way to it.
+fn leaves(v: &Value, at: &str, out: &mut Vec<(String, Value)>) {
+    match v {
+        Value::Object(fields) => fields.iter().for_each(|(k, x)| leaves(x, &format!("{at}/{k}"), out)),
+        Value::Array(items) => items.iter().enumerate().for_each(|(i, x)| leaves(x, &format!("{at}/{i}"), out)),
+        _ => {}
+    }
+    if !at.is_empty() {
+        out.push((at.to_owned(), v.clone()));
+    }
+}
+/// One change somewhere: a field left out or put in, a value from elsewhere, or one at an edge.
+fn change(v: &mut Value, seen: &[(String, Value)], rng: &mut Rng) {
+    let edges = [json!(null), json!(true), json!(false), json!(0), json!(1), json!(-1), json!(1.0), json!(2), json!((1_u64 << 53) - 1), json!(1_u64 << 53),
+        json!(""), json!("x"), json!("A-"), json!("a.b-9"), json!("AA=="), json!("AB=="), json!([]), json!({}), json!("AAAAAAAAAAAAAAAAAAAAAA"), json!("AAAAAAAAAAAAAAAAAAAAAB")];
+    let mut all = Vec::new();
+    leaves(v, "", &mut all);
+    let Some((place, was)) = all.get(rng.below(all.len().max(1) as u64) as usize).cloned() else { return };
+    let (parent, name) = place.rsplit_once('/').unwrap();
+    let one = |rng: &mut Rng, of: &[Value]| of[rng.below(of.len() as u64) as usize].clone();
+    let like: Vec<Value> = seen.iter().filter(|(p, x)| p.ends_with(&format!("/{name}")) && *x != was).map(|(_, x)| x.clone()).collect();
+    match rng.below(5) {
+        0 => {
+            if let Some(fields) = v.pointer_mut(parent).unwrap().as_object_mut() {
+                fields.remove(name);
+            }
+        }
+        1 => {
+            if let Some(fields) = v.pointer_mut(parent).unwrap().as_object_mut() {
+                let (from, x) = &seen[rng.below(seen.len() as u64) as usize];
+                fields.insert(from.rsplit_once('/').unwrap().1.to_owned(), x.clone());
+            }
+        }
+        2 if !like.is_empty() => *v.pointer_mut(&place).unwrap() = one(rng, &like),
+        _ => *v.pointer_mut(&place).unwrap() = one(rng, &edges),
+    }
 }
