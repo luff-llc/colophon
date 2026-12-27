@@ -7,6 +7,7 @@ mod support;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use colophon_core::v05::account::{HeldBack, Identity, Unsent, UnsentChanges};
 use colophon_core::v05::encoding::canonical;
+use colophon_core::v05::engine::exchange::only::SendState;
 use colophon_core::v05::engine::{Engine, EngineOptions, Written};
 use colophon_core::v05::write::format_date;
 use serde_json::json;
@@ -173,6 +174,14 @@ fn try_route(route: Route) {
     }
     // What it writes from here on waits for nothing.
     let after: Vec<String> = ["after", "after that"].map(|name| device.write(&mut f, name)).to_vec();
+    // Sent by name, too.
+    let ids: Vec<String> = after.iter().map(|path| id(path)).collect();
+    device.e.exchange_only(&home, &ids).unwrap();
+    device.sync(&f, &home, &mut sim, NOW + 4_500);
+    for sent in device.e.exchange_only_sent(&home) {
+        assert_eq!((sent.state, sent.code), (SendState::Sent, None), "{route:?}");
+    }
+    device.e.exchange_everything(&home).unwrap();
     device.sync(&f, &home, &mut sim, NOW + 4_500);
     assert_eq!(from(&sim, &old), [""; 0], "{route:?}");
 
@@ -232,4 +241,43 @@ fn try_route(route: Route) {
     for path in mine.iter().chain(&after) {
         assert_eq!(reader.e.record_verdict(path).unwrap(), "admitted", "{route:?}: {path}");
     }
+}
+
+/// A list says which record it can't go without: one that may go, never one that waits for its person.
+#[test]
+fn a_list_never_asks_for_what_an_old_key_left() {
+    let mut f = create(&["notes"]);
+    let home = appoint_home(&mut f);
+    let [old, new, other] = [31, 32, 33].map(|seed| f.host.identity(seed));
+    for id in [&old, &other, &new] {
+        admit(&mut f, id, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+    }
+    let theirs = [1_000, 1_900].map(|clock| far(&f, &other, clock));
+    let left = [900, 1_500, 1_890].map(|clock| far(&f, &old, clock));
+    let owner = f.d.clone();
+    let removal = f.account.begin_end_member(&old, std::slice::from_ref(&owner)).unwrap();
+    run(&mut f.account, &f.host, removal);
+    let src = MemSource::new();
+    src.store_account(&f.account);
+    for (path, bytes) in theirs.iter().chain(&left) {
+        src.put(path, bytes.clone());
+    }
+    let mut sim = SimHome::new(&f, &home, "https://home.example", NOW);
+    let mut device = Device::open(&f, &src, &new, NOW + 1_000);
+    let mine = {
+        // It has read the home's list, and nothing else goes there.
+        let first = device.write(&mut f, "first");
+        device.e.exchange_only(&home, &[id(&first)]).unwrap();
+        first
+    };
+    device.sync(&f, &home, &mut sim, NOW + 2_000);
+    let sent = device.e.exchange_only_sent(&home).remove(0);
+    assert_eq!((sent.state, sent.code.as_deref()), (SendState::NotSent, Some("clock")), "{mine}");
+    let may: Vec<String> = theirs.iter().map(|(path, _)| id(path)).collect();
+    assert!(!sent.needs.is_empty() && sent.needs.iter().all(|one| may.contains(one)), "{:?}", sent.needs);
+    assert_eq!(from(&sim, &old), [""; 0]);
+    // An ordinary pass hands in that one and what was written.
+    device.e.exchange_everything(&home).unwrap();
+    device.sync(&f, &home, &mut sim, NOW + 3_000);
+    assert_eq!((from(&sim, &old), from(&sim, &new)), (vec![], vec![mine]));
 }

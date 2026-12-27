@@ -2448,6 +2448,30 @@ impl AccountEngine {
         bytes_ok(&call, 16_384, "a call")?;
         self.run(|e| Ok(e.exchange_provide_call(&home, ticket, &call)?))
     }
+    /// Send `home` only these records of this device's, by operation ID, until `exchange_everything`. Refused while a
+    /// pass with it is under way.
+    pub fn exchange_only(&self, home: String, records: Vec<String>) -> Result<(), AccountError> {
+        self.run(|e| Ok(e.exchange_only(&home, &records)?))
+    }
+    /// The passes with `home` send everything again.
+    pub fn exchange_everything(&self, home: String) -> Result<(), AccountError> {
+        self.run(|e| Ok(e.exchange_everything(&home)?))
+    }
+    /// What became of each listed record: `[{"id", "state", "code"?, "why"?, "needs", "names", "retryAfterSeconds"?}]`.
+    pub fn exchange_only_sent_json(&self, home: String) -> Result<String, AccountError> {
+        self.run(|e| {
+            let sent = e.exchange_only_sent(&home).into_iter().map(|r| {
+                let mut row = serde_json::json!({"id": r.id, "state": r.state.as_str(), "needs": r.needs, "names": r.names});
+                for (name, value) in [("code", r.code.map(Into::into)), ("why", r.why.map(Into::into)), ("retryAfterSeconds", r.retry_after_s.map(Into::into))] {
+                    if let Some(value) = value {
+                        row[name] = value;
+                    }
+                }
+                row
+            });
+            Ok(serde_json::Value::Array(sent.collect()).to_string())
+        })
+    }
     /// Answer the request with `ticket`. Everything the home sent is verified before anything
     /// changes; the report holds what to store, what changed and the faults of the home.
     pub fn exchange_answer(

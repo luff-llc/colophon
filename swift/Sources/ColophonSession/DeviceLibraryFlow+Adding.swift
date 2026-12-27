@@ -1,5 +1,6 @@
 import ColophonKeys
 import ColophonKit
+import ColophonKitStorage
 import Foundation
 
 /// Adding one record to a collection the app doesn't open.
@@ -10,7 +11,8 @@ import Foundation
 /// device's key writes there from its other apps too, and a change is signed after the last one it made.
 extension DeviceLibraryFlow {
     public enum AddOutcome: Sendable, Equatable {
-        /// Made in this device's copy of the library; a library with a home sends it at once when it can.
+        /// Made in this device's copy of the library; a library with a home sends it at once when it can, and otherwise
+        /// after a later sync of the app's own library.
         case added
         /// This device may not change that collection. `canAllow`: it holds a key of the library that can let it at once, so
         /// the person can be asked here (`add(_:askingPerson:)` with `askingPerson: true`); also when they were asked and didn't
@@ -36,17 +38,121 @@ extension DeviceLibraryFlow {
     /// `.failed` or `.unavailable` and nothing was added. Without `askingPerson`, access is never widened.
     public func add(_ command: DomainCommand, askingPerson: Bool = false) async -> AddOutcome {
         let before = adding
-        let work = Task { () -> (AddOutcome, ColophonSession?) in
+        addsWaiting += 1
+        let work = Task { () -> (outcome: AddOutcome, side: ColophonSession?, open: ColophonSession?) in
             await before?.value
-            return await self.addNow(command, asking: askingPerson)
+            self.addsWaiting -= 1
+            let open = self.session
+            let (outcome, side) = await self.addNow(command, asking: askingPerson)
+            return (outcome, side, open)
         }
         adding = Task {
-            guard let side = await work.value.1 else { return }
-            if side.hasConfiguredHomes { _ = await side.syncNow() }
-            side.stopSync()
-            await side.lock()
+            let made = await work.value
+            guard let side = made.side else { return }
+            // Not once the library was left or locked: what was made then goes out after a later sync.
+            if let open = made.open, self.session === open, open.hasUsableContent {
+                _ = await self.send(from: side, in: command.namespace)
+            } else {
+                await self.close(side)
+            }
         }
-        return await work.value.0
+        return await work.value.outcome
+    }
+
+    /// Sends what `side`, opened for this one collection, holds, and closes it. True once every home took it all; until
+    /// then the mark `addNow` left stays, and `sendAdded` tries again: the app's own session never sends records of a
+    /// collection it doesn't open.
+    private func send(from side: ColophonSession, in space: String) async -> Bool {
+        var sent = false
+        // A sync leaves out, without a word, what this device may no longer change: then nothing was sent.
+        if side.hasConfiguredHomes, let library = side.libraryID, await side.sync() == .synced, Self.writes(space, in: side) {
+            let mark = unsentMark(space, of: library)
+            try? FileManager.default.removeItem(at: mark)
+            addedRefusals[mark] = nil
+            sent = true
+        }
+        await close(side)
+        return sent
+    }
+
+    private func close(_ side: ColophonSession) async {
+        side.stopSync()
+        await side.lock()
+        if addingSession === side { addingSession = nil }
+    }
+
+    /// Where this app keeps what it needs to add to the collections of `library` it doesn't open, each in its own folder.
+    private func addingFolder(of library: String) -> URL {
+        ownApp.privateContainer.appendingPathComponent("Adding", isDirectory: true).appendingPathComponent(library, isDirectory: true)
+    }
+    private func unsentMark(_ space: String, of library: String) -> URL {
+        addingFolder(of: library).appendingPathComponent(space, isDirectory: true).appendingPathComponent("unsent")
+    }
+    /// The collections that hold something `add` made and no home is known to have taken, and that may be tried now.
+    private func unsentAdditions(to library: String) -> [String] {
+        let folders = (try? FileManager.default.contentsOfDirectory(atPath: addingFolder(of: library).path)) ?? []
+        return folders.filter {
+            let mark = unsentMark($0, of: library)
+            return FileManager.default.fileExists(atPath: mark.path) && (addedRefusals[mark].map { $0.again <= .now } ?? true)
+        }.sorted()
+    }
+
+    /// Sends what earlier calls of `add` left unsent. Called when the homes took a sync of the app's own library, so they
+    /// answer; it waits its turn behind a record being added, and lets a new one go first. A collection a home still doesn't
+    /// take is tried again more and more slowly (`ColophonSession.refusedRetry`), since each try opens and reads it, and
+    /// holds up no other.
+    func sendAdded() {
+        guard !sendsAdded, let open = session, let library = open.libraryID, mayOpenBeside(open),
+              !unsentAdditions(to: library).isEmpty else { return }
+        sendsAdded = true
+        let before = adding
+        adding = Task {
+            await before?.value
+            defer { sendsAdded = false }
+            for space in unsentAdditions(to: library) {
+                guard addsWaiting == 0, session === open, mayOpenBeside(open) else { return }
+                if await sendAgain(space, of: library, beside: open) { continue }
+                // Not refused: the library was left, locked or taken over meanwhile.
+                guard session === open, mayOpenBeside(open) else { return }
+                let mark = unsentMark(space, of: library)
+                let times = (addedRefusals[mark]?.times ?? 0) + 1
+                addedRefusals[mark] = (times: times, again: ContinuousClock.now + ColophonSession.refusedRetry(times, jitter: 1))
+            }
+        }
+    }
+
+    /// Whether a second session may work on the library beside `open` now: not while its writes are held for a bring-in.
+    private func mayOpenBeside(_ open: ColophonSession) -> Bool {
+        allowsDeviceLibraryActions && !finishesAdding && !open.holdsWrites && open.hasUsableContent
+    }
+
+    private func sendAgain(_ space: String, of library: String, beside open: ColophonSession) async -> Bool {
+        do {
+            guard (try part(for: space, of: library).keychain.selected())?.account == library,
+                  case .opened(let side) = try await ColophonDevice.open(part(for: space, of: library), owner: NoOwnerHere()) else { return false }
+            addingSession = side
+            // The library can have been left or locked while this one opened.
+            guard side.libraryID == library, session === open, mayOpenBeside(open) else {
+                await close(side)
+                return false
+            }
+            return await send(from: side, in: space)
+        } catch {
+            Self.log.error("sending what was added to \(space, privacy: .public) failed: \(Self.kind(of: error), privacy: .public)")
+            return false
+        }
+    }
+
+    /// The app as it opens `space` alone.
+    private func part(for space: String, of library: String) -> DeviceApp {
+        var part = app
+        // This part knows of no other collection, so nothing it does or signs can name one.
+        part.namespaces = [space]
+        part.libraryNamespaces = [space]
+        part.privateContainer = addingFolder(of: library).appendingPathComponent(space, isDirectory: true)
+        // The open session's background work is not this one's.
+        part.scheduler = LibraryScheduler()
+        return part
     }
 
     /// Waits until no record is being added, before the app stops writing to its library. A question still on screen goes
@@ -72,16 +178,9 @@ extension DeviceLibraryFlow {
         guard allowsDeviceLibraryActions, let open = session, open.hasUsableContent, !open.holdsWrites,
               let library = open.libraryID, !app.namespaces.contains(space),
               Self.canAdd(to: space, declared: ownApp.libraryNamespaces), !command.kind.hasPrefix("colophon.") else { return (.unavailable, nil) }
-        var part = app
-        // This part knows of no other collection, so nothing it does or signs can name one.
-        part.namespaces = [space]
-        part.libraryNamespaces = [space]
-        part.privateContainer = ownApp.privateContainer.appendingPathComponent("Adding", isDirectory: true)
-            .appendingPathComponent(library, isDirectory: true).appendingPathComponent(space, isDirectory: true)
+        let part = part(for: space, of: library)
         // While the app stays on its earlier library, the device's key opens the kept one.
         guard (try? part.keychain.selected())?.account == library else { return (.unavailable, nil) }
-        // The open session's background work is not this one's.
-        part.scheduler = LibraryScheduler()
         var opened: ColophonSession?
         // The person agreed, or needn't be asked: until then a failure is never `.failed`.
         var mayWrite = false
@@ -89,7 +188,8 @@ extension DeviceLibraryFlow {
             // Opened without the library's key: it is there only after the person agreed.
             guard case .opened(let side) = try await ColophonDevice.open(part, owner: NoOwnerHere()) else { return (.unavailable, nil) }
             opened = side
-            guard side.libraryID == library, session === open else { return (.unavailable, side) }
+            addingSession = side
+            guard side.libraryID == library, session === open, open.hasUsableContent else { return (.unavailable, side) }
             mayWrite = Self.writes(space, in: side)
             if !mayWrite {
                 guard try await side.declaredNamespaces().contains(space) else { return (.unavailable, side) }
@@ -111,6 +211,9 @@ extension DeviceLibraryFlow {
                 }
                 guard Self.writes(space, in: side) else { return (.failed, side) }
             }
+            // Before the change, so that no stop in between leaves one nobody sends. A mark with nothing to send goes with
+            // the next sync.
+            try AtomicFile.write(Data(), to: unsentMark(space, of: library))
             // Another app's change, or a sync, can land between the read and the write.
             for attempt in 1...3 {
                 guard session === open, !open.holdsWrites else { return (.unavailable, side) }
@@ -130,7 +233,8 @@ extension DeviceLibraryFlow {
     /// also when it fails: what runs in it afterwards (sending, closing) has none.
     ///
     /// A key that runs apps may do what their entries in the library's rules say, and no more. So where `app` has its
-    /// entry (its everyday use), that gets `space` too, and nothing else the key was given meanwhile.
+    /// entry (its everyday use), that gets `space` too, with what the key was given since the entry was written: the app's
+    /// next opening would add that anyway (`keepEverydayUse`).
     static func widen(to space: String, in session: ColophonSession, for app: String, with owner: any AsyncKeyProvider) async throws {
         await session.worker.useLibraryOwner(owner)
         do {
@@ -149,8 +253,9 @@ extension DeviceLibraryFlow {
     }
 
     private static func widenOnce(to space: String, in session: ColophonSession, for app: String) async throws {
-        // Already declared, so this only widens what this device may change.
-        try await session.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")])
+        // Already declared, so this only widens what this device may change, and `app`'s entry with it.
+        try await session.ensureCatalog([CatalogNamespace(namespace: space, kindsJSON: "[]")], for: app)
+        // The key can have it already, from another app or an earlier version of this one.
         if let entry = try await session.worker.lawApp(nonce: app.lowercased()), entry.scope[space] != "write" {
             let scope = entry.scope.merging([space: "write"]) { $1 }
             try await session.performAct("app.access", arguments: everydayAccessArguments(account: entry.account, scope: scope))
