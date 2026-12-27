@@ -94,6 +94,42 @@ import ColophonSession
         phone.follow(nil, nil)
     }
 
+    /// The app sees the new session before the publisher hears of it. What it shows then belongs to the new one and is told.
+    @Test func whatIsShownBeforeTheNewSessionIsHeardOfIsTold() async throws {
+        let (relay, a, b) = try await world()
+        defer { a.close(); b.close(); relay.stop() }
+        let app = OpenSession()
+        let phone = OpenItemPublisher(part: "listening.podcasts", label: "Phone", open: { app.session })
+        phone.show(OpenItem(id: "none", title: "Before any library"), on: "start")
+        app.session = a.device.session
+        phone.show(OpenItem(id: "one", title: "One"), on: "shelf")
+        phone.follow(a.device.session, a.stream)
+        #expect(phone.shown.map(\.item.id) == ["none", "one"])
+
+        phone.follow(nil, nil)
+        app.session = nil
+        phone.show(OpenItem(id: "between", title: "Between"), on: "between")
+        app.session = b.device.session
+        phone.show(OpenItem(id: "two", title: "Two"), on: "page")
+        phone.follow(b.device.session, b.stream)
+        #expect(phone.shown.map(\.item.id) == ["two"])
+        phone.follow(nil, nil)
+    }
+
+    /// Shown in one library while nobody could follow, and the switch goes on in another: it isn't told there.
+    @Test func whatWasShownInAnotherLibraryIsNeverTold() async throws {
+        let (relay, a, b) = try await world()
+        defer { a.close(); b.close(); relay.stop() }
+        let app = OpenSession()
+        app.session = a.device.session
+        let phone = OpenItemPublisher(part: "listening.podcasts", label: "Phone", open: { app.session })
+        phone.show(OpenItem(id: "one", title: "One"), on: "shelf")
+        app.session = b.device.session
+        phone.follow(b.device.session, b.stream)
+        #expect(phone.shown.isEmpty)
+        phone.follow(nil, nil)
+    }
+
     @Test func whatIsSaidFitsInAFrame() throws {
         let long = String(repeating: "界", count: 5_000)
         let item = OpenItem(id: "a", title: long, from: long, place: long, progress: 7, text: long)
@@ -115,3 +151,6 @@ import ColophonSession
 
 /// The device's switch, as a publisher reads it.
 @MainActor final class FollowSwitch { var on = true }
+
+/// The session an app has open, as a publisher asks for it.
+@MainActor final class OpenSession { var session: ColophonSession? }
