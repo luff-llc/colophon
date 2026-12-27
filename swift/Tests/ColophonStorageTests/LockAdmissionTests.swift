@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 @testable import ColophonKitStorage
@@ -47,6 +48,24 @@ struct LockAdmissionTests {
             }
         }
         #expect(failures.all.isEmpty, "\(failures.all)")
+    }
+    /// What this system answers to several that make one file at once with `O_CREAT` alone, in a folder that stays: said in
+    /// the log. `ENOENT` is why the lock file is made with `O_EXCL`.
+    @Test func whatMakingOneFileAtOnceAnswers() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("made-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failures = Failures()
+        for round in 0..<500 {
+            let folder = root.appendingPathComponent(String(round))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let directory = try #require(try DirectoryHandle.open(folder.path))
+            DispatchQueue.concurrentPerform(iterations: 4) { _ in
+                let fd = openat(directory.fd, "lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                let code = errno
+                if fd >= 0 { close(fd) } else { failures.add(FolderFiles.failure(code, "O_CREAT")) }
+            }
+        }
+        print("One file made by four at once, 500 times, O_CREAT alone: \(failures.all.count) failed. \(Set(failures.all))")
     }
     /// A folder that is gone can't be locked, and says so instead of asking for ever.
     @Test func aRemovedFolderCannotBeLocked() throws {
