@@ -297,7 +297,8 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
             clock.advance(by: 300)
             return HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "120")], body: Data())
         }
-        _ = await device.session.syncPass()
+        guard case let .after(first, _) = await device.session.syncPass() else { Issue.record("no next time"); return }
+        #expect(first > .seconds(100) && first <= .seconds(151), "\(first)")
         let sent = home.requestLog.count
         for _ in 0..<3 {
             guard case let .after(delay, inBackground) = await device.session.syncPass() else { Issue.record("no next time"); return }
