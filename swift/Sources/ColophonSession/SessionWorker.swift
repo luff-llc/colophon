@@ -3265,7 +3265,7 @@ actor SessionWorker {
     /// catalog namespaces its grant does not cover (`widen`), signed by the owner key this device holds. Only for an owner
     /// key that signs without asking (a device key): a passkey owner is never prompted for this, and nothing is done. Nil
     /// when nothing was needed or possible; otherwise the snapshot after both entries.
-    func ensureCatalog(_ catalog: [CatalogNamespace], reviewedMember: String? = nil) async throws -> SessionSnapshot? {
+    func ensureCatalog(_ catalog: [CatalogNamespace], reviewedMember: String? = nil, for app: String? = nil) async throws -> SessionSnapshot? {
         let started = ContinuousClock.now
         defer { OpenTiming.note("catalog.ensure", since: started) }
         guard ownerController.form == .raw, !catalog.isEmpty else { return nil }
@@ -3276,8 +3276,8 @@ actor SessionWorker {
             return try await catalogPlan(catalog, on: engine) != nil
         }) else { return nil }
         do {
-            guard reviewedMember == nil else { return try await declareCatalog(catalog, reviewedMember: reviewedMember) }
-            return try await declareAlone(catalog)
+            guard reviewedMember == nil else { return try await declareCatalog(catalog, reviewedMember: reviewedMember, for: app ?? appName) }
+            return try await declareAlone(catalog, for: app ?? appName)
         } catch let error where Self.leavesOut(error) {
             guard reviewedMember == nil else { throw error }
             // Nobody asked for it: the next open tries again.
@@ -3290,7 +3290,7 @@ actor SessionWorker {
             NSLog("[colophon] catalog: not taken (%@); checking again", String(reflecting: error))
             if !homeConfigurations.isEmpty { _ = try? await exchange() }
             guard reviewedMember == nil else { throw error }
-            do { return try await declareAlone(catalog) }
+            do { return try await declareAlone(catalog, for: app ?? appName) }
             catch let error where Self.leavesOut(error) {
                 Self.leftOut("the catalog", error)
                 return nil
@@ -3298,8 +3298,8 @@ actor SessionWorker {
         }
     }
     /// The catalog as the app adds it by itself: a word a person gave another change doesn't count for it.
-    private func declareAlone(_ catalog: [CatalogNamespace]) async throws -> SessionSnapshot? {
-        try await LeavingBehindWord.withheld { try await declareCatalog(catalog, reviewedMember: nil) }
+    private func declareAlone(_ catalog: [CatalogNamespace], for app: String) async throws -> SessionSnapshot? {
+        try await LeavingBehindWord.withheld { try await declareCatalog(catalog, reviewedMember: nil, for: app) }
     }
 
     /// What `declareCatalog` writes: the namespaces to declare, this device's widen, and other devices' decisions widen.
@@ -3354,7 +3354,10 @@ actor SessionWorker {
     /// The entries are made in a separate owner engine and held (`Staging`). With no home they go into the device's
     /// shared copy by compare-and-swap before they are saved, so two apps declaring from the same head never leave the
     /// loser holding an entry no one else has. With a home they are saved at once.
-    private func declareCatalog(_ catalog: [CatalogNamespace], reviewedMember: String?) async throws -> SessionSnapshot? {
+    ///
+    /// A key that runs apps may do only what their entries say. So where `app` has one, it grows with the key's access in
+    /// the same batch: an earlier version of an app takes a key with more than its apps' entries for one that lost its access.
+    private func declareCatalog(_ catalog: [CatalogNamespace], reviewedMember: String?, for app: String) async throws -> SessionSnapshot? {
         // One gate for the whole change, as every other owner act here: an act between the plan and the save (the
         // everyday-use app.add at open) would sign the same position.
         try await gated {
@@ -3371,6 +3374,8 @@ actor SessionWorker {
             let records = try Self.writeRecordsJSON(unreachable)
             // An app asks for its sections each time it opens. What the home refused is not signed again each time.
             let asked = "\(declarations) \(records) \(withoutDecisions.joined(separator: " "))"
+            // Read here: only the engine of this device's own key knows its entries.
+            let entry = unreachable.isEmpty ? nil : try await lawApp(nonce: app.lowercased())
             let what = "sections " + Self.base64url(Data(SHA256.hash(data: Data(asked.utf8))))
             if let held = try await heldOff(engine).first(where: { $0.what == what }) { throw SessionError.changeRefused(held.code) }
             do { try await withOwner { owner, custody, ownerID in
@@ -3390,6 +3395,20 @@ actor SessionWorker {
                     // More access for a member already in is a change of law that carries its new terms.
                     let arguments = Data(#"{"member":"\#(member)","records":\#(records)}"#.utf8)
                     try await runAct("member.access", arguments: arguments, owner: owner, custody: custody, ownerID: ownerID)
+                    if let entry {
+                        // What an owner left out of the entry stays out: this adds only what the key was given since.
+                        let scope = (entry.widen ?? entry.scope).merging(unreachable.map { ($0, "write") }) { $1 }
+                        do {
+                            try await runAct("app.access", arguments: DeviceLibraryFlow.everydayAccessArguments(account: entry.account, scope: scope),
+                                             owner: owner, custody: custody, ownerID: ownerID, requireImmediate: true)
+                        } catch let error where Self.leavesOut(error) {
+                            Self.leftOut("the app's own entry", error)
+                        } catch let refused as SessionError where refused == .needsProposal {
+                            // The key's access waits too. `keepEverydayUse` sees to the entry once it is in force.
+                        } catch SessionError.invalidCommand(let reason) {
+                            NSLog("[colophon] the app's own entry is not widened here: %@", reason)
+                        }
+                    }
                 }
                 let decisions = try Self.writeRecordsJSON([devices])
                 for other in withoutDecisions {
