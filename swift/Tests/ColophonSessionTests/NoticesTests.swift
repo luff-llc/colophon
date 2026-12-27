@@ -56,6 +56,9 @@ import Testing
         let world = try await JoinCheckTests.World()
         let flow = world.owner, session = try #require(world.owner.session)
         session.stopSync()
+        // It hears of the other app's changes from their folder, sometimes before the next line here. Not in this test.
+        session.watchTask?.cancel()
+        await session.flushExternalChanges()
         try await makeChangesWait(session, owner: world.ownerApp.keychain.ownerKeys)
         try await session.addController(SoftwareKeys(), label: "Tablet", roles: [.approve, .control])
         let read = flow.waitingChanges
