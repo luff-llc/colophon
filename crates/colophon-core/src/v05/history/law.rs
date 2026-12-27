@@ -1590,19 +1590,35 @@ impl State {
         let mut next = self.clone();
         next.constitution.law = LawFile(self.law_in_force().install(law));
         next.constitution.directory = Some(self.signer_directory().clone());
+        let stays = |id: &String| {
+            !removed.contains(id) && !next.suspended(id, at_ms) && next.controller_provisional(id).is_none()
+        };
+        let safe = "add another owner with a vault slot who can rotate the vault before removing this key";
+        if next.is_v1() {
+            // All that stay may make it together, as long as one of them has a way in of its own
+            // and one, who opens what is sealed to it, may read alone.
+            let signers: Vec<String> = next
+                .signer_directory()
+                .keys()
+                .filter(|id| stays(id) && next.controller_in_law(id))
+                .cloned()
+                .collect();
+            return require(
+                next.permits_by_keys(&signers, "vault", at_ms)
+                    && signers.iter().any(|id| next.controller_may_read(id, at_ms))
+                    && slots.iter().any(|ids| ids.iter().all(stays) && ids.iter().any(|id| signers.contains(id))),
+                safe,
+            );
+        }
         require(
             slots.iter().any(|ids| {
-                ids.iter().all(|id| {
-                    !removed.contains(id)
-                        && !next.suspended(id, at_ms)
-                        && next.controller_provisional(id).is_none()
-                }) && ids.iter().any(|id| {
-                    next.controller_in_law(id)
-                        && next.permits_by_keys(std::slice::from_ref(id), "vault", at_ms)
-                        && (!next.is_v1() || next.controller_may_read(id, at_ms))
-                })
+                ids.iter().all(stays)
+                    && ids.iter().any(|id| {
+                        next.controller_in_law(id)
+                            && next.permits_by_keys(std::slice::from_ref(id), "vault", at_ms)
+                    })
             }),
-            "add another owner with a vault slot who can rotate the vault before removing this key",
+            safe,
         )
     }
 

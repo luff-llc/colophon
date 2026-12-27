@@ -12,7 +12,7 @@ use colophon_core::v05::account::{request_info, AccessRequest};
 use colophon_core::v05::encoding::{decode_base64, encode_base64url};
 use colophon_core::v05::engine::exchange::{Method, Response};
 use colophon_core::v05::ids::is_key_id;
-use colophon_core::v05::inbox::INBOX_REQUEST_BYTES;
+use colophon_core::v05::inbox::{INBOX_ENTRIES, INBOX_REQUEST_BYTES};
 use colophon_core::v05::pairing::{check_of_request, request_is_plain};
 use serde_json::{json, Value};
 
@@ -100,7 +100,8 @@ pub(crate) fn waiting(env: &mut Env, s: &mut Session) -> CliResult<Vec<Waiting>>
     let body: Value = serde_json::from_slice(&r.body)
         .map_err(|_| CliError::refused("malformed", "the home's list of waiting devices isn't one"))?;
     let mut out = Vec::new();
-    for e in body["requests"].as_array().into_iter().flatten() {
+    // No home holds more, and each has a check to work out.
+    for e in body["requests"].as_array().into_iter().flatten().take(INBOX_ENTRIES) {
         let Some(raw) = e["request"].as_str().and_then(|t| decode_base64(t, INBOX_REQUEST_BYTES).ok()) else { continue };
         // The home is not trusted with what a request says: each is read and checked here.
         let Ok(info) = read(&raw) else { continue };

@@ -49,6 +49,13 @@ export const FIELDS = Object.fromEntries(Object.entries({
   "library.combined": [["into", "address", "at"], ["label"]], "namespace.add": [["namespaces", "epochs"]], rekey: [["epochs"]],
   renew: [["member", "shares"]], vault: [["vault", "slots", "previousVault"]],
 }).map(([kind, [required, optional = []]]) => [kind, { required, optional }]));
+/** The fields of what is signed beside the history. A request with more of them is of a later version, any other is none. */
+export const SIGNED = Object.fromEntries(Object.entries({
+  "colophon/request/5": [["protocol", "account", "member", "label", "kind", "terms", "created"], ["custody", "operator", "service"]],
+  "colophon/receipt/5": [["protocol", "account", "object", "received", "by"]],
+  "colophon/head/5": [["protocol", "account", "authority", "issued", "by"]],
+  "colophon/member.link/1": [["protocol", "person", "project", "member", "home", "by", "seq", "head"]],
+}).map(([marker, [required, optional = []]]) => [marker, { required, optional }]));
 const closedEntry = (b) => closed(b, [...HEADER, ...FIELDS[b.kind].required], FIELDS[b.kind].optional);
 const RETIRED = ["grant", "widen", "revoke", "member.link", "namespace.add.v2", "suspend", "activate", "vetoed", "final"];
 
@@ -515,7 +522,7 @@ export function memberGranted(s, world, id, ms) {
 function receivedAt(s, home, entry, env) {
   const r = readSigned(env);
   need(canonical(env).length <= BOUNDS.receiptEnvelope && r.raw.length <= BOUNDS.receiptBody && r.signature.length <= 64, "a receipt that is too long");
-  closed(r.body, ["protocol", "account", "object", "received", "by"]);
+  closed(r.body, SIGNED["colophon/receipt/5"].required);
   need(r.body.protocol === "colophon/receipt/5", "a receipt");
   const at = date(r.body.received);
   need(r.body.by === home?.id && r.body.account === s.library, "not the ordering home");
@@ -1029,7 +1036,7 @@ function endSessions(s, e, world) {
 
 /** What a key asks for (`colophon/request/5`), and who it says it is. */
 function readAsked(b) {
-  const fields = ["protocol", "account", "member", "label", "kind", "terms", "created"];
+  const { required: fields, optional } = SIGNED["colophon/request/5"];
   need(isObject(b) && fields.every((f) => Object.hasOwn(b, f)), "a request");
   need(b.protocol === "colophon/request/5" && typeof b.account === "string" && DIGEST.test(b.account), "request");
   need(isObject(b.member), "member");
@@ -1051,7 +1058,7 @@ function readAsked(b) {
   }
   const known = terms.unknown.length === 0 &&
     Object.keys(b.service ?? {}).every((f) => f === "endpoints") && Object.keys(b.member).length === 2 &&
-    Object.keys(b).every((f) => [...fields, "custody", "operator", "service"].includes(f)) &&
+    Object.keys(b).every((f) => [...fields, ...optional].includes(f)) &&
     ["device", "app", "agent", "server"].includes(b.kind) &&
     [undefined, "hardware", "platform", "software", "custodial"].includes(b.custody);
   return { points, terms, known };
@@ -1141,7 +1148,7 @@ function readLinks(s, items) {
     closed(env, ["body", "signature"], ["assertion"]);
     need(canonical(env).length <= 20_480, "too long");
     const raw = bytes(env.body);
-    const body = closed(readBody(raw, 2_048), ["protocol", "person", "project", "member", "home", "by", "seq", "head"]);
+    const body = closed(readBody(raw, 2_048), SIGNED["colophon/member.link/1"].required);
     need(body.protocol === "colophon/member.link/1", "a link");
     need([body.person, body.project, body.head].every((d) => DIGEST.test(d)), "a link's digests");
     need(KEY_ID.test(body.member) && KEY_ID.test(body.by), "a link's keys");
@@ -1903,7 +1910,7 @@ function chosen(s, valid, at, evidence, now, stopped) {
   /** Does a head of this home cover `e`: signed over it or what follows it, with the home still in there? */
   const covers = (from, home, e) => evidence.heads.some((env) => tried(() => {
     const { raw, body: b, signature } = readSigned(env);
-    closed(b, ["protocol", "account", "authority", "issued", "by"]);
+    closed(b, SIGNED["colophon/head/5"].required);
     closed(b.authority, ["seq", "digest"]);
     const issued = date(b.issued);
     if (b.protocol !== "colophon/head/5" || b.account !== s.library || b.by !== home.id) return false;

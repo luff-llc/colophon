@@ -16,6 +16,7 @@ fn shown(id: &str, operation: &str) -> Value {
 pub fn cases(out: &mut Out) {
     whoever_left(out);
     every_answer(out);
+    whoever_may_not_write(out);
     not_counted(out);
     a_record_not_here(out);
 }
@@ -75,6 +76,32 @@ fn every_answer(out: &mut Out) {
     r.add(&draft(&GUEST, 2000, "card", titled("second")), "refused:budgetSpent");
     let last = r.write(&ANN, 3000, "card", json!({"id": "last", "title": "last"}));
     r.done(out, "clock-beyond-its-terms", json!({"card": [shown("first", &first), shown("last", &last)]}), 0);
+}
+
+/// The library's home and a member with nothing of the section have no say in it, and their records
+/// count. So do those of whom the last entry lets in, also where that entry comes after them.
+fn whoever_may_not_write(out: &mut Out) {
+    let mut r = Records::new("The records of a home, and of a member that may not write there, count too", RULE, json!([card()]));
+    let (home, l, item) = r.c.homed(&r.c.next(json!({})), json!({"serves": ["home"]}));
+    let mut e = r.c.change("amend", &l, sg![A], 91);
+    e.fields["members"] = json!([item]);
+    let env = r.c.sign(&e);
+    r.c.installed(env, &l);
+    r.c.members.push(home.id.clone());
+    let terms = json!({"services": [{"audience": AUD, "purposes": ["task.read"]}]});
+    let caller = derived("v1/records/caller");
+    let asks = request(&r.c.id(), &caller, &derived("v1/records/caller/agreement"), "agent", terms.clone(), "Caller", None);
+    let mut e = r.c.act("admit", "member.add", sg![A], 92);
+    e.fields["members"] = json!([{"request": asks, "terms": terms, "shares": []}]);
+    let env = r.c.sign(&e);
+    r.c.admitted(env, &caller);
+    let known = Some(r.c.chain.envs.len());
+    lets_in_until(&mut r.c, (&GUEST, &GUEST_A), "agent", "write", 95, json!({}));
+    r.add(&draft(&home, 1000, "card", titled("home")), "refused:notGranted");
+    r.add(&draft(&caller, 2000, "card", titled("caller")), "refused:notGranted");
+    let guest = r.write(&GUEST, 3000, "card", json!({"id": "guest", "title": "guest"}));
+    let last = r.add(&Draft { authority: known, ..draft(&PHONE, 4000, "card", titled("last")) }, "admitted");
+    r.done(out, "clock-of-who-may-not-write", json!({"card": [shown("guest", &guest), shown("last", &last)]}), 0);
 }
 
 fn not_counted(out: &mut Out) {

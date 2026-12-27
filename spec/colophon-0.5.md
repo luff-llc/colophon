@@ -2147,11 +2147,12 @@ history as empty and uploads (§13.1 "First upload").
 - `audience` is the home's base URL `{base}` (another home's: `refused:audience`);
 - `purpose` is `colophon.home.read` for `GET` and `HEAD`, also `colophon.history.read` on the
   history paths only (§13.4), and `colophon.home.write` for every other method; any other
-  purpose is `refused:outOfScope`, checked before anything else beyond parsing;
+  purpose is `refused:outOfScope`, after steps 1 to 3 of §12.3 and before any
+  history is read;
 - `args` is exactly `{"method","path","body"}`: the HTTP method; the path and query relative to
   `{base}`, exactly as sent; and the lowercase hex SHA-256 of the request body, of the empty
-  string when there is none. Anything else is `refused:outOfScope` (§12.3 step 7), and nothing
-  is reserved.
+  string when there is none. Anything else is `refused:outOfScope`, asked after step 8 of §12.3,
+  and nothing is reserved.
 
 `colophon.home.read` is allowed to controllers with `approve` or `control` that are not
 suspended, to `sign` controllers listing `{base}`, to any current member with its own key, and

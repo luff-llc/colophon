@@ -1585,7 +1585,7 @@ pub struct Judged {
     pub(crate) owners: bool,
 }
 impl Judged {
-    fn invalid(path: &str, why: Failure) -> Self {
+    pub(crate) fn invalid(path: &str, why: Failure) -> Self {
         Self {
             path: path.to_string(),
             outcome: Outcome::Invalid(why.code()),

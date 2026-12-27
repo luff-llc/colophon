@@ -1287,7 +1287,7 @@ export class HomeSlot {
       let ended = false;
       try {
         if (url.search) throw new HttpError(400, 'Record URLs take no query');
-        await this.putRecord(req, res, rest, body, digest);
+        await this.putRecord(req, res, rest, body, digest, allowed.signer);
         ended = true;
       } finally {
         // A write that ended with an error may still have stored its file (its index line could
@@ -1411,10 +1411,10 @@ export class HomeSlot {
     });
   }
 
-  /** Store a record write the module allowed. Under the lock (see lockedWrite). */
-  async putRecord(req, res, recordPath, body, digest = sha(body)) {
+  /** Store a record write the module allowed. Under the lock (see lockedWrite). `by`: who sent it. */
+  async putRecord(req, res, recordPath, body, digest = sha(body), by = undefined) {
     const { HttpError, send } = this.deps;
-    const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body) });
+    const check = this.wasm.call({ op: 'check_record', state: this.state, now: this.clock(), path: recordPath, bytes: b64(body), ...(by ? { by } : {}) });
     if (!check.allowed) { send(res, 422, { result: check.code, ...(check.why ? { why: check.why } : {}) }); return; }
     const conditional = req.headers['if-none-match'];
     let status;

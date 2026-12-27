@@ -161,6 +161,7 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
     let descriptor = host.raw_controller(&desk, "Front desk", &["approve"]);
     owner.amend(&host, &law, vec![descriptor], &[hours()], start);
 
+    let me = f.d.clone();
     let mut n = 0;
     // One record of the app's, at the home and then on the laptop.
     let mut written = |host: &mut Host, laptop: &mut Device, at: i64| {
@@ -174,6 +175,13 @@ fn a_home_and_a_second_device_agree_on_what_an_installed_rule_says() {
         assert!(faults.is_empty(), "{faults:?}");
         laptop_src.put(&path, bytes);
         laptop.refresh(laptop_src.listing()).unwrap();
+        // The clocks of later records are measured from it whatever the law says, so the home
+        // takes from an owner what it refused the writer.
+        if answer.0 == 422 {
+            let body = laptop_src.get(&path).unwrap();
+            let carried = asked(&relay, host, ("controller", &me), laptop, ("PUT", &format!("/records/{path}"), &body), at + SEC);
+            assert_eq!(carried.0, 201, "{}", carried.1);
+        }
         (answer, laptop.record_verdict(&path).unwrap())
     };
     let desk_reads = |host: &Host, asof: &Device, at: i64| {

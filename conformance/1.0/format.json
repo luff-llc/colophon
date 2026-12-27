@@ -650,7 +650,7 @@
     "clockAhead": 1024,
     "largest": 16777216
   },
-  "recordClocks": "A record's clock is at most `record.clockAhead` above the highest one before it, in the order of the fold, that counts in its section, or above 0 where none does. The clock of a record counts if the record is signed by someone who is or was a member, cites the entry that let its writer in or a later one, and is not itself too far ahead. Nothing else that is said of the record matters: one that is refused or held counts too, and one that is let go of later still does. A record that is malformed, has a wrong signature or is by nobody of the library doesn't count. One that is `newerFormat` counts, since its header is read. So the same records and the same history give the same answer in whatever order they came. While a reader lacks a record, or the entry that lets its writer in, those after it can be too far ahead: it shows them as `refused:clockJump`, without effect, keeps them, and judges them again when more arrives.",
+  "recordClocks": "A record's clock is at most `record.clockAhead` above the highest one before it, in the order of the fold, that counts in its section, or above 0 where none does. The clock of a record counts if the record is signed by someone who is or was a member, cites the entry that let its writer in or a later one, and is not itself too far ahead. Nothing else that is said of the record matters: one that is refused or held counts too, and one that is let go of later still does. A record that is malformed, has a wrong signature or is by nobody of the library doesn't count. One that is `newerFormat` counts, since its header is read. Who was let in only on a branch that didn't stand is nobody of the library. So the same records and the same history give the same answer in whatever order they came. While a reader lacks a record, or the entry that lets its writer in, those after it can be too far ahead: it shows them as `refused:clockJump`, without effect, keeps them, and judges them again when more arrives. So whoever stores a library's records, a home, a device or a backup, keeps every signed record of anyone who is or was a member, whatever is said of it, and a home takes one from whoever may store for others.",
   "recordNumbers": "Every number in a record is a double, written as JavaScript writes it (RFC 8785, 3.2.2.3). The names in an object are in the order of their code points, which RFC 8785 sorts otherwise. A field of the type integer holds a whole number within `largestInteger`.",
   "rule": {
     "required": [
@@ -782,6 +782,33 @@
         "check": "CGKX 74TG E3U4"
       }
     ]
+  },
+  "signed": {
+    "fields": {
+      "colophon/request/5": {"required": ["protocol", "account", "member", "label", "kind", "terms", "created"], "optional": ["custody", "operator", "service"]},
+      "colophon/receipt/5": {"required": ["protocol", "account", "object", "received", "by"], "optional": []},
+      "colophon/head/5": {"required": ["protocol", "account", "authority", "issued", "by"], "optional": []},
+      "colophon/member.link/1": {"required": ["protocol", "person", "project", "member", "home", "by", "seq", "head"], "optional": []}
+    },
+    "rule": "What is signed beside the history. A receipt, a head or a member link with a field more or less is none. A request that lacks one is none, and one with more is of a later version, as an entry that lets its member in then is: a `member` in it has `signing` and `agreement`, and a `service` has `endpoints`. The `authority` of a head has `seq` and `digest`."
+  },
+  "files": {
+    "marker": "colophon/blob/1",
+    "chunkBytes": 65536,
+    "mostChunks": 8192,
+    "manifest": {
+      "descriptor": ["digest", "size", "mediaType"],
+      "chunk": ["path", "digest", "size", "nonce"],
+      "rest": ["epoch", "upload"]
+    },
+    "rule": "A file is cut into at most `mostChunks` chunks of 1 to `chunkBytes` bytes, and one of no bytes has none. A record in the section names them in its manifest: `descriptor`, `epoch`, `upload` and `chunks`, in order. `upload` is 64 lowercase hex digits, new for every file that is stored. Chunk number n, counted from 0, is sealed with AES-256-GCM under the section's key of that epoch. Its nonce is the 12 bytes in the manifest, which a writer takes from the start of the SHA-256 over the canonical JSON of [`upload`, n]. Its associated data is the canonical JSON of [the marker, the first 32 hex digits of the library's ID, the section, `epoch`, `upload`, n]. What is stored is the ciphertext with its 16-byte tag, at `blobs/` and the SHA-256 of those bytes. A chunk is read only if its path, its tag, and the `digest` (SHA-256) and `size` of its plaintext all agree, and the file is whole only if the plaintexts, one after another, have the `digest` and `size` of the `descriptor`."
+  },
+  "calls": {
+    "homePurposes": ["colophon.history.read", "colophon.home.read", "colophon.home.write", "colophon.home.stream"],
+    "keys": "A key of the library calls alone, and its law says whether it may: the purpose is asked of the law as an act, at the time of the call. The roles in the key's descriptor say nothing of it. At a home of the library more is allowed. A key that the law's `recovery` names may use `colophon.history.read` and `colophon.home.write`. A key that `sensitive` or `amend` names, itself or through an account, and that the law lets `read`, may use every home purpose, also where owners decide the rest together. So may a key that the law lets do `member.add`. What anyone writes at a home is still judged by the law as an entry or a record.",
+    "links": "A member hands a call on by links as deep as `depth` in its terms says, and only while its own grant in the law, the one with its ID, has `passOn`. Without that a call through links is `refused:notNarrower`, whatever the terms say.",
+    "home": "At a home a call takes `colophon.home.stream` for `POST /stream/ticket`; `colophon.home.read` for every GET and HEAD, `POST /records/batch`, `/readers` and `/requests`; `colophon.history.read` too for a GET or HEAD of the history; and `colophon.home.write` for the rest. A batch is allowed only if a GET of each of its paths is. The call is judged like any other, in the same order. Another purpose is `refused:outOfScope` after the signature, the audience, the time and the replay are judged and before any history is read. That the call is for this very request is asked last, so a call for another one is `refused:outOfScope` only if nothing else is wrong with it.",
+    "membership": "`colophon.membership` says only that its signer is a member now. It is signed by a member's own key, without links, needs no grant, and only a service that asks for exactly that takes it."
   },
   "later": {
     "ways": [

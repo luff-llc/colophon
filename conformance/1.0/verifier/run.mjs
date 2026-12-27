@@ -7,7 +7,7 @@ import { RECORD, RESULTS, readRecords } from "./records.mjs";
 import { pbkdf2Sync } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import * as law from "./law.mjs";
-import { answer, FIELDS, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
+import { answer, FIELDS, FORK, HEADER, IMPORT, KINDS, NotRead, memberGranted, OPERATIONS, readBatch, readWritten, RETAINED, RULE, sha, SIGNED, verify, POLICY, RATE, EIGHTHS, OWN_SESSIONS, NAMED, BOUNDS, NOT_READ, founds } from "./history.mjs";
 
 const at = (path) => new URL(path, import.meta.url);
 const json = (path) => JSON.parse(readFileSync(at(path), "utf8"));
@@ -207,6 +207,7 @@ expectSame("the markers only one reader reads", Object.entries(format.markers)
   .filter(([name, use]) => ["signed", "carried", "derived"].includes(use) && !format.requestCheck.label.startsWith(name) && !text.includes(`"${name}`) && !text.includes(`\`${name}`))
   .map(([name]) => name), markers);
 expectSame("the fields of the other entries listed", FIELDS, format.entries.fields);
+expectSame("the fields of what else is signed listed", SIGNED, format.signed.fields);
 expectSame("the kinds of entry listed", KINDS, json("../format.json").entries.staying);
 if (cases.length === 0) wrong.push("no signed case was found");
 console.log(`signed: ${cases.length} cases, ${entries} entries`);

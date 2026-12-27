@@ -8075,9 +8075,55 @@ fn second_owner(f: &mut Fixture, id: &str) {
     assert_eq!(slots_of(f, id), 1);
 }
 
-/// A change to the vault is one owner's own: a second signature on it makes it no entry.
+/// Where owners decide together, a key that opens the vault can go as long as those that stay can
+/// make a new vault together.
 #[test]
-fn an_entry_for_the_vault_has_one_signer() {
+fn owners_who_decide_together_replace_the_vault_together() {
+    use colophon_law::Validator::{self, Key};
+    let mut f = create(&["notes"]);
+    let (owner, second, third) = (f.d.clone(), f.host.identity(60), f.host.identity(61));
+    second_owner(&mut f, &second);
+    second_owner(&mut f, &third);
+    let all = || vec![Key(owner.clone()), Key(second.clone()), Key(third.clone())];
+    let mut law = owned_by(&f, &owner);
+    law.use_ = Validator::AtLeast(1, all());
+    law.sensitive = Validator::AtLeast(2, all());
+    law.amend = Validator::AtLeast(2, all());
+    changes(&mut f, LawChange::Amend(law), &[], &owner);
+    let way = |id: &str| SlotPlan { controllers: vec![id.to_owned()], label: "Own".into() };
+    let two = [owner.clone(), second.clone()];
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = |f: &Fixture, by: &[String], ways: &[&str]| {
+        f.account.begin_rotate_vault_with_signers(by, seed, Some(ways.iter().map(|id| way(id)).collect()), entropy)
+    };
+    if f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring {
+        let action = rotate(&f, &two, &[&owner, &second, &third]).unwrap();
+        run(&mut f.account, &f.host, action);
+    }
+    assert_eq!(slots_of(&f, &third), 1);
+
+    let evidence = f.account.begin_act("key.remove", &json!({"key": third}), vec![], &two, None).unwrap();
+    sign_law(&mut f, evidence);
+    assert!(f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring);
+    let (seed, entropy) = (f.host.fresh(), f.host.fresh());
+    let rotate = |by: &[String]| {
+        f.account.begin_rotate_vault_with_signers(by, seed, Some(vec![way(&owner), way(&second)]), entropy)
+    };
+    assert!(rotate(&two[..1]).is_err(), "one alone may not");
+    let action = rotate(&two).unwrap();
+    run(&mut f.account, &f.host, action);
+    assert!(!f.account.notices(0, &BTreeSet::new(), &[]).vault_retiring);
+    assert_eq!((slots_of(&f, &owner), slots_of(&f, &second), slots_of(&f, &third)), (1, 1, 0));
+
+    // Of the two that are left neither can go: the other alone could make no vault.
+    let refused = f.account.begin_act("key.remove", &json!({"key": second}), vec![], &two, None);
+    assert!(refused.is_err());
+}
+
+/// A second signature that the law doesn't ask of a change to the vault takes nothing from it, and
+/// one by the same key adds nothing.
+#[test]
+fn an_entry_for_the_vault_may_have_two_signers() {
     use colophon_law::Validator;
     let mut f = create(&["notes"]);
     let (first, owner, second) = (f.d.clone(), f.host.identity(60), f.host.identity(61));
@@ -8104,8 +8150,11 @@ fn an_entry_for_the_vault_has_one_signer() {
     assert_eq!(standing(written.clone()), without + 1);
     let mut two: Value = serde_json::from_slice(&written).unwrap();
     assert!(String::from_utf8(STANDARD.decode(two["body"].as_str().unwrap()).unwrap()).unwrap().contains(r#""kind":"vault""#));
+    let mut twice = two.clone();
     two["cosignatures"] = json!([{"signer": second, "signature": also}]);
-    assert_eq!(standing(canonical(&two).unwrap()), without);
+    assert_eq!(standing(canonical(&two).unwrap()), without + 1);
+    twice["cosignatures"] = json!([{"signer": owner, "signature": twice["signature"]}]);
+    assert_eq!(standing(canonical(&twice).unwrap()), without);
 }
 
 #[test]

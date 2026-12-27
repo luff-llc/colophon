@@ -4622,11 +4622,11 @@ fn immediate<'a>(s: &State, e: &'a Entry, asked: Asked) -> Step<Immediate<'a>> {
 /// The fields of a kind this reader knows. A 1.0 library's marker says which it has; in an
 /// earlier library another one asks for a newer reader.
 fn check_fields(s: &State, kind: &str, v: &Value) -> Result<()> {
-    let unknown = super::prescan(kind, v);
     if s.is_v1() {
+        let unknown = crate::v05::prescan::entry_fields(kind, v);
         return crate::v05::require(unknown.is_empty(), &format!("{kind}: unexpected field"));
     }
-    unknown.check()
+    super::prescan(kind, v).check()
 }
 
 pub(super) fn other_immediate(s: &State, e: &Entry, signers: &[String], mut undecidable: bool) -> Step<State> {

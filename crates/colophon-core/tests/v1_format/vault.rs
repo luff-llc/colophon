@@ -113,6 +113,7 @@ fn by_two(out: &mut Out) {
     forged["cosignatures"][0]["signature"] = forged["signature"].clone();
     c.refuse(forged, "badSignature");
     c.refuse(plain(&c, "vault", good.clone(), sg![B, A], 140), "badSignature");
+    c.refuse(plain(&c, "vault", good.clone(), sg![B, B], 140), "malformed");
     let env = plain(&c, "vault", good, sg![K1, B], 140);
     c.accept(env);
     made(&mut c, "rekey", sg![B], 150);
@@ -148,6 +149,9 @@ fn ways_in(out: &mut Out) {
         c.refuse(plain(&c, "keyring", json!({"keyring": ring}), signers, 119), code);
     }
     let env = plain(&c, "keyring", json!({"keyring": good}), sg![A, B], 120);
+    c.accept(env);
+    // One that repeats it all changes nothing, and is an entry as any.
+    let env = plain(&c, "keyring", json!({"keyring": good}), sg![A, B], 125);
     c.accept(env);
     // A label may change, and nothing else of a way that is there.
     let renamed = ring(&c, &[b.clone()], json!([way(&B, "Laptop"), first]));

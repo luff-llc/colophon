@@ -2456,6 +2456,13 @@ fn check_record(req: &Value) -> R<Value> {
             if OperationHeader::verify(&env, &m.request.signing).is_err() {
                 return refuse("badSignature");
             }
+            // In a 1.0 library later clocks are measured from this record whatever the law says of
+            // it (`recordClocks` in `format.json`), so a home takes it from whoever carries it.
+            // Its writer is told what no reader will take from it.
+            let writer = format!("member:{}", header.author);
+            if ra.state().is_v1() && req.get("by").and_then(Value::as_str).is_some_and(|by| by != writer) {
+                return Ok(json!({"allowed": true}));
+            }
             // The law at the record's own date, as whoever reads the record will judge it.
             match ra.law_on_record(&header) {
                 Ok(true) => Ok(json!({"allowed": true})),

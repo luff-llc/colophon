@@ -219,7 +219,7 @@ fn judge_one(
     {
         return Err(LiveVerdict::Refused("invalidPayload"));
     }
-    let before = durable.earlier(&hd.namespace, (hd.clock, &hd.author, &hd.id));
+    let before = durable.earlier(auth.state().is_v1(), &hd.namespace, (hd.clock, &hd.author, &hd.id));
     if hd.clock > before.saturating_add(CLOCK_AHEAD) {
         return Err(LiveVerdict::Refused("clockJump"));
     }
@@ -297,9 +297,11 @@ impl DurableIndex {
             self.retained.insert(d.to_string());
         }
     }
-    /// The highest durable clock that counts in `ns` at a fold position before `key`.
-    fn earlier(&self, ns: &str, key: (u64, &str, &str)) -> u64 {
-        self.counted.get(ns).map_or(0, |v| {
+    /// The highest durable clock that counts in `ns` at a fold position before `key`. For a live
+    /// value of a library from before 1.0 those are the admitted ones.
+    fn earlier(&self, v1: bool, ns: &str, key: (u64, &str, &str)) -> u64 {
+        let clocks = if v1 { &self.counted } else { &self.admitted };
+        clocks.get(ns).map_or(0, |v| {
             v.range(..(key.0, key.1.to_string(), key.2.to_string()))
                 .next_back()
                 .map_or(0, |k| k.0)
@@ -677,4 +679,23 @@ pub(crate) fn prune_group(group: &[HeldRecord], g: &GroupJudgement) -> Vec<HeldR
     keep.extend(superseded.iter().take(2).map(|(_, i)| *i));
     keep.sort_unstable();
     keep.into_iter().map(|i| group[i].clone()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::v05::records::Judged;
+
+    #[test]
+    fn a_live_clock_is_measured_from_admitted_records_in_a_library_from_before_1_0() {
+        let mut held = Judged::invalid("ops/a", crate::v05::Failure::Unavailable(String::new()));
+        held.outcome = Outcome::Held("unavailable");
+        (held.namespace, held.author, held.id) = (Some("notes".into()), Some("a".into()), Some("1".into()));
+        (held.clock, held.reach) = (900, Reach::Counts);
+        let mut index = DurableIndex::default();
+        index.add(&held);
+        let key = (2_000, "b", "2");
+        assert_eq!((index.earlier(true, "notes", key), index.earlier(false, "notes", key)), (900, 0));
+    }
 }
