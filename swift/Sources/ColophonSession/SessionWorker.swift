@@ -3403,7 +3403,7 @@ actor SessionWorker {
                                              owner: owner, custody: custody, ownerID: ownerID, requireImmediate: true)
                         } catch let error where Self.leavesOut(error) {
                             Self.leftOut("the app's own entry", error)
-                        } catch SessionError.needsProposal {
+                        } catch let refused as SessionError where refused == .needsProposal {
                             // The key's access waits too. `keepEverydayUse` sees to the entry once it is in force.
                         } catch SessionError.invalidCommand(let reason) {
                             NSLog("[colophon] the app's own entry is not widened here: %@", reason)
