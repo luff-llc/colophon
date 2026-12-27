@@ -56,4 +56,26 @@ struct LibrarySchedulerTests {
         await scheduler.settled(job)
         #expect(await runs.triggers == [.foreground])
     }
+
+    /// However often a home says something changed during a run, that asks for one more, and past the CPU a minute allows it
+    /// waits for room like any run nobody waits for. A write doesn't wait.
+    @Test(.timeLimit(.minutes(1))) func whatNobodyWaitsForStaysWithinTheBudgetAfterARun() async {
+        // Every run is past an allowance below nothing.
+        let scheduler = LibraryScheduler(allowance: .seconds(-1)), runs = HeldRuns(), job = JobID("exchange")
+        await scheduler.register(job, on: [.homeEvent], trigger: { await runs.run($0) })
+        await scheduler.fire(job, .write)
+        await runs.started(1)
+        for _ in 0..<5 { await scheduler.fire(job, .homeEvent) }
+        await runs.end(.idle)
+        await scheduler.settled(job)
+        #expect(await runs.triggers == [.write])
+        await scheduler.fire(job, .write)
+        await runs.started(2)
+        await scheduler.fire(job, .write)
+        await runs.end(.idle)
+        await runs.started(3)
+        await runs.end(.idle)
+        await scheduler.settled(job)
+        #expect(await runs.triggers == [.write, .write, .write])
+    }
 }
