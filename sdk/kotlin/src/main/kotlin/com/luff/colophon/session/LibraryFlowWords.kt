@@ -96,12 +96,13 @@ class LibraryFlowWords(
         is LibraryFlowState.AppsNotAnswering -> Screen("Finding your library", listOf(
             "${names(state.apps).capitalized()} may already have your library, but didn’t answer. Open ${names(state.apps)} once, then try again.",
             "A new library here would stay separate from it."))
-        is LibraryFlowState.Removed -> Screen(
+        is LibraryFlowState.Removed -> if (state.ownAccessEnded != null) ownAccessEnded(state.ownAccessEnded, nowMs).let { Screen(it.title, listOf(it.line)) }
+        else Screen(
             "$capitalThisDevice was removed from your library" + (state.sinceMs?.let { " ${onDay(it, nowMs)}" } ?: ""),
             listOfNotNull(
                 "What is already here stays on $thisDevice.",
                 "You can ask a device that has your library to let $thisDevice back in, or leave and start again.",
-                state.unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here never reached your library’s home. Leaving removes them from $thisDevice." }))
+                state.unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here never reached your library’s home. They stay on $thisDevice, and your library doesn’t get them." }))
         is LibraryFlowState.TestLibraryEnded -> Screen(
             state.endedMs?.let { "This test library ended ${onDay(it, nowMs)}" } ?: "This test library has ended",
             listOf("What is on $thisDevice stays here, but it no longer syncs. Leave it to start a new library; nothing else is deleted."))
@@ -196,7 +197,7 @@ class LibraryFlowWords(
         const val copyRequest = "Copy Request"
         const val checkAgain = "Check Now"                     // checkAgain()
         const val startOver = "Start Over"                     // stopAsking()
-        const val askAgain = "Ask to Be Let Back In"           // askAgain()
+        const val askAgain = "Ask to Be Let Back In"           // askToBeLetInAgain()
         const val leave = "Leave Library"                      // leave()
         const val tryAgain = "Try Again"                       // start()
         const val dismiss = "Dismiss"                          // dismissNotice()
@@ -330,6 +331,7 @@ class LibraryFlowWords(
         is LibraryFlowNotice.NoPasskeyYet -> if (kind.apps.isEmpty()) "Your library has no passkey yet. Add one in the app that made it, then try again."
             else "Open ${names(kind.apps)} and add a passkey to your library in Library. Then come back here."
         LibraryFlowNotice.NotAnAddress -> "That isn’t a whole library address. Copy the full line from Library on a device that has your library."
+        LibraryFlowNotice.LeaveOneLibraryFirst -> "$appName has two libraries on $thisDevice. Leave one of them, and then ask to be let back in to the other."
         LibraryFlowNotice.NotLetInYet -> "Not let in yet. Allow the request on a device that has your library."
         LibraryFlowNotice.HomeNotAnswering -> "Your library’s home isn’t answering. Your library is safe on $thisDevice. Try again in a moment."
         LibraryFlowNotice.HomeBusy -> "Your library’s home is busy. Try again in a moment."
@@ -398,6 +400,7 @@ class LibraryFlowWords(
         LibraryFlowNotice.HomeRefused -> "That home didn’t take your library. Check the address and setup code, then try again."
         LibraryFlowNotice.HomeCannotRemove -> "The main home can’t be removed. Make another home the main one first."
         LibraryFlowNotice.LastKey -> "This is the last key that can change your library’s keys, so it can’t be removed. Add another key first."
+        is LibraryFlowNotice.HomeNeedsUpdate -> "This home needs an update first. “${kind.name}” runs an older version that can’t keep this. Nothing changed. Try again once it is updated."
         LibraryFlowNotice.CouldNotFinish -> "That didn’t finish. Nothing changed. Try again."
     }
 
@@ -519,6 +522,7 @@ class LibraryFlowWords(
         }
         if (key.removedDevice != null) add(if (key.removedDeviceIsByName) "may be a removed device’s" else "its device was removed")
         if (key.changesKeys && !key.isWaiting) add("changes keys")
+        key.lastUsedMs?.let { add("last used ${day(it, nowMs)}") }
     }.joinToString(" · ")
 
     /** Over the Library page for each of `facts.removedDeviceKeys`: a removed device's key is still a key. */
@@ -542,6 +546,7 @@ class LibraryFlowWords(
         if (d.keyId != null) add("holds a key")
         if (d.mayHoldKey) add("may hold a key of your library")
         d.endsMs?.let { add("access ends ${day(it, nowMs)}") }
+        if (!d.isThisDevice) d.lastSeenMs?.let { add("last seen ${day(it, nowMs)}") }
     }.joinToString(" · ")
 
     fun access(a: LibraryAccess, nowMs: Long = System.currentTimeMillis()): String = buildList {
@@ -551,6 +556,7 @@ class LibraryFlowWords(
         if (reads.isNotEmpty()) add("reads ${reads.joinToString(", ")}")
         a.services?.forEach { add("signs for ${service(it)}") } ?: add("may sign for services $thisDevice can’t list")
         a.endsMs?.let { add(if (a.hasEnded) "access ended ${day(it, nowMs)}" else "until ${day(it, nowMs)}") }
+        a.lastSeenMs?.let { add("last seen ${day(it, nowMs)}") }
     }.joinToString(" · ")
 
     /** What an app or agent has, or gets back with Give Access Again: all of it, to read before it is given. */
@@ -606,6 +612,58 @@ class LibraryFlowWords(
     private fun party(p: LibraryWaitingChange.Party, kind: String): String =
         if (p.isThisDevice) thisDevice else p.name?.let { "“$it”" } ?: "$kind without a name"
 
+    /** A warning line for a device, app or agent that no longer follows; null when nothing is wrong or nothing is known. */
+    fun followingLine(following: LibraryFollowing?, app: String?, nowMs: Long = System.currentTimeMillis()): String? = when (following) {
+        null, LibraryFollowing.Current, LibraryFollowing.Away -> null
+        is LibraryFollowing.Stopped -> "${app ?: "It"} hasn’t taken in new changes${since(following.sinceMs, nowMs)}. Updating ${if (app == null) "its apps" else "it"} there usually helps."
+        is LibraryFollowing.NeedsUpdate -> "${app ?: "It"} can’t read changes made${since(following.sinceMs, nowMs).ifEmpty { " lately" }}. Update ${if (app == null) "its apps" else "it"} there."
+    }
+    private fun since(ms: Long?, nowMs: Long): String = ms?.let { " since ${day(it, nowMs)}" } ?: ""
+
+    /** Asked before a change that some devices couldn't follow the library after, or wouldn't show. */
+    fun leavingBehind(change: LibraryLeavingBehind, nowMs: Long = System.currentTimeMillis()): Screen {
+        // Homes are named alone, for a change that only takes access away: no device holds such a change up.
+        val homes = change.who.filter { it.isHome }.map { "“${it.name}”" }
+        if (homes.isNotEmpty()) {
+            val one = homes.size == 1
+            return Screen("Go ahead without ${homes.joinToString(" and ")}?", listOf(
+                "${homes.joinToString(" and ")} ${if (one) "has" else "have"} an older version and won’t take this change, or any change after it, until ${if (one) "it is" else "they are"} updated.",
+                "Until then ${if (one) "it" else "they"} may still answer whoever this takes access from. You can also update the home first, then try again."))
+        }
+        val (miss, stop) = change.who.partition { it.stillFollows }
+        fun lines(first: String, who: List<LibraryLeftBehind>) = if (who.isEmpty()) listOf() else listOf(first) + who.map { w ->
+            "“${w.name}”" + (w.app?.let { ", $it${w.version?.let { v -> " $v" } ?: ""}" } ?: "") + (w.lastSeenMs?.let { ", last seen ${day(it, nowMs)}" } ?: "")
+        }
+        return Screen(
+            if (stop.isEmpty()) miss.singleOrNull()?.let { "“${it.name}” won’t show these changes" } ?: "${miss.size} devices or apps won’t show these changes"
+            else stop.singleOrNull()?.let { "Leave “${it.name}” behind?" } ?: "Leave ${stop.size} devices or apps behind?",
+            lines("After this change, these stop getting new changes to your library until they are updated:", stop) +
+                lines("These won’t show what this change adds until they are updated. Other changes still arrive:", miss) +
+                "Nothing they have is lost. You can also update them first, then try again.")
+    }
+    object LeavingBehind {
+        const val goAhead = "Change Anyway"   // continueLeavingBehind()
+        const val cancel = "Not Now"          // keepEveryone()
+    }
+
+    /** This app may no longer use its part of the library. [LibraryReasonWords.action] calls `giveOwnAccessBack()`. */
+    fun ownAccessEnded(ended: LibraryOwnAccessEnded, nowMs: Long = System.currentTimeMillis()): LibraryReasonWords {
+        val on = ended.sinceMs?.let { " ${onDay(it, nowMs)}" } ?: ""
+        return LibraryReasonWords(
+            if (ended.removed) "$appName’s access to your library was removed$on" else "$appName’s access to your library ended or was removed$on",
+            "What is already here stays on $thisDevice, but $appName can’t save or get $items. " +
+                if (ended.canGiveBack) "$capitalThisDevice has a key to your library, so you can give it back here."
+                // A device that was removed can't learn that it was, so nothing here promises that giving it back works.
+                else "On a device with a key to your library, open Library to see whether $appName can have access again.",
+            if (ended.canGiveBack) "Give Access Back" else null)
+    }
+
+    /** This app has been too old for its home's newest changes for an hour ([LibraryPageFacts.cannotFollowSinceMs]). */
+    fun cannotFollow(sinceMs: Long, nowMs: Long = System.currentTimeMillis()): LibraryReasonWords = LibraryReasonWords(
+        "$appName can’t read the newest changes to your library",
+        "Changes made on your other devices haven’t arrived here since ${day(sinceMs, nowMs)}. Everything on $thisDevice still works. Update $appName from the Play Store.",
+        "Update $appName")
+
     fun home(h: LibraryHome): String = buildList {
         if (h.isMain) add("Main home")
         if (h.unreachable) add("not answering")
@@ -629,6 +687,7 @@ class LibraryFlowWords(
             *notGiven.toTypedArray(),
             a.endsMs?.let { "Its access ends ${onDay(it, nowMs)}." } ?: "Its access has no end until you remove it.",
             "Only let it in if you just asked for this on your own device.",
+            if (!a.needsNewVersion) null else "Make sure ${if (a.kind == DeviceAsking.Kind.AGENT) "the colophon command where it runs" else "the app that asks"} is up to date. An older version can’t open your library.",
             a.check?.takeIf { !a.comparesCheck }?.let { "If “${a.name}” asks, both devices show $it." },
             if (!a.comparesCheck) null else when (a.kind) {
                 DeviceAsking.Kind.DEVICE -> null
@@ -697,7 +756,7 @@ class LibraryFlowWords(
     fun confirmLeave(unsentItems: Int?): Screen = Screen("Leave your library on $thisDevice?", listOfNotNull(
         "$appName stops opening your library here. Your other devices and apps keep it.",
         "Leaving doesn’t end this app’s access: to do that, remove it on another of your devices.",
-        unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. Leaving removes them from $thisDevice." }))
+        unsentItems?.takeIf { it > 0 }?.let { "${count(it).capitalized()} here haven’t reached your library’s home yet. They stay on $thisDevice, but your other devices don’t get them." }))
 
     companion object {
         /** What a part of the library is called, mid-sentence. One not known here: its last word, never the dotted name. */

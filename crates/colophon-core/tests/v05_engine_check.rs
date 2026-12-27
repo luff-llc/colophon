@@ -125,6 +125,77 @@ fn admitted_ids(e: &Engine<MemSource>, ns: &str) -> Vec<String> {
     }
 }
 
+/// A part whose module no longer takes the state an earlier version saved is folded again from its records, and saved so
+/// that the next open doesn't have to.
+#[test]
+fn a_state_the_module_refuses_is_folded_again_once() {
+    use colophon_core::domain::{AdmittedOperation, DomainModule, ModuleRegistry, ModuleState, Spec};
+    use colophon_notes::Notes as Module;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    /// Refuses the first state it is given, as one from before a field it needs.
+    struct Newer(AtomicUsize);
+    static NEWER: Newer = Newer(AtomicUsize::new(0));
+    impl DomainModule for Newer {
+        fn namespace(&self) -> &'static str {
+            Module.namespace()
+        }
+        fn display_name(&self) -> &'static str {
+            Module.display_name()
+        }
+        fn write_phrase(&self, kind: &str) -> Option<&'static str> {
+            Module.write_phrase(kind)
+        }
+        fn contribution_names(&self, kind: &str) -> (&'static str, &'static str) {
+            Module.contribution_names(kind)
+        }
+        fn operations(&self) -> Vec<Spec> {
+            Module.operations()
+        }
+        fn queries(&self) -> Vec<Spec> {
+            Module.queries()
+        }
+        fn new_state(&self) -> Box<dyn ModuleState> {
+            Module.new_state()
+        }
+        fn restore_state(&self, checkpoint: &str) -> colophon_core::Result<Box<dyn ModuleState>> {
+            if self.0.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(colophon_core::Error("checkpointPredatesField".into()));
+            }
+            Module.restore_state(checkpoint)
+        }
+        fn fold(&self, ops: &[AdmittedOperation]) -> Value {
+            Module.fold(ops)
+        }
+    }
+    let w = notes(12);
+    let mut old = open_notes(&w, &w.src, None).unwrap();
+    let titles = |e: &Engine<MemSource>| serde_json::to_value(e.query(NOTES, "notebooks", json!({})).unwrap()).unwrap()["value"].clone();
+    let shown = titles(&old);
+    assert_eq!(admitted_ids(&old, NOTES).len(), 12);
+    let mut saved = old.save([5; 32]).unwrap();
+    for folded in [12, 0] {
+        let mut e = Engine::open(
+            w.src.clone(),
+            w.src.listing(),
+            Identity::Member(w.member.clone()),
+            EngineOptions::new(w.f.account.id().as_str(), DEVICE_KEY).with_modules(ModuleRegistry::default().with(&NEWER)),
+            Some(&saved),
+            w.f.account.now_ms(),
+        )
+        .unwrap();
+        let steps = e.begin_unlock_epochs();
+        e.finish_unlock_epochs(w.f.host.answer_epochs(&w.member, steps)).unwrap();
+        assert_eq!(e.open_mode(), &OpenMode::Resumed);
+        assert_eq!((e.stats().folds_applied_last, titles(&e)), (folded, shown.clone()));
+        let made = e.save([6; 32]).unwrap();
+        // Were the refused state kept, every later open would fold the part again.
+        let sealed = made.parts.keys().any(|name| name.starts_with("notes/fold/"));
+        assert_eq!(sealed, folded > 0, "{:?} {:?}", made.parts.keys(), made.kept);
+        saved = made.over(&saved);
+    }
+    assert_eq!(NEWER.0.load(Ordering::Relaxed), 2);
+}
+
 #[test]
 fn saved_connection_creation_checks_the_writers_observed_items() {
     const NS: &str = "reading.saved";

@@ -333,14 +333,14 @@ state for host extensions; routes are not a 0.5 requirement.
 Every change of keys, homes, access and imports is one change of law, signed once by the owner's key. It takes effect at
 once unless the library's law has a delay. Then it is a `WaitingChange`: `dueMs` says when it may take effect, the
 session that signed it puts it in force once it is due, `enactChange(id)` does so from any device, and
-where a key is removed `enactChange(id, keeping)` and `performAct(act, args, keeping)` take the library's other passkeys.
+where a key is removed `enactChange(id, { keeping })` and `performAct(act, args, { keeping })` take the library's other passkeys.
 A change that needs one of those, or gives what this device's key can't open, stays waiting until then.
 Each syncs with every home first, so it waits while a home can't be heard, and is refused if it would take back what
-someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, [], true)`)
+someone wrote while it waited, or access given to someone since: call it off and make it again to keep that, or pass `asSigned` (`enactChange(id, { asSigned: true })`)
 to leave it out, or when a home is gone for good. That refusal is a `WouldTakeBack`, a `SessionError` with the code `invalidCommand`. `endsWriting` says when that is likely, as far as this device can tell.
 An act or a waiting change the core refuses was never signed: the call throws `SessionError` `invalidCommand` with the
 core's own words, and the session stays as it was.
-`cancelChanges()` calls off everything that waits. `acknowledgeActivation` marks one change seen and never calls it off.
+`cancelChanges()` calls off everything that waits. With `{ only: ids }` it signs nothing when anything else waits too (`staleRevision`). `acknowledgeActivation` marks one change seen and never calls it off.
 A library from before 1.0 may still hold a pending transition: `notices.pending` lists it and `veto` stops it.
 
 **Known gap: the spec §6.4 warnings before creation.** This session does not yet give the §6.4 warnings before the genesis is written: it exposes `soleDevice` after creation. The warnings stay normative for a host (a person must see them before an account is created). Until the session gives them, an app checks these conditions from the creation parameters: no home, a separate recovery unit and no home, one home, every control key on one device, exactly one recovery unit and warns before it calls create. Spec §21.1 lists this among what 0.5.0 does not do.
@@ -431,6 +431,13 @@ its place, so `allow` refuses it until `confirm`. What was read decides, never y
 through, such as a closed passkey prompt, `allow` can be called again for the same review. A review lasts ten minutes, and
 five read and not confirmed within an hour are the limit. `flow.state` has `working`, the `notice` of the last step
 (`flow.words.notice`) and `letInProblem`; `flow.subscribe` also calls when the library changed, so a screen needs only that one.
+
+A change that some devices or apps couldn't follow the library after is asked about first, whichever part of the flow it
+comes from: nothing of it was signed, and `state.leavingBehind` has who. Show `flow.words.leavingBehind(who)` with
+`flow.continueLeavingBehind()` (Change Anyway), which runs the same change again, and `flow.keepEveryone()` (Not Now). It asks
+again when someone else turned up meanwhile. A home that has to be updated first is a notice (`homeNeedsUpdate`), and no
+choice passes that. On a session alone the same is `{ leaveBehind }` ([session.md](session.md)), which `appointKey`,
+`removeLibraryKey` and `cancelChanges` take too.
 
 `flow.requests` lists the devices and apps that wait at the library's home: `watch()` while the screen shows, `refresh()`
 once, `state.joinRequests` for the rows and how the last read went (a failed one keeps the rows and says `failed`). Each

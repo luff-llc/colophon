@@ -307,6 +307,14 @@ async function main(): Promise<void> {
     const views: WebLibraryScreen[] = [];
     let opened = false;
     let over: string[] = [];
+    // What goes with the request it posts at the home.
+    let named: string | null = null;
+    const fetches = globalThis.fetch;
+    globalThis.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+      const sent = new Request(input, init);
+      if (sent.method === 'POST' && sent.url.endsWith('/requests')) named = sent.headers.get('colophon-reads');
+      return fetches(input, init);
+    }, fetches);
     await mountWebLibrary(document.createElement('main'), {
       appName: 'Sepia', storagePrefix: prefix, records: [{ namespace: 'notes', access: 'write' }], itemsWords: 'your notes',
       wasm: new URL('/colophon_wasm_bg.wasm', location.href),
@@ -331,6 +339,9 @@ async function main(): Promise<void> {
     for (let n = 0; n < 400 && !views.at(-1)!.lines[0]!.includes('listed there'); n++) await sleep(25);
     const waiting = views.at(-1)!;
     assert(waiting.lines[0]!.includes('listed there') && waiting.lines.some(line => line.includes('The request ends on ')), () => waiting.lines.join(' | '));
+    // It named what it reads there, once the home had said that it takes that.
+    equal(named, glue.account_reads_header('Sepia', ''), 'what the app said it reads with its request');
+    globalThis.fetch = fetches;
     const library = Library.shared!;
     const early = await library.write(change('early'));
     press(waiting, 'join.startOver');

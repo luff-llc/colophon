@@ -1,9 +1,14 @@
 //! The law in force, in words and as data, for the drafting tools: the CLI's `colophon law` and
 //! the apps' Access page show the same thing. Nothing here signs or changes the account.
 use super::Account;
+use crate::v05::history::parse_entry;
 use crate::v05::history::law::{willing, Brought, Carried, Scope, Writing};
-use colophon_law::file::law_json;
+use colophon_law::file::{law_json, open_law_value, Reading};
+use colophon_law::modules::actors::{grant_id, owned_law};
+use colophon_law::modules::grant;
+use colophon_law::modules::grants::{self, scope_of};
 use colophon_law::show::{mermaid, validator_text, Names};
+use colophon_law::store::account_id;
 use colophon_law::{law_keys, preview_all, speaks, warnings, Grant, Law, Level, Validator, Warning, World};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -157,6 +162,76 @@ impl Account {
         view.value["endsWriting"] = self.ends_writing(draft, evidence.carried());
         view.value["endsReading"] = json!(self.law_change_ends_reading(evidence));
         Ok(view)
+    }
+
+    /// This key's own entry for one app: the app account `app.add` founds for this key with
+    /// `nonce` (`{"account", "scope"}`, the scope by namespace as `read`, `propose` or `write`),
+    /// or `None` while the law has no such entry. An app reads it to keep its entry in step
+    /// with the key's access (`app.access`), since a second `app.add` is refused.
+    ///
+    /// `widen`, when there is one, is the scope the entry should hold from now on: the one it has,
+    /// and what the key was given after the entry was last written. What the key already had then
+    /// is not in it: whoever wrote the entry chose to leave that out, and an app doesn't undo it.
+    pub fn law_app(&self, nonce: &str) -> crate::v05::Result<Option<Value>> {
+        let (me, _, law, _) = self.law_parts()?;
+        let founding =
+            owned_law(&me, &[self.me.id().to_owned()]).map_err(|e| crate::v05::malformed(e.0))?;
+        let account = account_id(&founding, nonce);
+        let id = grant_id("app", &account);
+        let Some(g) = grant(&law, &id) else { return Ok(None) };
+        let named = |scope: &grants::Scope| -> Value {
+            scope.iter().map(|(ns, access)| (ns.clone(), json!(access.name()))).collect::<serde_json::Map<_, _>>().into()
+        };
+        let held = scope_of(g);
+        let mut wider = held.clone();
+        // Only what the key has beyond the grant can be new to it, and mostly there is none: then the
+        // history isn't read for when the grant was written.
+        let st = self.d.auth.state();
+        let mut beyond = st.key_scope_at(self.me.id(), &law, u64::MAX);
+        beyond.retain(|ns, access| held.get(ns) < Some(access));
+        if let Some((seq, then)) = (!beyond.is_empty()).then(|| self.grant_written(g)).flatten() {
+            let had = st.key_scope_at(self.me.id(), &then, seq);
+            beyond.retain(|ns, access| had.get(ns) < Some(access));
+            wider.extend(beyond);
+        }
+        let mut entry = json!({"account": account, "scope": named(&held)});
+        if wider != held {
+            entry["widen"] = named(&wider);
+        }
+        Ok(Some(entry))
+    }
+
+    /// The entry that gave a grant of the law in force what it says now, and the law that entry
+    /// put in force.
+    fn grant_written(&self, now: &Grant) -> Option<(u64, Law)> {
+        let entries: BTreeMap<String, Value> = self
+            .objects()
+            .entries
+            .iter()
+            .filter_map(|bytes| parse_entry(bytes).ok())
+            .filter(|e| e.kind == "law")
+            .map(|e| (e.env.digest, e.env.value))
+            .collect();
+        let mut written = None;
+        for (seq, digest) in (1..).zip(self.branch_digests()).collect::<Vec<_>>().into_iter().rev() {
+            // A change that waited takes effect with the entry that enacts it.
+            let Some(entry) = entries.get(digest) else { continue };
+            let law = match entry["operation"].as_str() {
+                Some("amend") => &entry["law"],
+                Some("enact") => match entry["proposal"].as_str().and_then(|id| entries.get(id)) {
+                    Some(proposal) => &proposal["law"],
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let Reading::Law(law) = open_law_value(law) else { break };
+            // An entry's own `since` says nothing: installing the law sets it.
+            if grant(&law, &now.id).is_none_or(|g| Grant { since: now.since, ..g.clone() } != *now) {
+                break;
+            }
+            written = Some((seq, *law));
+        }
+        written
     }
 
     /// [`Self::law_preview`] for one named act with its arguments, the accounts it founds

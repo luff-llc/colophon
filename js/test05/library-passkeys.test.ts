@@ -70,7 +70,7 @@ test('a passkey is made for this library, asked for once, and opens it by itself
   const other = await Device.make({ now: clock, homes, medium: device.medium, owner: passkey });
   await other.session.restore();
   other.session.stopSync();
-  await other.session.removeLibraryKey(await keyIdOf(device.owner), []);
+  await other.session.removeLibraryKey(await keyIdOf(device.owner));
   await device.session.refresh();
   expect(device.session.libraryKeys.map(k => k.id)).toEqual([id]);
   device.close(); other.close();
@@ -241,7 +241,7 @@ test('a browser that was only let in changes the library with one of its passkey
   await again.session.addController(phone, 'Phone', [glue.ControllerRole.Approve, glue.ControllerRole.Control]);
   const other = await Device.make({ now: clock, homes, medium, owner: phone });
   await other.session.restore(); other.session.stopSync();
-  await other.session.removeLibraryKey(id, []);
+  await other.session.removeLibraryKey(id);
   await again.session.refresh(); await there.passkeys.settle();
   expect(there.canChangeKeys).toBe(false);
   expect(there.passkeys.usable).toEqual([]);

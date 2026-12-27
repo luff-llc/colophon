@@ -25,7 +25,7 @@ internal fun SessionState.isLastOwner(id: String): Boolean = libraryOwnerSlots.n
 
 /** Whether a change adding key [id] was signed: it waits, or the key is in the library. */
 internal fun ColophonSession.hasSigned(id: String): Boolean =
-    libraryKeys.any { it.id == id } || notices.waiting.any { change -> change.addsKeys.any { it.id == id } }
+    libraryKeys.any { it.id == id } || notices.addsKey(id)
 
 /** When this change can take effect; null while no home recorded it and its earliest time has passed. */
 internal fun WaitingChange.knownEnd(nowMs: Long): Long? = dueMs.takeIf { recorded || it > nowMs }
@@ -270,10 +270,13 @@ internal suspend fun DeviceLibraryFlow.replaceKeyNow(id: String) {
         if (signingKeyId == id) session.worker.useLibraryOwner(key)
         chooseSigner(session)
         session.removeLibraryKey(id, listOf(key) + ownerKeys(session, setOf(id, newId)))
-    } catch (e: CancellationException) { throw e } catch (_: Exception) {
+    } catch (e: CancellationException) { throw e } catch (e: Exception) {
         stillOpen(session)
         say(LibraryFlowNotice.ReplacementUnfinished)
-        return refreshDates(session)
+        refreshDates(session)
+        // The person is asked about the old key's removal ([DeviceLibraryFlow.leavingBehind]); going ahead goes on from here.
+        if (e is SessionError.LeavesBehind) throw e
+        return
     }
     val synced = session.syncWhole()
     if (session.libraryKeys.any { it.id == id }) say(LibraryFlowNotice.ReplacementUnfinished)

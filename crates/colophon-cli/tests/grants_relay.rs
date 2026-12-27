@@ -19,6 +19,8 @@
 mod relay_support;
 use relay_support::{env, start, strs, Relay, ORIGIN, TOKEN};
 
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine as _;
 use colophon_cli::args;
 use colophon_cli::error::{CliError, CliResult};
 use colophon_cli::touch::{Kind, Touch};
@@ -457,7 +459,9 @@ fn a_library_has_two_owners_on_two_computers() {
     let added = run(&one, p, &["keys", "add", line, "--check", check, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
 
-    // The second computer is an owner with a device of its own.
+    // The second computer is an owner with a device of its own, once it syncs.
+    assert!(refused(&two, p, &["members"]).starts_with("letIn"));
+    run(&two, p, &["sync"]);
     let members = run(&two, p, &["members"]).to_string();
     assert!(members.contains("Second owner's device"), "{members}");
     let keys = run(&two, p, &["keys"]);
@@ -544,6 +548,7 @@ fn two_owners_decide_together() {
     assert!(refused(&one, p, &["keys", "add", &encode(&v), "--yes"]).starts_with("notGranted"));
     let added = run(&one, p, &["keys", "add", &request, "--yes"]);
     assert_eq!(added["done"], true, "{added}");
+    run(&two, p, &["sync"]);
     assert_eq!(run(&two, p, &["keys"])["together"], true);
 
     // Robin's own device comes in with both signatures; the line is kept until it does.
@@ -607,7 +612,17 @@ fn two_owners_decide_together() {
     alone["veto"] = serde_json::json!({"key": first});
     std::fs::write(&draft, alone.to_string()).unwrap();
     let half = run(&one, p, &["law", "adopt", draft.to_str().unwrap(), "--yes"]);
-    let shown = run(&two, p, &["cosign", &line(&half, "cosign"), "--dry-run"])["shows"]["rules"].to_string();
+    // A dry run doesn't sync, and says so where it needs to.
+    let look = ["cosign", &line(&half, "cosign"), "--dry-run"];
+    assert!(refused(&two, p, &look).contains("colophon sync"));
+    run(&two, p, &["sync"]);
+    let shown = run(&two, p, &look)["shows"]["rules"].to_string();
+    // Its preview checks the other owner's signature without signing: one that isn't theirs is refused.
+    let decode = |l: &str| -> Value { serde_json::from_slice(&URL_SAFE_NO_PAD.decode(l).unwrap()).unwrap() };
+    let mut forged = decode(&line(&half, "cosign"));
+    forged["signature"] = serde_json::json!(STANDARD.encode([7u8; 64]));
+    let forged = URL_SAFE_NO_PAD.encode(forged.to_string());
+    assert!(refused(&two, p, &["cosign", &forged, "--dry-run"]).contains("signature"));
     for rule in ["who may change the rules", "who may cancel a waiting change", "a change of the rules waits"] {
         assert!(shown.contains(rule), "{shown}");
     }
@@ -627,6 +642,7 @@ fn two_owners_decide_together() {
     let asked = run(&phone, p, &["keys", "request", &address, "--label", "Robin's laptop"]);
     let half = run(&two, p, &["keys", "add", &line(&asked, "request"), "--yes"]);
     both(&line(&half, "cosign"), &two, &one);
+    run(&phone, p, &["sync"]);
     let half = line(&run(&phone, p, &["cosign"])["waiting"][0], "cosign");
     assert!(refused(&two, p, &["cosign", &half, "--yes"]).contains("would not complete"));
     both(&half, &phone, &one);
@@ -683,7 +699,7 @@ fn a_computer_whose_change_came_second_goes_on() {
     let address = format!("{account} {ORIGIN}");
     let asked = run(&two, p, &["keys", "request", &address, "--label", "Second owner"]);
     run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    run(&two, p, &["members"]);
+    run(&two, p, &["sync"]);
     let home = format!("{ORIGIN}/v1/libraries/{account}");
     for label in ["Agent one", "Agent two"] {
         let asked = run(&tmp.join(label), p, &[
@@ -767,7 +783,7 @@ fn a_change_the_home_refuses_is_not_kept() {
     let (one, two) = (tmp.join("owner"), tmp.join("second"));
     let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Second owner"]);
     run(&one, p, &["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    run(&two, p, &["members"]);
+    run(&two, p, &["sync"]);
     let home = format!("{ORIGIN}/v1/libraries/{account}");
     for label in ["Agent one", "Agent two"] {
         let asked = run(&tmp.join(label), p, &[

@@ -1071,6 +1071,15 @@ impl VerifiedOperation {
             self.point_operations(module, revisions, &mut payload, &|id| ids.get(id));
             let schema = module.operation_spec(&self.kind)
                 .map_or(&Value::Null, |spec| &spec.input_schema);
+            for path in module.record_references().iter().filter(|path| declares(schema, path)) {
+                let pointer = format!("/{}", path.replace('.', "/"));
+                let Some(reference) = payload.pointer_mut(&pointer) else { continue };
+                let new = reference["namespace"].as_str().zip(reference["id"].as_str())
+                    .and_then(|(namespace, id)| revisions.item(namespace, reference["kind"].as_str(), id));
+                if let Some(new) = new {
+                    reference["id"] = json!(new);
+                }
+            }
             for field in module.library_references().iter().filter(|field| declares(schema, field)) {
                 let Some(reference) = payload.get_mut(*field) else { continue };
                 if reference["library"] != self.source_library.as_str() {
@@ -1610,6 +1619,12 @@ impl Account {
                 ));
             };
             if p["kind"] == super::take_back::KIND || self.d.removals.covers(&self.d.auth, r) {
+                continue;
+            }
+            // What an agent stated and may only suggest counts nowhere, so it doesn't move either.
+            if level != Level::Propose
+                && p["kind"].as_str().is_some_and(|kind| self.d.facts_only_suggested(ns, kind, &p["payload"], author))
+            {
                 continue;
             }
             if p["kind"] == suggest::KIND && self.d.auth.state().is_v1() {

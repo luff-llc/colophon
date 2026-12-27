@@ -5,6 +5,7 @@
 import type { JoinRequest } from './join-requests.js';
 import type { AskedOperations, DeviceAsking, LetInProblem } from './let-in.js';
 import { servicesLeftOut } from './let-in.js';
+import type { LeftBehind } from './errors.js';
 import type { ChangeEffects, ChangeParty, LibraryKey, LibraryWaitingChange } from './library-keys.js';
 import type { AccessEnd, LibraryAppAccess } from './library-access.js';
 import type { LibraryDevice } from './library-devices.js';
@@ -105,6 +106,8 @@ export const AccessWords = {
   endTitle: 'Ends', endNever: 'Until you remove it', endMonth: 'In 30 days', endYear: 'In a year', save: 'Save',
   footer: 'You can give more here. To give less, remove it and let it in again with less.',
 } as const;
+/** The buttons under `LibraryFlowWords.leavingBehind`: `continueLeavingBehind` and `keepEveryone`. */
+export const LeavingBehindWords = { goAhead: 'Change Anyway', cancel: 'Not Now' } as const;
 /** The fixed words of what apps and agents suggested. */
 export const SuggestionsWords = {
   title: 'Waiting for you', accept: 'Accept', decline: 'Don’t Accept',
@@ -215,6 +218,7 @@ export class LibraryFlowWords {
       case 'cannotLetIn': return LetInWords.onlyKeys;
       case 'waitsForKeyChange':
         return `A change to your library’s keys is waiting until ${time(notice.dueMs, nowMs)}, and devices can be let in once it has taken effect. Nothing changed. Try again after that.`;
+      case 'homeNeedsUpdate': return `This home needs an update first. “${notice.home}” runs an older version that can’t keep this. Nothing changed. Try again once it is updated.`;
       case 'notSyncing': return `Not syncing. Changes stay on ${this.thisDevice} until your home answers.`;
       case 'cannotChangeKeys': return 'Keys are changed on a device that can change your library’s keys, such as the one that made it.';
       case 'ownerAddsPasskeys': return 'Passkeys are added from a device that can change your library’s keys, such as the one that made it.';
@@ -270,6 +274,27 @@ export class LibraryFlowWords {
         return `“${notice.name}” was let in, but not with everything it asked for.${notice.sent ? '' : ` It gets its access once ${this.thisDevice} is online and syncs.`}`;
       case 'letInNotSent': return `Allowed. ${notice.name} gets its access once ${this.thisDevice} is online and syncs.`;
     }
+  }
+
+  /** Asked before a change that some devices couldn't follow the library after, or wouldn't show (`LibraryFlowState.leavingBehind`). */
+  leavingBehind(who: readonly LeftBehind[], nowMs: number = Date.now()): { title: string; lines: string[] } {
+    const quoted = (one: LeftBehind): string => `“${glue.account_shown_name(one.label)}”`;
+    // Homes are named alone, for a change that only takes access away: no device holds such a change up.
+    const homes = who.filter(w => w.home), names = homes.map(quoted).join(' and ');
+    if (homes.length > 0) {
+      const one = homes.length === 1;
+      return { title: `Go ahead without ${names}?`, lines: [
+        `${names} ${one ? 'has' : 'have'} an older version and won’t take this change, or any change after it, until ${one ? 'it is' : 'they are'} updated.`,
+        `Until then ${one ? 'it' : 'they'} may still answer whoever this takes access from. You can also update the home first, then try again.`] };
+    }
+    const miss = who.filter(w => w.follows), stop = who.filter(w => !w.follows);
+    const lines = (first: string, rows: readonly LeftBehind[]): string[] => rows.length === 0 ? [] : [first, ...rows.map(w =>
+      `${quoted(w)}${w.app ? `, ${glue.account_shown_name(w.app)}${w.version ? ` ${w.version}` : ''}` : ''}${w.lastMs === null ? '' : `, last seen ${day(w.lastMs, nowMs)}`}`)];
+    const title = stop.length === 0 ? miss.length === 1 ? `${quoted(miss[0]!)} won’t show these changes` : `${miss.length} devices or apps won’t show these changes`
+      : stop.length === 1 ? `Leave ${quoted(stop[0]!)} behind?` : `Leave ${stop.length} devices or apps behind?`;
+    return { title, lines: [...lines('After this change, these stop getting new changes to your library until they are updated:', stop),
+      ...lines('These won’t show what this change adds until they are updated. Other changes still arrive:', miss),
+      'Nothing they have is lost. You can also update them first, then try again.'] };
   }
 
   letInProblem(problem: LetInProblem, nowMs: number = Date.now()): string {
@@ -462,6 +487,7 @@ export class LibraryFlowWords {
     if (asking.asksForMore) lines.push('It asks for more than can be given here, such as letting sessions it starts sign for it. It won’t get that.');
     if (reads.length + asking.services.length === 0 && !asking.asksForMore) lines.push('It asks for nothing in your library.');
     if (asking.endsMs !== undefined) lines.push(`Its access ends ${day(asking.endsMs, nowMs)}.`);
+    if (asking.needsNewVersion) lines.push(`Make sure ${kind === 'agent' ? 'the colophon command where it runs' : 'the app that asks'} is up to date. An older version can’t open your library.`);
     return { title: 'Let this device in?', lines };
   }
 

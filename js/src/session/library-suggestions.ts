@@ -5,7 +5,7 @@
  */
 import { reviewBook } from './book-suggestion.js';
 import { BOOKS } from './books.js';
-import { SessionError } from './errors.js';
+import { LeavesBehindError, SessionError, type LeftBehind } from './errors.js';
 import type { LibraryApp } from './library-defaults.js';
 import type { LibraryFlow, LibraryFlowNotice } from './library-flow.js';
 import { partWords, SuggestionsWords } from './library-words.js';
@@ -72,11 +72,16 @@ export class SuggestionList {
   accept(suggestion: LibrarySuggestion): Promise<void> { return this.resolve(suggestion, true); }
   decline(suggestion: LibrarySuggestion): Promise<void> { return this.resolve(suggestion, false); }
 
-  /** Answers several at once. The result has a row's `id` with what became of it, and no notice: say it with `LibraryFlowWords.suggestionAnswer`. */
+  /**
+   * Answers several at once. Those that would leave someone behind are asked about once, for all of them
+   * (`LibraryFlowState.leavingBehind`), and going ahead answers them again. The result has a row's `id` with what became of it, and no notice: say it with `LibraryFlowWords.suggestionAnswer`.
+   */
   async answer(suggestions: readonly LibrarySuggestion[], accept: boolean): Promise<Map<string, SuggestionAnswer>> {
     const answers = new Map<string, SuggestionAnswer>();
-    await this.flow.step(async () => {
-      const { context } = this.session, signed: LibrarySuggestion[] = [];
+    let asked: LibrarySuggestion[] = [];
+    const answering = async (suggestions: readonly LibrarySuggestion[]): Promise<void> => {
+      const { context } = this.session, signed: LibrarySuggestion[] = [], left = new Map<string, LeftBehind>();
+      asked = [];
       // An app's own suggestion is answered with the row that offers the app as a default.
       const twins = new Set(suggestions.map(s => s.registrationId));
       for (const suggestion of new Map(suggestions.map(s => [s.id, s])).values()) {
@@ -86,10 +91,23 @@ export class SuggestionList {
           // Each is read again: an answer before it may have changed what it is about.
           if ((!accept || suggestion.canAccept) && await this.sign(suggestion, accept)) signed.push(suggestion);
           else answers.set(suggestion.id, { kind: 'notAnswered' });
-        } catch (error) { answers.set(suggestion.id, { kind: 'notAnswered', notice: this.flow.noticeFor(error) }); }
+        } catch (error) {
+          if (error instanceof LeavesBehindError && error.who.length > 0) {
+            asked.push(suggestion);
+            for (const one of error.who) left.set(one.id, one);
+            answers.set(suggestion.id, { kind: 'notAnswered' });
+          } else answers.set(suggestion.id, { kind: 'notAnswered', notice: this.flow.noticeFor(error) });
+        }
       }
       for (const { id } of signed) answers.set(id, { kind: 'unconfirmed' });
       if (signed.length > 0) for (const [id, answer] of await this.confirmed(signed, accept, context)) answers.set(id, answer);
+      if (left.size > 0) throw new LeavesBehindError([...left.values()]);
+    };
+    await this.flow.step(() => answering(suggestions), async () => {
+      const again = asked;
+      await answering(again);
+      // The call that asked has returned, so the notice says what became of them.
+      for (const { id } of again) if (this.say(answers.get(id))) break;
     });
     for (const { id, registrationId } of suggestions) {
       const answer = answers.get(id);
@@ -102,11 +120,22 @@ export class SuggestionList {
     await this.flow.step(async () => {
       const { context } = this.session;
       if (!await this.sign(suggestion, accept)) throw new SessionError('destinationChanged');
-      const answer = (await this.confirmed([suggestion], accept, context)).get(suggestion.id);
-      if (answer?.kind === 'differs') this.flow.set({ notice: { kind: 'suggestionChanged', accepted: answer.accepted } });
-      if (answer?.kind === 'split') this.flow.set({ notice: { kind: 'appChoiceSplit', detailsAccepted: answer.detailsAccepted } });
-      if (answer?.kind === 'unconfirmed') this.flow.set({ notice: { kind: 'suggestionUnconfirmed' } });
+      this.say((await this.confirmed([suggestion], accept, context)).get(suggestion.id));
     });
+  }
+  /** A notice for an answer that isn't settled. Whether there was one to say. */
+  private say(answer: SuggestionAnswer | undefined): boolean {
+    const notice = ((): LibraryFlowNotice | undefined => {
+      switch (answer?.kind) {
+        case 'differs': return { kind: 'suggestionChanged', accepted: answer.accepted };
+        case 'split': return { kind: 'appChoiceSplit', detailsAccepted: answer.detailsAccepted };
+        case 'unconfirmed': return { kind: 'suggestionUnconfirmed' };
+        case 'notAnswered': return answer.notice ?? { kind: 'couldNotFinish', cause: 'changedMeanwhile' };
+        default: return undefined;
+      }
+    })();
+    if (notice) this.flow.set({ notice });
+    return notice !== undefined;
   }
 
   /** Signs the person's answer, if the suggestion still waits and is what they were shown. */
@@ -117,7 +146,7 @@ export class SuggestionList {
     const current = review(session, waiting).find(row => row.id === suggestion.id);
     if (!current || !same(current, suggestion)) return false;
     if (accept && !current.canAccept) throw new SessionError('notReady');
-    await session.resolve(waiting.filter(s => s.id === current.id || s.id === current.registrationId), accept, observed);
+    await session.resolve(waiting.filter(s => s.id === current.id || s.id === current.registrationId), accept, observed, this.flow.leaving);
     return true;
   }
 

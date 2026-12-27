@@ -385,9 +385,10 @@ fn two_owners_install_a_module_together() {
     };
     let asked = run(&two, p, &["keys", "request", &format!("{account} {ORIGIN}"), "--label", "Robin", "--owner"]);
     run(&one, p, &["keys", "add", &line(&asked, "request"), "--yes"]);
-    run(&two, p, &["keys"]);
+    run(&two, p, &["sync"]);
     let device = line(&run(&two, p, &["cosign"])["waiting"][0], "cosign");
     both(&device, &two, &one);
+    run(&two, p, &["sync"]); // Until it calls the home, nobody knows whether Robin's device is up to date.
 
     // The kinds need both owners, then the grants do.
     let half = run(&one, p, &install(&["--yes"]));
@@ -408,6 +409,9 @@ fn two_owners_install_a_module_together() {
     assert_eq!(run(&one, p, &["cosign"])["waiting"], json!([]));
     let half = run(&one, p, &install(&["--yes"]));
     let grants = line(&half, "cosign");
+    // A dry run doesn't sync, and says so where it needs to.
+    assert!(refused(&two, p, &["cosign", &grants, "--dry-run"]).contains("colophon sync"));
+    run(&two, p, &["sync"]);
     let shown = run(&two, p, &["cosign", &grants, "--dry-run"]);
     assert!(shown["shows"].to_string().contains("scribe"), "{shown}");
     assert_eq!(run(&one, p, &["module", "list"])["modules"], json!([]), "one owner alone installs nothing");

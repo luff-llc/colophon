@@ -482,6 +482,12 @@ pub(super) fn operations() -> Vec<Spec> {
             &["id", "publication", "status", "plan"],
         ),
         operation(
+            "setQueue",
+            "Replace the ordered listening queue of saved items at its exact revision (null when there is none yet); resolves names the orders set aside (conflicts of queue) that this one answers",
+            vec![("items", array(id(), 200)), ("expect", expect()), ("resolves", array(id(), 20))],
+            &["items", "expect"],
+        ),
+        operation(
             "retainSourceMetadata",
             "Retain a typed source-only record and immutable raw provenance",
             vec![
@@ -606,6 +612,7 @@ pub(super) fn queries() -> Vec<Spec> {
             vec![("id", id()), ("revision", id())],
         ),
         ("subscriptions", &[], vec![("publication", id())]),
+        ("queue", &[], vec![]),
         (
             "conflicts",
             &["object"],
@@ -618,11 +625,14 @@ pub(super) fn queries() -> Vec<Spec> {
         .iter()
         .map(|(name, required, fields)| {
             let mut fields = fields.clone();
-            fields.extend([
-                ("cursor", json!({"type":"string"})),
-                ("limit", json!({"type":"integer","minimum":1,"maximum":100})),
-                ("offset", integer(9007199254740991)),
-            ]);
+            // The queue comes whole: it has no page to ask for.
+            if *name != "queue" {
+                fields.extend([
+                    ("cursor", json!({"type":"string"})),
+                    ("limit", json!({"type":"integer","minimum":1,"maximum":100})),
+                    ("offset", integer(9007199254740991)),
+                ]);
+            }
             let mut s = operation(
                 name,
                 "Read a bounded saved-reading projection; cursors bind the admitted prefix",

@@ -167,9 +167,11 @@ sealed class LibraryFlowState {
     class AppsNotAnswering(val apps: List<String>) : LibraryFlowState()
     /**
      * This app was removed from the library by another device or the passkey. [session] still reads what this device
-     * holds. Ways on: [DeviceLibraryFlow.askAgain] (the same library) or [DeviceLibraryFlow.leave] then a new one.
+     * holds. Ways on: [DeviceLibraryFlow.askToBeLetInAgain] (the same library) or [DeviceLibraryFlow.leave] then a new one.
      */
-    class Removed(val session: ColophonSession, val sinceMs: Long? = null, val unsentItems: Int? = null) : LibraryFlowState()
+    class Removed(val session: ColophonSession, val sinceMs: Long? = null, val unsentItems: Int? = null,
+                  /** Only this app lost its access: the device's other apps are still in. */
+                  val ownAccessEnded: LibraryOwnAccessEnded? = null) : LibraryFlowState()
     /**
      * A test library whose end ([endedMs]; null when not known) has passed: it no longer syncs. What is on the device
      * stays. The way on is [DeviceLibraryFlow.leave], then a new library.
@@ -217,13 +219,14 @@ class DeviceLibraryFlow(
     private val _notice = MutableStateFlow<LibraryFlowNotice?>(null)
     val notice: StateFlow<LibraryFlowNotice?> = _notice.asStateFlow()
     private val lock = Mutex()
-    internal val descriptorFile get() = File(app.privateDirectory, "library-passkey.json")
+    internal val descriptorFile get() = File(app.privateDirectory, ColophonDevice.PASSKEY_FILE)
     /** Holds the noted passkey's ID while it was taken from several and this device may have another of them. */
-    internal val unsurePasskeyFile get() = File(app.privateDirectory, "library-passkey.unsure")
+    internal val unsurePasskeyFile get() = File(app.privateDirectory, ColophonDevice.UNSURE_PASSKEY_FILE)
     /** The key this app is still adding (its ID, name and kind), while its change waits: Keys shows it as waiting. */
-    internal val waitingKeyFile get() = File(app.privateDirectory, "library-key-waiting.json")
+    internal val waitingKeyFile get() = File(app.privateDirectory, ColophonDevice.WAITING_KEY_FILE)
     /** The keys whose removal the person asked for here and that waited ([askedRemovals]). */
     private val askedRemovalsFile get() = File(app.privateDirectory, "library-key-removals.json")
+    internal val earlierMembers: List<String> get() = ColophonDevice.earlierMembers(original).orEmpty()
     /** This app's own owner key's ID in the library, once known. */
     internal var deviceOwnerId: String? = null
         private set
@@ -250,7 +253,7 @@ class DeviceLibraryFlow(
     val letInProblem: StateFlow<LetInProblem?> = _letInProblem.asStateFlow()
     @Volatile private var pendingApproval: PendingApproval? = null
     /** One request under review, read at [readAtMs]. */
-    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, val pairing: AccountPairing, val readAtMs: Long) {
+    private class PendingApproval(val asking: DeviceAsking, val request: AccessRequest, @Volatile var pairing: AccountPairing, val readAtMs: Long) {
         /** The person said no: nothing lets it in from now on, also while a confirmation is under way. */
         @Volatile var turnedAway = false
     }
@@ -556,6 +559,32 @@ class DeviceLibraryFlow(
         session.keepDeviceNudge(DeviceNudge(session.deviceNudge().count + 1, settings.now()))
     }
 
+    /** The change that waits, as it was asked, beside what the person is asked about it. */
+    private var heldChange: (suspend () -> Unit)? = null
+    private val _leavingBehind = MutableStateFlow<LibraryLeavingBehind?>(null)
+    /** A change that waits for the person: some devices couldn't follow the library after it. Nothing has changed yet. */
+    val leavingBehind: StateFlow<LibraryLeavingBehind?> = _leavingBehind.asStateFlow()
+
+    /** The person was shown [leavingBehind] and goes ahead: the same change runs again. */
+    suspend fun continueLeavingBehind() {
+        val who = _leavingBehind.value?.who ?: return
+        val change = heldChange ?: return
+        keepEveryone()
+        act(change) { leavingBehind(who) { change() } }
+    }
+
+    /** The question in what a step threw: who its change would leave behind. */
+    private fun asksIn(error: Exception): SessionError.LeavesBehind? =
+        generateSequence<Throwable>(error) { it.cause }.firstNotNullOfOrNull { it as? SessionError.LeavesBehind }?.takeIf { it.who.isNotEmpty() }
+    /** Asks the person about [who]; [change] runs again when they go ahead. */
+    private fun askAbout(who: List<LibraryLeftBehind>, change: suspend () -> Unit) {
+        heldChange = change
+        _leavingBehind.value = LibraryLeavingBehind(who)
+    }
+
+    /** The person keeps everyone: the change is dropped, and nothing changed. */
+    fun keepEveryone() { heldChange = null; _leavingBehind.value = null }
+
     suspend fun start() = act { launch() }
 
     /**
@@ -677,6 +706,7 @@ class DeviceLibraryFlow(
     /** [body]'s event, or the machine's Failed with the fault of what it threw. */
     private suspend fun attempt(body: suspend () -> Map<String, Any?>): Map<String, Any?> =
         try { body() } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            if (e is SessionError.HomeNeedsUpdate) _notice.value = LibraryFlowNotice.HomeNeedsUpdate(e.home)
             DeviceMachine.Events.failed(if (passkeys.isCancellation(e)) DeviceMachine.Fault.PasskeyCancelled else DeviceMachine.fault(e))
         }
 
@@ -695,7 +725,7 @@ class DeviceLibraryFlow(
             SessionPhase.UpdateRequired -> "updateRequired"
             else -> "other"
         }
-        val removed = if (session.phase == SessionPhase.Denied && session.combinedInto == null) {
+        val removed = if (session.readItsRemoval) {
             val seq = session.state.value.members.firstOrNull { it.id == session.memberId }?.revokedAt?.toLong()
             DeviceMachine.Removal(seq?.let { _entryDates.value[it] })
         } else null
@@ -971,37 +1001,119 @@ class DeviceLibraryFlow(
 
     /**
      * From [LibraryFlowState.Waiting] once the request ended unanswered or was declined: a new one takes its place. From
-     * [LibraryFlowState.Removed]: this app asks the same library to let it in again.
+     * [LibraryFlowState.Removed]: [askToBeLetInAgain].
      */
-    suspend fun askAgain() = act {
-        (state.value as? LibraryFlowState.Waiting)?.let { waiting ->
+    suspend fun askAgain() {
+        if (state.value !is LibraryFlowState.Waiting) return askToBeLetInAgain()
+        act {
+            val waiting = state.value as? LibraryFlowState.Waiting ?: throw SessionError.DestinationChanged()
             if (waiting.declinedAtMs == null && !waiting.hasEnded(settings.now())) throw SessionError.DestinationChanged()
             if (ColophonDevice.askAgain(app, waiting.code)) waitForAnswer() else launch()
-            return@act
         }
-        val removed = state.value as? LibraryFlowState.Removed ?: throw SessionError.DestinationChanged()
-        val note = app.notes.read() ?: throw SessionError.DestinationChanged()
-        val home = note.home ?: throw SessionError.NoHome()
-        removed.session.shutdown()
-        ColophonDevice.leave(app)
-        app.replaceMemberKey()
-        descriptorFile.delete()
-        ask(LibraryAddress(note.account, home))
     }
 
     /**
-     * Call when the open session's phase turns [SessionPhase.Denied]: this app was removed from the library. The flow
-     * shows [LibraryFlowState.Removed] (also at the next [start]).
+     * This app was removed, and asks the same library to let it in again, with a new key: from [LibraryFlowState.Removed],
+     * or from the open library once its home says so (`SessionState.removedAtHome`). It ends in [LibraryFlowState.Waiting],
+     * or with the library open when [withPasskey] and the person's passkey lets it in at once. If the passkey doesn't,
+     * the app waits. Nothing written here is deleted. While this device holds two libraries of this app it is refused:
+     * the other one opens only with the key this app has, so the person leaves one of them first.
+     */
+    suspend fun askToBeLetInAgain(withPasskey: Boolean = false) {
+        var asks = false
+        act { asks = askAfterRemoval() }
+        if (!asks) return
+        // From here a failure doesn't lead back to the library: it is closed, and Try Again goes on asking.
+        act {
+            ColophonDevice.settleRemoval(original)
+            waitForAnswer()
+        }
+        // Asked first: a passkey that isn't used leaves the app waiting, not without a library.
+        if (withPasskey && state.value is LibraryFlowState.Waiting)
+            act { letInWithPasskey(app.notes.read() ?: throw SessionError.DestinationChanged(), passkeys.authenticator()) }
+    }
+    private suspend fun askAfterRemoval(): Boolean {
+        val removed = when (val current = state.value) {
+            is LibraryFlowState.Removed -> current.session
+            is LibraryFlowState.Open -> current.session.takeIf { it.state.value.removedAtHome }
+            else -> null
+        } ?: throw SessionError.DestinationChanged()
+        if (app !== original || journeys.hasPair) { _notice.value = LibraryFlowNotice.LeaveOneLibraryFirst; return false }
+        if (!app.canReplaceMemberKey) throw KeyCustodyException.Unsupported()
+        val note = app.notes.read()?.takeIf { it.account == removed.libraryId } ?: throw SessionError.DestinationChanged()
+        val home = note.home ?: throw SessionError.NoHome()
+        if (!removed.readItsRemoval) {
+            // Only the home's word so far: it must say so again now. After an exchange that broke off, the state still
+            // holds the refusal of the one before. The last one that ended counts: a sync of its own can start meanwhile.
+            removed.syncNow()
+            val now = removed.state.value
+            (now.settledSyncState as? HomeSyncState.Offline)?.let { throw HomeTransportException.Offline(it.reason) }
+            if (!removed.readItsRemoval && (now.settledSyncState != HomeSyncState.Unauthorized || !now.removedAtHome))
+                throw SessionError.DestinationChanged()
+        }
+        ColophonDevice.owe(app, note.account, LibraryAddress(note.account, home))
+        removed.shutdown()
+        keyWatch?.cancel()
+        approvalAsked.value = null
+        pendingApproval = null
+        requests.clear()
+        candidate = null
+        _entryDates.value = mapOf()
+        machine.reset()
+        _state.value = LibraryFlowState.Starting
+        return true
+    }
+
+    /**
+     * Call when the open session's phase turns [SessionPhase.Denied]: if this app was removed from the library, the flow
+     * shows [LibraryFlowState.Removed] (also at the next [start]). An app whose time only ran out was not removed: it
+     * keeps its key, stays open and says so ([LibraryPageFacts.ownAccessEnded]), and works again once its access is renewed.
      */
     fun noticeRemoved() {
         val open = state.value as? LibraryFlowState.Open ?: return
-        if (open.session.phase == SessionPhase.Denied) _state.value = removed(open.session)
+        if (open.session.readItsRemoval) _state.value = removed(open.session)
     }
+
+    /** The library's own history says that this app was removed. */
+    private val ColophonSession.readItsRemoval: Boolean
+        get() = phase == SessionPhase.Denied && combinedInto == null &&
+            state.value.members.any { it.id == memberId && it.revokedAt != null }
 
     /** The removed state, dated by the entry that removed this app when the history dates it. */
     private fun removed(session: ColophonSession): LibraryFlowState.Removed {
         val seq = session.state.value.members.firstOrNull { it.id == session.memberId }?.revokedAt?.toLong()
-        return LibraryFlowState.Removed(session, seq?.let { _entryDates.value[it] }, unsentItems(session))
+        return LibraryFlowState.Removed(session, seq?.let { _entryDates.value[it] }, unsentItems(session), ownAccessEnded(session.state.value))
+    }
+
+    /**
+     * Whether only this app's own access is gone. On Android each app is let in by itself, so a removed app says the
+     * device is still in the library only when another app here is.
+     */
+    private fun ownAccessEnded(st: SessionState): LibraryOwnAccessEnded? {
+        val own = st.members.firstOrNull { it.id == st.memberId } ?: return null
+        val gone = own.revokedAt
+        if (gone != null) return if (launchChoices.none { it.note.account == st.libraryId }) null
+            else LibraryOwnAccessEnded(removed = true, sinceMs = _entryDates.value[gone.toLong()], canGiveBack = false)
+        val ends = end(own.expiresMs)
+        if (ends != null && ends < settings.now()) return LibraryOwnAccessEnded(removed = false, sinceMs = ends, canGiveBack = canChangeKeys(keys(st)))
+        if (own.provisional || app.namespaces.isEmpty() || own.grant?.namespaces.orEmpty().any { it in app.namespaces }) return null
+        return LibraryOwnAccessEnded(removed = true, sinceMs = null, canGiveBack = canChangeKeys(keys(st)))
+    }
+
+    /** Gives this app its access back with a key on this device ([LibraryOwnAccessEnded.canGiveBack]), then opens the library. */
+    suspend fun giveOwnAccessBack() = act {
+        val session = session ?: (state.value as? LibraryFlowState.Removed)?.session ?: throw SessionError.DestinationChanged()
+        val ended = ownAccessEnded(session.state.value)?.takeIf { it.canGiveBack } ?: throw SessionError.InvalidCommand()
+        val id = session.memberId ?: throw SessionError.NotReady()
+        if (ended.removed) session.performAct("member.access", Json.write(mapOf("member" to id,
+            "records" to app.namespaces.sorted().map { mapOf("namespace" to it, "access" to "write") })))
+        else {
+            // An access that ended starts again only as it reads now.
+            val review = session.worker.renewalReview(id) ?: throw SessionError.InvalidCommand()
+            session.renewAccess(id, minOf(NO_END_MS, review.latestEndMs ?: NO_END_MS), review)
+        }
+        if (session.homes.isNotEmpty() && !session.syncWhole()) _notice.value = LibraryFlowNotice.NotSyncing
+        if (session.phase != SessionPhase.Denied) _state.value = LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
     }
 
     private fun choosable(address: String): LibraryAddress? {
@@ -1065,6 +1177,7 @@ class DeviceLibraryFlow(
         if (addsAnother(session, LibraryKey.Kind.PASSKEY)) { _notice.value = LibraryFlowNotice.KeyPending; return@act }
         val home = if (note.home != null) null else {
             val endpoint = settings.homeFor(account)
+            session.checkNewHome(HomeConfiguration(endpoint, settings.homeLabel, transport = app.homeTransport))
             val bytes = settings.homeRequest(account, endpoint)
             HomeConfiguration(endpoint, settings.homeLabel, request = { requested ->
                 if (requested != account) throw SessionError.DestinationChanged()
@@ -1103,7 +1216,7 @@ class DeviceLibraryFlow(
         val done = try { appoint() is HomesAppointment.Done } catch (e: Exception) {
             // Cancelled before anything was signed: no key is being added. Its registration is kept for the next try.
             if (isNew && generateSequence<Throwable>(e) { it.cause }.any(passkeys::isCancellation) && runCatching { session.refresh() }.isSuccess &&
-                session.libraryKeys.none { it.id == id } && session.notices.waiting.addingAt(id) == null) waitingKeyFile.delete()
+                session.libraryKeys.none { it.id == id } && !session.notices.addsKey(id)) waitingKeyFile.delete()
             throw e
         }
         if (done) {
@@ -1111,7 +1224,7 @@ class DeviceLibraryFlow(
             pending.delete()
             waitingKeyFile.delete()
             if (!session.syncWhole()) _notice.value = LibraryFlowNotice.NotSyncing
-        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.waiting.addingAt(id))
+        } else _notice.value = LibraryFlowNotice.KeyWaiting(name, session.notices.addsKeyDue(id))
         refreshDates(session)
         return done
     }
@@ -1140,26 +1253,28 @@ class DeviceLibraryFlow(
         val removed = state.value is LibraryFlowState.Removed || open?.state?.value?.removedAtHome == true
         if (!removed) open?.endPush() // a home keeps no address of a removed device
         open?.shutdown()
-        var noKey: KeyCustodyException.NoSecureHardware? = null
         keyWatch?.cancel()
         waitingKeyFile.delete()
         approvalAsked.value = null
         if (app !== original || state.value is LibraryFlowState.OtherLibrary) { journeys.leaveKept(endsPushes = open == null); app = original }
         else {
+            // A library never lets a removed key in again, so the launch below makes a new one.
+            if (removed && app.canReplaceMemberKey) ColophonDevice.owe(app, app.notes.read()?.account, null)
             ColophonDevice.leave(app, endsPushes = open == null)
             descriptorFile.delete()
             unsurePasskeyFile.delete()
-            // Leaving is done either way; the person hears that this device can't make the key it would ask with.
-            if (removed) try { app.replaceMemberKey() } catch (e: KeyCustodyException.NoSecureHardware) { noKey = e }
         }
         pendingApproval = null
+        keepEveryone()
         requests.clear()
         _testLibraryEndsMs.value = null
         _entryDates.value = mapOf()
         candidate = null
         machine.reset()
-        launch()
-        noKey?.let { throw it }
+        // Leaving is done either way; the person hears that this device can't make the key it would go on with.
+        try { launch() } catch (_: KeyCustodyException.NoSecureHardware) {
+            _state.value = LibraryFlowState.Unavailable; _notice.value = LibraryFlowNotice.NoSecureHardware
+        }
     }
 
     private suspend fun opened(session: ColophonSession) {
@@ -1180,7 +1295,7 @@ class DeviceLibraryFlow(
         followPasskey(session)
         chooseSigner(session)
         refreshDates(session)
-        _state.value = if (session.phase == SessionPhase.Denied) removed(session)
+        _state.value = if (session.readItsRemoval) removed(session)
             else LibraryFlowState.Open(session, hasPasskey = app.notes.read()?.passkey != null)
         keyWatch?.cancel()
         keyWatch = background.launch { session.state.collect { watchKeys(session, it) } }
@@ -1231,11 +1346,16 @@ class DeviceLibraryFlow(
             testLibraryEndsMs = _testLibraryEndsMs.value,
             unsentItemsIfLeft = session?.let(::unsentItems),
             accessParts = app.namespaces,
+            cannotFollowSinceMs = sessionState.cannotFollowSinceMs?.takeIf { settings.now() - it >= CANNOT_FOLLOW_MS },
+            ownAccessEnded = ownAccessEnded(sessionState),
             becomeKey = becomeKey(sessionState),
             sync = sessionState.syncStatus,
             removedDeviceKeys = keys.filter { it.removedDevice != null },
         )
     }
+
+    private fun canChangeKeys(keys: List<LibraryKey>): Boolean =
+        keys.any { it.kind == LibraryKey.Kind.THIS_DEVICE && it.changesKeys } || (app.notes.read()?.passkey != null && descriptorFile.isFile)
 
     private fun keys(st: SessionState): List<LibraryKey> {
         val waitingChanges = st.notices.waiting
@@ -1258,28 +1378,31 @@ class DeviceLibraryFlow(
                 c.id == deviceOwnerId -> LibraryKey.Kind.THIS_DEVICE
                 else -> LibraryKey.Kind.OTHER_DEVICE
             }
-            val removal = waitingChanges.firstOrNull { c.id in it.dropsKeys }
+            val removal = st.notices.waiting.firstOrNull { c.id in it.dropsKeys }
+            val earlier = if (removal == null) st.notices.earlierRemoval(c.id) else null
             // In the library but without its own way to unlock it: not finished until Finish gives it one.
             val unfinished = c.id == waiting?.id && setOf(c.id) !in st.libraryOwnerSlots
             LibraryKey(c.id, kind, c.label, dates[c.addedSeq.toLong()],
                 changesKeys = ControllerRole.CONTROL in c.roles && !c.suspended && !unfinished, isWaiting = unfinished, isUnfinished = unfinished, canFinish = unfinished,
                 isLastOwner = st.isLastOwner(c.id),
-                isBeingRemoved = removal != null,
+                isBeingRemoved = removal != null || earlier != null,
                 removedDevice = removedHolder(c),
                 removedDeviceIsByName = c.holder == null && removedHolder(c) != null,
-                removalEnded = removal == null && c.id in askedRemovals,
+                removalEnded = removal == null && earlier == null && c.id in askedRemovals,
                 // Until a home recorded it, it can't be finished, whatever the clock says.
-                removingAtMs = removal?.takeIf { it.recorded || it.dueMs > settings.now() }?.dueMs,
-                isRemovedWithMore = removal != null && !removal.removesKeyOnly)
+                removingAtMs = if (removal != null) removal.dueMs.takeIf { removal.recorded || it > settings.now() } else earlier?.dueMs,
+                isRemovedWithMore = removal != null && !removal.removesKeyOnly,
+                lastUsedMs = LibraryFollowing.lastSeen(st.readers, c.id))
         }.toMutableList()
         // The key this app is still adding is not one yet: shown as waiting, with its date.
         if (waiting != null && rows.none { it.id == waiting.id }) {
             val change = waitingChanges.firstOrNull { change -> change.addsKeys.any { it.id == waiting.id } }
+            val earlier = if (change == null) st.notices.earlierAddition(waiting.id) else null
             val isDue = change == null || change.dueMs <= settings.now()
             // Until a home recorded its change, it can't be finished, whatever the clock says.
             rows.add(LibraryKey(waiting.id, waiting.kind, waiting.name, null, changesKeys = false, isLastOwner = false,
-                isWaiting = true, waitingUntilMs = change?.dueMs?.takeIf { change.recorded || !isDue },
-                canFinish = isDue && change?.recorded != false))
+                isWaiting = true, waitingUntilMs = if (change != null) change.dueMs.takeIf { change.recorded || !isDue } else earlier?.dueMs,
+                canFinish = isDue && change?.recorded != false && earlier?.stillWaits(settings.now()) != true))
         }
         // This app's own key, which another key's change adds: nothing here can finish it.
         val own = waitingChanges.firstOrNull { c -> c.addsKeys.any { it.id == deviceOwnerId } }
@@ -1300,8 +1423,11 @@ class DeviceLibraryFlow(
                 else deviceKeys.firstOrNull { it.holder == m.id }?.id
             // A name proves nothing: another device can have had it.
             val mayHold = keyId == null && m.id != st.memberId && deviceKeys.any { it.label == m.label && it.holder == null && it.id != deviceOwnerId }
+            val row = LibraryFollowing.worst(st.readers, m.id)
             LibraryDevice(m.id, m.label, m.id == st.memberId, _entryDates.value[m.since.toLong()], keyId,
-                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs), keyIsLastOwner = keyId != null && st.isLastOwner(keyId), mayHoldKey = mayHold)
+                m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(), end(m.expiresMs),
+                row?.let(LibraryFollowing::of), row?.app?.ifEmpty { null }, LibraryFollowing.lastSeen(st.readers, m.id),
+                keyIsLastOwner = keyId != null && st.isLastOwner(keyId), mayHoldKey = mayHold)
         }
     }
 
@@ -1310,11 +1436,13 @@ class DeviceLibraryFlow(
         return st.members.filter { (it.kind == AccountMemberKind.APP || it.kind == AccountMemberKind.AGENT) && it.revokedAt == null && !it.provisional }
             .map { m ->
                 val ends = end(m.expiresMs)
+                val row = LibraryFollowing.worst(st.readers, m.id)
                 val hasEnded = ends?.let { it < now } ?: false
                 LibraryAccess(m.id, m.label, m.grant?.readable ?: listOf(), m.grant?.writable ?: listOf(), m.grant?.proposalOnly ?: listOf(),
                     // They are read from what a renewal would give back: none holds once the access ended.
                     ends, hasEnded, services = if (hasEnded || m.grant?.import == true) listOf() else st.memberServices[m.id],
-                    isAgent = m.kind == AccountMemberKind.AGENT, account = st.libraryId, since = m.since)
+                    isAgent = m.kind == AccountMemberKind.AGENT, account = st.libraryId, since = m.since,
+                    following = row?.let(LibraryFollowing::of), followingApp = row?.app?.ifEmpty { null }, lastSeenMs = LibraryFollowing.lastSeen(st.readers, m.id))
             }
     }
 
@@ -1388,9 +1516,6 @@ class DeviceLibraryFlow(
     }
 
     internal fun end(ms: Long?): Long? = ms?.takeIf { it < NO_END_MS }
-
-    /** When the waiting change that adds key [id] takes effect, when known. */
-    internal fun List<WaitingChange>.addingAt(id: String): Long? = firstOrNull { change -> change.addsKeys.any { it.id == id } }?.dueMs
 
     private val PENDING_KINDS = listOf("passkey", "securitykey")
     /** [replacing]: the key it takes the place of, removed once this one is in. */
@@ -1467,6 +1592,7 @@ class DeviceLibraryFlow(
         if (!knowsTerms(terms)) { _letInProblem.value = LetInProblem.UnknownTerms; return@withLock null }
         // Let In gives records only, so a request for nothing but services has nothing to allow here.
         if ((terms["records"] as? List<*>).isNullOrEmpty()) { _letInProblem.value = LetInProblem.OnlyServices; return@withLock null }
+        val needsNewVersion = session.needsNewVersion()
         // Also one read by this camera: the no was about this request, whoever shows it.
         if (info.kind == AccountMemberKind.DEVICE && requests.wasTurnedDown(info.member, envelope, session)) {
             _letInProblem.value = LetInProblem.TurnedDown
@@ -1489,7 +1615,7 @@ class DeviceLibraryFlow(
         _letInProblem.value = null
         val asking = DeviceAsking(r.id, accountShownName(r.label), kind, r.namespaces, r.writeNamespaces, r.proposeNamespaces, r.requestedEndMs, check = check, comparesCheck = from != RequestSource.CAMERA,
             request = P256.base64url(java.security.MessageDigest.getInstance("SHA-256").digest(envelope)),
-            services = r.services, asksForMore = asksForMore(r.termsJson, r.services))
+            services = r.services, asksForMore = asksForMore(r.termsJson, r.services), needsNewVersion = needsNewVersion)
         pendingApproval = PendingApproval(asking, r, pairing, began)
         asking
     }
@@ -1531,7 +1657,8 @@ class DeviceLibraryFlow(
     }
 
     /**
-     * Whether the review can still end in an approval: the core takes one for ten minutes after the request was read.
+     * Whether the review can still end in an approval: the core takes one for ten minutes after the request was read. It is
+     * counted from then here too, when the request was paired again after a question ([pairAgain]).
      * Later it is given up, and the notice says to read the request again.
      */
     private suspend fun isInTime(approval: PendingApproval): Boolean {
@@ -1570,6 +1697,12 @@ class DeviceLibraryFlow(
         try { session.approve(approval.request, approval.pairing, Json.write(terms)) { approval.turnedAway } }
         // The no that stopped it is next, and says so.
         catch (_: ApprovalStopped) { return@act }
+        catch (e: SessionError.LeavesBehind) {
+            // The pairing is spent. The very same request pairs again, for when the person goes ahead: they compared it already.
+            // A no meanwhile stands: the review keeps it.
+            try { approval.pairing = pairAgain(session, approval) } catch (c: CancellationException) { throw c } catch (_: Exception) { pendingApproval = null }
+            throw e
+        }
         catch (e: Exception) { withContext(NonCancellable) { dropApproval() }; throw e }
         pendingApproval = null
         requests.answered(asking.id)
@@ -1578,6 +1711,15 @@ class DeviceLibraryFlow(
         if (approval.asking.services.isNotEmpty() || approval.asking.asksForMore) _notice.value = LibraryFlowNotice.LetInWithLess(asking.name, sent)
         else if (!sent) _notice.value = LibraryFlowNotice.LetInNotSent(asking.name)
         refreshDates(session)
+    }
+
+    /** A new pairing for the bytes this flow kept, in the way they came: read by the camera, or with the check the person confirmed. */
+    private suspend fun pairAgain(session: ColophonSession, approval: PendingApproval): AccountPairing {
+        if (!approval.asking.comparesCheck) return session.scanRequest(approval.request.record).pairing
+        val again = session.relayedRequest(approval.request.record)
+        if (again.check != approval.asking.check) { session.abandonApproval(again.pairing); throw SessionError.DestinationChanged() }
+        session.confirmPairing(again.pairing)
+        return again.pairing
     }
 
     /**
@@ -1649,29 +1791,46 @@ class DeviceLibraryFlow(
      * Removes another device, and the library key it holds, so a lost phone can't change keys or homes. A key it only may hold
      * ([LibraryDevice.mayHoldKey]) stays, and the notice says to look in Keys.
      */
-    suspend fun removeDevice(id: String) = act {
-        val session = openSession()
-        val facts = facts(session.state.value)
-        val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
-        val key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k } }
-        val out = try { revokeOrSayWhen(session, id) } catch (e: CancellationException) { throw e } catch (e: Exception) {
-            readAgain(session)
-            if (session.state.value.members.none { it.id == id && it.revokedAt != null }) throw e
-            true
-        }
-        if (!out) return@act
-        // From here the device is out, whatever becomes of its key: what the library holds then says what the person hears.
-        if (key?.isLastOwner == true) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name, isLastOwner = true)
-        else if (device.mayHoldKey) _notice.value = LibraryFlowNotice.RemovedDeviceMayHoldKey(device.name)
-        else if (key != null) {
-            try { removeKeyNow(session, key) } catch (e: CancellationException) { throw e } catch (_: Exception) { readAgain(session) }
-            if (session.libraryKeys.any { it.id == key.id } && notice.value !is LibraryFlowNotice.KeyRemovedWithMore) {
-                val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
-                _notice.value = if (removal == null) LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name)
-                    else LibraryFlowNotice.RemovedDeviceKeyWaits(device.name, removal.knownEnd(settings.now()))
+    suspend fun removeDevice(id: String) {
+        // Two changes. When the second one asks about someone it leaves behind, going ahead does only that one.
+        var out: LibraryDevice? = null
+        var key: LibraryKey? = null
+        act {
+            val session = openSession()
+            if (out == null) {
+                val facts = facts(session.state.value)
+                val device = facts.devices.firstOrNull { it.id == id && !it.isThisDevice } ?: throw SessionError.InvalidCommand()
+                key = device.keyId?.let { k -> facts.keys.firstOrNull { it.id == k } }
+                val removed = try { revokeOrSayWhen(session, id) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    readAgain(session)
+                    if (session.state.value.members.none { it.id == id && it.revokedAt != null }) throw e
+                    true
+                }
+                if (!removed) return@act
+                out = device
             }
+            // From here the device is out, whatever becomes of its key: what the library holds then says what the person hears.
+            val device = out ?: return@act
+            val held = key
+            if (held?.isLastOwner == true) _notice.value = LibraryFlowNotice.RemovedDeviceKeyStays(device.name, held.name, isLastOwner = true)
+            else if (device.mayHoldKey) _notice.value = LibraryFlowNotice.RemovedDeviceMayHoldKey(device.name)
+            else if (held != null) removeKeyOf(session, device, held)
+            refreshDates(session)
         }
-        refreshDates(session)
+    }
+
+    /** Removes the key a device that is out held. A question about who that leaves behind is asked beside the notice that the key stays. */
+    private suspend fun removeKeyOf(session: ColophonSession, device: LibraryDevice, key: LibraryKey) {
+        val asks = try { removeKeyNow(session, key); null } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            readAgain(session)
+            asksIn(e)
+        }
+        if (session.libraryKeys.any { it.id == key.id } && notice.value !is LibraryFlowNotice.KeyRemovedWithMore) {
+            val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
+            _notice.value = if (removal == null) LibraryFlowNotice.RemovedDeviceKeyStays(device.name, key.name)
+                else LibraryFlowNotice.RemovedDeviceKeyWaits(device.name, removal.knownEnd(settings.now()))
+        }
+        asks?.let { throw it }
     }
 
     /** Ends an app's or agent's access. */
@@ -1837,7 +1996,7 @@ class DeviceLibraryFlow(
         if (session.libraryKeys.any { it.id == key.id }) {
             val removal = session.notices.waiting.firstOrNull { key.id in it.dropsKeys }
             _notice.value = if (removal != null && !removal.removesKeyOnly && removal.recorded && removal.dueMs <= settings.now())
-                LibraryFlowNotice.KeyRemovedWithMore(key.name) else LibraryFlowNotice.KeyRemovalWaiting(key.name, removal?.dueMs)
+                LibraryFlowNotice.KeyRemovedWithMore(key.name) else LibraryFlowNotice.KeyRemovalWaiting(key.name, if (removal != null) removal.dueMs else session.notices.earlierRemoval(key.id)?.dueMs)
         } else if (waitingKey()?.id == key.id) {
             // It was still being added: nothing is left to finish, and adding one again registers a new one.
             waitingKeyFile.delete()
@@ -1886,7 +2045,7 @@ class DeviceLibraryFlow(
         session.cancelChanges()
         askedRemovalsFile.delete()
         waitingKey()?.let { key ->
-            if (session.libraryKeys.none { it.id == key.id } && session.notices.waiting.addingAt(key.id) == null) waitingKeyFile.delete()
+            if (session.libraryKeys.none { it.id == key.id } && !session.notices.addsKey(key.id)) waitingKeyFile.delete()
         }
         if (session.homes.isNotEmpty() && !session.syncWhole()) _notice.value = LibraryFlowNotice.NotSyncing
         refreshDates(session)
@@ -1906,19 +2065,31 @@ class DeviceLibraryFlow(
         val session = openSession()
         val context = session.context
         if (!suggested.sign(suggestion, accept, session)) throw SessionError.DestinationChanged()
-        when (val answer = suggested.confirmed(listOf(suggestion), accept, session, context)?.get(suggestion.id)) {
+        sayAnswer(suggested.confirmed(listOf(suggestion), accept, session, context)?.get(suggestion.id))
+    }
+    /** A notice for an answer that isn't settled. */
+    private fun sayAnswer(answer: SuggestionAnswer?) {
+        when (answer) {
             is SuggestionAnswer.Differs -> _notice.value = LibraryFlowNotice.SuggestionChanged(answer.accepted)
             is SuggestionAnswer.Split -> _notice.value = LibraryFlowNotice.AppChoiceSplit(answer.detailsAccepted)
             SuggestionAnswer.Unconfirmed -> _notice.value = LibraryFlowNotice.SuggestionUnconfirmed
-            SuggestionAnswer.Settled, is SuggestionAnswer.NotAnswered, null -> {}
+            is SuggestionAnswer.NotAnswered -> _notice.value = answer.notice ?: LibraryFlowNotice.CouldNotFinish
+            SuggestionAnswer.Settled, null -> {}
         }
     }
 
-    /** Answers several at once, each checked again first and all confirmed with one sync. What became of each, by its ID. */
+    /**
+     * Answers several at once, each checked again first and all confirmed with one sync. What became of each, by its ID.
+     * Those that would leave someone behind are asked about once, for all of them ([leavingBehind]); going ahead answers them again.
+     */
     suspend fun answer(suggestions: List<LibrarySuggestion>, accept: Boolean): Map<String, SuggestionAnswer> {
         val answers = LinkedHashMap<String, SuggestionAnswer>()
-        act {
+        var asked = listOf<LibrarySuggestion>()
+        suspend fun answering(suggestions: List<LibrarySuggestion>) {
             val session = openSession()
+            val left = LinkedHashMap<String, LibraryLeftBehind>()
+            val asking = ArrayList<LibrarySuggestion>()
+            asked = asking
             val context = session.context
             val signed = ArrayList<LibrarySuggestion>()
             // An app's details are answered with the row that offers the app as a default.
@@ -1927,11 +2098,24 @@ class DeviceLibraryFlow(
                 if (this.session !== session || session.context != context) break
                 // Each is read again: an answer before it may have changed what it is about.
                 val done = try { suggested.sign(one, accept, session) } catch (e: CancellationException) { throw e }
+                    catch (e: SessionError.LeavesBehind) {
+                        if (e.who.isNotEmpty()) asking.add(one)
+                        e.who.associateByTo(left) { it.id }
+                        answers[one.id] = SuggestionAnswer.NotAnswered(null)
+                        continue
+                    }
                     catch (e: Exception) { answers[one.id] = SuggestionAnswer.NotAnswered(failed(e)); continue }
                 if (done) { signed.add(one); answers[one.id] = SuggestionAnswer.Unconfirmed } else answers[one.id] = SuggestionAnswer.NotAnswered(null)
             }
             if (signed.isNotEmpty()) suggested.confirmed(signed, accept, session, context)?.let(answers::putAll)
+            if (left.isNotEmpty()) throw SessionError.LeavesBehind(left.values.toList())
         }
+        act({
+            val again = asked
+            answering(again)
+            // The call that asked has returned, so the notice says what became of them.
+            sayAnswer(again.mapNotNull { answers[it.id] }.firstOrNull { it != SuggestionAnswer.Settled })
+        }) { answering(suggestions) }
         for (one in suggestions) {
             val twin = one.registrationId?.takeIf { id -> suggestions.any { it.id == id } } ?: continue
             answers[one.id]?.let { answers[twin] = it }
@@ -1951,7 +2135,8 @@ class DeviceLibraryFlow(
         }
         // With one key a lost home could never be removed.
         if (keys(session.state.value).count { it.changesKeys && !it.isWaiting } < 2) { _notice.value = LibraryFlowNotice.HomeNeedsSecondKey; return@act }
-        val origin = "https://${uri.host}${if (uri.port > 0) ":${uri.port}" else ""}"
+        // An address has one spelling: a lowercase host, and no port where https already says it.
+        val origin = "https://${uri.host.lowercase()}${if (uri.port > 0 && uri.port != 443) ":${uri.port}" else ""}"
         val endpoint = "$origin/v1/libraries/$account"
         if (homes(session.state.value).any { it.address.trimEnd('/') == endpoint }) return@act
         val transport = app.homeTransport ?: HttpHomeTransport()
@@ -2025,6 +2210,8 @@ class DeviceLibraryFlow(
          * keep (`JOIN_REQUEST_LIFETIME_MS`). The waiting screen shows when its request ends.
          */
         const val REQUEST_LIFETIME_MS: Long = 7 * 86_400_000L
+        /** How long this app may get no further before a person is told (the core's `STUCK_MS`): a home between two steps passes. */
+        const val CANNOT_FOLLOW_MS: Long = 3_600_000L
         /** How long after a request was read it can be allowed: the core's `CONFIRMED_PAIRING_LIFETIME_MS`. */
         private const val REVIEW_LASTS_MS = 10 * 60_000L
         private val givenTerms = setOf("records", "expires", "writes", "conditions")
@@ -2073,6 +2260,7 @@ class DeviceLibraryFlow(
         val chain = generateSequence<Throwable>(error) { it.cause }.toList()
         val busy = chain.any { it is JoinError.Refused && (it.status == 429 || it.status == 503) ||
             it is HomeInbox.Failure.Refused && (it.status == 429 || it.status == 503) }
+        chain.firstNotNullOfOrNull { it as? SessionError.HomeNeedsUpdate }?.let { return LibraryFlowNotice.HomeNeedsUpdate(it.home) }
         return when {
             chain.any(passkeys::isCancellation) -> LibraryFlowNotice.PasskeyCancelled
             chain.any(passkeys::isMissing) -> LibraryFlowNotice.PasskeyNotHere
@@ -2088,7 +2276,9 @@ class DeviceLibraryFlow(
      * failure before anything showed becomes a screen of its own ([LibraryFlowState.Unreachable] when the home did not
      * answer, else [LibraryFlowState.Unavailable]), and both have Try Again.
      */
-    private suspend fun act(body: suspend () -> Unit) = lock.withLock {
+    private suspend fun act(body: suspend () -> Unit) = act(body, body)
+    /** [held]: what to run again when the person chooses to leave someone behind. */
+    private suspend fun act(held: suspend () -> Unit, body: suspend () -> Unit) = lock.withLock {
         _notice.value = null
         val before = state.value
         val ended = removalsEnded().map { it.id }
@@ -2097,6 +2287,11 @@ class DeviceLibraryFlow(
             // This step, or what it read from the homes, ended a removal that waited: that is never left unsaid.
             if (_notice.value == null) removalsEnded().firstOrNull { it.id !in ended }?.let { _notice.value = LibraryFlowNotice.KeyRemovalEnded(it.name) }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            asksIn(e)?.let {
+                _state.value = before
+                askAbout(it.who, held)
+                return@withLock
+            }
             val silent = generateSequence<Throwable>(e) { it.cause }.firstNotNullOfOrNull { it as? AppsNotAnsweringException }
             val kind = failed(e)
             when {

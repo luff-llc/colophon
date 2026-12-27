@@ -95,7 +95,8 @@ class DeviceKeysTest {
     /** One relay, made when the library that it keeps is known. */
     private inner class Home(private val clock: (() -> Long)? = null) {
         var relay: RelayHome? = null
-        val transport = HomeTransport { request -> relay!!.transport().send(request) }
+        /** Before that it does not answer: a home is asked what it reads before a library is made there. */
+        val transport = HomeTransport { request -> (relay ?: throw HomeTransportException.Offline("not started")).transport().send(request) }
         fun request(account: String): ByteArray {
             val home = relay ?: RelayHome("$homeBase$account", clock).also { relay = it; it.start(account) }
             return home.memberRequest(account)

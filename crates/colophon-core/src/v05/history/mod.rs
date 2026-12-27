@@ -102,7 +102,7 @@ pub(crate) fn check_transition_members(
     change: &serde_json::Map<String, serde_json::Value>,
     issued_ms: i64,
 ) -> Result<(), Failure> {
-    state::transition_members(s, change, s.seq() + 1, issued_ms).map(|_| ())
+    state::transition_members(s, change, s.seq() + 1, issued_ms, false).map(|_| ())
 }
 
 impl State {

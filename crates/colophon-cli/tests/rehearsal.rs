@@ -412,6 +412,9 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
         "p-1",
     ]);
     assert_eq!(proposed["result"]["effect"], "proposed", "{proposed}");
+    // Whoever suggested it sees it wait, without the library's key.
+    let own = rig.agent_ok(&["--as", "suggester", "proposals"]);
+    assert!(own["proposals"].as_array().unwrap().iter().any(|p| p["kind"] == "addBook" && p["state"] == "pending"), "{own}");
     let listed = rig.owner_ok(&["proposals", "--namespace", "reading.books"]);
     let pending: Vec<&Value> = listed["proposals"]
         .as_array()
@@ -433,6 +436,20 @@ fn an_owner_creates_an_account_approves_an_agent_and_reads_what_it_wrote() {
     assert_eq!(rig.home_ops(), resolved);
     let books = rig.owner_ok(&["query", "reading.books__books"]);
     assert!(books.to_string().contains("Ulysses"), "{books}");
+
+    // A book an episode suggested is a candidate that names the episode, and is added once.
+    let suggest = ["books", "suggest", "--title", "Persuasion", "--author", "Jane Austen", "--from",
+        "listening.podcasts:ep1", "--label", "The Show: Episode 12"];
+    let shown = rig.owner_ok(&[&suggest[..], &["--dry-run"]].concat());
+    let ours = shown["payload"]["id"].as_str().unwrap();
+    for _ in 0..2 {
+        assert_eq!(rig.owner_ok(&suggest)["id"], ours);
+    }
+    let found = rig.owner_ok(&["query", "reading.books__books", "--input", r#"{"search":"persuasion"}"#]);
+    let found = &found["result"]["value"]["value"];
+    assert_eq!(found["total"], 1, "{found}");
+    assert_eq!(found["rows"][0]["status"], "unplanned");
+    assert_eq!(found["rows"][0]["suggestedBy"]["ref"], json!({"namespace": "listening.podcasts", "kind": "episode", "id": "ep1"}));
 
     // 6. The first agent's signed term expires. Renewal must retain the later library limit.
     let helper = approved["approved"].as_str().unwrap();
@@ -1945,7 +1962,8 @@ fn a_write_that_names_its_basis_moves() {
     ]).to_string()).unwrap();
     let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes"]);
     let old = made["account"].as_str().unwrap();
-    rig.owner_ok(&["--as", &format!("{old}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    // This home keeps no list of who follows, so what the device beside the key reads is not known.
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap(), "--leave-behind"]);
     std::fs::remove_file(&kinds).unwrap();
     let write = |id: &str, payload: Value| {
         let wrote = rig.owner_ok(&["--as", &format!("{id}/device"), "write", "work", "request", &payload.to_string()]);
@@ -1960,6 +1978,48 @@ fn a_write_that_names_its_basis_moves() {
     let state = rig.owner_ok(&["--as", &format!("{new}/device"), "read", "work"])["value"]["state"].clone();
     assert!(state.to_string().contains(r#""state":"done""#), "{state:#}");
     assert!(!state.to_string().contains(&taken), "it names the write that is here: {state:#}");
+}
+
+/// A book names what suggested it. An item without an ID of its own is named by the operation that made it, which
+/// has another ID once it has moved; an episode's or an article's ID stays.
+#[test]
+fn what_suggested_a_book_is_still_named_after_a_move() {
+    let rig = Rig::new();
+    let kinds = rig.owner_root.with_extension("talks.json");
+    std::fs::write(&kinds, json!([
+        {"name": "talk", "version": 1, "merge": "append", "maxBytes": 400, "required": ["text"], "fields": {"text": {"type": "string"}}},
+    ]).to_string()).unwrap();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "reading.books,reading.saved"]);
+    let old = made["account"].as_str().unwrap();
+    rig.owner_ok(&["--as", &format!("{old}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+    std::fs::remove_file(&kinds).unwrap();
+    let write = |ns: &str, kind: &str, payload: Value| {
+        let wrote = rig.owner_ok(&["--as", &format!("{old}/device"), "write", ns, kind, &payload.to_string()]);
+        wrote["operation"].as_str().unwrap_or_else(|| panic!("{wrote:#}")).to_owned()
+    };
+    let talk = write("work", "talk", json!({"text": "A talk about books"}));
+    let article = write("reading.saved", "capture", json!({"id": "a", "url": "https://example.org/a", "title": "Article"}));
+    let book = |id: &str, namespace: &str, kind: &str, record: &str| write("reading.books", "addBook", json!({"id": id, "title": id,
+        "creator": "Someone", "suggestedBy": {"ref": {"namespace": namespace, "kind": kind, "id": record}, "label": "Heard here"}}));
+    book("heard", "work", "talk", &talk);
+    book("read", "reading.saved", "item", "a");
+    // Another kind's record that has the ID of an operation is not that operation.
+    book("other", "reading.saved", "item", &article);
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let moved = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
+    let new = moved["into"].as_str().unwrap();
+    let read = |ns: &str, rest: &[&str]| rig.owner_ok(&[&["--as", &format!("{new}/device"), "read", ns], rest].concat())["value"].clone();
+    let named = |id: &str| {
+        let detail = read("reading.books", &["book", &json!({"id": id}).to_string()]);
+        let book = &detail["value"]["book"];
+        assert_eq!(book["suggestion"]["candidate"], true, "{detail:#}");
+        book["suggestedBy"]["ref"]["id"].as_str().unwrap_or_else(|| panic!("{detail:#}")).to_owned()
+    };
+    let talks = read("work", &[])["state"].to_string();
+    let heard = named("heard");
+    assert_ne!(heard, talk);
+    assert!(talks.contains(&heard) && !talks.contains(&talk), "{heard}: {talks}");
+    assert_eq!((named("read"), named("other")), ("a".to_owned(), article));
 }
 
 /// The new library gets its private name once it was found the same. A run that stopped with the name
@@ -2078,8 +2138,10 @@ fn a_rehearsal_leaves_a_key_that_was_let_in_as_it_is() {
     rig.world.borrow_mut().silent = false;
     assert!(folder() == before, "the folder changed");
     assert_eq!(rig.world.borrow().sims.values().map(|s| s.head_seq()).collect::<Vec<_>>(), entries);
-    // Any other command takes it up.
+    // Nor does a command that only shows something. A sync takes it up.
     rig.agent_ok(&["status"]);
+    assert!(folder() == before, "status changed the folder");
+    rig.agent_ok(&["sync"]);
     assert!(folder() != before);
 }
 
@@ -2159,6 +2221,50 @@ fn a_running_server_answers_nothing_that_was_taken_from_it() {
             assert_eq!(seen, expected, "{how}, {}: {text}", line(id));
         }
     }
+}
+
+/// A move gives every record a new ID. The queue goes on naming the articles it named, each order the one it was made
+/// from, and an order set aside before is set aside still, unless a later one had answered it.
+#[test]
+fn the_listening_queue_is_the_same_after_a_move() {
+    let rig = Rig::new();
+    rig.world.borrow_mut().readers_since = Some(rig.clock.get());
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "reading.saved"]);
+    let old = made["account"].as_str().unwrap();
+    let write = |library: &str, kind: &str, payload: Value| {
+        let wrote = rig.owner_ok(&["--as", &format!("{library}/device"), "write", "reading.saved", kind, &payload.to_string()]);
+        wrote["operation"].as_str().unwrap_or_else(|| panic!("{wrote:#}")).to_owned()
+    };
+    for id in ["a", "b"] {
+        write(old, "capture", json!({"id": id, "title": id}));
+    }
+    let first = write(old, "setQueue", json!({"items": ["b", "a"], "expect": null}));
+    let answered = write(old, "setQueue", json!({"items": ["a"], "expect": null}));
+    let second = write(old, "setQueue", json!({"items": ["a", "b"], "expect": first, "resolves": [answered]}));
+    let aside = write(old, "setQueue", json!({"items": [], "expect": first}));
+    let preview = rig.owner_ok(&["upgrade", "--from", old]);
+    let moved = rig.owner_ok(&["upgrade", "--from", old, "--yes", "--review", preview["review"].as_str().unwrap()]);
+    let new = moved["into"].as_str().unwrap();
+    let read = |library: &str, query: &str, args: Value| {
+        rig.owner_ok(&["--as", &format!("{library}/device"), "read", "reading.saved", query, &args.to_string()])["value"]["value"].clone()
+    };
+    let (before, after) = (read(old, "queue", json!({})), read(new, "queue", json!({})));
+    assert_eq!(before["revision"], json!(second));
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["items"][0]["id"], "a", "{after:#}");
+    assert_ne!(after["revision"], before["revision"]);
+    let set_aside = |library: &str| read(library, "conflicts", json!({"object": "queue"}))["rows"].clone();
+    let (was, is) = (set_aside(old), set_aside(new));
+    assert_eq!((was.as_array().unwrap().len(), is.as_array().unwrap().len()), (1, 1), "{was:#} {is:#}");
+    assert_eq!(was[0]["operation"], json!(aside));
+    // It was made from the first order and met the second: both by the names they have now.
+    assert_eq!((&is[0]["found"], &was[0]["found"]), (&after["revision"], &before["revision"]));
+    assert_eq!(was[0]["expected"], json!(first));
+    assert!(is[0]["expected"].is_string() && is[0]["expected"] != json!(first), "{is:#}");
+    // The person goes on from there.
+    write(new, "setQueue", json!({"items": ["b"], "expect": after["revision"], "resolves": [is[0]["operation"]]}));
+    assert_eq!(read(new, "queue", json!({}))["items"][0]["id"], "b");
+    assert_eq!(set_aside(new), json!([]));
 }
 
 /// The new library exists from the moment it is whole here: a run cut off before its home has any
@@ -2473,10 +2579,10 @@ fn access_and_keys_that_wait_are_one_change_each_and_are_told_as_waiting() {
     assert!(rig.diag.borrow().iter().any(|line| line.contains("can be left out")));
     let mut env = rig.env(&rig.owner_root);
     let clock = rig.clock.clone();
-    env.confirm = Some(Box::new(move |_| {
+    env.confirm = Some(Rc::new(RefCell::new(move |_: &str| {
         clock.set(clock.get() + 5 * 60 * SEC);
         true
-    }));
+    })));
     let slow = colophon_cli::commands::run(&mut env, &args::parse(&strs(&late)).unwrap()).unwrap_err();
     assert!(slow.exit_code() == 1 && slow.detail().contains("four minutes"), "{slow:?}");
     rig.owner_ok(&["law", "enact", proposal, "--drop-late-writes", "--yes"]);
@@ -2692,7 +2798,7 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
     let address = format!("{} {LOOPBACK_ORIGIN}", made["account"].as_str().unwrap());
     let asked = rig.agent_ok(&["keys", "request", &address, "--label", "Second"]);
     rig.owner_ok(&["keys", "add", asked["request"].as_str().unwrap(), "--yes"]);
-    rig.agent_ok(&["status"]);
+    rig.agent_ok(&["sync"]);
     let agent = |name: &str| {
         let asked = rig.ok(&rig.agent_root.join(name), &[
             "request", "--account", made["account"].as_str().unwrap(), "--home", made["home"].as_str().unwrap(),
@@ -2707,13 +2813,13 @@ fn an_answer_signs_what_was_shown_and_is_dated_when_it_came() {
         let mut other = rig.env(&rig.agent_root);
         let meanwhile = meanwhile.map(strs);
         let clock = rig.clock.clone();
-        env.confirm = Some(Box::new(move |_| {
+        env.confirm = Some(Rc::new(RefCell::new(move |_: &str| {
             clock.set(clock.get() + minutes * 60 * SEC);
             if let Some(argv) = &meanwhile {
                 colophon_cli::commands::run(&mut other, &args::parse(argv).unwrap()).unwrap();
             }
             true
-        }));
+        })));
         colophon_cli::commands::run(&mut env, &args::parse(&strs(argv)).unwrap())
     };
     let revision = || rig.owner_ok(&["law", "show"])["law"]["revision"].clone();
@@ -2764,10 +2870,11 @@ fn an_owners_device_makes_the_key_that_is_owed_when_the_other_is_gone() {
     ]);
     // The second desk makes the latest change, and the access it gives ends in a day.
     rig.agent_ok(&["approve", agent["request"].as_str().unwrap(), "--expires", "1d", "--yes"]);
-    // What an owner runs syncs first.
+    // A command that only reads leaves it: `sync` does it.
+    let owner = format!("{account}/owner");
     let sync = |root: &Path| {
         rig.diag.borrow_mut().clear();
-        rig.ok(root, &["keys"]);
+        rig.ok(root, &["--as", &owner, "sync"]);
         rig.diag.borrow().join("\n")
     };
     // Turns are by the clock, and no order repeats. This starts in one of the second desk's, which is gone.
@@ -2823,11 +2930,13 @@ fn a_key_that_is_owed_and_refused_is_not_made_again_on_every_sync() {
     let day = 25 * 3_600 * SEC;
     rig.clock.set(rig.clock.get() + day);
     let sent = Rc::new(Cell::new(0));
+    // A command that only reads makes no key: `sync` does it.
+    let argv = strs(&["--as", &format!("{account}/owner"), "sync"]);
     let sync = || {
         let mut env = rig.env(&rig.owner_root);
         env.transport = Box::new(RefusesChanges(env.transport, sent.clone()));
         rig.diag.borrow_mut().clear();
-        colophon_cli::commands::run(&mut env, &colophon_cli::args::parse(&["keys".to_owned()]).unwrap()).unwrap();
+        colophon_cli::commands::run(&mut env, &colophon_cli::args::parse(&argv).unwrap()).unwrap();
         rig.diag.borrow().join("\n").contains("wait for a later sync")
     };
     assert_eq!([sync(), sync(), sync()], [true, false, false], "said once");
@@ -2839,7 +2948,7 @@ fn a_key_that_is_owed_and_refused_is_not_made_again_on_every_sync() {
     assert!(colophon_cli::state::refused_changes(&dir).unwrap().is_empty(), "nobody asked for it");
     // A change of the library ends the wait.
     rig.owner_ok(&["namespace", "add", "listening.podcasts"]);
-    rig.owner_ok(&["keys"]);
+    rig.owner_ok(&["--as", &format!("{account}/owner"), "sync"]);
     let session = colophon_cli::host::Session::open(&rig.env(&rig.owner_root), dir).unwrap();
     let me = [session.id().to_owned()];
     assert!(matches!(session.engine.account().begin_upkeep(&me, [0; 32]), Ok(None)));
@@ -2978,6 +3087,7 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     first_ok(&["keys", "add", &request, "--dry-run"]);
     assert_eq!(first_ok(&["keys"])["keys"].as_array().unwrap().len(), 1, "a preview adds nothing");
     first_ok(&["keys", "add", &request, "--check", &text(&asked, "check"), "--yes"]);
+    rig.agent_ok(&["sync"]);
     assert!(rig.agent_ok(&["read", "notes"]).to_string().contains("One"));
     let founder = text(&first_ok(&["keys"])["keys"].as_array().unwrap().iter().find(|k| k["thisComputer"] == true).unwrap().clone(), "key");
     // With no security key or passkey left to fall back on, removing a key says so.
@@ -3041,6 +3151,7 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     let asked = rig.ok(&cosigner, &["keys", "request", &address, "--label", "Cosigner", "--owner"]);
     let request = text(&asked, "request");
     rig.agent_ok(&["keys", "add", &request, "--check", &text(&asked, "check"), "--yes"]);
+    rig.ok(&cosigner, &["sync"]);
     assert_eq!(rig.ok(&cosigner, &["keys"])["together"], true);
     let its_device = text(&rig.ok(&cosigner, &["cosign"])["waiting"][0], "cosign");
     let answer = rig.agent_ok(&["cosign", &its_device, "--yes"]);
@@ -3082,4 +3193,152 @@ fn a_moved_library_gets_new_keys_two_security_keys_and_a_cosigner() {
     for folder in [cosigner, helpers] {
         std::fs::remove_dir_all(folder).unwrap();
     }
+}
+
+/// An agent let in to saved items finds an article by its words and reads its text in passages; one that was
+/// not can do neither.
+#[test]
+fn an_agent_searches_and_reads_saved_articles() {
+    use colophon_core::v05::records::Level;
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "notes,reading.saved"]);
+    let library = made["account"].as_str().unwrap();
+    let device = format!("{library}/device");
+    let write = |kind: &str, payload: Value| {
+        rig.owner_ok(&["--as", &device, "write", "reading.saved", kind, &payload.to_string()])
+    };
+    write("capture", json!({"id": "owl", "url": "https://example.com/owl", "title": "A quiet hunter"}));
+    write("capture", json!({"id": "link", "url": "https://example.net/tide", "title": "Reading a tide table"}));
+    // What an app keeps beside a page: the extraction it shows, and the page's own bytes.
+    let metadata = json!({"format": "tawny.article", "version": 1, "item": "owl", "capturedAt": "2026-03-14T12:00:00Z",
+        "charset": "utf-8", "requestedURL": "https://example.com/owl", "redirects": [], "images": [],
+        "finalURL": "https://example.com/2026/owl",
+        "metadata": {"title": "城市里的猫头鹰", "author": "李明", "siteName": "Night Notes", "language": "zh-CN"},
+        "body": {"passages": [{"id": "a1", "text": "夜晚的声音"}, {"id": "b2", "text": "猫头鹰在城市公园里安静地捕猎。Près du café."}],
+            "sections": [{"id": "a1", "level": 2, "passageRange": [0, 2], "title": "夜晚的声音"}]}});
+    {
+        let mut env = rig.env(&rig.owner_root);
+        let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, library, "device").unwrap();
+        let mut s = colophon_cli::host::Session::open(&env, dir).unwrap();
+        let fresh = || colophon_cli::host::fresh().unwrap();
+        let mut blobs = Vec::new();
+        for (bytes, media) in [(b"<html></html>".to_vec(), "text/html"), (metadata.to_string().into_bytes(), "application/json")] {
+            let mut writer = match s.engine.begin_blob("reading.saved", media.into(), fresh()).unwrap() {
+                colophon_core::model::Outcome::Success { value, .. } => value,
+                colophon_core::model::Outcome::Failure { reason, .. } => panic!("{reason}"),
+            };
+            let chunk = writer.push(&bytes).unwrap();
+            s.store_chunks(&[chunk]).unwrap();
+            let manifest = writer.finish().unwrap();
+            blobs.push(json!(manifest.descriptor));
+            let action = s.engine.account().begin_write("reading.saved", "colophon.blobPublish",
+                json!({"manifest": manifest, "reference": media, "required": true}), Level::Write, fresh()).unwrap().unwrap();
+            s.act(action).unwrap();
+        }
+        let id = colophon_saved::source_id(&json!({"original": blobs[0], "metadata": blobs[1]})).unwrap();
+        let manifest = json!({"id": id, "original": blobs[0], "metadata": blobs[1], "mediaType": "text/html",
+            "origin": {"kind": "web"}, "capturedAt": "2026-03-14T12:00:00Z", "extractionVersion": 1, "coverage": "complete"});
+        let action = s.engine.account().begin_write("reading.saved", "retainSource",
+            json!({"id": id, "item": "owl", "manifest": manifest, "select": true, "expect": null}), Level::Write, fresh()).unwrap().unwrap();
+        s.act(action).unwrap();
+        s.sync(&mut env).unwrap();
+    }
+    let join = |key: &str, access: [&str; 2]| {
+        let asked = rig.agent_ok(&["--as", key, "request", "--account", library, "--home", made["home"].as_str().unwrap(),
+            "--role", "agent", "--label", key, access[0], access[1]]);
+        rig.owner_ok(&["approve", asked["request"].as_str().unwrap(), "--yes"]);
+    };
+    join("reader", ["--write", "reading.saved"]);
+    join("other", ["--read", "notes"]);
+    let ask = |key: &str, tool: &str, input: Value| rig.agent(&["--as", key, "query", tool, "--input", &input.to_string()]);
+    let answer = |tool: &str, input: Value| ask("reader", tool, input).unwrap().value["result"]["value"]["value"].clone();
+
+    let text = answer("reading.saved__text", json!({"item": "owl", "limit": 1}));
+    assert_eq!((&text["title"], &text["byline"], &text["site"]), (&json!("A quiet hunter"), &json!("李明"), &json!("Night Notes")));
+    assert_eq!(text["address"], "https://example.com/2026/owl");
+    assert_eq!(text["passages"], json!([{"id": "a1", "text": "夜晚的声音", "heading": 2}]));
+    let rest = answer("reading.saved__text", json!({"item": "owl", "cursor": text["next"]}));
+    assert_eq!((&rest["passages"][0]["id"], &rest["next"]), (&json!("b2"), &Value::Null));
+    assert_eq!(answer("reading.saved__text", json!({"item": "link"}))["reason"], "noTextSaved");
+    assert_eq!(answer("reading.saved__text", json!({"item": "none"}))["outcome"], "notFound");
+
+    let find = |search: &str| answer("reading.saved__items", json!({"query": {"search": search}}));
+    for (search, id, place) in [("猫头鹰 CAFE", "owl", "text"), ("night", "owl", "site"), ("tide", "link", "title")] {
+        let found = find(search);
+        assert_eq!((&found["rows"][0]["id"], &found["total"]), (&json!(id), &json!(1)), "{search}: {found:#}");
+        assert!(found["rows"][0]["match"]["in"].as_array().unwrap().contains(&json!(place)), "{found:#}");
+    }
+    assert_eq!(find("tide")["searched"], json!({"items": 2, "withText": 1, "textNotOnThisDevice": 0, "textUnreadable": 0}));
+    assert_eq!(find("arctic")["rows"], json!([]));
+    // One match a page: the second page goes on, and both together are every match.
+    let first = answer("reading.saved__items", json!({"query": {"search": "example"}, "limit": 1}));
+    let second = answer("reading.saved__items", json!({"query": {"search": "example"}, "limit": 1, "cursor": first["next"]}));
+    assert_eq!((&second["total"], &second["next"]), (&json!(2), &Value::Null), "{second:#}");
+    assert_ne!(first["rows"][0]["id"], second["rows"][0]["id"]);
+
+    for (tool, input) in [("reading.saved__text", json!({"item": "owl"})), ("reading.saved__items", json!({"query": {"search": "owl"}}))] {
+        assert_eq!(ask("other", tool, input).unwrap_err().reason(), "outOfScope");
+    }
+}
+
+/// A record's size for its text is its writer's word. A page of a search counts what it reads, so records that say
+/// one byte and point at a large copy end it as soon as as many bytes were read, and the next page goes on.
+#[test]
+fn a_page_of_a_search_counts_the_text_it_reads() {
+    use colophon_core::v05::records::Level;
+    let rig = Rig::new();
+    let made = rig.owner_ok(&["create", "--home", ORIGIN, "--namespaces", "reading.saved"]);
+    let library = made["account"].as_str().unwrap();
+    let env = rig.env(&rig.owner_root);
+    let dir = colophon_cli::dir::MemberDir::new(&rig.owner_root, library, "device").unwrap();
+    let mut s = colophon_cli::host::Session::open(&env, dir).unwrap();
+    let fresh = || colophon_cli::host::fresh().unwrap();
+    let filler = "tide ".repeat(1_200_000);
+    let article = json!({"format": "tawny.article", "version": 1, "finalURL": "https://example.com/a", "metadata": {"title": "Tides"},
+        "body": {"passages": [{"id": "p", "text": filler}]}}).to_string();
+    let mut act = |kind: &str, payload: Value| {
+        let action = s.engine.account().begin_write("reading.saved", kind, payload, Level::Write, fresh()).unwrap().unwrap();
+        s.act(action).unwrap();
+    };
+    let items = 6;
+    for i in 0..items {
+        act("capture", json!({"id": format!("i{i}"), "url": format!("https://example.com/{i}"), "title": "An article"}));
+    }
+    let colophon_core::model::Outcome::Success { value: mut writer, .. } =
+        s.engine.begin_blob("reading.saved", "application/json".into(), fresh()).unwrap() else { panic!("no blob") };
+    for part in article.as_bytes().chunks(colophon_core::blobs::CHUNK_BYTES) {
+        let chunk = writer.push(part).unwrap();
+        s.store_chunks(&[chunk]).unwrap();
+    }
+    let blob = writer.finish().unwrap();
+    let mut act = |kind: &str, payload: Value| {
+        let action = s.engine.account().begin_write("reading.saved", kind, payload, Level::Write, fresh()).unwrap().unwrap();
+        s.act(action).unwrap();
+    };
+    act("colophon.blobPublish", json!({"manifest": blob, "reference": "text", "required": true}));
+    let mut said = json!(blob.descriptor);
+    said["size"] = json!(1);
+    for i in 0..items {
+        let mut original = said.clone();
+        original["digest"] = json!(format!("{i:064x}"));
+        let id = colophon_saved::source_id(&json!({"original": original, "metadata": said})).unwrap();
+        let manifest = json!({"id": id, "original": original, "metadata": said, "mediaType": "text/html", "origin": {"kind": "web"},
+            "capturedAt": "2026-03-14T12:00:00Z", "extractionVersion": 1, "coverage": "complete"});
+        act("retainSource", json!({"id": id, "item": format!("i{i}"), "manifest": manifest, "select": true, "expect": null}));
+    }
+    let page = |cursor: &Value| {
+        let mut args = json!({"query": {"search": "tide"}});
+        if !cursor.is_null() {
+            args["cursor"] = cursor.clone();
+        }
+        match colophon_saved::host::answer(&s.engine, "items", &args).unwrap() {
+            colophon_core::model::Outcome::Success { value, .. } => value["value"].clone(),
+            colophon_core::model::Outcome::Failure { detail, .. } => panic!("{detail:?}"),
+        }
+    };
+    let first = page(&Value::Null);
+    // 6 MB each, and 16 MiB a page.
+    assert_eq!(first["searched"], json!({"items": 3, "withText": 3, "textNotOnThisDevice": 0, "textUnreadable": 0}));
+    let second = page(&first["next"]);
+    assert_eq!((&second["total"], &second["next"]), (&json!(items), &Value::Null), "{}", second["searched"]);
 }

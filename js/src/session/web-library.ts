@@ -22,8 +22,8 @@ import { ColophonSession } from './session.js';
 import { attachPageEvents, LibraryScheduler } from './scheduler.js';
 import { MeetingPlace, ShortCode } from './short-code.js';
 import { librarySyncStatus } from './sync-status.js';
-import { FetchHomeTransport } from './transport.js';
-import { ConfiguredHome, type DomainCommand } from './types.js';
+import { FetchHomeTransport, type HomeTransport } from './transport.js';
+import type { DomainCommand } from './types.js';
 import { glue, init, isAccountFault } from './wasm.js';
 
 export type WebButtonVariant = 'prominent' | 'tinted' | 'plain' | 'destructive';
@@ -103,6 +103,8 @@ export interface WebLibraryRenderer {
 export interface WebLibraryOptions {
   /** The app's name, as the person knows it ("Sepia"). */
   appName: string;
+  /** The app's version, told to the library's home with its name. */
+  appVersion?: string;
   /** Names this app's storage in the browser: `<prefix>.library` and the `<prefix>-<attempt>-<store>` databases. */
   storagePrefix: string;
   /** What the app asks to read and write, and how its parts are named in a sentence ("your books"). */
@@ -449,6 +451,14 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     if (kept?.id !== locator.id) return location.reload();
     here = locator = kept;
     screen({ id: 'join.opening', tone: 'working', title: words.opening, lines: [], busy: true });
+    const toHome = new FetchHomeTransport();
+    let namesReads = false;
+    const transport: HomeTransport = { send: async (request, signal) => {
+      const answer = await toHome.send(request, signal);
+      if (answer.headers.some(h => h.name.toLowerCase() === 'colophon-reads')) namesReads = true;
+      return answer;
+    } };
+    const reads = () => namesReads ? glue.account_reads_header(options.appName, options.appVersion ?? '') : undefined;
     const records = await IndexedDBMedium.open(database(locator.id, 'records'));
     const privateStore = new IndexedDBPrivateStore(database(locator.id, 'private'));
     const deviceSecrets = new WebCryptoDeviceSecrets(database(locator.id, 'device'));
@@ -456,10 +466,11 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       privateStore, deviceSecrets, libraryId: locator.account,
       open: async scheduler => new ColophonSession({
         memberLabel: `${options.appName} on the web`, memberKind: glue.AccountMemberKind.App,
+        appName: options.appName, appVersion: options.appVersion,
         namespaces: options.records.map(r => r.namespace),
         medium: records, privateStore, deviceSecrets, scheduler,
         keys: await WebCryptoKeyProvider.openOrCreate('member', new WebCryptoKeyStore(database(locator.id, 'keys'))),
-        homes: [{ endpoint: locator.home }],
+        homes: [{ endpoint: locator.home, transport }],
       }),
     });
     try {
@@ -474,14 +485,14 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       if (session.libraryId && session.libraryId !== locator.account) { library.close(); return failed(locator, 'otherLibrary'); }
       const request = await session.requestJoin(locator.account, options.records);
       if (locator.asked === undefined) locator = note(locator, { asked: Date.now() }) ?? locator;
-      waiting(library, session, request);
+      waiting(library, session, request, transport, reads);
     } catch (error) {
       library.close();
       throw error;
     }
   }
 
-  function waiting(library: Library, session: ColophonSession, signed: Uint8Array) {
+  function waiting(library: Library, session: ColophonSession, signed: Uint8Array, transport: HomeTransport, reads: () => string | undefined) {
     const request = requestText(signed), ownCheck = requestCheck(signed);
     // As it is kept now: another tab may have changed it.
     let locator = here!;
@@ -490,11 +501,9 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     let answering = false;
     let stopped = false;
     let admitted = false;
-    // The home as the session reaches it.
-    const [home] = session.worker.configuration.homes ?? [];
     let gone = false;
     const wait = new JoinWait({
-      home: locator.home, request: signed, transport: home ? new ConfiguredHome(home).transport : new FetchHomeTransport(),
+      home: locator.home, request: signed, transport, reads,
       join: async () => !compares() ? await session.join(locator.account)
         : session.libraryId === locator.account || await session.wasLetIn(locator.account) ? 'letIn' : false,
       changed: state => {

@@ -14,7 +14,10 @@ import com.luff.colophon.Notices
 import com.luff.colophon.Owed
 import com.luff.colophon.Pending
 import com.luff.colophon.SeenActivation
+import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /** Where the session stands. The engine decides every verdict; the session only chooses what to show. */
 sealed class SessionPhase {
@@ -85,6 +88,83 @@ sealed class SessionError(message: String, cause: Throwable? = null) : Exception
     class OwnerRequired : SessionError("This step needs the account owner's key.")
     /** A configured home's endpoint is not `https`. */
     class InsecureHome : SessionError("A home must be reached over HTTPS. This one is not, so it was not used.")
+    /**
+     * [who] read the library now and couldn't read it after this change. Nothing was signed or changed. Show them to the
+     * person, and run the same change again inside [leavingBehind] when they go ahead (an approval needs a new pairing
+     * for it: each is used once).
+     */
+    class LeavesBehind(val who: List<LibraryLeftBehind>) : SessionError("This change would leave behind: ${who.joinToString { it.name }}.")
+    /**
+     * The home named [home] can't read what this would write there, so nothing was signed or changed. It has to be updated
+     * first: no choice of a person's passes this. A change that only takes access away names it in [LeavesBehind] instead.
+     */
+    class HomeNeedsUpdate(val home: String) : SessionError("This home needs an update first: $home.")
+}
+
+/**
+ * Who a change would leave behind: a device, app, agent or key whose version couldn't follow the library after it.
+ * One that [stillFollows] gets everything else, and only won't show what this change writes. One that [isHome] is a home of
+ * the library that can't read a change which only takes access away: it takes neither that change nor a later one until it is
+ * updated, and the person may go ahead without it.
+ */
+data class LibraryLeftBehind(val id: String, val name: String, val app: String? = null, val version: String? = null, val lastSeenMs: Long? = null,
+                             val stillFollows: Boolean = false, val isHome: Boolean = false) {
+    internal companion object {
+        /** `leftBehindJson`'s rows. */
+        @Suppress("UNCHECKED_CAST")
+        fun list(json: String): List<LibraryLeftBehind> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
+            LibraryLeftBehind(m["id"] as String, m["label"] as String, m.string("app")?.ifEmpty { null }, m.string("version")?.ifEmpty { null },
+                (m["lastMs"] as? Number)?.toLong(), m["follows"] == true, m["home"] == true)
+        }
+    }
+}
+
+/** Who the person was shown and chose to leave behind, for every write of the change that runs in this context. */
+internal class LeavingBehindChosen(val ids: Set<String>) : AbstractCoroutineContextElement(LeavingBehindChosen) {
+    companion object Key : CoroutineContext.Key<LeavingBehindChosen>
+}
+
+/**
+ * Runs [change] (any call of a [ColophonSession]) after the person was shown [who] it leaves behind and chose to go
+ * ahead. Someone who was not in [who] still stops it, as [SessionError.LeavesBehind]. Only for a person's own choice.
+ */
+suspend fun <T> leavingBehind(who: List<LibraryLeftBehind>, change: suspend () -> T): T =
+    withContext(LeavingBehindChosen(who.map { it.id }.toSet())) { change() }
+
+/** One app of a device, app, agent or key, as the library's homes last heard from it. */
+data class LibraryReader(
+    /** The key's ID: a member's, or with [isKey] one of the library's own keys. */
+    val id: String,
+    val isKey: Boolean,
+    val name: String,
+    /** The app that called and its version; empty when it did not say. */
+    val app: String,
+    val version: String,
+    val lastMs: Long,
+    /** How many of the library's changes it has not read, and when the first of them was made. */
+    val behind: Long,
+    val sinceMs: Long?,
+    val follows: Follows,
+) {
+    enum class Follows {
+        CURRENT,
+        /** Not here since the last change; nothing wrong is known. */
+        AWAY,
+        /** It keeps calling and gets no further. */
+        STUCK,
+        /** What came after asks for a newer version. */
+        NEEDS_UPDATE,
+    }
+    internal companion object {
+        private val names = mapOf("current" to Follows.CURRENT, "away" to Follows.AWAY, "stuck" to Follows.STUCK, "needsUpdate" to Follows.NEEDS_UPDATE)
+        /** `readersJson`'s rows, newest call first. */
+        @Suppress("UNCHECKED_CAST")
+        fun list(json: String): List<LibraryReader> = (Json.parse(json) as List<Map<String, Any?>>).map { m ->
+            LibraryReader(m["id"] as String, m["key"] as Boolean, m["label"] as String, m["app"] as String, m["version"] as String,
+                (m["lastMs"] as Number).toLong(), (m["behind"] as Number).toLong(), (m["sinceMs"] as? Number)?.toLong(),
+                names.getValue(m["follows"] as String))
+        }
+    }
 }
 
 /** A command is bound to the context and revision observed before the person's action began. */
@@ -249,8 +329,13 @@ class SessionConfiguration(
     val now: () -> Long = { System.currentTimeMillis() },
     /** Runs this session's background work, within the app's budget. Null: the session's own, with no budget. */
     val scheduler: LibraryScheduler? = null,
+    /** The app's name and version ("Taupe", "1.4"), told to the library's homes so the person can see which app to update. */
+    val appName: String = "",
+    val appVersion: String = "",
 ) {
     val libraryNamespaces: List<String> = libraryNamespaces ?: namespaces
+    /** The keys this app had before the one it has now, from its own store: what they wrote is its own. */
+    internal var earlierMembers: List<String>? = listOf()
 }
 
 /**
@@ -351,6 +436,14 @@ data class WaitingChange(
     }
 }
 
+/**
+ * Whether this change, signed before libraries had a law, may still take effect by itself. One that is past its time and
+ * still not in force never will; neither will one whose time no home has said within a week. What it was signed for may
+ * then be signed again. A veto alone doesn't say so: it may have reached the homes too late. One that came in time takes
+ * the change off the list once the library records it.
+ */
+internal fun Pending.stillWaits(nowMs: Long): Boolean = (dueMs ?: (minOf(issuedMs, Long.MAX_VALUE - 7 * 86_400_000L) + 7 * 86_400_000L)) > nowMs
+
 /** What a person may be shown about this account that is not content (§17.5, §18). */
 data class SessionNotices(val notices: Notices, /** Changes of law waiting out the library's delay. */ val waiting: List<WaitingChange> = listOf(),
                           /** Changes the homes refused ([SessionError.ChangeRefused]) that were made after all. Nobody should make them again. Answered as [cameSecond] is. */
@@ -361,6 +454,22 @@ data class SessionNotices(val notices: Notices, /** Changes of law waiting out t
                           internal val madeHere: Set<String> = setOf()) {
     /** Transitions still pending, with signers, first-seen seq, deadline and `vetoable`. */
     val pending: List<Pending> get() = notices.pending
+
+    /**
+     * When a waiting change that adds key [id] to the library can take effect; null when none waits, or its time isn't known
+     * yet. A change signed by a version from before libraries had a law waits in [pending], not among the changes of law.
+     */
+    internal fun addsKeyDue(id: String): Long? {
+        val change = waiting.firstOrNull { c -> c.addsKeys.any { it.id == id } }
+        return if (change != null) change.dueMs else earlierAddition(id)?.dueMs
+    }
+    /** Whether a waiting change of either form adds key [id]. */
+    internal fun addsKey(id: String): Boolean = waiting.any { c -> c.addsKeys.any { it.id == id } } || earlierAddition(id) != null
+    /** The change that adds key [id] and was signed before libraries had a law, while the library lists it. */
+    internal fun earlierAddition(id: String): Pending? = pending.firstOrNull { id in it.adds }
+    /** The change that removes key [id] and was signed before libraries had a law, while it waits. */
+    internal fun earlierRemoval(id: String): Pending? = pending.firstOrNull { id in it.removes }
+
     /** Changes to the library's keys, homes and recovery that no key on this device signed and the person has not seen. */
     val unseenActivations: List<SeenActivation> get() = notices.activations
     /** The account names no home: warn (spec §18). */
@@ -436,6 +545,10 @@ data class SessionState(
     val libraryKeys: List<Controller> = listOf(),
     /** The slots that open the library and hold a key that changes keys, each as its keys' IDs. */
     val libraryOwnerSlots: List<Set<String>> = listOf(),
+    /** Who follows the library and how far, as its homes last heard, newest call first. Empty until a home has said. */
+    val readers: List<LibraryReader> = listOf(),
+    /** Since when this app is too old for the newest changes a home has, by what the home handed over or lists. Say so only after an hour. */
+    val cannotFollowSinceMs: Long? = null,
     /** [syncState] as the last exchange left it: never [HomeSyncState.Syncing]. */
     val settledSyncState: HomeSyncState = syncState,
 )

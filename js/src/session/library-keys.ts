@@ -129,7 +129,7 @@ export class LibraryKeys {
       if (now.finish === 'elsewhere' || own === undefined) return flow.set({ notice: { kind: 'changeNotFinishedHere' } });
       if (now.finish === 'later') return flow.set({ notice: { kind: 'changeWaiting', ...(now.isRecorded ? { dueMs: now.dueMs } : {}) } });
       const removed = session.notices.waiting.find(w => w.id === change.id)?.dropsKeys ?? [];
-      try { await session.enactChange(change.id, this.staying(removed)); } catch (error) {
+      try { await session.enactChange(change.id, { keeping: this.staying(removed), ...flow.leaving }); } catch (error) {
         if (error instanceof WouldTakeBack) return flow.set({ notice: { kind: 'changeStaysWaiting' } });
         if (error instanceof ChangeRefused || error instanceof SessionError && error.code === 'staleRevision') return flow.set({ notice: { kind: 'changeReadsDifferently' } });
         if (error instanceof SessionError && error.code === 'invalidCommand') return flow.set({ notice: { kind: 'changeNotFinishedHere' } });
@@ -151,7 +151,7 @@ export class LibraryKeys {
       const now = this.waiting;
       if (now.length === 0) return flow.set({ notice: { kind: 'changeNoLongerWaits' } });
       if (now.length !== shown.length || !now.every(w => shown.some(s => s.id === w.id && sameEffects(s.does, w.does)))) return flow.set({ notice: { kind: 'waitingChanged' } });
-      try { await session.cancelChanges(now.map(w => w.id)); } catch (error) {
+      try { await session.cancelChanges({ only: now.map(w => w.id), ...flow.leaving }); } catch (error) {
         if (error instanceof SessionError && error.code === 'staleRevision') return flow.set({ notice: { kind: 'waitingChanged' } });
         throw error;
       }
@@ -176,7 +176,7 @@ export class LibraryKeys {
   /** Signs a key's removal and says until when it waits, if it does. @internal */
   async takeOut(row: LibraryKey): Promise<void> {
     const { flow, session } = this, { id } = row;
-    await session.removeLibraryKey(id, this.staying([id]));
+    await session.removeLibraryKey(id, { keeping: this.staying([id]), ...flow.leaving });
     await flow.send();
     const removal = session.notices.waiting.find(w => w.dropsKeys.includes(id));
     if (!removal || !session.libraryKeys.some(k => k.id === id)) return;

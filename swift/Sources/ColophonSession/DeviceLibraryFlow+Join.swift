@@ -141,7 +141,7 @@ extension DeviceLibraryFlow {
             // The ended request is this device's own, unanswered: a new one (a new `created`) takes its place, for every
             // app here. Another app may have asked again already: that request is the one to show.
             let ended = Self.requestEnvelope(waiting.code)
-            let new = try await OwnRequest.make(app.configuration(home: nil), keys: app.keychain.keys, account: note.account,
+            let new = try await OwnRequest.make(app.configuration(home: nil), keys: app.keychain.keys(for: note), account: note.account,
                                                 nowMs: Int64((settings.now().timeIntervalSince1970 * 1000).rounded()))
             try app.keychain.askAgain(for: note.account, ended: ended, new: new)
             try await launch(tryQuietPasskey: false, expires: nil)
@@ -255,8 +255,12 @@ extension DeviceLibraryFlow {
     /// join that fails or is given up only selects the earlier library again. Nothing is moved or set aside.
     /// `comparesCheck`: the address came from a home's meeting place, so nothing opens before `joiningCheckMatches`.
     func switchLibrary(to target: (account: String, home: URL), comparesCheck: Bool) async {
-        var previous: (library: String, records: String)?
-        await manage { session in
+        guard allowsDeviceLibraryActions, !isWorking, let session else { return }
+        isWorking = true
+        notice = nil
+        keepEveryone()
+        let previous: (library: String, records: String)
+        do {
             // The selected library is the open one, or, while a journey works on the earlier library, the kept one: a
             // failed join selects it again.
             guard target.account != session.libraryID, let account = session.libraryID,
@@ -274,9 +278,11 @@ extension DeviceLibraryFlow {
             home = nil
             state = .starting
             previous = (selected, records)
+        } catch {
+            notice = failed(error)
+            isWorking = false
+            return
         }
-        guard let previous else { return }
-        isWorking = true
         defer { isWorking = false }
         do {
             let kept = try keptApp(target.account)
@@ -406,6 +412,7 @@ extension DeviceLibraryFlow {
     func askAtHome(_ request: DeviceRequest) async {
         guard let base = URL(string: request.home) else { return }
         let transport = inboxTransport
+        let reads = accountReadsHeader(app: settings.appName, version: SessionConfiguration.bundleAppVersion)
         var answer: HomeInbox.Status?
         // Let in already: the home lists it no more, and asking again would only list it once more.
         if request.wasLetIn {
@@ -414,12 +421,12 @@ extension DeviceLibraryFlow {
             answer = try? await HomeInbox.status(memberID: request.memberID, base: base, transport: transport)
         }
         if !request.wasLetIn {
-            if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport) }
+            if answer == nil { answer = try? await HomeInbox.post(request: request.request, base: base, transport: transport, reads: reads) }
             atHome = (request.memberID, answer != nil, answer?.declined)
         }
         if let meeting = answeredMeeting, !meeting.delivered, OwnRequest.account(request.request) == request.account {
             if (try? await HomeInbox.deliverMeeting(id: meeting.id, request: request.request, place: meeting.place,
-                                                     transport: transport)) != nil {
+                                                     transport: transport, reads: reads)) != nil {
                 answeredMeeting?.delivered = true
             }
         }

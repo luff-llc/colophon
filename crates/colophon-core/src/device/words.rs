@@ -91,6 +91,17 @@ impl Reason {
             }
             .into(),
             Reason::UpdateRequired => format!("Update {app} to open your library"),
+            Reason::CannotFollow { .. } => {
+                format!("{app} can’t read the newest changes to your library")
+            }
+            Reason::AppAccessEnded { removed: true, .. } => {
+                let plain = format!("{app}’s access to your library was removed");
+                on(&plain, &plain)
+            }
+            Reason::AppAccessEnded { .. } => on(
+                &format!("{app}’s access to your library ended"),
+                &format!("{app}’s access to your library has ended"),
+            ),
             Reason::KeysUnavailable => format!("{app} can’t use {this}’s keys right now"),
             Reason::DeviceFull => format!("This {} is full", place.device),
             Reason::StorageUnavailable => format!("{app} couldn’t read its storage"),

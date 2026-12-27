@@ -20,6 +20,8 @@ sealed class LibraryFlowNotice {
     data object NotLetInYet : LibraryFlowNotice()
     /** The home did not answer (offline, or a network failure). */
     data object HomeNotAnswering : LibraryFlowNotice()
+    /** This app holds two libraries, and was removed from one: it can ask again once the person left one of them. */
+    data object LeaveOneLibraryFirst : LibraryFlowNotice()
     /** The home answered that it is busy; try again in a moment. */
     data object HomeBusy : LibraryFlowNotice()
     /** The change was made on this device but did not reach the home yet. */
@@ -119,8 +121,50 @@ sealed class LibraryFlowNotice {
     data object HomeCannotRemove : LibraryFlowNotice()
     /** The last key that changes keys can't be removed. */
     data object LastKey : LibraryFlowNotice()
+    /** The home [name] runs a version that can't read what this would write there: it has to be updated first. Nothing was changed. */
+    data class HomeNeedsUpdate(val name: String) : LibraryFlowNotice()
     data object CouldNotFinish : LibraryFlowNotice()
 }
+
+/** How far a device, app or agent follows the library. */
+sealed class LibraryFollowing {
+    /** It read everything. */
+    data object Current : LibraryFollowing()
+    /** It hasn't been here since the last change; nothing wrong is known, so say when it was last seen and never warn. */
+    data object Away : LibraryFollowing()
+    /** It keeps calling and gets no further, since [sinceMs] when known. */
+    data class Stopped(val sinceMs: Long?) : LibraryFollowing()
+    /** What came after asks for a newer version, since [sinceMs] when known. */
+    data class NeedsUpdate(val sinceMs: Long?) : LibraryFollowing()
+
+    internal companion object {
+        /** The worst row of member [id] (its app that follows least); null when no home has said. */
+        fun worst(readers: List<LibraryReader>, id: String): LibraryReader? =
+            readers.filter { !it.isKey && it.id == id }.maxByOrNull { when (it.follows) {
+                LibraryReader.Follows.CURRENT -> 0
+                LibraryReader.Follows.AWAY -> 1
+                LibraryReader.Follows.STUCK -> 2
+                LibraryReader.Follows.NEEDS_UPDATE -> 3
+            } }
+        fun of(row: LibraryReader): LibraryFollowing = when (row.follows) {
+            LibraryReader.Follows.CURRENT -> Current
+            LibraryReader.Follows.AWAY -> Away
+            LibraryReader.Follows.STUCK -> Stopped(row.sinceMs)
+            LibraryReader.Follows.NEEDS_UPDATE -> NeedsUpdate(row.sinceMs)
+        }
+        /** When key [id] last called a home, when one has said. */
+        fun lastSeen(readers: List<LibraryReader>, id: String): Long? = readers.filter { it.id == id }.maxOfOrNull { it.lastMs }
+    }
+}
+
+/** A change that waits for the person's word, because [who] couldn't follow the library after it. */
+data class LibraryLeavingBehind(val who: List<LibraryLeftBehind>)
+
+/**
+ * This app may no longer use its own part of the library, though the device is still in it. [removed]: someone took the
+ * access away; otherwise it ran out. [canGiveBack]: a key here can give it back ([DeviceLibraryFlow.giveOwnAccessBack]).
+ */
+data class LibraryOwnAccessEnded(val removed: Boolean, val sinceMs: Long?, val canGiveBack: Boolean)
 
 /** One key that opens the library, as a person would name it. */
 data class LibraryKey(
@@ -145,6 +189,8 @@ data class LibraryKey(
     val removingAtMs: Long? = null,
     /** The change that removes it does more than that: it is finished from the list of waiting changes ([DeviceLibraryFlow.finishChange]), not by removing the key again. */
     val isRemovedWithMore: Boolean = false,
+    /** When it was last used with a home, when one has said. */
+    val lastUsedMs: Long? = null,
     /** The device that held it, which was removed: whoever has that device can still use this key ([LibraryPageFacts.removedDeviceKeys]). */
     val removedDevice: String? = null,
     /** Only its name says that [removedDevice] held it: it is an older key, which names no holder. */
@@ -189,6 +235,10 @@ data class LibraryDevice(
     val suggests: List<String> = listOf(),
     /** When its access ends, if it was let in for a while. */
     val endsMs: Long? = null,
+    /** The worst of its apps, and that app's name when it said one; null when no home has said. */
+    val following: LibraryFollowing? = null,
+    val followingApp: String? = null,
+    val lastSeenMs: Long? = null,
     /** The key [keyId] is the only one that changes keys: it stays when the device goes. */
     val keyIsLastOwner: Boolean = false,
     /**
@@ -207,6 +257,9 @@ data class LibraryAccess(
     val suggests: List<String> = listOf(),
     val endsMs: Long? = null,
     val hasEnded: Boolean = false,
+    val following: LibraryFollowing? = null,
+    val followingApp: String? = null,
+    val lastSeenMs: Long? = null,
     /** The services it may sign for; null when this device can't list them. Empty once its access ended. */
     val services: List<ServiceTerms>? = listOf(),
     /** An agent gets more only from a review of what it has ([DeviceLibraryFlow.renewalReview]). */
@@ -297,6 +350,8 @@ data class DeviceAsking(
     val services: List<ServiceTerms> = listOf(),
     /** It also asks for something else Let In never gives: starting sessions of its own, importing or serving the library. */
     val asksForMore: Boolean = false,
+    /** An older version of the app that asks couldn't open this library, and its request can't say which version it is. */
+    val needsNewVersion: Boolean = false,
 ) {
     enum class Kind { DEVICE, APP, AGENT }
 }
@@ -387,6 +442,9 @@ data class LibraryPageFacts(
     val unsentItemsIfLeft: Int?,
     /** The parts this app can give access to. */
     val accessParts: List<String>,
+    /** Since when this app can't read the newest changes, once that has lasted an hour: say so and offer the update. */
+    val cannotFollowSinceMs: Long? = null,
+    val ownAccessEnded: LibraryOwnAccessEnded? = null,
     /** How this app's own key can become a key of the library; null when it is one, or its change waits. */
     val becomeKey: BecomeKey? = null,
     /** How the sync stands: `words.rowStatus` and `words.syncLine` say it. */

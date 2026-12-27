@@ -133,7 +133,7 @@ internal class DeviceLibraryShortCodes(private val flow: DeviceLibraryFlow, priv
     suspend fun deliver(request: ByteArray, library: String) {
         val open = answered?.takeIf { !it.delivered && it.library == library } ?: return
         try {
-            HomeInbox.deliverMeeting(open.meeting.id, request, open.meeting.place, transport = transport())
+            HomeInbox.deliverMeeting(open.meeting.id, request, open.meeting.place, reads = app().reads, transport = transport())
             open.delivered = true
         } catch (e: CancellationException) { throw e } catch (_: Exception) {}
     }

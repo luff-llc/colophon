@@ -132,6 +132,21 @@ pub fn day_text(iso: &str) -> String {
     colophon_core::v05::encoding::parse_date(iso).map_or_else(|| iso.to_string(), day)
 }
 
+/// This version can't read what a newer one wrote: since when, how old the copy here is, and
+/// what to do about it.
+pub fn not_following(since_ms: Option<i64>, as_of_ms: Option<i64>) -> String {
+    let since = since_ms.map_or("Now".into(), |at| format!("Since {}", when(at)));
+    let copy = match as_of_ms {
+        Some(at) => format!("What this computer shows is the library as of {}.", when(at)),
+        None => "What this computer shows may be old.".into(),
+    };
+    format!(
+        "{since}, this version of colophon ({}) can't read what a newer version wrote to the library. \
+         {copy} Install the newest colophon on this computer, then run `colophon sync`.",
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
 /// How long a wait is: `3 days`, `2 hours`, `15 minutes`, `40 seconds`.
 pub fn span(secs: u64) -> String {
     let (n, unit) = match secs {
@@ -166,6 +181,14 @@ pub fn reason(code: &str) -> Option<&'static str> {
         "outdated" => "Someone else changed this record first. Read it again before deciding.",
         "invalidPayload" => "That isn't in the shape this part of the library takes.",
         "malformed" => "That isn't something this program can read.",
+        "notReadByAll" => "An app or device on this library is too old for this, or hasn't said that it can \
+                      read it. Open and update each of them, then try again.",
+        "noHomeToSay" => "This library has no home, so nothing can tell whether another app here is too old for \
+                      this. Give it a home with `colophon home add`, then try again.",
+        "noListYet" => "The library's home hasn't said today which apps follow the library. Run `colophon sync` \
+                      and try again. If that doesn't help, the home needs an update first.",
+        "firstIsYours" => "The first one is yours to make, in an app. After that it can be suggested.",
+        "proposeOnly" => "An agent can only suggest this. Somebody who keeps the library says yes to it.",
         "awaitingApproval" => "This key is still waiting to be let in.",
         "notJoined" => "This computer has no key for that library yet.",
         _ => return None,

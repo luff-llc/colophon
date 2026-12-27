@@ -2,8 +2,9 @@
  * The devices that are in the library, each with what it may do, and removing one (Swift's `devices` and `removeDevice`).
  * A device that is also a key of the library loses its key with it, or a lost phone could still change the library.
  */
-import { SessionError } from './errors.js';
+import { LeavesBehindError, SessionError } from './errors.js';
 import type { LibraryFlow } from './library-flow.js';
+import type { LibraryKey } from './library-keys.js';
 import type { AccountMember } from './records.js';
 import type { ServiceTerms } from './types.js';
 import { glue } from './wasm.js';
@@ -57,8 +58,12 @@ export class LibraryDevices {
    * that the row doesn't have, nothing is done. A key that it only may hold stays, and the notice says to look in Keys.
    */
   async remove(shown: LibraryDevice): Promise<void> {
+    // Two changes. When the second one asks about someone it leaves behind, going ahead does only that one.
+    let left: LibraryKey | undefined;
     await this.flow.step(async () => {
-      const { flow, session } = this, device = this.rows.find(d => d.id === shown.id);
+      const { flow, session } = this;
+      if (left) return this.takeOutKey(left);
+      const device = this.rows.find(d => d.id === shown.id);
       if (!device || device.isThisDevice) throw new SessionError('invalidCommand');
       if (!flow.canChangeKeys) return flow.set({ notice: { kind: 'cannotChangeKeys' } });
       if (device.keyId !== shown.keyId || device.mayHoldKey !== shown.mayHoldKey || device.since !== shown.since) throw new SessionError('staleRevision');
@@ -66,14 +71,20 @@ export class LibraryDevices {
       if (!await flow.putOut(device.id)) return;
       if (device.mayHoldKey) return flow.set({ notice: { kind: 'deviceMayHoldKey', ...(device.name === undefined ? {} : { name: device.name }) } });
       if (!key) return;
-      try {
-        if (key.isLastOwner) throw new SessionError('invalidCommand');
-        await flow.keys.takeOut(key);
-      } catch {
-        // The device is out, its key is not: never "nothing changed".
-        flow.set({ notice: { kind: 'deviceKeyStays', key } });
-      }
+      left = key;
+      await this.takeOutKey(key);
     });
+  }
+  private async takeOutKey(key: LibraryKey): Promise<void> {
+    const { flow } = this;
+    try {
+      if (key.isLastOwner) throw new SessionError('invalidCommand');
+      await flow.keys.takeOut(key);
+    } catch (error) {
+      // The device is out, its key is not: never "nothing changed".
+      flow.set({ notice: { kind: 'deviceKeyStays', key } });
+      if (error instanceof LeavesBehindError) throw error;
+    }
   }
 
   /** @internal */
