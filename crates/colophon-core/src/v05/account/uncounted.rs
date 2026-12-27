@@ -5,6 +5,11 @@
 //! If they counted, this device alone would take a record far above the rest for one within the bound on clocks
 //! ([`crate::v05::records::Reach`]). Whatever it wrote next would lie above that one, and nobody else would count it
 //! until they had the old records too. So this device would have to hand those in, and nobody asked its person.
+//!
+//! In a library with a home, "nobody else" is what the homes list. Until a device has read that list, and for a record that
+//! reached it by a shared folder and no home yet, it counts less than others do. That ends with the listing, or once the
+//! device whose record rests on such a one has handed both in. In a library without a home nothing would end it, so there
+//! everything counts.
 use super::{Account, Changes};
 use crate::v05::live::{AtHome, ClockKey, DurableIndex};
 use crate::v05::records::Reach;

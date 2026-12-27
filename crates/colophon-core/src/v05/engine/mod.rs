@@ -66,8 +66,9 @@ pub struct EngineOptions {
     /// source whose genesis is another's is refused.
     pub account: String,
     /// The host's device-held 32-byte key for sealed state. It never leaves the engine:
-    /// `Debug` redacts it and no accessor returns it.
-    checkpoint_key: [u8; 32],
+    /// `Debug` redacts it and no accessor returns it. Boxed, so that moving the options or the
+    /// engine leaves no copy of it behind.
+    checkpoint_key: Box<[u8; 32]>,
     /// Namespaces this replica reads. Empty means every namespace.
     pub namespaces: Vec<String>,
     /// Records read and merged per batch (1..=65,536): one judgement per batch.
@@ -79,10 +80,13 @@ pub struct EngineOptions {
 }
 impl EngineOptions {
     /// Options for `account` with the device-held `checkpoint_key` and an empty module registry.
-    pub fn new(account: &str, checkpoint_key: [u8; 32]) -> Self {
+    pub fn new(account: &str, mut checkpoint_key: [u8; 32]) -> Self {
+        let mut held = Box::new([0; 32]);
+        held.copy_from_slice(&checkpoint_key);
+        checkpoint_key.zeroize();
         Self {
             account: account.to_string(),
-            checkpoint_key,
+            checkpoint_key: held,
             namespaces: Vec::new(),
             batch: 16_384,
             waiting: Default::default(),
@@ -798,7 +802,7 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut ix = Index::default();
         let mut stats = EngineStats::default();
-        let key = KeyCopy(options.checkpoint_key);
+        let key = KeyCopy(*options.checkpoint_key);
         let mut scope = options.namespaces.clone();
         scope.sort();
         scope.dedup();
@@ -2466,7 +2470,7 @@ impl<S: RecordSource> Engine<S> {
                     .into(),
             ));
         }
-        let key = KeyCopy(self.options.checkpoint_key);
+        let key = KeyCopy(*self.options.checkpoint_key);
         let verifier = self.account.export_persisted(&key.0, nonce_seed)?;
         // The header's index names the authority side only; the records are named by the memo chunks.
         let mut index: Vec<checkpoint::IndexEntry> = self

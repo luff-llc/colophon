@@ -50,3 +50,40 @@ fn the_next_one_goes_where_the_nearest_cannot_and_no_junk_takes_its_place() {
     let there: Vec<bool> = [&low, &high, &own].map(|(path, _)| sim.files.contains_key(path)).to_vec();
     assert_eq!(there, [true, false, true]);
 }
+
+/// Files that travel by a shared folder: every device judges them alike, whoever wrote what rests on the record of someone
+/// who is out. Without a home always, and with one once it has them.
+#[test]
+fn devices_with_the_same_files_count_the_same() {
+    for with_home in [false, true] {
+        let mut f = create(&["notes"]);
+        let home = with_home.then(|| appoint_home(&mut f));
+        let ids = [31, 32, 33].map(|seed| f.host.identity(seed));
+        for id in &ids {
+            admit(&mut f, id, "Device", "device", terms_for(&[("notes", "write")]), terms_for(&[("notes", "write")]));
+        }
+        let [gone, phone, third] = &ids;
+        let files = [record(&f, gone, 1_000), record(&f, phone, 1_900)];
+        let d = f.d.clone();
+        let removal = f.account.begin_end_member(gone, std::slice::from_ref(&d)).unwrap();
+        run(&mut f.account, &f.host, removal);
+        let mut sim = home.as_ref().map(|home| SimHome::new(&f, home, "https://home.example", NOW));
+        let verdicts = [phone, third].map(|me| {
+            let src = MemSource::new();
+            src.store_account(&f.account);
+            for (path, bytes) in &files {
+                src.put(path, bytes.clone());
+            }
+            let mut e = member_engine(&f, &f.host, &src, me, NOW);
+            if let (Some(home), Some(sim)) = (&home, &mut sim) {
+                for pass in 1..=2 {
+                    sync_pass(&mut e, &src, home, sim, &f.host, NOW + pass * 1_000);
+                }
+            }
+            e.account().verify_derivation().unwrap();
+            files.each_ref().map(|(path, _)| e.record_verdict(path).unwrap())
+        });
+        assert_eq!(verdicts[0], verdicts[1], "with a home: {with_home}");
+        assert_ne!(verdicts[0][1], "refused:clockJump");
+    }
+}

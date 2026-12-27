@@ -2089,7 +2089,8 @@ impl<S: RecordSource> Engine<S> {
     }
 
     /// Settle anew which records' clocks don't count here ([`Account::uncounted_now`]). A session that hands in all it
-    /// holds, others' records too, counts everything.
+    /// holds, others' records too, counts everything. So does every device of a library without a home: its files travel
+    /// by a shared folder or not at all, so whoever else is there holds the same ones and has to judge them alike.
     pub(super) fn settle_uncounted(&mut self, changes: &mut Changes) -> Result<()> {
         let auth = self.account.record_authority();
         let sends_all = match self.account.identity() {
@@ -2098,7 +2099,7 @@ impl<S: RecordSource> Engine<S> {
             }),
             _ => true,
         };
-        let uncounted = if sends_all {
+        let uncounted = if sends_all || self.exchange_homes().is_empty() {
             BTreeSet::new()
         } else {
             self.account.uncounted_now(&|path| self.exchange.homes.values().any(|h| h.remote.contains_key(path)))
