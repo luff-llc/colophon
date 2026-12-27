@@ -3,7 +3,7 @@ import type { LeftBehind, SessionError } from './errors.js';
 import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
-import type { AccountMember, CameSecond, Controller, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
+import type { AccountMember, CameSecond, Controller, ExchangeFault, HeldBack, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
 import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 import type { PushState } from './web-push.js';
@@ -302,13 +302,15 @@ export interface SessionNotices {
   vaultRetiring: boolean;
   /** Changes made on this device that lost to another device's, and what it wrote under them. */
   cameSecond?: CameSecond;
+  /** Changes made on this device that wait for older ones no home has. Say so: until then nobody has them, this device neither. */
+  heldBack: HeldBack[];
   /** Changes the homes refused (`ChangeRefused`) that were made after all. Nobody should make them again. Answered as `cameSecond` is. */
   madeAfterAll: LostChange[];
   /** The code with which the homes refused what this device does for the library by itself. It tries again a day later, when the library changes, or with `retryHeldOff`. */
   heldOff?: string;
 }
-export const emptyNotices: SessionNotices = { madeAfterAll: [], pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false };
-export const noticesFrom = (n: Notices, waiting: WaitingChange[], madeAfterAll: LostChange[], heldOff?: string): SessionNotices => ({ madeAfterAll, ...(heldOff !== undefined ? { heldOff } : {}), pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
+export const emptyNotices: SessionNotices = { madeAfterAll: [], pending: [], waiting: [], unseenActivations: [], noHome: false, owed: [], controllersWithoutSlot: [], vaultRetiring: false, heldBack: [] };
+export const noticesFrom = (n: Notices, waiting: WaitingChange[], madeAfterAll: LostChange[], heldOff?: string): SessionNotices => ({ madeAfterAll, ...(heldOff !== undefined ? { heldOff } : {}), pending: n.pending, waiting, unseenActivations: n.activations, noHome: n.noHome, owed: n.owed, controllersWithoutSlot: n.controllersWithoutSlot, vaultRetiring: n.vaultRetiring, heldBack: n.heldBack, ...(n.cameSecond ? { cameSecond: n.cameSecond } : {}) });
 
 export interface RouteState { home: string; label: string; registered: boolean; detail: string }
 /** The outcome of submitting a veto to every current home (§17.5). */

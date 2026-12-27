@@ -191,7 +191,8 @@ fn hands_in(removed: bool) {
     let mut writer = Engine::open(src.clone(), src.listing(), me, options, Some(&saved), at + 6 * SEC).unwrap();
     let steps = writer.begin_unlock_epochs();
     writer.finish_unlock_epochs(f.host.answer_epochs(&phone, steps)).unwrap();
-    assert_eq!(writer.record_verdict(&later.0).unwrap(), judged);
+    let far = "refused:clockJump";
+    assert_eq!(writer.record_verdict(&later.0).unwrap(), if removed { far } else { &judged });
     let faults = relay_pass(&mut writer, &src, &key.id, &mut RealRelay::new(&home), &f.host, at + 7 * SEC);
     assert!(faults.is_empty(), "{faults:?}");
     let own = MemSource::new();
@@ -201,11 +202,9 @@ fn hands_in(removed: bool) {
     assert!(faults.is_empty(), "{faults:?}");
     assert!(own.get(&later.0).is_some());
     assert_eq!(own.get(&early.0).is_some(), !removed);
-    if removed {
-        assert_eq!(reader.record_verdict(&later.0).unwrap(), "refused:clockJump");
-        return;
-    }
-    for (path, _) in [&early, &later] {
+    assert_eq!(reader.record_verdict(&later.0).unwrap(), writer.record_verdict(&later.0).unwrap());
+    if !removed {
+        let path = &early.0;
         assert_eq!(reader.record_verdict(path).unwrap(), writer.record_verdict(path).unwrap());
     }
 }

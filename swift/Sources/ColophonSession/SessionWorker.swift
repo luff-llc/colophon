@@ -1294,7 +1294,8 @@ actor SessionWorker {
             try refused.compactMap { try account.refusedStands(change: RefusedChange(seq: $0.seq, digest: $0.digest)) }
         }
         return SessionNotices(notices: Notices(pending: pending, activations: raw.activations.filter { !journal.seenActivations.contains($0.seq) }, owed: raw.owed,
-                                               controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond),
+                                               controllersWithoutSlot: raw.controllersWithoutSlot, vaultRetiring: raw.vaultRetiring, noHome: raw.noHome, cameSecond: raw.cameSecond,
+                                               heldBack: raw.heldBack),
                               waiting: waiting, mayCancelWaiting: ownerMayVeto, madeAfterAll: made,
                               heldOff: try await toldHeldOff(engine), stopsBringIn: bringIn, madeHere: waiting.isEmpty ? [] : changesMadeHere())
     }
