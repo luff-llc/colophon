@@ -95,6 +95,11 @@ import Observation
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
+    /// Whether the scheduler's exchange in progress brought something, and how many in a row did.
+    @ObservationIgnored private var syncBrought = false
+    @ObservationIgnored private(set) var syncsThatBrought = 0
+    /// The shortest wait before the exchange that follows one that brought something. Tests change it.
+    @ObservationIgnored var followingSync: Duration = .seconds(1)
     @ObservationIgnored private var plannedDue: Int64?
     /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
     @ObservationIgnored private var schedulerChain: Task<Void, Never>?
@@ -235,7 +240,7 @@ import Observation
     /// the folder once and reconciles only when it holds something the engine has not read, or the engine holds
     /// something not yet shown (`SessionWorker.refreshIfStale`). Any other phase takes the full refresh.
     /// `asking`: why the exchange that sends what this shows runs, as in `apply`.
-    private func refresh(coalescing: Bool, asking: JobTrigger = .write) async {
+    private func refresh(coalescing: Bool, asking: JobTrigger? = .write) async {
         guard !suspended, !Task.isCancelled else { return }
         let id = UUID(), lease = context, lockEpoch = lockGeneration
         refreshWaiters[id] = []
@@ -945,7 +950,7 @@ import Observation
         do {
             let (id, snapshot) = try await worker.veto(transition)
             guard canPublish(lease, generation) else { throw SessionError.staleRevision }
-            apply(snapshot)
+            apply(snapshot, own: true)
             digest = id
         } catch {
             if canPublish(lease, generation) { handleCommandError(error) }
@@ -965,7 +970,7 @@ import Observation
         do {
             apply(try await LeavingBehindWord.given(leaveBehind) {
                 try await worker.enactChange(id, keeping: keys, asSigned: asSigned)
-            })
+            }, own: true)
         } catch { handleCommandError(error); throw error }
         await syncNow()
     }
@@ -1305,9 +1310,9 @@ import Observation
         case .failed: false
         }
     }
-    /// `asking`: why another exchange runs for what this one brought (there may be something to send for it). The scheduler's
-    /// own exchange names a reason that nobody waits for, so exchanges that follow one another stay within its budget.
-    @discardableResult func sync(checking check: UnusedCheck? = nil, asking: JobTrigger = .write) async -> SyncOutcome {
+    /// `asking`: why another exchange runs for what this one brought (there may be something to send for it). Nil for the
+    /// scheduler's own exchange: it only notes that one should follow, and `syncPass` names the time.
+    @discardableResult func sync(checking check: UnusedCheck? = nil, asking: JobTrigger? = .write) async -> SyncOutcome {
         guard homesConfigured, !suspended, pausedBeforeHold == nil else { return .failed }
         // Passes never overlap: a caller waits for the pass in flight, then runs its own.
         let previous = syncChain
@@ -1332,7 +1337,7 @@ import Observation
         guard let read = await worker.noticesReadFromHome(), canPublish(lease, generation) else { return }
         if let onNoticesSynced { await onNoticesSynced(read) } else { unheardNotices = read }
     }
-    private func runSync(checking check: UnusedCheck?, asking: JobTrigger) async -> SyncOutcome {
+    private func runSync(checking check: UnusedCheck?, asking: JobTrigger?) async -> SyncOutcome {
         let lease = context, generation = lockGeneration
         await restore()
         guard canPublish(lease, generation) else { DeviceLibraryFlow.trace("sync: cannot publish, suspended \(suspended) phase \(phase)"); return .failed }
@@ -1413,18 +1418,18 @@ import Observation
     }
     /// The library's own keys a day's limit or an end of access left owed. They are not what this sync was for, so a
     /// failure doesn't fail it.
-    private func keepUp(_ lease: UUID, _ generation: UInt64, asking: JobTrigger) async {
+    private func keepUp(_ lease: UUID, _ generation: UInt64, asking: JobTrigger?) async {
         guard phase == .ready, canPublish(lease, generation) else { return }
         do {
             guard try await worker.keepUp() else { return }
             await refresh(coalescing: false, asking: asking)
-            requestSync(asking)
+            askForSync(asking)
         } catch {
             if canPublish(lease, generation) { lastError = error.localizedDescription }
         }
     }
     /// An exchange that failed after a folder hint was answered during it: the refresh that hint skipped runs now.
-    private func refreshOwed(asking: JobTrigger) async {
+    private func refreshOwed(asking: JobTrigger?) async {
         if await worker.owesRefresh { await refresh(coalescing: true, asking: asking) }
     }
 
@@ -1434,6 +1439,9 @@ import Observation
         guard syncOn else { return }
         let job = syncJob
         schedule { await $0.fire(job, reason) }
+    }
+    private func askForSync(_ reason: JobTrigger?) {
+        if let reason { requestSync(reason) } else { syncBrought = true }
     }
     /// Stops the background exchange. Local storage and the session keep working.
     public func stopSync() {
@@ -1484,21 +1492,34 @@ import Observation
     }
 
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
-    /// home says when something changed. Without one, the fallback poll, in the foreground only. A failure backs off
+    /// home says when something changed. Without one, the fallback poll, in the foreground only. One that brought something
+    /// is followed by another soon (`nextSync`), since there may be something to send for it. A failure backs off
     /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
-        let ok = await sync(asking: .homeEvent) != .failed
+        syncBrought = false
+        let ok = await sync(asking: nil) != .failed
         guard syncOn else { return .idle }
         if phase.isStopped { syncFailures = 0; return .idle }
         syncFailures = ok ? 0 : syncFailures + 1
         if ok {
+            syncsThatBrought = syncBrought ? syncsThatBrought + 1 : 0
+            let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
+            if syncBrought {
+                let next = Self.nextSync(after: syncsThatBrought, shortest: followingSync)
+                return .after(homesLive ? next : min(poll, next), inBackground: true)
+            }
             if homesLive { return .idle }
-            let poll = duties.pollInterval
-            return .after(min(poll, livePollCeiling ?? poll), inBackground: false)
+            return .after(poll, inBackground: false)
         }
         let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
         return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)
+    }
+
+    /// The wait before the exchange that follows the `count`th in a row that brought something: twice as long each time, up
+    /// to 64 times the shortest. A home that always has something new, or keys that never settle, ask about once a minute.
+    nonisolated static func nextSync(after count: Int, shortest: Duration) -> Duration {
+        shortest * (1 << min(6, max(0, count - 1)))
     }
 
     /// `record_due` when a transition comes due: the scheduler wakes the session at the soonest due time the notices
@@ -1609,11 +1630,11 @@ import Observation
     }
 
     /// `own`: a change made on this device, which asks for an exchange as a write even when a sync that ran meanwhile showed
-    /// it first. That sync asked as something nobody waits for.
-    private func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false, asking: JobTrigger = .write, own: Bool = false) {
+    /// it first: what that sync asks for waits its turn.
+    func apply(_ snapshot: SessionSnapshot, whileSuspended: Bool = false, asking: JobTrigger? = .write, own: Bool = false) {
         if own, homesConfigured { requestSync() }
         guard !suspended || whileSuspended, snapshot.revision >= revision else { return }
-        if !own, homesConfigured, snapshot.revision != revision || snapshot.phase != phase { requestSync(asking) }
+        if !own, homesConfigured, snapshot.revision != revision || snapshot.phase != phase { askForSync(asking) }
         let changed = Set(snapshot.namespaceRevisions.keys.filter { namespaceRevisions[$0] != snapshot.namespaceRevisions[$0] })
         let lost = !snapshot.usable
         let revisionBefore = revision
