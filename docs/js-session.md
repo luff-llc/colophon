@@ -219,10 +219,14 @@ for a later `syncNow`. It is for a caller that must not send what else waits, su
 `stopSync()` first: the background exchange sends everything, and while it runs `sendOnly` refuses.
 
 - **All or none.** When one of the records can't go, none goes: it says `notSent` with a `code`, the others `waiting`.
-- **Nothing is skipped over.** A record names the one its author wrote before it in the section. While that one waits here
-  and isn't listed, the record says `earlier` with the operation IDs in `needs`: list those too, or leave both.
+- **Nothing is skipped over.** While an earlier record of this device's in the section waits here
+  and isn't listed, a record says `earlier` with the operation IDs in `needs`: list those too, or leave both.
+  A record that the homes keep refusing therefore holds back every later one of its section here, until an ordinary exchange.
 - **`sent` is the home's word that it took the record**, not that anyone read it. `sentWithoutEffect` is kept apart: the home
   keeps the record and the library's rules give it none. After `noAnswer` the home may have it; send it again.
+- **The stop is the caller's to keep.** Restoring or joining the library again starts the background
+  exchange, which sends everything. And while nothing but `sendOnly` runs, a change of the library that waits for its home
+  is not recorded, and lapses five minutes after it was made: run `syncNow` when there is one.
 - `names` lists records it speaks of that still wait here, such as the suggestion that an answer answers.
 
 **However a pass ends that is not `Done`, it ends in `exchange_abort`:** a transport failure, an engine error, a bound,

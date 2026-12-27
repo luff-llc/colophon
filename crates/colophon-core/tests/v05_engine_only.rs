@@ -207,6 +207,51 @@ fn an_earlier_one_that_waits_is_named_and_none_goes() {
     assert!(!w.at_home(&apart));
 }
 
+/// The home has a gap already, as an ordinary pass leaves one where it refuses a record and takes the next. The names that
+/// records give of the one before lead to what the home has, and not to the one that waits.
+#[test]
+fn an_earlier_one_is_named_also_over_a_gap_at_the_home() {
+    let (mut w, _) = world();
+    let (one, two) = (w.follow("one"), w.follow("two"));
+    let refused = answer(422, &[], json!({"result": "refused:invalidPayload"}));
+    w.pass_with(vec![(one.clone(), refused)], vec![]);
+    assert!(!w.at_home(&one) && w.at_home(&two));
+    let three = w.follow("three");
+    w.only(&[&three]);
+    assert_eq!(w.pass(), (vec![], vec![]));
+    assert_eq!(w.state(&three), stays("earlier", &[&one]));
+}
+
+#[test]
+fn an_earlier_one_that_cannot_be_read_now_is_named_too() {
+    let (mut w, _) = world();
+    let (one, two) = (w.follow("one"), w.follow("two"));
+    let path = w.path(&one);
+    let bytes = w.src.get(&path).unwrap();
+    w.src.put(&path, b"other bytes".to_vec());
+    w.only(&[&two]);
+    assert_eq!(w.pass().0, Vec::<String>::new());
+    assert_eq!(w.state(&two), stays("earlier", &[&one]));
+    w.src.put(&path, bytes);
+    w.everything();
+    w.only(&[&one, &two]);
+    assert_eq!(w.pass().0.len(), 2);
+}
+
+/// A list is taken off also in the middle of a pass, and what else waits goes again.
+#[test]
+fn a_list_can_always_be_taken_off() {
+    let (mut w, _) = world();
+    let (this, apart) = (w.follow("this"), w.save("apart"));
+    w.only(&[&this]);
+    let home = w.s.home.clone();
+    let Step::Request(_) = w.e.exchange_next(&home).unwrap() else { panic!() };
+    w.everything();
+    w.e.exchange_abort(&home).unwrap();
+    w.pass();
+    assert!(w.at_home(&this) && w.at_home(&apart));
+}
+
 /// The owner changed the library on a computer whose files this device got, and no home has the change yet.
 #[test]
 fn a_change_of_the_library_is_never_sent_along() {
@@ -263,7 +308,6 @@ fn an_answer_that_never_came_is_told_apart_and_sending_again_does_no_harm() {
             step => panic!("{step:?}"),
         }
     }
-    assert!(w.e.exchange_everything(&home).is_err(), "a pass is under way");
     w.e.exchange_abort(&home).unwrap();
     assert_eq!(w.state(&this).0, SendState::NoAnswer);
     assert_eq!(w.pass(), (vec![], vec![]), "the list still holds");

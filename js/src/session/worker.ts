@@ -2161,7 +2161,12 @@ export class SessionWorker {
       });
       // A stopped account runs no exchange pass (spec §1 "A stop": it accepts no head and asks no call).
       if (this.isStopped(engine)) { result.stopped = true; break; }
-      if (only) { await this.gated(async () => { plain(engine.run(e => e.exchange_only(home.id, [...only.records]))); }); only.begun = true; }
+      // A list that an earlier exchange should have taken off holds back nothing of this one.
+      await this.gated(async () => {
+        plain(engine.run(e => e.exchange_everything(home.id)));
+        if (only) plain(engine.run(e => e.exchange_only(home.id, [...only.records])));
+      });
+      if (only) only.begun = true;
       const started = performance.now();
       const elapsed = (): number => performance.now() - started;
       const tooSlow = (): HomeProblem => ({ kind: 'tooSlow', seconds: Math.round(this.exchangeTimeMs / 1000) });
@@ -2228,7 +2233,11 @@ export class SessionWorker {
             let answer: HomeAnswer;
             try {
               if (delayed) { record(destination, delayed); answer = noPeerHead; }
-              else answer = await raceAbort(target.transport.send(outgoing, sending), sending);
+              else {
+                // Until the engine says more. A lock takes the engine, and what it knew, before it can.
+                if (request.method === glue.HttpMethod.Put) for (const r of only?.homes.find(h => h.home === home.id)?.records ?? []) if (request.url.endsWith(`-${r.id}.json`)) r.state = 'noAnswer';
+                answer = await raceAbort(target.transport.send(outgoing, sending), sending);
+              }
             } catch (error) {
               throwIfAborted(signal);
               if (deadline.signal.aborted) { stopped = tooSlow(); break homeLoop; }
@@ -2344,11 +2353,12 @@ export class SessionWorker {
   private async endOnly(engine: ColophonEngine, home: string, only: OnlyThese): Promise<void> {
     await this.gated(async () => {
       if (engine.isLocked) return;
-      const records = JSON.parse(engine.run(e => e.exchange_only_sent_json(home))) as RecordSend[];
-      const sent = only.homes.find(h => h.home === home);
-      if (sent) sent.records = only.records.flatMap(id => records.filter(r => r.id === id));
-      plain(engine.run(e => e.exchange_everything(home)));
-    }).catch(() => { /* gone: the next open has no list */ });
+      try {
+        const records = JSON.parse(engine.run(e => e.exchange_only_sent_json(home))) as RecordSend[];
+        const sent = only.homes.find(h => h.home === home);
+        if (sent) sent.records = only.records.flatMap(id => records.filter(r => r.id === id));
+      } finally { plain(engine.run(e => e.exchange_everything(home))); }
+    }).catch(() => { /* the engine is gone, and its list with it; every exchange starts by taking a list off */ });
   }
 
   /** Abandons the pass in flight with `home`. Never throws: a locked or discarded engine has nothing to abandon. */

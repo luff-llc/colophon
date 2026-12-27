@@ -67,7 +67,8 @@ pub struct RecordSend {
     /// For `NotSent`: `earlier` (records of this device in the section that wait, in `needs`), `clock` (records by others
     /// that only this device has, in `needs`), `libraryChange` (it stands on a change of the library that the home
     /// lacks), `cameSecond` (it waits for the person's answer to such a change), `file` (the home may lack its file),
-    /// `notAllowed`, `noEffect` (the library's rules give it none here) or `unreadable`. For `Refused` and
+    /// `notAllowed`, `noEffect` (the library's rules give it none here), `conflict` (the home has other bytes in its place), `homeFull`
+    /// (the home takes no more of this writer's today) or `unreadable`. For `Refused` and
     /// `SentWithoutEffect` the home's code, or its HTTP status.
     pub code: Option<String>,
     /// The home's own words, not checked.
@@ -164,12 +165,13 @@ impl<S: RecordSource> Engine<S> {
         Ok(())
     }
 
-    /// The passes with `home` send everything again. Refused while one is under way: finish it, or call
-    /// [`Engine::exchange_abort`] first.
+    /// The passes with `home` send everything again, one that is under way included. Taking the list off never fails for
+    /// want of a better moment: a list left behind would keep everything else here without a word.
     pub fn exchange_everything(&mut self, home: &str) -> Result<()> {
-        let h = self.home_mut(home);
-        require(h.phase == Phase::Head && h.queue.is_empty() && h.inflight.is_none() && h.awaiting.is_none(), "a pass with this home is under way")?;
-        h.only = None;
+        self.check_ready()?;
+        if let Some(h) = self.exchange.homes.get_mut(home) {
+            h.only = None;
+        }
         Ok(())
     }
 
@@ -225,7 +227,8 @@ impl<S: RecordSource> Engine<S> {
     /// The paths to send, in the order they were written. Empty when one of the list can't go.
     fn judge_only(&mut self, home: &str, endpoint: &str, remote: &BTreeMap<String, String>, only: &mut Only) -> Result<Vec<String>> {
         for (path, r) in only.records.iter_mut().filter(|(_, r)| !r.state.answered()) {
-            let there = remote.contains_key(path);
+            let same = |sha: &String| self.ix.have.get(path).is_none_or(|h| crate::v05::engine::hex(&h.sha) == *sha);
+            let there = remote.get(path).is_some_and(same);
             r.state = if there { SendState::AlreadyThere } else { SendState::Waiting };
             (r.code, r.needs, r.names) = (None, Vec::new(), Vec::new());
         }
@@ -235,7 +238,7 @@ impl<S: RecordSource> Engine<S> {
         }
         let mut waits = self.local_paths(false);
         waits.retain(|p| clock_key(p).is_some() && !remote.contains_key(p) && !go.contains(p));
-        let chains = self.waiting_chains(&go, &waits);
+        let earlier = self.earlier_ones(&go, &waits);
         let clocks = self.clocks_of_others(home, endpoint, &go, &waits);
         let held = self.account.held_records();
         let prefix = self.refused_authority_prefix(home);
@@ -243,7 +246,7 @@ impl<S: RecordSource> Engine<S> {
         let waiting: BTreeSet<String> = waits.iter().filter_map(|p| id_of(p)).collect();
         let mut stays = false;
         for path in &go {
-            let why = self.why_not(home, endpoint, path, (&held, prefix.as_ref()), (&chains, &clocks), &said)?;
+            let why = self.why_not(home, endpoint, path, (&held, prefix.as_ref()), (&earlier, &clocks), &said)?;
             if let (Some((code, needs)), Some(r)) = (why, only.records.get_mut(path)) {
                 (r.state, r.code, r.needs) = (SendState::NotSent, Some(code.into()), needs);
                 stays = true;
@@ -263,12 +266,15 @@ impl<S: RecordSource> Engine<S> {
         endpoint: &str,
         path: &str,
         (held, prefix): (&HeldRecords, Option<&crate::v05::history::State>),
-        (chains, clocks): (&Needs, &Needs),
+        (earlier, clocks): (&Needs, &Needs),
         said: &BTreeMap<String, (String, Value)>,
     ) -> Result<Option<Stays>> {
         let stays = |code| Ok(Some((code, Vec::new())));
         if !self.can_push_path(endpoint, &format!("/records/{path}")) {
             return stays("notAllowed");
+        }
+        if self.exchange.homes[home].remote.contains_key(path) {
+            return stays("conflict");
         }
         let Some((bytes, _)) = self.exchange_record(path) else {
             return stays("unreadable");
@@ -285,56 +291,49 @@ impl<S: RecordSource> Engine<S> {
         if header.authority > self.exchange.homes[home].acked || self.record_waits_for_authority(home, &bytes, prefix) {
             return stays("libraryChange");
         }
-        if let Some(needs) = chains.get(path).filter(|n| !n.is_empty()) {
+        if let Some(needs) = earlier.get(path).filter(|n| !n.is_empty()) {
             return Ok(Some(("earlier", needs.clone())));
         }
         if let Some(needs) = clocks.get(&header.namespace).filter(|n| !n.is_empty()) {
             return Ok(Some(("clock", needs.clone())));
         }
-        if said.get(path).map_or(Ok(false), |it| self.lacks_file(home, &header.namespace, it))? {
+        if self.spares(home, path, &bytes) {
+            return stays("homeFull");
+        }
+        // What it says can't be opened here now, so whether it names a file isn't known.
+        let Some(it) = said.get(path) else {
+            return stays("unreadable");
+        };
+        if self.lacks_file(home, &header.namespace, it)? {
             return stays("file");
         }
         Ok(None)
     }
 
-    /// For each path of `go`, the records of the same author and section that wait, aren't listed, and come before it
-    /// over the names that records give of the one before.
-    fn waiting_chains(&mut self, go: &[String], waits: &[String]) -> BTreeMap<String, Vec<String>> {
+    /// For each path of `go`, this device's own records in the section that wait, aren't listed and have a lower clock.
+    /// By the clocks and not by the names that records give of the one before: those can't be followed past a record that
+    /// the home has already, or that can't be read just now. A retained live copy is no part of the chain (§9.5).
+    fn earlier_ones(&mut self, go: &[String], waits: &[String]) -> Needs {
         let me = self.account.identity().id().to_string();
         let sections: BTreeSet<String> = go.iter().filter_map(|p| clock_key(p)).map(|(ns, _)| ns).collect();
-        let near = |p: &&String| clock_key(p).is_some_and(|(ns, key)| key.1 == me && sections.contains(&ns));
-        // By digest: the path, the one before, and whether it is listed.
-        let mut chain: BTreeMap<String, (String, Option<String>, bool)> = BTreeMap::new();
-        let mut from: BTreeMap<String, String> = BTreeMap::new();
-        let all: Vec<(String, bool)> =
-            go.iter().map(|p| (p.clone(), true)).chain(waits.iter().filter(near).map(|p| (p.clone(), false))).collect();
-        for (path, listed) in all {
-            let Some((bytes, _)) = self.exchange_record(&path) else { continue };
-            let Ok((header, _)) = OperationHeader::parse(&bytes) else { continue };
-            let digest = crate::v05::encoding::digest(&header.body);
-            if listed {
-                from.insert(path.clone(), digest.clone());
+        let mut mine: BTreeMap<String, Vec<(u64, String)>> = BTreeMap::new();
+        for path in waits {
+            let Some((ns, (clock, author, id))) = clock_key(path) else { continue };
+            if author != me || !sections.contains(&ns) {
+                continue;
             }
-            chain.insert(digest, (path, header.previous, listed));
-        }
-        let mut out = BTreeMap::new();
-        for (path, digest) in from {
-            let mut needs = Vec::new();
-            let mut seen = BTreeSet::new();
-            let mut at = chain.get(&digest).and_then(|c| c.1.clone());
-            while let Some((before, next, listed)) = at.as_ref().and_then(|d| chain.get(d)) {
-                if !seen.insert(before.clone()) {
-                    break;
-                }
-                if !listed {
-                    needs.extend(id_of(before));
-                }
-                at = next.clone();
+            let header = self.exchange_record(path).and_then(|(bytes, _)| OperationHeader::parse(&bytes).ok());
+            if header.is_none_or(|(h, _)| h.live.is_none()) {
+                mine.entry(ns).or_default().push((clock, id));
             }
-            needs.reverse();
-            out.insert(path, needs);
         }
-        out
+        mine.values_mut().for_each(|all| all.sort_unstable());
+        let of = |path: &String| {
+            let (ns, (clock, ..)) = clock_key(path)?;
+            let before = mine.get(&ns)?.iter().filter(|(c, _)| *c < clock).map(|(_, id)| id.clone());
+            Some((path.clone(), before.collect()))
+        };
+        go.iter().filter_map(of).collect()
     }
 
     /// For each section of `go`, the records by others that wait here and that this device's own there are measured from.

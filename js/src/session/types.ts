@@ -362,8 +362,9 @@ export interface RecordSend {
   /**
    * For `notSent`: `earlier` (records this device wrote before it in the section wait too, in `needs`), `clock` (records by
    * others that only this device has, in `needs`), `libraryChange` (it stands on a change of the library the home lacks),
-   * `cameSecond` (it waits for the person's answer to such a change), `file` (the home may lack its file), `notAllowed`,
-   * `noEffect` or `unreadable`. For `refused` and `sentWithoutEffect`: the home's code, or its HTTP status.
+   * `cameSecond` (it waits for the person's answer to such a change), `file` (the home may lack its file), `conflict` (the
+   * home has other bytes in its place), `homeFull` (the home takes no more of this writer's today), `notAllowed`, `noEffect` or
+   * `unreadable`. For `refused` and `sentWithoutEffect`: the home's code, or its HTTP status.
    */
   code?: string;
   /** The home's own words, not checked. */
