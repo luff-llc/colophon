@@ -367,9 +367,25 @@ async function main(): Promise<void> {
     try { await library.session!.syncNow(); } finally { globalThis.fetch = real; }
     assert(over.some(line => line.startsWith('Not synced since ') && line.includes('Your home isn’t working right now.')), () => over.join(' | '));
     assert(await settle({ session: library.session! }) && !over.some(line => line.includes('Not synced')), () => over.join(' | '));
+    // Its home's word: access that ran out is no removal, and a removal holds until the home takes this browser's calls again.
+    const refusing = async (result: string): Promise<void> => {
+      const { fetch } = globalThis;
+      globalThis.fetch = Object.assign(async () => new Response(JSON.stringify({ result }), { status: 403 }), { preconnect: () => {} });
+      try { await library.session!.syncNow(); } finally { globalThis.fetch = fetch; }
+    };
+    const drawn = views.length;
+    await refusing('refused:expired');
+    equal(views.length, drawn, 'access that ran out is no removal');
+    opened = false;
+    await refusing('refused:revoked');
+    equal(views.at(-1)!.title, 'This browser was removed from your library', 'the home says so');
+    globalThis.fetch = Object.assign(async () => { throw new TypeError('Failed to fetch'); }, { preconnect: () => {} });
+    try { await library.session!.syncNow(); } finally { globalThis.fetch = real; }
+    assert(!opened && views.at(-1)!.id === 'library.denied', 'no answer changes nothing');
+    assert(await settle({ session: library.session! }) && opened, 'the home takes it again: the library shows');
     await owner.session.revoke(library.session!.memberId!);
     assert(await settle(owner), () => owner.describe());
-    for (let n = 0; n < 40 && views.at(-1)!.id !== 'library.denied'; n++) { await library.session!.syncNow(); await sleep(100); }
+    for (let n = 0; n < 40 && library.session!.phase.kind !== 'denied'; n++) { await library.session!.syncNow(); await sleep(100); }
     const denied = await at('library.denied');
     const late = await library.write(change('late'));
     press(denied, 'library.rejoin');
@@ -671,6 +687,68 @@ async function main(): Promise<void> {
       equal((await databases()).join(), '', 'the key is gone, and no tab made any of it again');
       equal(localStorage.getItem(`${prefix}.discarded`), null, 'nothing is left to delete');
     } finally { held?.close(); await one.close(); await two?.close(); await flow.close(); owner.close(); localStorage.removeItem(`${prefix}.library`); }
+  });
+
+  await run('a browser that was removed says so in every tab, says what was never sent, and asks again with a new key that opens the library', async () => {
+    const port = await host.freePort();
+    const relay = await RelayHome.make({ ...host, freePort: async () => port }, host.local(port));
+    // The history is the members' own, so the home only refuses the calls of a browser that was removed.
+    const owner = await Device.make({ homes: [{ endpoint: `${relay.base}/`, transport: relay.transport(),
+      request: async account => { await relay.start(account, []); return relay.memberRequest(account); } }] });
+    await owner.session.create();
+    assert(await settle(owner), () => owner.describe());
+    const prefix = `removed-${crypto.randomUUID().slice(0, 8)}`, key = `${prefix}.library`;
+    const kept = () => JSON.parse(localStorage.getItem(key)!) as { id: string; account: string; home: string };
+    localStorage.setItem(key, JSON.stringify({ id: crypto.randomUUID(), account: owner.session.libraryId, home: relay.base }));
+    /** Lets in the browser that shows `request`; its member ID. */
+    const letIn = async (request: string): Promise<string> => {
+      const { request: asking, pairing } = await owner.session.scanRequest(Uint8Array.from(atob(request.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0)));
+      const before = new Set(owner.session.members.map(m => m.id));
+      await owner.session.approve(asking, pairing);
+      assert(await settle(owner), () => owner.describe());
+      return owner.session.members.find(m => !before.has(m.id))!.id;
+    };
+    const one = await LibraryTab.open(control, prefix, 'one');
+    let two: LibraryTab | undefined;
+    try {
+      const first = await one.at('join.waiting'), member = await letIn(first.request!);
+      one.press('join.check');
+      await one.at('content');
+      two = await LibraryTab.open(control, prefix, 'two');
+      await two.at('content');
+      one.sync();
+      await sleep(1000);
+
+      await owner.session.revoke(member);
+      assert(await settle(owner), () => owner.describe());
+      one.sync();
+      const removed = await one.at('library.denied');
+      equal(removed.title, 'This browser was removed from your library', 'the title');
+      assert(removed.lines[0]!.startsWith('Your home says that another device removed this browser.'), () => removed.lines.join(' | '));
+      equal(removed.actions.join(), 'library.rejoin,library.problem.leave', 'the ways on');
+      await two.at('library.denied');
+      const attempt = kept(), { load } = one;
+
+      // Nothing that was never sent goes without a word.
+      one.write('late');
+      await one.at('library.denied', view => view.lines.some(line => line.startsWith('One change waits')));
+      one.press('library.rejoin');
+      assert((await one.at('library.startOver')).lines[0]!.startsWith('One change waits'), () => JSON.stringify(one.view));
+      one.press('library.startOver.cancel');
+      await one.at('library.denied');
+      equal(kept().id, attempt.id, 'nothing was dropped');
+      one.press('library.rejoin');
+      await one.at('library.startOver');
+      one.press('library.startOver.confirm');
+
+      const again = await one.at('join.waiting', view => view.request !== undefined);
+      assert(again.request !== first.request && one.load !== load, 'a new request');
+      equal((await two.at('join.waiting')).request, again.request, 'the same one in both tabs');
+      equal(kept().account, attempt.account, 'to the same library');
+      const next = await letIn(again.request!);
+      assert(next !== member, 'with a new key');
+      for (const tab of [one, two]) { tab.press('join.check'); await tab.at('content'); }
+    } finally { await one.close(); await two?.close(); owner.close(); localStorage.removeItem(key); }
   });
 
   await run('a page that Back brings back goes on only with the library that is still kept', async () => {

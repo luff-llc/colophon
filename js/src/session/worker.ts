@@ -718,11 +718,14 @@ export class SessionWorker {
       if (this.lockedFlag) throw new SessionError('notReady');
       if (this.accountId !== undefined && this.accountId !== account) throw new SessionError('destinationChanged');
       const path = `join-${account}.request`;
-      const held = await this.configuration.privateStore.read(path);
-      if (held) return held;
-      const raw = await this.ownRequestBytes(account, signal, records);
-      await this.configuration.privateStore.write(path, raw);
-      return raw;
+      // Tabs that ask at once, as after Ask Again in one of them, show and send one request.
+      return withExclusiveLock(`colophon:${path}`, async () => {
+        const held = await this.configuration.privateStore.read(path);
+        if (held) return held;
+        const raw = await this.ownRequestBytes(account, signal, records);
+        await this.configuration.privateStore.write(path, raw);
+        return raw;
+      });
     });
   }
 

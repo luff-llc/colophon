@@ -17,11 +17,11 @@ import { canLeave, libraryProblem, problemFor, triesAgain, type LibraryProblem }
 import { LetInWords, LibraryFlowWords, when } from './library-words.js';
 import { findHostedLibrary, type LookupFailure, type PurchaseProof } from './locate.js';
 import { LibraryOutbox, type OutboxItem, type OutboxTicket } from './outbox.js';
-import { reasonWords } from './reasons.js';
+import { reasonWords, removedAtHome } from './reasons.js';
 import { ColophonSession } from './session.js';
 import { attachPageEvents, LibraryScheduler } from './scheduler.js';
 import { MeetingPlace, ShortCode } from './short-code.js';
-import { librarySyncStatus } from './sync-status.js';
+import { librarySyncStatus, type LibrarySyncStatus } from './sync-status.js';
 import { FetchHomeTransport, type HomeTransport } from './transport.js';
 import type { DomainCommand } from './types.js';
 import { glue, init, isAccountFault } from './wasm.js';
@@ -141,6 +141,8 @@ interface Locator {
   compared?: string;
   /** The home answered for this library before, so a 404 from it now means that it no longer has it. */
   reached?: true;
+  /** The home says that this browser was removed, and hasn't taken its calls since. */
+  removed?: boolean;
 }
 /** How long the first screen waits for the other tabs to close a library that was left. */
 const TABS_CLOSE_WITHIN_MS = 2000;
@@ -331,7 +333,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       if (value && typeof value.id === 'string' && typeof value.account === 'string' && typeof value.home === 'string' && !discardedAttempts().includes(value.id)) {
         return { id: value.id, account: value.account, home: value.home, asked: typeof value.asked === 'number' ? value.asked : undefined,
           ...(typeof value.from === 'string' ? { from: value.from } : {}), ...(typeof value.meeting === 'string' ? { meeting: value.meeting } : {}),
-          ...(value.delivered === true ? { delivered: true as const } : {}), ...(value.byCode === true ? { byCode: true as const } : {}), ...(typeof value.compared === 'string' ? { compared: value.compared } : {}), ...(value.reached === true ? { reached: true as const } : {}) };
+          ...(value.delivered === true ? { delivered: true as const } : {}), ...(value.byCode === true ? { byCode: true as const } : {}), ...(typeof value.compared === 'string' ? { compared: value.compared } : {}), ...(value.reached === true ? { reached: true as const } : {}), ...(value.removed === true ? { removed: true } : {}) };
       }
     } catch { /* An unreadable entry is the same as none. */ }
     return undefined;
@@ -425,18 +427,20 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
   /** The way on where waiting can't help. */
   const leaveThis = (locator: Locator, back: () => void, stop?: () => void) =>
     action(words.leaveThis, () => { void discardAsking(locator, back, stop); }, 'plain', 'library.problem.leave');
+  const reload = () => action(words.reload, () => location.reload(), 'prominent', 'library.reload');
   /** What the person can do about `problem`, `again` being Try Again. */
   const problemActions = (problem: LibraryProblem, again: WebLibraryAction, locator: Locator, back: () => void, stop?: () => void): WebLibraryAction[] =>
-    problem.kind === 'updateRequired' ? [action(words.reload, () => location.reload(), 'prominent', 'library.reload')]
+    problem.kind === 'updateRequired' ? [reload()]
       : problem.kind === 'testLibraryEnded' ? [leaveThis(locator, back, stop)]
       // A key that this browser no longer has never comes back.
       : problem.kind === 'keysUnavailable' ? [again, startOver(locator, back, stop)]
       : canLeave(problem) ? [again, leaveThis(locator, back, stop)] : [again];
 
-  /** Asks the same library again with a new key and request: the old one stays declined, or ended. */
-  const askAgain = (locator: Locator, back: () => void, stop: () => void) =>
+  /** Asks the same library again with a new key and request: the old one stays declined, or ended. `first` runs before the old one goes. */
+  const askAgain = (locator: Locator, back: () => void, stop: () => void, open?: () => boolean, first?: () => Promise<unknown>) =>
     action(words.askAgain, () => {
-      void discardAsking(locator, back, stop, undefined, () => {
+      void discardAsking(locator, back, stop, open, async () => {
+        await first?.();
         // Another tab went on without this one: this page shows what it left.
         if (savedLocator()?.id !== locator.id) return location.reload();
         // A check compared before was the earlier request's, so the new one's is compared again.
@@ -656,6 +660,23 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     let status: HTMLElement | undefined;
     // The question before starting over stays until it is answered.
     let asking = false;
+    let synced = session.state.lastSyncedMs;
+    /**
+     * Keeps the home's word that this browser was removed, for every tab and the next load, until an exchange works again. It is
+     * no proof, so nothing is deleted by it.
+     */
+    const heedHome = () => {
+      const removed = removedAtHome(session.state), worked = session.state.lastSyncedMs !== synced;
+      synced = session.state.lastSyncedMs;
+      if (removed === (here?.removed ?? false) || !removed && !worked) return;
+      try { note(locator, { removed }); } catch { /* this page knows it all the same */ }
+    };
+    /** Removed, by the library's own history or its home's word. Access that only ran out is neither: it can be given again. */
+    const removal = (): 'verified' | 'homeSays' | undefined => {
+      const { phase, members, memberId } = session.state;
+      if (phase.kind === 'denied' && members.some(m => m.id === memberId && m.revokedAt !== undefined)) return 'verified';
+      return here?.removed && (phase.kind === 'denied' || session.hasUsableContent) ? 'homeSays' : undefined;
+    };
     // The Library section is one element the app places; its insides are drawn again when anything on it changes.
     const pageRoot = document.createElement('div');
     pageRoot.dataset.testid = 'library.page';
@@ -726,10 +747,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       } catch { /* the private store didn't answer; the next change of fate reads it again */ } finally { reading = false; }
     };
     /** What keeps the library from syncing, unless the gate says it. */
-    const syncLines = (gateStatus?: string): string[] => {
-      const status = librarySyncStatus(session.state, session.homesConfigured);
-      return gateStatus || status.kind === 'synced' || status.kind === 'notYet' ? [] : [flowWords.syncLine(status)].filter(line => line !== undefined);
-    };
+    const syncLines = (status: LibrarySyncStatus, gateStatus?: string): string[] =>
+      gateStatus || status.kind === 'synced' || status.kind === 'notYet' ? [] : [flowWords.syncLine(status)].filter(line => line !== undefined);
     const heldLines = (syncSaid: boolean): string[] => {
       const lines = (items: OutboxItem[], count: (n: number) => string): string[] => {
         const why = items[0]?.why;
@@ -749,7 +768,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
     const act = (gateAction: GateAction): (() => void) | undefined => {
       switch (gateAction) {
         case 'retry': case 'unlock': case 'checkAgain': return () => { void performGateAction(session, gateAction); };
-        case 'rejoin': case 'cancelPairing': return () => { asking = true; void discardAsking(locator, () => { asking = false; render(); }, () => library.close(), () => gateContent(session.state, session.hasUsableContent).kind === 'content',
+        case 'rejoin': case 'cancelPairing': return () => { asking = true; void discardAsking(locator, () => { asking = false; render(); }, () => library.close(), () => removal() === undefined && gateContent(session.state, session.hasUsableContent).kind === 'content',
           // The homes and the browser forget its push address first; that never takes long, nor fails.
           () => { void session.push.forget().then(() => discard(locator, () => library.close())); }); };
         // Making a library and choosing one are the apps' on a device; a browser only joins.
@@ -761,8 +780,20 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       return run ? [action(GateActionWords[gateAction], run, gateAction === 'retry' || gateAction === 'unlock' ? 'prominent' : 'plain', `library.${gateAction}`)] : [];
     });
     const render = () => {
+      heedHome();
       if (asking) return;
       const gate = gateContent(session.state, session.hasUsableContent);
+      const removed = gate.kind === 'content' || gate.id === 'library.denied' ? removal() : undefined;
+      if (removed) {
+        content?.dispose();
+        content = undefined;
+        status = undefined;
+        const { title, lines } = flowWords.removed(removed === 'homeSays');
+        const again = askAgain(locator, () => { asking = false; render(); }, () => library.close(), () => removal() === undefined, () => session.push.forget());
+        const waits = held.filter(item => item.fate.kind !== 'refused').length;
+        return screen({ id: 'library.denied', tone: 'ended', title, lines: [...lines, waits ? words.changesWaiting(waits) : ''],
+          actions: [{ ...again, id: 'library.rejoin', run: () => { asking = true; again.run(); } }, { ...leaveThis(locator, render), run: act('rejoin')! }] });
+      }
       if (gate.kind !== 'content') {
         content?.dispose();
         content = undefined;
@@ -779,8 +810,8 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
           actions: actions(gate.actions), ...(gate.detail ? { detail: gate.detail } : {}) });
         return;
       }
-      const sync = syncLines(gate.status);
-      const next = renderer.status({ lines: [gate.status ?? '', ...sync, ...heldLines(sync.length > 0), ...dateLines()].filter(Boolean), actions: [...actions(gate.actions), ...heldActions()] });
+      const syncStatus = librarySyncStatus(session.state, session.homesConfigured), sync = syncLines(syncStatus, gate.status);
+      const next = renderer.status({ lines: [gate.status ?? '', ...sync, ...heldLines(sync.length > 0), ...dateLines()].filter(Boolean), actions: [...actions(gate.actions), ...(syncStatus.kind === 'updateNeeded' ? [reload()] : []), ...heldActions()] });
       next.dataset.testid = 'library.status';
       if (!content) {
         content = options.content(session, handle);
@@ -798,6 +829,7 @@ export async function mountWebLibrary(main: HTMLElement, options: WebLibraryOpti
       }
     };
     session.subscribe(render);
+    changedElsewhere = render;
     library.outbox.subscribe(() => { void readHeld(); });
     render();
     void readHeld();
