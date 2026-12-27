@@ -39,6 +39,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "reading.saved": "saved articles"
         case "reading.books": "books"
         case "notes": "notes"
+        case "journal": "journal"
         case "connections": "connections"
         case "library": "app settings"
         case "library.purchases": "purchases"

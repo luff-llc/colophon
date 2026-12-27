@@ -752,6 +752,7 @@ class LibraryFlowWords(
             "reading.saved" -> "saved articles"
             "reading.books" -> "books"
             "library" -> "app settings"
+            "journal" -> "journal"
             "library.tiers" -> "access tiers"
             else -> namespace.substringAfterLast('.').replace('_', ' ')
         }

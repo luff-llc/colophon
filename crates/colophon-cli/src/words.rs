@@ -43,6 +43,7 @@ pub fn part(namespace: &str) -> String {
         "reading.saved" => "saved articles",
         "reading.books" => "books",
         "notes" => "notes",
+        "journal" => "journal",
         "connections" => "connections",
         "library" => "app settings",
         "library.purchases" => "purchases",

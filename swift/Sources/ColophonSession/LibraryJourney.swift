@@ -170,6 +170,7 @@ public enum LibraryJourneyWords {
         case "library.devices": "device settings"
         case "connections": "connections"
         case "reading.projects": "reading projects"
+        case "journal": one ? "journal record" : "journal records"
         case "library.purchases": "purchases"
         default: namespace
         }

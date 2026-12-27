@@ -48,13 +48,19 @@ pub const LIBRARY: &str = "library";
 /// them (`colophon namespace add NAME`). Never by default: a new part changes the
 /// library's rules, and no library should get one from an update to an app that doesn't use it.
 /// One name a line, in order, so that apps can be added side by side.
-pub const APP_PARTS: &[&str] = &[];
+pub const APP_PARTS: &[&str] = &[
+    "journal",
+];
 
 /// Every catalog namespace.
-pub const ALL: [CatalogNamespace; 8] = [
+pub const ALL: [CatalogNamespace; 9] = [
     CatalogNamespace {
         namespace: "connections",
         kinds_json: include_str!("../../../kinds/connections.kinds.json"),
+    },
+    CatalogNamespace {
+        namespace: "journal",
+        kinds_json: include_str!("../../../kinds/journal.kinds.json"),
     },
     CatalogNamespace {
         namespace: LIBRARY,

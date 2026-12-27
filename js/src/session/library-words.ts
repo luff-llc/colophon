@@ -24,7 +24,7 @@ export const andList = (names: readonly string[]): string => lists.format(names)
 export const sentenceCase = (text: string): string => text.slice(0, 1).toUpperCase() + text.slice(1);
 
 const PARTS: Record<string, string> = {
-  'listening.podcasts': 'podcasts', 'reading.saved': 'saved articles', 'reading.books': 'books', notes: 'notes', connections: 'connections',
+  'listening.podcasts': 'podcasts', 'reading.saved': 'saved articles', 'reading.books': 'books', notes: 'notes', journal: 'journal', connections: 'connections',
   library: 'app settings', 'library.purchases': 'purchases', 'library.names': 'names', 'library.tiers': 'access tiers', 'reading.projects': 'reading projects',
 };
 /** A part of the library as a person names it, mid-sentence. One this list doesn't know shows its own name by the core's rule for names, in quotes, so it never reads as another part. */

@@ -139,6 +139,7 @@ object LibraryJourneyWords {
             "library.devices" -> "device settings"
             "connections" -> "connections"
             "reading.projects" -> "reading projects"
+            "journal" -> if (one) "journal record" else "journal records"
             "library.purchases" -> "purchases"
             else -> namespace
         }
