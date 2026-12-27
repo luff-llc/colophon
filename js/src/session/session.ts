@@ -6,7 +6,7 @@ import { FetchHomeTransport, homeRefusal, HomeWords, type HomeIssue, type HomeTr
 import {
   emptyNotices, failureMessage, noDuties, phaseUsable, samePhase, SessionRefusal,
   type AccessRequest, type AddedRecord, type ApprovalStart, type DomainCommand, type HomeFault, type HostDuties, type InvalidOperation, type LibraryRenewal, type LinkedPerson, type ObservedRevision, type RelayedRequest, type ScannedRequest, type SessionConfiguration, type SessionNotices,
-  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant, type ChangeOptions, type LeavingBehind, type LibraryReader,
+  type SessionPhase, type SessionSnapshot, type SessionState, type Submission, type SendOnlyResult, type SyncNowOptions, type SyncNowResult, type Suggestion, type WriteReceipt, type ServiceGrant, type ChangeOptions, type LeavingBehind, type LibraryReader,
 } from './types.js';
 import { glue, isAccountFault } from './wasm.js';
 import type { InboxCall } from './home-inbox.js';
@@ -15,7 +15,7 @@ import { BrowserPush, type PushOptions, type PushState } from './web-push.js';
 import { homeRefusalOf, reasonFor, removedAtHome, type LibraryReason } from './reasons.js';
 import { attachPageEvents, LibraryScheduler, type JobNext, type LibraryJob } from './scheduler.js';
 import { fellShort } from './sync-status.js';
-import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult } from './worker.js';
+import { cannotReadHistory, canonicalJson, narrowedTerms, SessionWorker, type ExchangeResult, type OnlyThese } from './worker.js';
 
 const describe = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise(resolve => {
@@ -816,6 +816,45 @@ export class ColophonSession {
       const cancel = signal ? AbortSignal.any([signal, this.life.signal]) : this.life.signal;
       const result = await this.runSync(cancel, maxPasses);
       return limited ? result : result.ok;
+    });
+  }
+  /**
+   * One exchange that sends the library's homes only these records of this device's, by `WriteReceipt.operationId`, and says
+   * what became of each at each home. It reads from the homes as `syncNow` does. Everything else this device has still to
+   * send stays here for a later `syncNow`: other records, changes of the library, files and live values.
+   *
+   * When one of the records can't go, none goes, and `code` and `needs` say why. It never sends a record over an earlier
+   * one of this device's in the same section that waits: list that one too, or leave both.
+   *
+   * Call `stopSync()` first: the background exchange sends everything, so while it runs this throws `invalidCommand`.
+   * What goes wrong with a home or on the way is in the result; it throws when the library isn't ready or the list isn't
+   * 1 to 1,000 different records that this device wrote and holds.
+   */
+  sendOnly(records: readonly string[], options: { signal?: AbortSignal } = {}): Promise<SendOnlyResult> {
+    const listed = [...records];
+    return this.queueSync(async () => {
+      await this.restore();
+      if (this.syncing) throw new SessionError('invalidCommand', { message: 'The background exchange sends everything. Call stopSync() first.' });
+      if (!this.homesConfigured) throw new SessionError('noHome');
+      if (this.phase.kind !== 'ready') throw new SessionError('notReady');
+      const lease = this.context;
+      const signal = options.signal ? AbortSignal.any([options.signal, this.life.signal]) : this.life.signal;
+      const only: OnlyThese = { records: listed, homes: [], begun: false };
+      let ended: LibraryReason | undefined;
+      this.exchanging = true;
+      try {
+        const result = await this.worker.exchange(signal, undefined, undefined, undefined, only);
+        for (const home of only.homes) {
+          home.problems = result.issues.filter(i => i.home === home.home).map(i => i.problem);
+          home.faults = result.faults.filter(f => f.home === home.home).map(f => f.fault);
+        }
+      } catch (error) {
+        if (!only.begun) throw error;
+        ended = reasonFor(error);
+      } finally { this.exchanging = false; }
+      // It may have brought something in, however it ended.
+      if (lease === this.context && !this.life.signal.aborted) await this.refreshKeeping(true);
+      return { homes: only.homes, ...(ended ? { ended } : {}) };
     });
   }
   private queueSync<T>(operation: () => Promise<T>): Promise<T> {

@@ -218,6 +218,7 @@
 - **An app that iOS suspends while it checks its records doesn't take them for damaged.** The check stops where it was and goes on when the app is back; before, the library was opened anew (`StorageError.suspended`, `storageSuspended`). What was refused meanwhile is done again without a hint from outside, and a file nobody could look at isn't taken for missing or unreadable. A record that really can't be read still stops the engine.
 - **The command line is checked end to end** by Concordance chains over the CLI and MCP (`scripts/test-cli.sh`), as part of the release check.
 - **The browser module is 23% smaller to download** (4.5 to 3.5 MB with gzip). It no longer carries its function names, and its size has a budget that CI checks (`js/scripts/check-size.mjs`, docs/performance.md).
+- **A JavaScript app can send only the records it names** (`session.sendOnly`, docs/js-session.md): one exchange sends the homes those records and nothing else that waits on the device, and says of each whether the home took it, had it, refused it or didn't answer. When an earlier record of the same section waits, it says which and sends none.
 
 ## 0.7.0 (10 December 2026)
 

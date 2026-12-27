@@ -39,6 +39,8 @@ use crate::v05::{malformed, require, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+pub mod only;
+
 /// The most bytes of a response body the engine reads.
 pub const MAX_BODY: usize = 128 * 1024 * 1024;
 /// Change-feed pages read in one pass; the rest waits for the next pass (reported as `More`).
@@ -461,6 +463,8 @@ struct Home {
     built_on: BTreeSet<String>,
     /// Writers of whose records without effect the home takes no more until then ([`AccountEngine::spares`]).
     full: BTreeMap<String, i64>,
+    /// While there is one, only the records it lists go to this home. Never saved.
+    only: Option<only::Only>,
     /// Faults found while planning, reported with the next answer.
     notes: Vec<Fault>,
     genesis_asked: BTreeSet<String>,
@@ -543,6 +547,7 @@ impl Default for Home {
             sent_receipts: BTreeSet::new(),
             built_on: BTreeSet::new(),
             full: BTreeMap::new(),
+            only: None,
             notes: Vec::new(),
             genesis_asked: BTreeSet::new(),
             twins: BTreeSet::new(),
@@ -1146,6 +1151,7 @@ impl<S: RecordSource> Engine<S> {
         call: Option<String>,
     ) -> Request {
         let (tag, method, path, body, mut headers) = item.clone();
+        self.note_asked(home, &tag);
         let endpoint = match &tag {
             Tag::PeerHead { base, .. } => base.clone(),
             _ => endpoint.to_string(),
@@ -1182,6 +1188,9 @@ impl<S: RecordSource> Engine<S> {
         body: Vec<u8>,
         headers: Vec<(String, String)>,
     ) {
+        if !self.may_queue(home, &tag) {
+            return;
+        }
         self.exchange
             .homes
             .entry(home.to_string())
@@ -1628,6 +1637,9 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn plan_push_authority(&mut self, home: &str) -> Result<()> {
+        if self.sends_only(home) {
+            return Ok(());
+        }
         let acked = self.home_mut(home).acked;
         let verified = self.account.head().0;
         let now = self.account.now_ms();
@@ -1958,6 +1970,9 @@ impl<S: RecordSource> Engine<S> {
     }
 
     fn plan_push(&mut self, home: &str, endpoint: &str, blobs: bool) -> Result<()> {
+        if self.sends_only(home) {
+            return if blobs { Ok(()) } else { self.plan_only(home, endpoint) };
+        }
         let remote = self.home_mut(home).remote.clone();
         let prefix = if blobs {
             None
@@ -2714,6 +2729,7 @@ impl<S: RecordSource> Engine<S> {
                 }
             }
         };
+        self.note_answered(home, &tag, &response);
         let mut report = Report::default();
         let pulls = matches!(tag, Tag::PullRecord { .. } | Tag::PullBatch { .. });
         // A 401/403 can challenge a single read. Retry that read with a fresh call.

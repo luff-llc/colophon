@@ -213,6 +213,18 @@ were already present does not on its own set `more`. The result retains `more` i
 A successful bounded exchange publishes the changes it received and updates `lastSyncedMs` even when a follow-up may
 find more. The background loop uses the default exchange behavior.
 
+`sendOnly(records)` is one exchange that sends the homes only the records named by `WriteReceipt.operationId`, and says what
+became of each at each home (`SendOnlyResult`). Other records, changes of the library, files and live values stay here
+for a later `syncNow`. It is for a caller that must not send what else waits, such as an agent that shares a store. Call
+`stopSync()` first: the background exchange sends everything, and while it runs `sendOnly` refuses.
+
+- **All or none.** When one of the records can't go, none goes: it says `notSent` with a `code`, the others `waiting`.
+- **Nothing is skipped over.** A record names the one its author wrote before it in the section. While that one waits here
+  and isn't listed, the record says `earlier` with the operation IDs in `needs`: list those too, or leave both.
+- **`sent` is the home's word that it took the record**, not that anyone read it. `sentWithoutEffect` is kept apart: the home
+  keeps the record and the library's rules give it none. After `noAnswer` the home may have it; send it again.
+- `names` lists records it speaks of that still wait here, such as the suggestion that an answer answers.
+
 **However a pass ends that is not `Done`, it ends in `exchange_abort`:** a transport failure, an engine error, a bound,
 the deadline, an aborted `signal`, a cancellation that arrives after the home answered and before the engine has the
 answer, or the session being locked. The next pass never finds the engine waiting for an answer nobody will give; if it

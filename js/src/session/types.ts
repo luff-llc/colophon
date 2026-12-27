@@ -4,7 +4,8 @@ import type { AsyncKeyProvider } from './keys.js';
 import type { RecordMedium } from './medium.js';
 import type { DeviceSecretStore, PrivateStore } from './private.js';
 import type { AccountMember, CameSecond, Controller, ExchangeFault, Home, LostChange, Notices, Owed, Pending, SeenActivation } from './records.js';
-import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeSyncState, type HomeTransport } from './transport.js';
+import type { LibraryReason } from './reasons.js';
+import { FetchHomeTransport, HomeLimits, type HomeIssue, type HomeProblem, type HomeSyncState, type HomeTransport } from './transport.js';
 import { glue } from './wasm.js';
 import type { PushState } from './web-push.js';
 
@@ -345,6 +346,42 @@ export interface SyncNowResult {
   ok: boolean;
   /** At least one home reached the pass limit with a follow-up still possible. Survives a later failure or stop. */
   more: boolean;
+}
+
+/** What became of a record that `ColophonSession.sendOnly` was given. */
+export interface RecordSend {
+  /** Its operation ID. */
+  id: string;
+  /**
+   * `sent`: the home took it. `alreadyThere`: the home had it. `sentWithoutEffect`: the home keeps it, and the library's
+   * rules give it no effect. `refused`: the home didn't take it. `noAnswer`: it was sent and no answer came, so the home may
+   * have it; sending it again does no harm. `notSent`: it can't go as things stand (`code`). `waiting`: the exchange didn't
+   * get to it, or another listed record kept it here.
+   */
+  state: 'waiting' | 'notSent' | 'noAnswer' | 'sent' | 'sentWithoutEffect' | 'alreadyThere' | 'refused';
+  /**
+   * For `notSent`: `earlier` (records this device wrote before it in the section wait too, in `needs`), `clock` (records by
+   * others that only this device has, in `needs`), `libraryChange` (it stands on a change of the library the home lacks),
+   * `cameSecond` (it waits for the person's answer to such a change), `file` (the home may lack its file), `notAllowed`,
+   * `noEffect` or `unreadable`. For `refused` and `sentWithoutEffect`: the home's code, or its HTTP status.
+   */
+  code?: string;
+  /** The home's own words, not checked. */
+  why?: string;
+  /** The operation IDs of the records it can't go without. */
+  needs: string[];
+  /** The operation IDs of records it names that wait here and weren't listed: others may see no effect until those come. */
+  names: string[];
+  /** When the home said to ask again. */
+  retryAfterSeconds?: number;
+}
+/** What one home got from `ColophonSession.sendOnly`. `problems` and `faults` read as `homeIssues` and `homeFaults` do. */
+export interface HomeSend { home: string; records: RecordSend[]; problems: HomeProblem[]; faults: ExchangeFault[] }
+/** What `ColophonSession.sendOnly` did, home by home. */
+export interface SendOnlyResult {
+  homes: HomeSend[];
+  /** Why it ended before it was through, if it did. What `homes` says holds all the same. */
+  ended?: LibraryReason;
 }
 
 /** Everything the session publishes, as one immutable value. */
