@@ -426,7 +426,7 @@ describe('a library address', () => {
     expect(libraryAddress(id, `https://home.example/v1/libraries/${id}`)).toBe(`${id} https://home.example`);
   });
   test('a home has the one spelling the core gives it, or none', () => {
-    const cases = JSON.parse(readFileSync(new URL('../../conformance/device/addresses.json', import.meta.url), 'utf8')) as
+    const cases = JSON.parse(readFileSync(new URL('../../conformance/device/addresses.json', import.meta.url).pathname, 'utf8')) as
       { addresses: { typed: string; address: string | null }[]; libraries: { typed: string; library: string | null }[] };
     expect(cases.addresses.length > 80 && cases.libraries.length > 10).toBe(true);
     for (const { typed, address } of cases.addresses) expect(glue.account_typed_address(typed, true) ?? null).toBe(address);
