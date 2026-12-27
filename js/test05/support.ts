@@ -59,12 +59,14 @@ export class SoftPasskey implements AsyncKeyProvider {
   assert(challenge: string, prfSalt?: Uint8Array): Promise<KeyAssertion> { return this.answer(challenge, prfSalt); }
   /** An answer that says only that someone was there, not who. */
   assertUnverified(challenge: string): Promise<KeyAssertion> { return this.answer(challenge, undefined, 1); }
-  private async answer(challenge: string, prfSalt?: Uint8Array, flags = 5): Promise<KeyAssertion> {
+  /** An answer to the same question on a page at another address. */
+  assertAt(origin: string, challenge: string): Promise<KeyAssertion> { return this.answer(challenge, undefined, 5, origin); }
+  private async answer(challenge: string, prfSalt?: Uint8Array, flags = 5, origin = 'https://id.example.com'): Promise<KeyAssertion> {
     this.asked++;
     const sha = async (...parts: Uint8Array[]): Promise<Uint8Array> =>
       new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(parts.flatMap(p => [...p]))));
     const text = (value: string): Uint8Array => new TextEncoder().encode(value);
-    const clientData = text(JSON.stringify({ challenge, origin: 'https://id.example.com', type: 'webauthn.get' }));
+    const clientData = text(JSON.stringify({ challenge, origin, type: 'webauthn.get' }));
     const authenticatorData = new Uint8Array([...await sha(text('id.example.com')), flags, 0, 0, 0, 0]);
     const signed = new Uint8Array([...authenticatorData, ...await sha(clientData)]);
     const raw = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.keys.privateKey, signed));

@@ -80,8 +80,13 @@ test('it is synced only after an exchange that finished with nothing left', asyn
   const there = new LibraryFlow(reopened.session, { appName: 'Notes' });
   expect(there.syncStatus).toEqual({ kind: 'notYet' });
   expect(at({ lastSyncedMs: undefined })).toEqual({ kind: 'notYet' });
-  expect([flow.words.rowStatus({ kind: 'notYet' }, 'home.test'), flow.words.syncLine({ kind: 'notYet' })]).toEqual(['Kept at home.test', undefined]);
-  expect(at({ settledSyncState: { kind: 'disabled' } })).toEqual({ kind: 'updateNeeded', lastMs });
+  expect([there.words.rowStatus(there.syncStatus, 'home.test'), there.words.syncLine(there.syncStatus)])
+    .toEqual(['Not synced yet', 'Not synced yet since you opened Notes. Changes stay on this browser until it has.']);
+  // A stopped library asks no home any more: what the last exchange met is no reason.
+  const unreached = [{ home, problem: { kind: 'offline' as const } }];
+  expect(at({ homeIssues: unreached }).kind).toBe('offline');
+  expect(at({ settledSyncState: { kind: 'disabled' }, homeIssues: unreached })).toEqual({ kind: 'updateNeeded', lastMs });
+  expect(at({ phase: { kind: 'stopped', seq: 1 }, homeIssues: unreached })).toEqual({ kind: 'updateNeeded', lastMs });
   expect(at({ homeIssues: [{ home, problem: { kind: 'stillWaiting' } }] })).toEqual({ kind: 'unfinished', lastMs });
   expect(at({ homeFaults: [{ home, fault: { kind: glue.ExchangeFaultKind.Malformed } as ExchangeFault }] })).toEqual({ kind: 'unfinished', lastMs });
   expect(flow.words.syncLine({ kind: 'unfinished', lastMs })).toContain('The last sync didn’t finish');

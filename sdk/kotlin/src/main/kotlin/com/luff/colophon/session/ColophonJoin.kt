@@ -114,6 +114,9 @@ interface PasskeyAuthenticator {
      * discoverable get) when [credential] is null, else only that credential.
      */
     suspend fun get(challenge: String, credential: ByteArray?): PasskeyGet
+
+    /** A get that offers only [credentials]: the person picks one that this device has. The default offers any passkey of [rp]. */
+    suspend fun getAmong(challenge: String, credentials: List<ByteArray>): PasskeyGet = get(challenge, null)
 }
 
 /** [passkeys], with the one the person already picked: its first answer is used once, so finding its library asks no second time. */

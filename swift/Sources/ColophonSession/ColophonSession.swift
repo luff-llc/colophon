@@ -95,6 +95,13 @@ import Observation
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
+    /// Exchanges of the loop in a row that a home refused something in, or that left something open and brought it no
+    /// further. A sync that every home took, whoever asked for it, and a new start of the loop begin again.
+    @ObservationIgnored private var syncRefusals = 0
+    /// The last exchange stopped at its own limit with more to read: it moved forward, and the next one goes on.
+    @ObservationIgnored private var moreToRead = false
+    /// The part of a wait after a refusal that is waited, so devices don't ask together. Tests fix it.
+    @ObservationIgnored var refusedJitter: ClosedRange<Double> = 0.5...1
     /// Whether the scheduler's exchange in progress brought something, and how many in a row did.
     @ObservationIgnored private var syncBrought = false
     @ObservationIgnored private(set) var syncsThatBrought = 0
@@ -195,8 +202,8 @@ import Observation
             if canPublish(lease, generation) {
                 // Cancellation cannot restore an engine the audit already discarded.
                 if case ColophonError.integrity = error, phase == .ready { fail(error) }
-                else if !Task.isCancelled, !(error is CancellationError),
-                        !(error as? StorageError == .busy && LockActivity.isStopping) { lastError = error.localizedDescription }
+                else if Self.isStorageSuspension(error) { redoAfterSuspension() }
+                else if !Task.isCancelled, !(error is CancellationError) { lastError = error.localizedDescription }
             }
             throw error
         }
@@ -1283,6 +1290,7 @@ import Observation
         guard !homes.isEmpty else { return }
         await worker.configureHomes(homes)
         homesConfigured = true
+        syncRefusals = 0
         if syncState == .disabled, !phase.isStopped { syncState = .idle }
         if !suspended, !syncPaused, !phase.isStopped {
             // Starting it runs one.
@@ -1384,6 +1392,8 @@ import Observation
                 let open = result.leftOpen
                 if !refused, open == nil { lastSynced = .now; onSynced?() }
                 outcome = refused || open != nil ? .refused(read: !result.readRefused && open ?? true) : .synced
+                moreToRead = !refused && result.standing.contains { $0.fault.kind == .more }
+                if outcome == .synced { syncRefusals = 0 }
             }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh(coalescing: false, asking: asking) }
@@ -1487,30 +1497,55 @@ import Observation
     private func startSyncLoop() {
         guard homesConfigured, !syncPaused, !suspended, !syncOn else { return }
         syncOn = true
+        syncRefusals = 0
         let job = syncJob
         schedule { await $0.resume(job); await $0.fire(job, .foreground) }
+    }
+
+    /// How long to wait after the `times`th refusal in a row: a minute, doubled each time, at most half an hour.
+    nonisolated static func refusedRetry(_ times: Int, jitter: Double) -> Duration {
+        .milliseconds(Int64(min(1_800, 60 * pow(2, Double(min(max(times, 1), 10) - 1))) * jitter * 1_000))
     }
 
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
     /// home says when something changed. Without one, the fallback poll, in the foreground only. One that brought something
     /// is followed by another soon (`nextSync`), since there may be something to send for it. A failure backs off
     /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
+    /// A refusal is asked again slowly (`refusedRetry`): a home that has room again, or is paid for, doesn't say so. So is
+    /// what else an exchange left open, a device that waits to be let in among it. Where there was only more to read than
+    /// one exchange takes, the next follows soon. A home that names a time (`Retry-After`) isn't asked before it: that is
+    /// a failure here, and the worker keeps the time (`pause`).
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
         syncBrought = false
-        let ok = await sync(asking: nil) != .failed
+        let outcome = await sync(asking: nil)
         guard syncOn else { return .idle }
-        if phase.isStopped { syncFailures = 0; return .idle }
-        syncFailures = ok ? 0 : syncFailures + 1
-        if ok {
-            syncsThatBrought = syncBrought ? syncsThatBrought + 1 : 0
-            let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
-            if syncBrought {
-                let next = Self.nextSync(after: syncsThatBrought, shortest: followingSync)
-                return .after(homesLive ? next : min(poll, next), inBackground: true)
+        if phase.isStopped { syncFailures = 0; syncRefusals = 0; return .idle }
+        syncFailures = outcome == .failed ? syncFailures + 1 : 0
+        if outcome != .failed {
+            var again: Duration?
+            if outcome != .synced {
+                let jitter = Double.random(in: refusedJitter)
+                if moreToRead {
+                    again = .milliseconds(Int64(15_000 * jitter))
+                } else {
+                    syncRefusals += 1
+                    again = Self.refusedRetry(syncRefusals, jitter: jitter)
+                }
             }
-            if homesLive { return .idle }
-            return .after(poll, inBackground: false)
+            syncsThatBrought = syncBrought ? syncsThatBrought + 1 : 0
+            // With more to read the next exchange is due anyway, at the pace chosen for that.
+            if syncBrought, !moreToRead {
+                let next = Self.nextSync(after: syncsThatBrought, shortest: followingSync)
+                let soonest = min(next, again ?? next)
+                return JobNext.after(homesLive ? soonest : min(soonest, duties.pollInterval, livePollCeiling ?? soonest), inBackground: true)
+            }
+            if homesLive {
+                guard let again else { return JobNext.idle }
+                return JobNext.after(again, inBackground: false)
+            }
+            let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
+            return .after(min(poll, again ?? poll), inBackground: false)
         }
         let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
         return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)
@@ -1713,13 +1748,32 @@ import Observation
         default: lastError = error.localizedDescription
         }
     }
+    private static func isStorageSuspension(_ error: any Error) -> Bool {
+        (error as? StorageError) == .suspended || (error as? ColophonError)?.isStorageSuspended == true
+    }
+    @ObservationIgnored private var redoingAfterSuspension = false
+    /// Reads the folder and saves again once the system gives the app time. The refusal can arrive when the app is back
+    /// already, and then nothing else would ask for it.
+    private func redoAfterSuspension() {
+        guard !redoingAfterSuspension else { return }
+        redoingAfterSuspension = true
+        LockActivity.whenAdmitting { [weak self] in
+            Task { @MainActor [weak self] in
+                // A store that keeps refusing is not asked in a tight loop.
+                try? await Task.sleep(for: .milliseconds(250))
+                guard let self else { return }
+                self.redoingAfterSuspension = false
+                self.externalChange()
+                self.scheduleCheckpoint()
+            }
+        }
+    }
     /// What last failed the session, for a caller that opened it only to read: the phase alone hides the cause.
     private(set) var lastFailure: (any Error)?
     private func fail(_ error: any Error) {
         if suspended || error is CancellationError { return }
-        // The app is being suspended and refused the lock: nothing failed. The content stays, and the next foreground
-        // entry (`unlock()`) or refresh redoes the work.
-        if error as? StorageError == .busy, LockActivity.isStopping { return }
+        // The app was being suspended and refused the lock: nothing failed. The content stays and the work is done again.
+        if Self.isStorageSuspension(error) { redoAfterSuspension(); return }
         // A stopped account refuses every write (`newerFormat`) and every call (`unavailable`): that is the stopped phase
         // the person already sees, not a new fault, so the phase and the readable content stay.
         if phase.isStopped, let colophon = error as? ColophonError, colophon.isNewerFormat || colophon.code.hasPrefix("unavailable") { return }

@@ -72,8 +72,9 @@ module of 11,979,783 and 3,658,116 (GitHub's build). The last two changes that t
 apps' own features (#288: 136,609 raw) and who follows a library (95,929). Compared function by function, the last one is its own code: no new dependency, and nothing
 built again for each type.
 
-Without its names a stack trace shows `wasm-function[123]`. The module cargo leaves in the target
-directory keeps them.
+Without its names a panic's stack shows `wasm-function[123]`. Each CI run on `main` and the
+release lines keeps the same module with its names for 90 days (artifact `colophon-wasm-named-<commit>`): in the one of the
+commit the app was built from, `wasm-objdump -x -j name colophon_wasm_bg.wasm | grep 'func\[123\]'` (WABT) says which function that is.
 
 # Colophon 0.5 (16 November 2026)
 

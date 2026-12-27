@@ -166,6 +166,11 @@ class DeviceApp(
     /** Whether this app can go on with a new key once its library removed the one it has. */
     internal val canReplaceMemberKey: Boolean get() = memberKeys is ReplaceableKeyProvider
 
+    /** Throws when this device can't make the new key, before anything is given up for it. */
+    internal suspend fun checkReplaceMemberKey() {
+        (memberKeys as? ReplaceableKeyProvider ?: throw KeyCustodyException.Unsupported()).checkReplace()
+    }
+
     /** This app was removed and has left: it goes on with a new key ([ColophonDevice.settleRemoval]). */
     internal suspend fun replaceMemberKey() {
         (memberKeys as? ReplaceableKeyProvider ?: throw KeyCustodyException.Unsupported()).replace()
@@ -435,19 +440,21 @@ object ColophonDevice {
      * This app leaves the library on this device: its session leaves and its note is forgotten. Other apps stay in. It
      * does not remove the app's member; another device or the passkey does.
      */
-    suspend fun leave(app: DeviceApp) {
+    suspend fun leave(app: DeviceApp) = leave(app, endsPushes = true)
+    /** [endsPushes] as [ColophonSession.leave] has it. */
+    internal suspend fun leave(app: DeviceApp, endsPushes: Boolean) {
         // Leaving takes back the asking, never the new key that is owed.
         if (app === app.own) owed(app)?.let { if (it.home != null) AtomicFile.write(owedFile(app), it.copy(home = null).bytes()) }
-        leaveLibrary(app)
+        leaveLibrary(app, endsPushes)
     }
 
-    private suspend fun leaveLibrary(app: DeviceApp) {
+    private suspend fun leaveLibrary(app: DeviceApp, endsPushes: Boolean) {
         val note = app.notes.read()
         val local = DeviceAuthority.localLibrary(app.medium, app.now())
         if (local != null && note != null) {
             if (local != note.account) throw SessionError.DestinationChanged()
             val session = ColophonSession(app.configuration(note, NoOwner))
-            try { session.leave() } finally { session.shutdown() }
+            try { session.leave(endsPushes) } finally { session.shutdown() }
         }
         note?.let { app.deviceSecrets.remove(it.account) }
         app.notes.clear()
@@ -456,6 +463,7 @@ object ColophonDevice {
     // A library removed this app's key
 
     internal const val PASSKEY_FILE = "library-passkey.json"
+    internal const val UNSURE_PASSKEY_FILE = "library-passkey.unsure"
     internal const val WAITING_KEY_FILE = "library-key-waiting.json"
 
     /** The library [account] removed the key [member]; [home] is where the app asks it again, or null when it only leaves. */
@@ -506,8 +514,9 @@ object ColophonDevice {
             if (member == owed.member) {
                 AtomicFile.write(earlierKeysFile(app),
                     Json.write(mapOf("members" to earlierMembers(app).orEmpty() - owed.member + owed.member)).toByteArray())
-                if (app.notes.read()?.account == owed.account) leaveLibrary(app)
-                for (kept in listOf(PASSKEY_FILE, WAITING_KEY_FILE)) File(app.privateDirectory, kept).gone()
+                // A home keeps no push address of a removed device.
+                if (app.notes.read()?.account == owed.account) leaveLibrary(app, endsPushes = false)
+                for (kept in listOf(PASSKEY_FILE, UNSURE_PASSKEY_FILE, WAITING_KEY_FILE)) File(app.privateDirectory, kept).gone()
                 app.replaceMemberKey()
             }
             if (owed.account != null && owed.home != null) {
@@ -517,7 +526,7 @@ object ColophonDevice {
                 val stands = note?.account == owed.account && note.asked?.let { DeviceLibraryFlow.requestEnvelope(it.code) }
                     ?.let { runCatching { accountRequestInfo(it).member }.getOrNull() } == app.memberKeyId()
                 if (!stands && (note == null || note.account == owed.account)) {
-                    if (note != null) leaveLibrary(app)
+                    if (note != null) leaveLibrary(app, endsPushes = false)
                     ask(app, target, comparesCheck = note?.asked?.comparesCheck == true)
                 }
             }

@@ -87,12 +87,14 @@ use std::sync::{Arc, Mutex};
 #[uniffi::export(callback_interface)]
 pub trait HostSource: Send + Sync {
     /// The exact stored bytes at `path`. An error means the path cannot be read now; its
-    /// message reaches the caller as `Host`.
+    /// message reaches the caller as `Host`. An `Unavailable` with code `storageSuspended`
+    /// means the host's app is being suspended and nothing was read: the call fails with the same error, and the
+    /// audit takes it for no damage.
     fn read(&self, path: String) -> Result<Vec<u8>, AccountError>;
     /// The exact stored bytes at each of `paths`, one answer per path in the same order: the engine names every path
     /// it reads next (an open's records, a refresh's new ones, an audit's batch) so the host can read them under one
     /// lock and one look at its storage. A path that cannot be read now answers with its `error`; an error for the
-    /// whole call fails every path.
+    /// whole call fails every path (`storageSuspended` as in `read`).
     fn read_many(&self, paths: Vec<String>) -> Result<Vec<HostRead>, AccountError>;
     /// A blob chunk's stored bytes: an empty vector means not held here (missing); an error
     /// means inaccessible.
@@ -108,7 +110,7 @@ pub trait HostSource {
 /// The versions a listing carried, shared between the engine's source and its wrapper.
 pub(crate) type Versions = Arc<Mutex<HashMap<String, String>>>;
 /// The first failure a host callback reported during the current call.
-pub(crate) type HostFault = Arc<Mutex<Option<String>>>;
+pub(crate) type HostFault = Arc<Mutex<Option<AccountError>>>;
 
 /// When the thread that holds an object's lock entered the host callback it is in now: 0 when it
 /// is in none, else milliseconds since the first callback plus one. A waiter measures **one
@@ -169,9 +171,30 @@ impl Source {
     fn note(&self, e: &AccountError) {
         if let Ok(mut f) = self.fault.lock() {
             if f.is_none() {
-                *f = Some(e.detail_text());
+                *f = Some(match e.is_storage_suspended() {
+                    true => AccountError::storage_suspended(),
+                    false => AccountError::host(e.detail_text()),
+                });
             }
         }
+    }
+    /// The host's answers for `paths`, or its refusal of the whole call.
+    #[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
+    fn answers(&self, paths: &[String]) -> Result<Vec<colophon_core::Result<Vec<u8>>>, AccountError> {
+        let _in = InHost::enter(&self.busy);
+        Ok(self
+            .host
+            .read_many(paths.to_vec())?
+            .into_iter()
+            .map(|a| match a.error {
+                None => Ok(a.bytes.into()),
+                Some(detail) => {
+                    let e = AccountError::host(detail);
+                    self.note(&e);
+                    Err(colophon_core::Error(e.detail_text()))
+                }
+            })
+            .collect())
     }
 }
 impl colophon_core::engine::RecordSource for Source {
@@ -182,26 +205,23 @@ impl colophon_core::engine::RecordSource for Source {
             colophon_core::Error(e.detail_text())
         })
     }
-    #[allow(clippy::useless_conversion)] // a `Block` is a `Vec<u8>` in the web build
     fn read_many(&self, paths: &[String]) -> Vec<colophon_core::Result<Vec<u8>>> {
-        let _in = InHost::enter(&self.busy);
-        let failed = |e: &AccountError| colophon_core::Error(e.detail_text());
-        match self.host.read_many(paths.to_vec()) {
-            Ok(answers) => answers
-                .into_iter()
-                .map(|a| match a.error {
-                    None => Ok(a.bytes.into()),
-                    Some(detail) => {
-                        let e = AccountError::host(detail);
-                        self.note(&e);
-                        Err(failed(&e))
-                    }
-                })
-                .collect(),
+        self.answers(paths).unwrap_or_else(|e| {
+            self.note(&e);
+            paths.iter().map(|_| Err(colophon_core::Error(e.detail_text()))).collect()
+        })
+    }
+    fn read_for_audit(
+        &self,
+        paths: &[String],
+    ) -> Result<Vec<colophon_core::Result<Vec<u8>>>, colophon_core::engine::Suspended> {
+        match self.answers(paths) {
+            Err(e) if e.is_storage_suspended() => Err(colophon_core::engine::Suspended),
             Err(e) => {
                 self.note(&e);
-                paths.iter().map(|_| Err(failed(&e))).collect()
+                Ok(paths.iter().map(|_| Err(colophon_core::Error(e.detail_text()))).collect())
             }
+            Ok(answers) => Ok(answers),
         }
     }
     fn content_version(&self, path: &str) -> colophon_core::Result<Option<String>> {

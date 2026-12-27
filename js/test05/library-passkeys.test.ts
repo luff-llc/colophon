@@ -199,12 +199,13 @@ test('a browser that was only let in changes the library with one of its passkey
   expect(flow.state.notice).toEqual({ kind: 'passkeyCancelled' });
   expect(flow.canChangeKeys).toBe(false);
   refusing(false);
-  // An answer counts only from this passkey, for this question, with its person verified.
+  // An answer counts only from this passkey, for this question, at an address of the library's, with its person verified.
   const stranger = await SoftPasskey.make(), real = passkey.assert.bind(passkey);
   const wrong: ((challenge: string) => Promise<KeyAssertion>)[] = [
     challenge => stranger.assert(challenge),
     () => real('AAAA'),
     challenge => passkey.assertUnverified(challenge),
+    challenge => passkey.assertAt('https://elsewhere.example.com', challenge),
   ];
   for (const assert of wrong) {
     passkey.assert = assert;
