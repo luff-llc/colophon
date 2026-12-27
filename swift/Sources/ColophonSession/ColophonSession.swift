@@ -727,10 +727,14 @@ import Observation
     /// nothing happens then, and another device or the CLI declares it. Safe to call on every open; it writes only what is
     /// missing.
     public func ensureCatalog(_ catalog: [CatalogNamespace] = LibraryCatalog.defaultNamespaces) async throws {
+        try await ensureCatalog(catalog, for: nil)
+    }
+    /// `app` is the one whose own entry grows with this key's access: this session's when nil.
+    func ensureCatalog(_ catalog: [CatalogNamespace], for app: String?) async throws {
         await restore()
         let lease = context
         // Housekeeping, not a command the person gave: a failure is thrown to the caller and not shown as `lastError`.
-        guard let snapshot = try await worker.ensureCatalog(catalog) else { return }
+        guard let snapshot = try await worker.ensureCatalog(catalog, for: app) else { return }
         if lease == context { apply(snapshot, own: true) }
     }
     func removeLibraryKey(_ id: String, replacement: String? = nil, keeping keys: [any AsyncKeyProvider] = []) async throws {
