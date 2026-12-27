@@ -1713,7 +1713,15 @@ fn a_change_of_law_admits_a_member_with_its_request_and_terms() {
     )
     .unwrap();
     chain.objects.entries.push(act_entry(&st, &remove, &owner));
-    assert!(!chain.state().member_granted(&device.id, false));
+    let st = chain.state();
+    assert!(!st.member_granted(&device.id, false));
+
+    // Nor does the key come back once it is out, signed all the same: whatever it was stays what its records were written as.
+    let back = named::build(st.law_in_force(), &library, "member.add", &json!({"member": device.id, "passOn": false})).unwrap();
+    let back = member_entry(&st, &back.law, std::slice::from_ref(&member), &owner);
+    chain.objects.entries.push(back.clone());
+    assert!(chain.verdict().set_aside.contains_key(&digest(&back)));
+    assert_eq!(chain.state().members().iter().filter(|m| m.request.member_id() == device.id).count(), 1);
 }
 
 #[test]

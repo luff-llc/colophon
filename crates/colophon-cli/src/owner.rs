@@ -5489,7 +5489,7 @@ fn resolve_list(env: &mut Env, wanted: Option<&str>, accept: bool, ns: &str, lis
                 left.push(json!({"proposal": id, "child": at, "kind": row["kind"], "record": record, "reason": why["code"], "detail": why["detail"]}));
                 continue;
             }
-            let action = s.engine.account().begin_resolution(ns, true, std::slice::from_ref(id), fresh()?)?;
+            let action = s.engine.begin_resolution(ns, true, std::slice::from_ref(id), fresh()?)?;
             s.act_stored(action)?;
             accepted.push(json!({"proposal": id, "records": records}));
             done.push(id.clone());
@@ -5592,7 +5592,6 @@ fn resolve(env: &mut Env, wanted: Option<&str>, accept: bool, rest: &[String]) -
     if !remaining.is_empty() {
         let action = s
             .engine
-            .account()
             .begin_resolution(&ns, accept, &remaining, fresh()?)?;
         s.act(action)?;
         if let Err(error) = s.sync_required(env).and_then(|()| s.require_open()) {

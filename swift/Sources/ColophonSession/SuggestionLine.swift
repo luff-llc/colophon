@@ -57,6 +57,8 @@ struct SuggestionLine {
                 parts.append { collection.isEmpty ? "take \($0) out of its collection" : "put \($0) in the collection \(Self.quoted(collection))" }
             }
             if let tags = strings("tags") { parts += tagParts(tags) }
+        case "setQueue":
+            return strings("items").map { finish(upNext($0, it: it, "articles"), known: ["items", "expect"]) }
         case "followFeed":
             let name = text("title") ?? text("url")
             let folders = Self.folders(fields["folders"])

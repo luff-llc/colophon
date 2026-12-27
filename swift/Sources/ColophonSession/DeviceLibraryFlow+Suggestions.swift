@@ -247,6 +247,17 @@ extension DeviceLibraryFlow {
                 let added = wanted.compactMap(SuggestionLine.string).filter { !now.episodes.contains($0) }
                 if added.count == 1 { line.target = await target("getEpisode", added[0]) }
             }
+        } else if saved, suggestion.kind == "setQueue", let now = try? await read("queue", [:]), case .array(let items)? = now["items"] {
+            let queue = items.compactMap { item -> String? in
+                guard case .object(let row) = item else { return nil }
+                return SuggestionLine.string(row["id"])
+            }
+            line.queue = queue
+            line.queueHead = now["revision"] ?? .null
+            if case .array(let wanted)? = fields["items"] {
+                let added = wanted.compactMap(SuggestionLine.string).filter { !queue.contains($0) }
+                if added.count == 1 { line.target = await target("item", added[0]) }
+            }
         }
         return saved ? line.saved() : line.other(namespace)
     }

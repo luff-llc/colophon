@@ -1482,7 +1482,7 @@ mod policy_tests {
 
     #[test]
     fn operation_specs_and_role_rules_are_consistent() {
-        module_contract::check(&ListeningPodcasts, |_| false);
+        module_contract::check(&ListeningPodcasts, &[], |_| false);
     }
 }
 

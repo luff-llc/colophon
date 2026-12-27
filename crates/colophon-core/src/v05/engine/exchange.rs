@@ -713,6 +713,10 @@ pub struct State {
     receipted: BTreeMap<String, BTreeSet<String>>,
     /// The app this engine runs in, as homes are told it: its name and version.
     app: (String, String),
+    /// The other keys this program holds here ([`Engine::set_own_keys`]).
+    own_keys: BTreeSet<String>,
+    /// No other program opens this copy of the library ([`Engine::set_only_program`]).
+    only_program: bool,
 }
 
 /// A home's part of [`CannotFollow`]: the entry held, and the first and last pass that ended there.
@@ -1349,6 +1353,18 @@ impl<S: RecordSource> Engine<S> {
         self.exchange.app = (readers::clean(app), readers::clean(version));
     }
 
+    /// Name the other keys of the library that this same program holds here and calls with: they read what it reads.
+    /// Never a key another device or another app may use too.
+    pub fn set_own_keys(&mut self, ids: impl IntoIterator<Item = String>) {
+        self.exchange.own_keys = ids.into_iter().collect();
+    }
+
+    /// Say that no other program opens this copy of the library: it is in a folder of this program alone. Never where apps
+    /// share a device's library, since one of them can be older than this one.
+    pub fn set_only_program(&mut self, only: bool) {
+        self.exchange.only_program = only;
+    }
+
     /// What the homes noted of who follows the library, one row per key and app (its newest), and
     /// since when the home that began last has kept them. None when no home has said.
     pub fn listed_readers(&self) -> Option<Listed> {
@@ -1479,15 +1495,57 @@ impl<S: RecordSource> Engine<S> {
     /// said, while one said it longer than [`readers::LIST_FRESH_MS`] ago, and while a current
     /// member is on no list.
     pub fn may_pack(&self) -> bool {
+        self.lists_are_fresh()
+            && self
+                .listed_readers()
+                .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
+    }
+
+    /// Whether every app on the library is known to read what asks for `level`, so that a record older ones wouldn't show
+    /// may be written ([`crate::domain::DomainModule::read_since`]). As [`Engine::may_pack`], with two differences. This
+    /// app reads what this build does, under each key it holds ([`Engine::set_own_keys`]), whatever its last call said
+    /// before it was updated. And where no other key is a member, a home that has kept readers since the library was made has
+    /// met every app there is, so a new library has its queue from the first day. Without a home nobody can say who else
+    /// opens the library: then only a host that knows ([`Engine::set_only_program`]) makes this true, and only for its own keys.
+    pub fn every_app_reads(&self, level: u32) -> bool {
+        self.why_not_every_app_reads(level).is_none()
+    }
+
+    /// Why [`Engine::every_app_reads`] is false, or none where it is true.
+    pub fn why_not_every_app_reads(&self, level: u32) -> Option<readers::Unread> {
+        if level > readers::READS {
+            return Some(readers::Unread::TooOld);
+        }
+        let me = self.account.identity().id();
+        let own = |id: &str| id == me || self.exchange.own_keys.contains(id);
+        let known = |m: &crate::v05::account::MemberInfo| own(&m.member.id);
+        if self.account.homes().is_empty() {
+            let alone = self.exchange.only_program && readers::only(&self.account, known);
+            return (!alone).then_some(readers::Unread::NoHome);
+        }
+        if !self.lists_are_fresh() {
+            return Some(readers::Unread::NoList);
+        }
+        let app = &self.exchange.app.0;
+        let mut listed = self.listed_readers();
+        for row in listed.iter_mut().flat_map(|l| &mut l.readers) {
+            // An app without a name can't be told from another one. Two installs of one app don't share a device's key.
+            if !app.is_empty() && row.app == *app && row.signer.split_once(':').is_some_and(|(_, id)| own(id)) {
+                row.reads = readers::READS;
+            }
+        }
+        let read = listed.is_some_and(|l| readers::apps_read(&self.account, &l, level, known));
+        (!read).then_some(readers::Unread::TooOld)
+    }
+
+    /// Whether every home's list is held and no older than [`readers::LIST_FRESH_MS`].
+    fn lists_are_fresh(&self) -> bool {
         let now = self.account.now_ms();
         let fresh = |home: &str| {
             let at = self.exchange.homes.get(home).filter(|h| h.readers.is_some()).and_then(|h| h.readers_at_ms);
             at.is_some_and(|at| (0..readers::LIST_FRESH_MS).contains(&now.saturating_sub(at)))
         };
         self.account.homes().iter().all(|h| fresh(&h.id))
-            && self
-                .listed_readers()
-                .is_some_and(|l| readers::devices_read(&self.account, &l, readers::PACKS))
     }
 
     /// Whether, and since when, this version is too old for what a home has of the library's
