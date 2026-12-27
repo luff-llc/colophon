@@ -31,6 +31,12 @@ export const HomeLimits = {
   finalPasses: 16,
   /** The longest one exchange with one home may take, transport included. */
   exchangeTimeMs: 180_000,
+  /** The longest a busy home that asked for `asked` seconds is left alone. The engine names the time within it: the seconds
+   *  asked for (5 without any, an hour at most), and up to a quarter more, a minute at most. */
+  longestWaitMs(asked: number | undefined): number {
+    const seconds = Math.min(asked ?? 5, 3_600);
+    return (seconds + Math.min(seconds / 4, 60)) * 1000;
+  },
   /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
   offerTimeMs: 15_000,
   /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */

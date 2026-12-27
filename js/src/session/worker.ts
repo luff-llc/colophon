@@ -107,6 +107,28 @@ export interface ExchangeResult {
   stopped?: boolean;
   /** A transport was offline, a home was unavailable or it asked us to retry later. */
   homeUnavailable?: boolean;
+  /** Set while a home that asked for time is waited for. */
+  wait?: HomeWait;
+}
+
+/** The homes that asked for time (`Retry-After`), as an exchange left them. */
+export interface HomeWait {
+  /** How long until the soonest of them may be asked again. */
+  inMs: number;
+  /** No other home can be asked before then. */
+  everyHome: boolean;
+  /** The exchange asked a home something. False when it only found them all still waited for. */
+  asked: boolean;
+}
+
+/**
+ * The wait before the exchange that follows a failed one: a backoff, twice as long each time up to a minute, and never before
+ * the time a home asked for. The backoff still grows under it, so a home that says "in two seconds" for an hour is not asked
+ * every two seconds. While another home can be asked, its next poll comes no later for the busy one.
+ */
+export function retrySync(failures: number, jitter: number, wait: HomeWait | undefined, pollMs: number): number {
+  const backoff = Math.min(60, 2 ** Math.max(0, failures - 1)) * jitter * 1000;
+  return wait ? Math.max(backoff, wait.everyHome ? wait.inMs : Math.min(wait.inMs, pollMs)) : backoff;
 }
 
 /** Each lock a key that changes the library opens, as the keys it takes together. */
@@ -2137,6 +2159,7 @@ export class SessionWorker {
     // This device asked to join and holds no grant for itself: a `refused:revoked` for its own call means "not approved yet".
     let awaitingApproval = false;
     try { awaitingApproval = plain<Standing>(engine.run(e => e.me())).kind === glue.StandingKind.Unknown; } catch { /* not known */ }
+    let asked = false;
     for (const home of homes) {
       throwIfAborted(signal);
       const configured = this.transportFor(home);
@@ -2144,6 +2167,7 @@ export class SessionWorker {
       const waiting = deferred(home.id);
       if (waiting) { record(home.id, waiting); continue; }
       if (!configured.isAllowed) { record(home.id, { kind: 'insecureEndpoint', url: configured.endpoint }); continue; }
+      asked = true;
       // The pass starts from fresh local state.
       await this.gated(async () => {
         plain(engine.run(e => e.advance(BigInt(this.nowMs))));
@@ -2243,6 +2267,10 @@ export class SessionWorker {
             // grammar and bounded (`homeRefusal`), never any other byte of the body. It is the home's word about one
             // request, not a verified state of the account.
             let pendingRefusal: HomeProblem | undefined;
+            // A busy answer from this home (429, or 503 with `Retry-After`) goes to the engine, which ends the pass and names
+            // when to try again (`exchange_retry_at`), capped and jittered.
+            const busy = destination === home.id && (answer.status === 429 || answer.status === 503);
+            let busyProblem: HomeProblem | undefined;
             // A peer head changes the destination, but the engine still labels the request with the pass owner.
             const refusal = request.home === home.id ? homeRefusal(answer) : undefined;
             const authorityReply = outgoing.method === 'POST' && request.url === base(configured.endpoint) + '/authority' &&
@@ -2262,6 +2290,8 @@ export class SessionWorker {
                 // The core decides which authority uploads need an upgrade and which signed refusals deny this device.
                 if (authorityReply || (answer.status === 403 && request.headers.some(h => h.name.toLowerCase() === 'authorization' && h.value.startsWith('Colophon ')))) {
                   pendingRefusal = problem;
+                } else if (busy && (answer.status === 429 || wait !== undefined)) {
+                  busyProblem = problem;
                 } else {
                   if (wait !== undefined) pause(destination, wait, problem);
                   if (!optionalPeer && (wait !== undefined || problem.kind === 'homeUnavailable')) { stopped = problem; break homeLoop; }
@@ -2271,11 +2301,12 @@ export class SessionWorker {
             }
             throwIfAborted(signal);
             // The answer and the persistence of its stores are one step: never abandoned half way.
-            const report = await this.gated(async () => {
+            const { report, busyUntil } = await this.gated(async () => {
               const headers = answer.headers.slice(0, 256).map(h => new glue.Header(h.name, h.value));
               const r = plain<Report>(engine.run(e => e.exchange_answer(home.id, request.ticket, new glue.HttpAnswer(answer.status, headers, answer.body))));
               await this.persist(r.store, engine);
-              return r;
+              const at = busy ? engine.run(e => e.exchange_retry_at(home.id)) : undefined;
+              return { report: r, busyUntil: at === undefined ? undefined : Number(at) };
             });
             if (request.method === glue.HttpMethod.Put) {
               // The changes pull comes before record PUTs. A new record or a live replacement may leave unread
@@ -2300,6 +2331,16 @@ export class SessionWorker {
             if (report.store.length > 0 || report.changes.reorganized || report.changes.authorityToSeq !== report.changes.authorityFromSeq || report.changes.namespaces.length > 0) {
               result.changed = true; progress = true; followUp = true;
             }
+            if (busyUntil !== undefined) {
+              const problem: HomeProblem = busyProblem
+                ?? { kind: 'homeUnavailable', retryAfterSeconds: Math.max(1, Math.ceil((busyUntil - this.nowMs) / 1000)) };
+              result.homeUnavailable = true;
+              // The engine's clock never goes back, so it can be ahead of this device's: never longer than was asked.
+              this.retry.set(home.id, { until: Math.min(busyUntil, this.nowMs + HomeLimits.longestWaitMs(wait)), problem, denied: false });
+              stopped = problem; break homeLoop;
+            }
+            // It can't sign its head now, which waiting may not fix (a fork): the pass went on without it.
+            if (busyProblem) { record(home.id, busyProblem); result.homeUnavailable = true; }
             if (pendingRefusal) {
               const denied = report.faults.some(f => f.kind === glue.ExchangeFaultKind.Unauthorized);
               if (wait !== undefined) pause(destination, wait, pendingRefusal, denied);
@@ -2325,6 +2366,10 @@ export class SessionWorker {
       if (result.stopped) break;
       if (stopped) record(destination, stopped);
     }
+    const now = this.nowMs;
+    const reachable = homes.filter(h => this.transportFor(h));
+    const waits = reachable.map(h => this.retry.get(h.id)?.until ?? 0).filter(until => until > now);
+    if (waits.length > 0) result.wait = { inMs: Math.min(...waits) - now, everyHome: waits.length === reachable.length, asked };
     return result;
   }
 

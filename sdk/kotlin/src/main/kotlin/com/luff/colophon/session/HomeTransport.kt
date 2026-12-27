@@ -52,6 +52,14 @@ object HomeLimits {
     const val FINAL_PASSES = 16
     /** The longest one exchange with one home may take. */
     const val EXCHANGE_TIME_MS = 180_000L
+    /**
+     * The longest a busy home that asked for [asked] seconds is left alone. The engine names the time within it: the seconds
+     * asked for (5 without any, an hour at most), and up to a quarter more, a minute at most.
+     */
+    fun longestWaitMs(asked: Int?): Long {
+        val seconds = minOf(asked ?: 5, 3_600)
+        return seconds * 1000L + minOf(seconds * 250L, 60_000L)
+    }
     /** The longest a change of the library waits for the homes to take it before it is kept here and sent later. */
     const val OFFER_TIME_MS = 15_000L
     /** How long what this device does by itself is not done again after the homes refused it, if the library stays as it is. */

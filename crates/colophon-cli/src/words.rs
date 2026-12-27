@@ -172,6 +172,7 @@ pub fn reason(code: &str) -> Option<&'static str> {
         "budgetSpent" => "This key has used all the changes it was allowed. Ask the person who \
                       keeps the library for more.",
         "overQuota" => "The library's home is full, so it didn't take this.",
+        "diskFull" => "The library's home is out of disk space for now, so it didn't take this.",
         "window" => "The library's home allows a few calls at a time, and this key has used its \
                       share for now.",
         "noEntitlement" => "This home needs a setup code before it keeps a library. Set \

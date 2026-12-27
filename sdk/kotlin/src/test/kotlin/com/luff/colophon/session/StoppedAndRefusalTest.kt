@@ -305,9 +305,38 @@ class HomeRefusalTest {
                     assertEquals(last, device.session.state.value.lastSyncedMs)
                     assertEquals(count + 1, w.sent.get(), "one request, no further contact before the retry deadline")
                 }
-                offset.addAndGet(60_000)
+                // A busy answer is waited out with up to a quarter more, spread per device.
+                offset.addAndGet(75_001)
             }
         } finally { device.close(); w.relay.stop() }
+    }
+
+    /** The exchange after a busy answer waits for the time the home named, and asks nothing before it. */
+    @Test fun aBusyHomeNamesTheTimeOfTheNextExchange() = runBlocking<Unit> {
+        val w = World()
+        val device = Device(homes = listOf(w.creatorHome), createWithoutHome = false, history = HistoryAccess.EVERYONE)
+        try {
+            device.session.create()
+            assertTrue(device.session.syncNow(), device.describe())
+            w.answer = { HttpAnswer(503u, listOf(Header("Retry-After", "120")), ByteArray(0)) }
+            device.session.syncPass()
+            val asked = w.sent.get()
+            repeat(3) {
+                val next = device.session.syncPass() as JobNext.After
+                assertTrue(next.delayMs in 110_000..150_000, "$next")
+            }
+            assertEquals(asked, w.sent.get())
+        } finally { device.close(); w.relay.stop() }
+    }
+
+    @Test fun theWaitAfterAFailureKeepsTheBackoffABusyHomesTimeAndTheOtherHomesPoll() {
+        fun wait(failures: Int, inMs: Long?, everyHome: Boolean = true) =
+            ColophonSession.retrySync(failures, 1.0, inMs?.let { SessionWorker.HomeWait(1_000 + it, everyHome, true) }, 1_000, 60_000)
+        assertEquals(1_000, wait(1, null))
+        assertEquals(60_000, wait(20, null))
+        assertEquals(120_000, wait(1, 120_000))
+        assertEquals(60_000, wait(1, 120_000, everyHome = false))
+        assertEquals(32_000, wait(6, 2_000))
     }
 
     /**

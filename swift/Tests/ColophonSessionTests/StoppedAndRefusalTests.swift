@@ -278,6 +278,35 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(home.requestLog.count == sent, "not contacted again before the time it asked for")
     }
 
+    /// The exchange after a busy answer waits for the time the home named, and asks nothing before it.
+    @Test func aBusyHomeNamesTheTimeOfTheNextExchange() async throws {
+        let home = SimHome()
+        let device = device(home)
+        await device.session.create()
+        defer { device.session.stopSync() }
+        try #require(await device.session.syncNow(), "first sync: \(device.session.homeIssues)")
+        home.answer = { _ in HttpAnswer(status: 503, headers: [Header(name: "Retry-After", value: "120")], body: Data()) }
+        _ = await device.session.syncPass()
+        let sent = home.requestLog.count
+        for _ in 0..<3 {
+            guard case let .after(delay, inBackground) = await device.session.syncPass() else { Issue.record("no next time"); return }
+            #expect(delay > .seconds(100) && delay <= .seconds(151) && !inBackground, "\(delay)")
+        }
+        #expect(home.requestLog.count == sent)
+    }
+
+    @Test func theWaitAfterAFailureKeepsTheBackoffABusyHomesTimeAndTheOtherHomesPoll() {
+        func wait(_ failures: Int, _ time: Duration?, everyHome: Bool = true, brought: Bool = false) -> Duration {
+            ColophonSession.retrySync(failures: failures, jitter: 1, wait: time.map { ($0, everyHome) }, brought: brought, poll: .seconds(60))
+        }
+        #expect(wait(1, nil) == .seconds(1))
+        #expect(wait(20, nil) == .seconds(60))
+        #expect(wait(1, .seconds(120)) == .seconds(120))
+        #expect(wait(1, .seconds(120), everyHome: false) == .seconds(60))
+        #expect(wait(1, .seconds(120), everyHome: false, brought: true) == .seconds(1))
+        #expect(wait(6, .seconds(2)) == .seconds(32))
+    }
+
     @Test(arguments: [403, 422] as [UInt32]) func authorityUploadHonoursRetryAfter(status: UInt32) async throws {
         let home = SimHome()
         let device = device(home)
