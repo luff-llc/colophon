@@ -423,10 +423,11 @@ fn a_record_that_was_tampered_with_is_not_listed() {
     assert_eq!((code("file"), code("card")), ("fileMissing".into(), "needs".into()));
 }
 
-/// Someone's record lies far above all the home has. This device counts it, for it holds what its old key never sent, and
-/// it hands in one of those only when it wrote something itself that is measured from it. The person is asked as before.
+/// Someone's record lies far above all the home has. Only by what this device's old key never sent would it be within
+/// the bound on clocks, and nobody else has that: so it counts here no more than for the others, what this device writes
+/// next is measured from what they have too, and nothing of the old key goes out.
 #[test]
-fn what_goes_out_for_a_clock_stays_in_the_list() {
+fn what_an_old_key_never_sent_moves_no_clock() {
     use base64::{engine::general_purpose::STANDARD, Engine as _};
     let mut w = world();
     let read = |path: &String| OperationHeader::parse(&w.old_src.get(path).unwrap()).unwrap().0;
@@ -443,7 +444,7 @@ fn what_goes_out_for_a_clock_stays_in_the_list() {
     let signed = json!({"body": STANDARD.encode(&body), "signature": STANDARD.encode(w.host.ids[&w.phone_id].sign(&body))});
     let path = format!("ops/{}/work/{far:012}-{id}.json", w.phone_id);
     w.s.sim.files.insert(path.clone(), canonical(&signed).unwrap());
-    w.s.sim.log.push(path);
+    w.s.sim.log.push(path.clone());
 
     let (before, old) = (w.sent_by(&w.old), w.old.clone());
     let (mut e, src, apart, files) = w.laptop(true);
@@ -452,29 +453,39 @@ fn what_goes_out_for_a_clock_stays_in_the_list() {
     let listed = e.unsent_changes(of, &files).unwrap();
     assert_eq!((listed.changes.len(), listed.unsettled.len()), (12, 0));
     assert_eq!(w.sent_by(&old), before, "what others wrote moves nothing out");
+    assert_eq!(e.record_verdict(&path).unwrap(), "refused:clockJump");
 
     e.advance(NOW + 6_000).unwrap();
     let mine = made(&engine_write(&mut e, &mut w.host, &src, "work", "log", json!({"text": "new"})));
     w.sync(&mut e, &src, NOW + 6_000);
-    assert_eq!(w.sent_by(&old), before + 1, "the one that is enough");
+    assert_eq!(w.sent_by(&old), before, "nor does what this device writes");
+    // One above what the home had: from there the other's is within the bound, for everyone.
+    assert!(w.s.sim.files.keys().any(|p| p.contains(&mine) && clock(p) == top + 1));
     let names_of = |e: &Engine<MemSource>| {
         let found = e.unsent_changes(of, &files).unwrap();
         (found.changes.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), found.unsettled)
     };
     let all: Vec<_> = listed.changes.iter().map(|c| c.id.clone()).collect();
     assert_eq!(names_of(&e), (all.clone(), BTreeMap::new()));
-    // Also after the app was closed.
+    // Also after the app was closed, with what it saved and without, and before it reaches a home again.
     let saved = e.save([3; 32]).unwrap();
-    let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(data_modules::registry());
-    let mut e = Engine::open(src.clone(), src.listing(), Identity::Member(w.new.clone()), options, Some(&saved), NOW + 7_000).unwrap();
-    unlock(&mut e, &w.host, &w.new);
-    assert_eq!(names_of(&e), (all, BTreeMap::new()));
+    let mut last = mine.clone();
+    for saved in [Some(&saved), None] {
+        let options = EngineOptions::new(w.s.f.account.id().as_str(), DEVICE_KEY).with_modules(data_modules::registry());
+        e = Engine::open(src.clone(), src.listing(), Identity::Member(w.new.clone()), options, saved, NOW + 7_000).unwrap();
+        unlock(&mut e, &w.host, &w.new);
+        e.account().verify_derivation().unwrap();
+        assert_eq!(names_of(&e).0.len() + names_of(&e).1.values().sum::<u64>() as usize, all.len());
+        last = made(&engine_write(&mut e, &mut w.host, &src, "work", "log", json!({"text": "later"})));
+        w.sync(&mut e, &src, NOW + 7_000);
+        assert_eq!((w.sent_by(&old), names_of(&e)), (before, (all.clone(), BTreeMap::new())));
+    }
 
     // And what it wrote has effect for the others, which have nothing else of the old key.
     let phone_src = w.phone_src.clone();
     let home = w.s.home.clone();
     let faults = sync_pass(&mut w.phone, &phone_src, &home, &mut w.s.sim, &w.host, NOW + 8_000);
     assert!(faults.is_empty(), "{faults:?}");
-    assert_eq!(shown(&w.phone, &w.new), [json!({"text": "new"})]);
-    assert!(w.phone_src.listing().iter().any(|p| p.contains(&mine)));
+    assert_eq!(shown(&w.phone, &w.new), ["new", "later", "later"].map(|text| json!({"text": text})));
+    assert!([mine, last].iter().all(|id| w.phone_src.listing().iter().any(|p| p.contains(id))));
 }

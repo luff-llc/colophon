@@ -161,6 +161,7 @@ mod suggest_list;
 pub(crate) use tool_call::operation_of;
 pub use suggest_list::{list_id, ListGroup, SuggestList, MAX_CALLS, MAX_GROUPS};
 mod tool_call;
+mod uncounted;
 mod unlock;
 mod unsent;
 
@@ -197,6 +198,7 @@ use crate::v05::{require, Result};
 use derived::{Derived, Inputs};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use unlock::SeedRing;
 
 /// Most authority entries, pending objects, heads and records an account holds. Bounds are
@@ -524,6 +526,8 @@ pub struct Account {
     would_lose: Vec<String>,
     /// Those the person said may lose it ([`Account::lets_lose`]).
     may_lose: BTreeSet<String>,
+    /// The records whose clocks don't count here ([`Account::uncounted_now`]).
+    uncounted: Arc<BTreeSet<String>>,
 }
 
 impl Account {
@@ -946,6 +950,7 @@ impl Account {
                 me,
                 scope: &scope,
                 fold_seed: &BTreeMap::new(),
+                uncounted: &Arc::default(),
             },
             None,
             None,
@@ -976,6 +981,7 @@ impl Account {
                     me,
                     scope: &scope,
                     fold_seed: &BTreeMap::new(),
+                    uncounted: &Arc::default(),
                 },
                 None,
                 None,
@@ -995,6 +1001,7 @@ impl Account {
                     me,
                     scope: &scope,
                     fold_seed: &BTreeMap::new(),
+                    uncounted: &Arc::default(),
                 },
                 None,
                 None,
@@ -1022,6 +1029,7 @@ impl Account {
             vaults_together: false,
             would_lose: Vec::new(),
             may_lose: BTreeSet::new(),
+            uncounted: Arc::default(),
             answered: BTreeSet::new(),
         };
         a.note_pending();
@@ -1110,6 +1118,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &self.fold_seed,
+                uncounted: &self.uncounted,
             },
             &placed,
             total,
@@ -1209,6 +1218,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &self.fold_seed,
+                uncounted: &self.uncounted,
             },
             Some(&self.d),
             extra,
@@ -1510,6 +1520,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &BTreeMap::new(),
+                uncounted: &self.uncounted,
             },
             None,
             Some(&self.d.keys),
@@ -1946,6 +1957,7 @@ impl Account {
                     me: &this.me,
                     scope: &this.scope,
                     fold_seed: &this.fold_seed,
+                    uncounted: &this.uncounted,
                 },
                 Some(&this.d),
                 None,
@@ -2372,6 +2384,7 @@ impl Account {
                 me: &self.me,
                 scope: &self.scope,
                 fold_seed: &self.fold_seed,
+                uncounted: &self.uncounted,
             },
             &self.d,
         ) else {

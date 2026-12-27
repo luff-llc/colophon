@@ -876,6 +876,7 @@ impl<S: RecordSource> Engine<S> {
             let at = usize::try_from(b.head.0).ok().and_then(|seq| seq.checked_sub(1));
             let stands = at.and_then(|at| account.branch_digests().get(at)) == Some(&b.head.1);
             if stands {
+                account.leave_uncounted(b.uncounted)?;
                 // Its part is not the one to keep: the next save seals what is folded now in its place.
                 for refused in account.import_folds(folds) {
                     fold_parts.remove(&refused);
@@ -1046,13 +1047,14 @@ impl<S: RecordSource> Engine<S> {
         require(!self.locked, "the engine is locked: open a new one")?;
         self.absorb_memo();
         let paths: Vec<String> = self.ix.unread.iter().cloned().collect();
-        let c = {
+        let mut c = {
             self.loading = true;
             let c = self.ingest(paths);
             self.loading = false;
             c?
         };
         self.ready = true;
+        self.settle_uncounted(&mut c)?;
         self.account.drop_fold_seed();
         if let Some(was) = self.restored_revisions.take() {
             // A resume must agree with a cold open: when the records read are exactly the
@@ -1169,7 +1171,9 @@ impl<S: RecordSource> Engine<S> {
             .filter(|p| !self.ix.listing.contains(*p))
             .cloned()
             .collect();
-        self.ingest(todo)
+        let mut changes = self.ingest(todo)?;
+        self.settle_uncounted(&mut changes)?;
+        Ok(changes)
     }
 
     /// The paths whose provider versions a [`Engine::refresh_batched`] wants: every path held or
@@ -2513,6 +2517,7 @@ impl<S: RecordSource> Engine<S> {
                     })
                     .collect()
             },
+            uncounted: self.account.uncounted().clone(),
             parts: BTreeMap::new(),
         };
         let mut h = Sha256::new();
