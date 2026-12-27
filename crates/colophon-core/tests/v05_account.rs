@@ -9788,7 +9788,7 @@ fn an_older_library_opens_with_a_home_at_an_address_nobody_may_name_now() {
 }
 
 /// The library that keeps another one's records is named by an address that a call can name, in a history from before
-/// 1.0 too. An entry with another one is left out: the library stands where it stood, open, with its records.
+/// 1.0 also by one in an older spelling. An entry with another one is left out: the library stands where it stood, open, with its records.
 #[test]
 fn an_older_library_names_its_successor_only_where_a_call_can_go() {
     use colophon_core::v05::write::{envelope, Header, Kind, Signature};
@@ -9813,12 +9813,12 @@ fn an_older_library_names_its_successor_only_where_a_call_can_go() {
         objects.entries.push(envelope(&body, Some(&signature), &[], &[]).unwrap());
         Account::open_with_modules(objects, vec![], None, Identity::Controller(f.d.clone()), f.account.now_ms(), f.account.modules()).unwrap()
     };
-    for address in ["https://10.1/named/place/", "https://home.example:8443"] {
+    for address in ["https://10.1/named/place/", "https://home.example:8443"].into_iter().chain(NOT_NOW) {
         let account = named(&f, address);
         assert_eq!(account.head().0, seq + 1, "{address}");
         assert_eq!(account.combined_into().unwrap().address, address);
     }
-    for address in NOT_NOW.into_iter().chain(["https://[fd00::1]:8443/x", "https://my_home.example/x"]) {
+    for address in ["https://[fd00::1]:8443/x", "https://my_home.example/x"] {
         let account = named(&f, address);
         assert_eq!((account.head().0, account.combined_into()), (seq, None), "{address}");
         f.account = account;
