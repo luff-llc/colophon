@@ -100,10 +100,6 @@ type Stays = (&'static str, Vec<String>);
 /// The operation IDs that a record (by path) or a section can't go without.
 type Needs = BTreeMap<String, Vec<String>>;
 
-fn id_of(path: &str) -> Option<String> {
-    clock_key(path).map(|(_, (_, _, id))| id)
-}
-
 /// Whether `payload` holds one of `ids` as a text anywhere; those it holds go to `out`.
 fn named_in(payload: &Value, ids: &BTreeSet<String>, out: &mut BTreeSet<String>) {
     match payload {
