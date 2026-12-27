@@ -1953,10 +1953,12 @@ impl<S: RecordSource> Engine<S> {
         } else {
             BTreeSet::new()
         };
-        for p in self.local_paths(blobs) {
-            if remote.contains_key(&p) {
-                continue;
-            }
+        let mut paths = self.local_paths(blobs);
+        paths.retain(|p| !remote.contains_key(p));
+        if !blobs {
+            self.keep_what_is_built_on(endpoint, &mut paths);
+        }
+        for p in paths {
             let http_path = format!("/records/{p}");
             if !self.can_push_path(endpoint, &http_path) {
                 continue;
@@ -2014,6 +2016,39 @@ impl<S: RecordSource> Engine<S> {
             );
         }
         Ok(())
+    }
+
+    /// Leave out of `lacking`, the paths that a home of a 1.0 library lacks, the records by others that a member
+    /// needn't hand in. Their writers do that, or never do: what a device wrote and never sent under a key that is
+    /// out waits for its person. A member hands in one of them only where a record that the home has, or that the
+    /// member wrote, or a live value lies too far ahead without it, and then as few as reach it.
+    fn keep_what_is_built_on(&self, endpoint: &str, lacking: &mut Vec<String>) {
+        let auth = self.account.record_authority();
+        let Identity::Member(me) = self.account.identity() else {
+            return;
+        };
+        let carries = |m: &crate::v05::history::MemberRecord| m.terms.allows(endpoint, HOME_WRITE);
+        if !auth.state().is_v1() || auth.member(me).is_some_and(carries) {
+            return;
+        }
+        let mut of_others: BTreeMap<String, BTreeSet<crate::v05::live::ClockKey>> = BTreeMap::new();
+        for path in lacking.iter() {
+            if let Some(paths::Kind::Op { author, namespace, clock, id }) = paths::classify(path) {
+                if author != *me {
+                    of_others.entry(namespace).or_default().insert((clock, author, id));
+                }
+            }
+        }
+        for (ns, waiting) in &mut of_others {
+            let needed = self.account.built_on(ns, waiting);
+            waiting.retain(|key| !needed.contains(key));
+        }
+        lacking.retain(|path| match paths::classify(path) {
+            Some(paths::Kind::Op { author, namespace, clock, id }) => {
+                !of_others.get(&namespace).is_some_and(|left| left.contains(&(clock, author, id)))
+            }
+            _ => true,
+        });
     }
 
     /// Whether the home said that it takes no more today of what this record is: one by a writer who may

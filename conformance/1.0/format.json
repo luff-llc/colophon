@@ -48,6 +48,7 @@
     "colophon/pair/5": "carried",
     "colophon/pairing-ledger/5": "local",
     "colophon/persisted-verifier-state/5": "local",
+    "colophon/push-web/topic/1": "local",
     "colophon/reading.saved/image/1": "derived",
     "colophon/reading.saved/import/1": "derived",
     "colophon/reading.saved/source/1": "derived",

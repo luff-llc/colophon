@@ -247,6 +247,9 @@ fn judge_one(
     })
 }
 
+/// Where a record stands in the order of clocks: its clock, its author and its ID.
+pub(crate) type ClockKey = (u64, String, String);
+
 /// What the live judgement reads of the judged durable records: the headers of each namespace
 /// whose clocks count, in fold order (for the 1,024 bound), the admitted ones, the digests admitted (an exact retained copy)
 /// and the `(author, id)` pairs admitted (`duplicateID`). It is a function of the judgement,
@@ -254,7 +257,7 @@ fn judge_one(
 /// derivation that grew record by record holds the index a rebuild gives.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DurableIndex {
-    counted: BTreeMap<String, BTreeSet<(u64, String, String)>>,
+    counted: BTreeMap<String, BTreeSet<ClockKey>>,
     admitted: BTreeMap<String, BTreeSet<(u64, String, String)>>,
     retained: BTreeSet<String>,
     ids: BTreeSet<(String, String)>,
@@ -306,6 +309,36 @@ impl DurableIndex {
                 .next_back()
                 .map_or(0, |k| k.0)
         })
+    }
+    /// Which of `missing`, records of `ns` that a home lacks, the others there and `live`, the live values, are
+    /// measured from: the fewest that bring each of those within the bound on clocks ([`Reach`]).
+    pub(crate) fn built_on(&self, ns: &str, missing: &BTreeSet<ClockKey>, live: &BTreeSet<ClockKey>) -> BTreeSet<ClockKey> {
+        let records = self.counted.get(ns).into_iter().flatten().map(|key| (key, false));
+        let mut all: Vec<_> = records.chain(live.iter().map(|key| (key, true))).collect();
+        all.sort_unstable();
+        let mut needed = BTreeSet::new();
+        // The highest clock of a record the home has so far, and what it lacks since then.
+        let mut highest = 0_u64;
+        let mut between: Vec<&ClockKey> = Vec::new();
+        for (key, is_live) in all {
+            if !is_live && missing.contains(key) {
+                between.push(key);
+                continue;
+            }
+            while key.0 > highest.saturating_add(CLOCK_AHEAD) {
+                let bound = highest.saturating_add(CLOCK_AHEAD);
+                let Some(next) = between.iter().rev().find(|k| k.0 > highest && k.0 <= bound) else {
+                    break;
+                };
+                highest = next.0;
+                needed.insert((*next).clone());
+            }
+            if !is_live {
+                highest = highest.max(key.0);
+                between.clear();
+            }
+        }
+        needed
     }
     /// The distinct operations of `author` admitted.
     pub(crate) fn writes_of(&self, author: &str) -> u64 {
@@ -697,5 +730,21 @@ mod tests {
         index.add(&held);
         let key = (2_000, "b", "2");
         assert_eq!((index.earlier(true, "notes", key), index.earlier(false, "notes", key)), (900, 0));
+    }
+
+    #[test]
+    fn a_home_needs_the_fewest_records_that_bring_the_later_ones_within_the_bound() {
+        let key = |clock: u64| (clock, "a".to_string(), format!("{clock:04}"));
+        let keys = |clocks: &[u64]| clocks.iter().map(|c| key(*c)).collect::<BTreeSet<_>>();
+        let of = |clocks: &[u64]| DurableIndex { counted: [("notes".to_string(), keys(clocks))].into(), ..DurableIndex::default() };
+        let all = of(&[1, 500, 900, 1_000, 1_900, 2_800]);
+        let needed = |missing: &[u64], live: &[u64]| all.built_on("notes", &keys(missing), &keys(live));
+        assert_eq!(needed(&[500, 900], &[]), keys(&[]), "1,900 is measured from 1,000");
+        assert_eq!(needed(&[500, 900, 1_000], &[]), keys(&[1_000]));
+        assert_eq!(needed(&[500, 900, 1_000, 1_900], &[]), keys(&[1_000, 1_900]), "one rests on the other");
+        assert_eq!(needed(&[1_900, 2_800], &[]), keys(&[]), "nothing there comes after them");
+        assert_eq!(needed(&[1_900, 2_800], &[3_000]), keys(&[1_900, 2_800]), "but for a live value");
+        assert_eq!(needed(&[1_000, 1_900], &[950]), keys(&[1_900]), "and none is measured from that");
+        assert_eq!(all.built_on("elsewhere", &keys(&[1]), &keys(&[])), keys(&[]));
     }
 }

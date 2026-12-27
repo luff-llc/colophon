@@ -1671,6 +1671,12 @@ impl Account {
     pub fn live_heads(&self) -> &[crate::v05::live::LiveHead] {
         &self.d.live.heads
     }
+    /// Which of `missing`, records of `ns` a home lacks, the clocks of the others and of the live values rest on.
+    pub(crate) fn built_on(&self, ns: &str, missing: &BTreeSet<crate::v05::live::ClockKey>) -> BTreeSet<crate::v05::live::ClockKey> {
+        let heads = self.d.live.heads.iter().filter(|h| h.namespace == ns);
+        let live = heads.map(|h| (h.generation, h.author.clone(), h.id.clone())).collect();
+        self.d.durable.built_on(ns, missing, &live)
+    }
     /// The verdict on each live-state candidate held: `(path, verdict)`.
     pub fn live_verdicts(&self) -> &[(String, crate::v05::live::LiveVerdict)] {
         &self.d.live.verdicts

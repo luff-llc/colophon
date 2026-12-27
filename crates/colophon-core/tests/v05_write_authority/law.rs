@@ -1198,8 +1198,9 @@ fn call_signers_and_controllers_have_distinct_standing() {
         }
         assert!(!state.controller_allows_call(&signer, audience, "publish", chain.now + SEC));
     }
-    assert_eq!(state.replay_principal_count(chain.now), 4);
-    assert_eq!(state.replay_principal_count(chain.now + SEC), 3);
+    // The recovery key too: it hands in its change of law itself.
+    assert_eq!(state.replay_principal_count(chain.now), 5);
+    assert_eq!(state.replay_principal_count(chain.now + SEC), 4);
     for k in [&f.a, &reader, &grant] {
         assert!(state
             .current_principal(&k.id, call_signer, chain.now)
