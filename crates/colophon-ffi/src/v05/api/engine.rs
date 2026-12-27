@@ -750,7 +750,7 @@ impl AccountEngine {
         open: impl FnOnce(Source, Vec<String>, EngineOptions) -> R<Engine<Source>>,
     ) -> R<Self> {
         let r = guard(|| {
-            let k = fixed::<32>(&key, "the sealed-state key")?;
+            let mut k = fixed::<32>(&key, "the sealed-state key")?;
             list_len(&listing, "the listing")?;
             let ns = names(namespaces, "namespaces")?;
             let versions: Versions = Arc::new(Mutex::new(HashMap::new()));
@@ -765,6 +765,7 @@ impl AccountEngine {
                 }
             }
             let mut options = EngineOptions::new(&account, k);
+            wipe(&mut k);
             options.modules = super::modules();
             options.namespaces = ns;
             options.batch = usize::try_from(if batch == 0 { DEFAULT_BATCH } else { batch })
