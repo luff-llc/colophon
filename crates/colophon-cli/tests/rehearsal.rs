@@ -1626,6 +1626,132 @@ fn a_bring_in_says_what_it_changes_before_it_is_approved() {
     assert!(preview.text.unwrap().contains("Its key can't read all of work, so that part is left out."));
 }
 
+/// Both libraries say something about one thing: the newest change stands, field by field, in either direction. A text
+/// changed in both keeps both versions, and a thing removed in one and used in the other stays.
+#[test]
+fn the_newest_change_stands_whichever_library_it_came_from() {
+    let rig = Rig::new();
+    let kinds = rig.owner_root.with_extension("newest.json");
+    std::fs::write(&kinds, json!([{"name": "task", "version": 1, "merge": "fields", "maxBytes": 400,
+        "required": [], "fields": {"status": {"type": "string"}, "title": {"type": "string"}, "note": {"type": "string"}}},
+        {"name": "card", "version": 1, "merge": "replace", "maxBytes": 400,
+        "required": [], "fields": {"front": {"type": "string"}, "back": {"type": "string"}}}]).to_string()).unwrap();
+    let library = || {
+        let made = rig.ok(&rig.agent_root, &["create", "--home", ORIGIN, "--namespaces",
+            "notes,reading.saved,reading.books,listening.podcasts"]);
+        let id = made["account"].as_str().unwrap().to_owned();
+        colophon_cli::dir::Dir::root(&rig.owner_root).unwrap();
+        std::fs::rename(rig.agent_root.join(&id), rig.owner_root.join(&id)).unwrap();
+        rig.owner_ok(&["--as", &format!("{id}/owner"), "namespace", "add", "work", "--kinds", kinds.to_str().unwrap()]);
+        id
+    };
+    let first = library();
+    let preview = rig.owner_ok(&["upgrade", "--from", &first]);
+    let kept = rig.owner_ok(&["upgrade", "--from", &first, "--yes", "--review", preview["review"].as_str().unwrap()])["into"]
+        .as_str().unwrap().to_owned();
+    let other = library();
+    std::fs::remove_file(&kinds).unwrap();
+    let (here, there) = (format!("{kept}/device"), format!("{other}/device"));
+    let write = |who: &str, ns: &str, kind: &str, payload: Value| {
+        rig.clock.set(rig.clock.get() + 60_000);
+        rig.owner_ok(&["--as", who, "write", ns, kind, &payload.to_string()])
+    };
+    let read = |ns: &str, query: &str, args: Value| {
+        rig.owner_ok(&["--as", &here, "read", ns, query, &args.to_string()])
+    };
+
+    // The older words first, some in each library.
+    let podcast = json!({"id": "show", "url": "https://pod.example/feed", "title": "A show"});
+    for who in [&here, &there] {
+        write(who, "listening.podcasts", "follow", podcast.clone());
+        write(who, "reading.saved", "capture", json!({"id": "link", "url": "https://read.example/a", "title": "A link"}));
+        write(who, "notes", "createNotebook", json!({"id": "nb", "title": "Notes"}));
+    }
+    for who in [&here, &there] {
+        write(who, "reading.books", "addBook", json!({"id": "book", "title": "A book", "creator": "Someone"}));
+        write(who, "reading.books", "addBook", json!({"id": "gone", "title": "Removed there", "creator": "Someone"}));
+    }
+    write(&there, "work", "task", json!({"id": "t", "status": "older there", "title": "older there"}));
+    write(&there, "work", "card", json!({"id": "c", "front": "older there", "back": "older there"}));
+    write(&there, "listening.podcasts", "setState", json!({"id": "e1", "show": "show", "consumption": "inProgress"}));
+    write(&there, "listening.podcasts", "position", json!({"id": "e1", "show": "show", "seconds": 900}));
+    write(&there, "listening.podcasts", "queue", json!({"episodes": ["e1", "e2", "e3"], "expect": null}));
+    write(&there, "listening.podcasts", "editShow", json!({"id": "show", "skipIntro": 30}));
+    write(&there, "reading.books", "position", json!({"id": "book", "fraction": 0.9}));
+    write(&there, "reading.books", "editBook", json!({"id": "book", "creator": "Older there"}));
+    write(&there, "reading.saved", "setState", json!({"id": "link", "consumption": "notStarted"}));
+    write(&here, "listening.podcasts", "position", json!({"id": "e2", "show": "show", "seconds": 600}));
+    write(&here, "work", "task", json!({"id": "t", "note": "older here"}));
+
+    // Then the newer ones.
+    write(&here, "work", "task", json!({"id": "t", "status": "newer here"}));
+    write(&here, "work", "card", json!({"id": "c", "front": "newer here"}));
+    write(&here, "listening.podcasts", "setState", json!({"id": "e1", "show": "show", "consumption": "completed"}));
+    write(&here, "listening.podcasts", "position", json!({"id": "e1", "show": "show", "seconds": 100}));
+    write(&here, "listening.podcasts", "queue", json!({"episodes": ["e4", "e2"], "expect": null}));
+    write(&here, "listening.podcasts", "editShow", json!({"id": "show", "skipIntro": 10}));
+    write(&here, "reading.books", "position", json!({"id": "book", "fraction": 0.2}));
+    write(&here, "reading.books", "editBook", json!({"id": "book", "creator": "Newer here"}));
+    write(&here, "reading.saved", "setState", json!({"id": "link", "consumption": "completed"}));
+    write(&there, "work", "task", json!({"id": "t", "note": "newer there"}));
+    write(&there, "listening.podcasts", "position", json!({"id": "e2", "show": "show", "seconds": 30, "seek": true}));
+    write(&there, "reading.saved", "editMetadata", json!({"id": "link", "title": "Newer there"}));
+    write(&there, "reading.books", "deleteBook", json!({"id": "gone"}));
+
+    let importer = format!("{kept}/importer");
+    rig.owner_ok(&["--as", &importer, "sync"]);
+    let all = || {
+        [("work", "read", json!({})), ("listening.podcasts", "shelf", json!({})), ("reading.books", "book", json!({"id": "book"})),
+            ("reading.saved", "item", json!({"id": "link"}))]
+            .map(|(ns, query, args)| read(ns, query, args)["value"]["value"].clone())
+    };
+    let before = all();
+    let bring = ["combine", "--from", &there, "--into", &importer, "--bring-in"];
+    let preview = rig.owner(&bring).unwrap();
+    assert_eq!(preview.value["merge"], json!({"inBoth": 9, "newestHere": 5, "newestThere": 1, "fromEach": 1,
+        "queuesJoined": 1, "toPick": 0}), "{:#}", preview.value);
+    assert_eq!(preview.value["stillInUse"], json!({"reading.books": 1}));
+    assert!(preview.text.unwrap().contains("9 things are in both libraries. The newest change of each stands"));
+    let done = rig.owner(&[&bring[..], &["--yes", "--review", preview.value["review"].as_str().unwrap()]].concat()).unwrap();
+    assert_eq!((done.exit, &done.value["ok"]), (0, &json!(true)), "as approved: {:#}", done.value);
+    rig.owner_ok(&["--as", &here, "sync"]);
+
+    assert_eq!(read("work", "get", json!({"kind": "task", "id": "t"}))["value"]["value"],
+        json!({"status": "newer here", "title": "older there", "note": "newer there"}));
+    assert_eq!(read("work", "get", json!({"kind": "card", "id": "c"}))["value"]["value"], json!({"front": "newer here"}));
+    let episode = |id: &str| read("listening.podcasts", "episode", json!({"id": id}))["value"]["value"]["row"].clone();
+    assert_eq!((&episode("e1")["consumption"], &episode("e1")["seconds"]), (&json!("completed"), &json!(100.0)));
+    assert_eq!(episode("e2")["seconds"], 30.0);
+    // The newer queue, then what only the other has and nobody finished.
+    let queue = read("listening.podcasts", "queue", json!({}));
+    let queue: Vec<_> = queue["value"]["value"]["page"]["rows"].as_array().unwrap().iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(queue, ["e4", "e2", "e3"]);
+    let book = read("reading.books", "book", json!({"id": "book"}))["value"]["value"]["book"].clone();
+    assert_eq!((&book["creator"], &book["fraction"]), (&json!("Newer here"), &json!(0.2)));
+    assert_eq!(read("reading.books", "book", json!({"id": "gone"}))["value"]["value"]["book"]["title"], "Removed there");
+    // It has the date and the writer it had, not today's.
+    let made = read("work", "get", json!({"kind": "card", "id": "c"}))["value"]["updated"].clone();
+    assert_eq!(made["authorLabel"], "Owner's device", "{made:#}");
+    assert!(made["created"].as_str() < Some(&*format_date(rig.clock.get() - 5 * 60_000)), "{made:#}");
+    let link = read("reading.saved", "item", json!({"id": "link"}))["value"]["value"]["item"].clone();
+    assert_eq!((&link["title"], &link["consumption"]), (&json!("Newer there"), &json!("completed")));
+
+    // Once done there is nothing left to do, and a later change there comes in as the newest.
+    write(&there, "work", "task", json!({"id": "t", "status": "last there"}));
+    let again = rig.owner_ok(&bring);
+    assert_eq!(again["settled"], 0, "{again:#}");
+    rig.owner_ok(&[&bring[..], &["--yes", "--review", again["review"].as_str().unwrap()]].concat());
+    rig.owner_ok(&["--as", &here, "sync"]);
+    assert_eq!(read("work", "get", json!({"kind": "task", "id": "t"}))["value"]["value"]["status"], "last there");
+
+    // Undone, the kept library is as it was before any of it.
+    let undo = ["combine", "--into", &importer, "--take-back", &other];
+    let preview = rig.owner_ok(&undo);
+    rig.owner_ok(&[&undo[..], &["--yes", "--review", preview["review"].as_str().unwrap()]].concat());
+    rig.owner_ok(&["--as", &here, "sync"]);
+    assert_eq!(all(), before);
+}
+
 /// A library can't be opened again once it is closed: a change that arrived in the kept one and lost
 /// its effect there since, by an older change of another device, stops the close.
 #[test]

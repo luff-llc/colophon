@@ -4,6 +4,7 @@
 #![deny(missing_docs)]
 
 pub mod import;
+mod joined;
 pub mod host;
 mod item_index;
 mod order_index;
@@ -373,6 +374,14 @@ impl DomainModule for ReadingSaved {
 
     fn fences_replay(&self) -> bool {
         true
+    }
+
+    fn says(&self, change: &colophon_core::merge::Change<'_>, _side: &colophon_core::merge::Side) -> Option<colophon_core::merge::Says> {
+        joined::says(change)
+    }
+
+    fn removes(&self, kind: &str) -> bool {
+        kind == "delete"
     }
 
     fn namespace(&self) -> &'static str {
@@ -1879,6 +1888,15 @@ impl ModuleState for SavedState {
 
     fn without_effect(&self) -> std::collections::BTreeSet<String> {
         self.invalid.iter().chain(self.pending.keys()).cloned().collect()
+    }
+
+    // The last change of each stands, and the rest are kept as history: nothing waits for an answer.
+    fn choices(&self) -> usize {
+        0
+    }
+
+    fn settle(&self, place: &colophon_core::merge::Place, words: &[colophon_core::merge::Word]) -> Option<(String, Value)> {
+        joined::settle(self, place, words)
     }
 
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {

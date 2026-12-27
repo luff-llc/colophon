@@ -1139,6 +1139,17 @@ import os
         journey?.failure = nil
     }
 
+    /// The one screen that asks about the two libraries, with every word on it, once both were read
+    /// (`previewCombineAside`). The app says what it calls them and what they hold; `because` is what
+    /// `LibraryToMerge.find` gave. Its first button is `bringIn`, `Not now` is `continueWithoutCombining`, and `Undo` is
+    /// `removeImported`. `until`: when a waiting one goes on, mid-sentence.
+    public func mergeOffer(earlier: NamedLibrary, kept: NamedLibrary, because: LibraryToMerge.Because = .thisDevice,
+                           apps: [String] = [], until: String? = nil) -> MergeOffer? {
+        guard let pair = journey?.pair, let plan = journey?.plan, let facts = lastKeptFacts else { return nil }
+        return try? MergeOffer.make(.init(earlier: earlier, kept: kept, because: because, apps: apps, until: until),
+                                    plan: plan, record: decisions(pair), facts: facts, now: settings.now())
+    }
+
     /// What allowing the bring-in gives and when it takes effect: the collections, the access's end (the one the kept
     /// library recorded, else the one it gets when allowed now) and whether it needs no wait.
     nonisolated static func terms(_ approval: inout LibraryApproval, plan: CombinePlan, request: CombinePlan.ImportRequest?,
@@ -1569,6 +1580,8 @@ import os
                             Self.trace("bring-in: the catch-up plan moved (\(moved)); planning again")
                         }
                     }
+                    // A copy that stopped right after the records has this left.
+                    try await LibraryCombine.settle(from: source, into: kept, importer: importer)
                     // Explicit completion: everything the earlier library holds in these collections is in the kept
                     // one. Anything still blocked keeps the app on its earlier library, writable.
                     let final = try await LibraryCombine.bringInPlan(from: source, into: kept, spaces: spaces, importer: importer)

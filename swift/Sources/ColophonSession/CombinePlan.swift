@@ -76,6 +76,18 @@ public struct CombinePlan: Decodable, Equatable, Sendable {
     /// A new review is needed after import. Signing is still subject to the source library's law.
     public let canCloseSource: Bool
     let review: String?
+    /// The plan as the core wrote it, for the screen the core words (`MergeOffer`).
+    var written = Written()
+    /// Two plans that say the same are the same, however their histories moved.
+    struct Written: Equatable, Sendable {
+        var json = "{}"
+        static func == (_: Written, _: Written) -> Bool { true }
+    }
+    static func read(_ json: String) throws -> CombinePlan {
+        var plan = try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
+        plan.written = Written(json: json)
+        return plan
+    }
     /// A separate local setup step. This preview never authorizes a transfer after setup.
     public internal(set) var catalogToSetUp: [String] = []
     /// The source holds items in scope that the destination cannot admit until it declares their collection.

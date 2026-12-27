@@ -18,6 +18,7 @@ the engine's; the session only chooses what to show and what to call next.
 | `scheduler.ts` | `LibraryScheduler`: background work runs for what the page is told (shown, hidden, focused, back online, another tab wrote), within a budget of engine time. A hidden page keeps no repeating timer. |
 | `reasons.ts` | `reasonFor`, `reasonInfo`, `reasonWords`: why something failed or waits, decided and worded by the core. |
 | `journey.ts`, `decisions.ts` | `LibraryJourney`: bringing another library's records into this one, resumable from what the kept library records, and taking them out again. This page's member of the kept library must be a device. |
+| `found.ts` | Which libraries on a device belong together and which one stays (`findLibraries`), and the one screen that asks (`mergeOffer`, `LibraryJourney.offer`). |
 | `private.ts` | `PrivateStore` (the session journal, the outbox and the sealed saved state), `DeviceSecretStore` (the 32-byte key that seals saved state). |
 | `keys.ts`, `passkey.ts` | `AsyncKeyProvider`, `KeyCustody` (answers the engine's signing steps, PRF requests, unlock inputs and epoch agreements), `WebCryptoKeyProvider`, `PasskeyProvider`. |
 | `secrets.ts` | `SecretBytes`: secret memory the SDK owns and zeroes. |

@@ -9,6 +9,8 @@
       result: Only the selected step runs. A changed selection requires another review.
     - trigger: Choose Bring In when the app finds records from another library.
       result: The app previews which kinds it can bring here and copies them with their source evidence if its key has import access.
+    - trigger: Bring in records where both libraries say something about one thing.
+      result: The newest change of each field stands, whichever library it was made in. Text changed in both is kept in both versions, queues are joined, and a thing in use in the kept library is not removed. The preview counts each.
     - trigger: Take back the records from a selected source library.
       result: The kept library retracts the matching import publications and replays its other records.
     - trigger: Close the source library.
@@ -31,7 +33,7 @@
     cli:
       status: partial
       source: [crates/colophon-cli/src/combine.rs, crates/colophon-cli/src/mcp.rs]
-      tests: [crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close]
+      tests: [crates/colophon-cli/tests/rehearsal.rs#combine_reviews_an_existing_library_before_import_undo_and_close, crates/colophon-cli/tests/rehearsal.rs#the_newest_change_stands_whichever_library_it_came_from]
     swift: {status: partial, source: [swift/Sources/ColophonSession/DeviceLibraryFlow.swift#previewCombineAside, crates/colophon-ffi/src/v05/api/engine.rs#bring_in_plan_json], tests: [swift/Tests/ColophonSessionTests/DeviceLibraryFlowTests.swift#bringsInAsideUsingExistingAccessThenClosesAndRequestsKeptLibrary]}
     kotlin:
       status: partial
@@ -103,6 +105,8 @@
   summary: When an app finds records on the device from a library other than the one the device opens, it leads the person through found, not now or keep separate, review, approval, the safety period, bringing in, take back and close, and keeps working on its own library until the records arrive.
   surfaces: [library]
   interactions:
+    - trigger: The app sees two libraries on the device that nobody decided about.
+      result: It chooses the one to keep and shows one screen with Combine and Not Now, the rules, and the details closed. It shows nothing when there is nothing to bring.
     - trigger: Choose Not Now on the gate.
       result: The app opens its earlier library, writable, and does not ask again on launch. Settings offers the journey again.
     - trigger: Choose Keep Them Separate and a library.
@@ -134,7 +138,7 @@
   platforms:
     core:
       status: partial
-      source: [crates/colophon-core/src/imports.rs#bring_in_plan, crates/colophon-core/src/device/journey.rs#journey_step]
+      source: [crates/colophon-core/src/imports.rs#bring_in_plan, crates/colophon-core/src/device/journey.rs#journey_step, crates/colophon-core/src/device/merge.rs#find, crates/colophon-core/src/device/merge.rs#offer]
       tests: [crates/colophon-core/tests/device.rs#the_journey_steps_from_the_engines_plan]
     cli:
       status: partial
@@ -146,8 +150,8 @@
       tests: [sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#theAppsOwnLibraryWorksUntilItsRecordsAreInTheOtherOneAndTheyCanComeBack, sdk/kotlin/src/test/kotlin/com/luff/colophon/session/LibraryJourneyTest.kt#theEarlierLibraryClosesIntoTheOneItsRecordsAreIn]
     js:
       status: partial
-      source: [js/src/session/journey.ts, js/src/session/decisions.ts]
-      tests: ["js/test05/foundation.test.ts#another library comes in as one journey, and can be taken out again"]
+      source: [js/src/session/journey.ts, js/src/session/decisions.ts, js/src/session/found.ts]
+      tests: ["js/test05/foundation.test.ts#another library comes in as one journey, and can be taken out again", "js/test05/foundation.test.ts#two libraries are found, asked about once, and the newest change of each thing stands"]
     swift:
       status: partial
       source: [swift/Sources/ColophonSession/LibraryJourney.swift, swift/Sources/ColophonSession/DeviceLibraryFlow.swift#refreshJourney]

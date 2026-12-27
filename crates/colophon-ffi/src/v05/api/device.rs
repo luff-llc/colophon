@@ -57,6 +57,31 @@ free_fn! {
 }
 
 free_fn! {
+    /// The libraries on this device that belong together: `{sightings: [{library, name?, apps, device, items?, changedMs?,
+    /// format, standing, combinedInto?}], decided?: [{earlier, kept, choice}]}` in, `[{earlier, kept, because}]` out, the
+    /// library to keep already chosen. Empty when nobody needs to be asked.
+    pub fn device_libraries_found(input_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let out = colophon_core::device::find_json(input_json.as_bytes()).map_err(AccountError::bad)?;
+            String::from_utf8(out).map_err(|_| AccountError::internal("libraries output"))
+        })
+    }
+}
+
+free_fn! {
+    /// The one screen that asks about a pair, with every word: `{earlier: {name, holds?}, kept: {name, holds?}, because,
+    /// apps, plan, needsCatalog, importRequest?, decisions, keys, nowMs, when?}` in (`plan` as `bring_in_plan_json` gave
+    /// it, the rest as `device_journey_step` takes it), `{step, form, title, line, primary, secondary, rules, details,
+    /// separate, toPick}` out.
+    pub fn device_merge_offer(input_json: String) -> Result<String, AccountError> {
+        guard(|| {
+            let out = colophon_core::device::offer_json(input_json.as_bytes()).map_err(AccountError::bad)?;
+            String::from_utf8(out).map_err(|_| AccountError::internal("offer output"))
+        })
+    }
+}
+
+free_fn! {
     /// The `library.devices` record for a pair's decisions: `{member, earlier, kept, decisions}` in,
     /// `{kind, id, fields}` out.
     pub fn device_pair_write(input_json: String) -> Result<String, AccountError> {

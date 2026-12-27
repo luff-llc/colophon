@@ -13,6 +13,7 @@ pub mod hpke;
 pub use v05::account::imports;
 pub mod keys;
 pub mod marks;
+pub mod merge;
 pub mod model;
 pub mod protocol;
 pub mod tier;

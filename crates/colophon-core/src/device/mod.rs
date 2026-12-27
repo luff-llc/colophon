@@ -16,6 +16,7 @@
 
 mod journey;
 mod launch;
+mod merge;
 mod reasons;
 pub mod records;
 mod words;
@@ -29,6 +30,7 @@ pub use launch::{
     Effect, LibrarySide, OpenPhase, OpenedLibrary, OtherApps, Owner, PairChoice, PasskeyOutcome,
     RecordsOnDevice, Removal, Step, SyncResult, Trigger,
 };
+pub use merge::{find, offer, Decided, Form, KeptBecause, Named, Offer, OfferFacts, Pair, Sighting, Standing};
 pub use reasons::{Fault, HomeRefusal, Reason, ReasonInfo, StillWorks, WayOn};
 pub use words::{Place, Platform, ReasonWords};
 
@@ -52,6 +54,24 @@ pub fn step_json(input: &[u8]) -> Result<Vec<u8>, String> {
     let mut machine = input.machine.unwrap_or_default();
     let step = machine.step(input.event, input.now_ms);
     serde_json::to_vec(&step).map_err(|e| format!("device step output: {e}"))
+}
+
+/// [`find`] over JSON: `{sightings, decided?}` in, the pairs out.
+pub fn find_json(input: &[u8]) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize)]
+    struct Input {
+        sightings: Vec<Sighting>,
+        #[serde(default)]
+        decided: Vec<Decided>,
+    }
+    let input: Input = serde_json::from_slice(input).map_err(|e| format!("libraries input: {e}"))?;
+    serde_json::to_vec(&find(&input.sightings, &input.decided)).map_err(|e| format!("libraries output: {e}"))
+}
+
+/// [`offer`] over JSON: [`OfferFacts`] in, [`Offer`] out.
+pub fn offer_json(input: &[u8]) -> Result<Vec<u8>, String> {
+    let input: OfferFacts = serde_json::from_slice(input).map_err(|e| format!("offer input: {e}"))?;
+    serde_json::to_vec(&offer(&input)).map_err(|e| format!("offer output: {e}"))
 }
 
 /// [`Reason::info`] over JSON: a reason in, `{stillWorks, wayOn, quiet, bug}` out.

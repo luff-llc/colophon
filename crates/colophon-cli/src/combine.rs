@@ -504,6 +504,7 @@ fn bring_in(
         file_here(std::iter::once(&source).chain(&others), ns, digest)?
             .ok_or_else(|| CliError::refused("unavailable", "a file is no longer on this computer. Preview this step again"))
     })?;
+    into.settle_from(source.engine.account().id().as_str())?;
     into.sync_import(env)?;
     // Its own close may have started meanwhile, and then nothing of this was sent.
     into.require_open()?;

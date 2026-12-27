@@ -284,6 +284,14 @@ internal class LibraryJourneyFlow(
             kept.state.value.members.filter { it.grant?.import == true }.mapNotNull { m -> m.expiresMs?.let { m.id to it } }.toMap())
     }
 
+    private var lastFacts: KeptFacts? = null
+    /** The one screen that asks about the two libraries, with every word on it. Null before both were read. */
+    fun offer(because: LibraryToMerge.Because, earlier: NamedLibrary, kept: NamedLibrary, apps: List<String>, until: String?): MergeOffer? {
+        val plan = _journey.value?.plan ?: return null
+        val facts = lastFacts ?: return null
+        return MergeOffer.of(plan, decided, because, earlier, kept, apps, facts.thisDeviceIsKey, facts.passkeyIsKey, facts.keyDevices, settings.now(), until)
+    }
+
     /** What the bring-in would do now, from both libraries, and the step that puts the person on. */
     suspend fun preview(pair: LibraryPair): CombinePlan {
         reviewed = null
@@ -291,7 +299,7 @@ internal class LibraryJourneyFlow(
         val kept = side(pair, LibrarySide.KEPT)
         try { exchange(source) } catch (_: CombineFailure.HomeRequired) { throw EarlierHomeUnreachable() }
         exchange(kept)
-        val facts = keptFacts(kept)
+        val facts = keptFacts(kept).also { lastFacts = it }
         val plan = importing(pair, source, kept) { plan, _, _ -> plan }
         val counts = kept.worker.operationCounts()
         lastMark = mark(kept)
@@ -516,6 +524,8 @@ internal class LibraryJourneyFlow(
                     side(pair, LibrarySide.EARLIER)
                 }
                 copyAll(into, last, kept, spaces, checked(into.bringInPlan(last.worker, spaces), kept), plan, afterCopy = true)
+                // A copy that stopped right after the records has this left.
+                if (into.settle(last)) into.settledExchange()
                 if (!going.canFinish(checked(into.bringInPlan(last.worker, spaces), kept))) throw CopyIncomplete()
             }
             kept.refresh()

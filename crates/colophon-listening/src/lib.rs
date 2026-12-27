@@ -5,6 +5,7 @@
 
 pub mod evidence;
 pub mod import;
+mod merge;
 pub mod now_playing;
 mod query;
 mod specs;
@@ -316,6 +317,14 @@ impl DomainModule for ListeningPodcasts {
             "expect", "expectedPosition", "expectedState", "resolves", "request", "response", "proposal",
             "changes.expect", "events.expectedPosition", "events.expectedState", "metadata.expect",
         ]
+    }
+
+    fn says(&self, change: &colophon_core::merge::Change<'_>, side: &colophon_core::merge::Side) -> Option<colophon_core::merge::Says> {
+        merge::says(change, side)
+    }
+
+    fn removes(&self, kind: &str) -> bool {
+        kind == "deleteNote"
     }
 
     fn namespace(&self) -> &'static str {
@@ -1460,6 +1469,15 @@ impl ModuleState for PodcastsState {
 
     fn conflict_count(&self) -> usize {
         self.conflicts.values().map(Vec::len).sum()
+    }
+
+    // As the apps do: only a note's text is put to a person.
+    fn choices(&self) -> usize {
+        self.conflicts.values().filter(|of| of.iter().any(|c| matches!(text(c, "component"), "note" | "text"))).count()
+    }
+
+    fn settle(&self, place: &colophon_core::merge::Place, words: &[colophon_core::merge::Word]) -> Option<(String, Value)> {
+        merge::settle(self, place, words)
     }
 
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {

@@ -183,6 +183,19 @@ pub trait DomainModule: Send + Sync {
     fn role_fenced(&self, _kind: &str) -> bool {
         false
     }
+
+    /// What a change says, for when two libraries were joined: the newest word on each thing stands, whichever library
+    /// it came from (see [`crate::merge`]). `side` is what its own library said before it. `None`: the change says
+    /// nothing that two libraries could disagree on, or it had no effect there.
+    fn says(&self, _change: &crate::merge::Change<'_>, _side: &crate::merge::Side) -> Option<crate::merge::Says> {
+        None
+    }
+
+    /// Whether this kind takes a record away for good. When two libraries are joined, one that is still in use in the
+    /// other library stays.
+    fn removes(&self, _kind: &str) -> bool {
+        false
+    }
 }
 /// Authenticated operation delivered in deterministic admitted order.
 pub type AdmittedOperation = OperationView;
@@ -437,6 +450,17 @@ pub trait ModuleState: Send + Sync {
         )
     }
 
+    /// How many of those are for a person to pick from. The rest are answered by [`Self::settle`], or by the state.
+    fn choices(&self) -> usize {
+        self.conflict_count()
+    }
+
+    /// The write that makes the newest word on `place` stand, after another library's records came in. `None` when it
+    /// stands already, and when both versions are kept for a person to pick from.
+    fn settle(&self, _place: &crate::merge::Place, _words: &[crate::merge::Word]) -> Option<(String, Value)> {
+        None
+    }
+
     /// The operations that have no effect here: invalid beside what this state holds, or waiting for
     /// something it lacks. Takes the `read` query's `invalid` unless the module knows more.
     fn without_effect(&self) -> std::collections::BTreeSet<String> {
@@ -535,6 +559,14 @@ impl ProjectionState {
                     .query("read", &Value::Object(Default::default()))
                     .unwrap_or(Value::Null),
             ),
+        }
+    }
+
+    /// How many of those a person is to pick from (see [`ModuleState::choices`]).
+    pub fn choices(&self) -> usize {
+        match self {
+            Self::Module(state) => state.choices(),
+            _ => self.conflict_count(),
         }
     }
 

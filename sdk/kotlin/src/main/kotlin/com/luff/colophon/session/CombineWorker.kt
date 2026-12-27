@@ -92,6 +92,28 @@ private suspend fun plan(from: ColophonEngine, into: ColophonEngine, spaces: Lis
             }
         }
     }
+    addBatches(batches, source)
+    // Before any of it is sent, so that no other device sees an older word come back.
+    settle(source)
+    settledExchange()
+}
+
+/**
+ * Where both libraries say something about one thing, the newest change stands (`to_settle_json`). It is worked out from this
+ * library alone, so a copy that was stopped finishes it. Says whether that took anything.
+ */
+@JvmSynthetic internal suspend fun SessionWorker.settle(source: ColophonSession): Boolean {
+    val from = source.libraryId ?: throw SessionError.NotReady()
+    repeat(SETTLE_ROUNDS) { round ->
+        val batches = withReader { reader -> reader.run { it.toSettleJson(from) } }
+        if (Json.rawList(batches).isEmpty()) return round > 0
+        addBatches(batches, source)
+    }
+    return true
+}
+private const val SETTLE_ROUNDS = 8
+
+private suspend fun SessionWorker.addBatches(batches: String, source: ColophonSession) {
     for (row in Json.rawList(batches)) {
         val (space, batch) = Json.rawList(row.text)
         val namespace = Json.parse(space.text) as String
@@ -103,7 +125,6 @@ private suspend fun plan(from: ColophonEngine, into: ColophonEngine, spaces: Lis
             if (!engine.run { it.hasImport(namespace, sealed) }) throw CombineFailure.ItemsUnavailable()
         }
     }
-    settledExchange()
 }
 
 /** A batch with each file it publishes sealed for this library: the bytes come from [source], the records stay as signed. */

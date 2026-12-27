@@ -183,6 +183,7 @@ AccountEngine.suggest_signers
 AccountEngine.take_back_plan_json
 AccountEngine.test_copy_expiry_ms
 AccountEngine.test_copy_law_json
+AccountEngine.to_settle_json
 AccountEngine.tool_ledger
 AccountEngine.tools_json
 AccountEngine.transfer_seed
@@ -640,6 +641,8 @@ fn:books_lookup_wanted
 fn:device_decisions
 fn:device_home_refusal
 fn:device_journey_step
+fn:device_libraries_found
+fn:device_merge_offer
 fn:device_pair_write
 fn:device_reason_info
 fn:device_reason_words

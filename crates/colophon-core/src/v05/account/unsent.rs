@@ -129,10 +129,12 @@ struct Floor {
 
 /// A write the library shows, with where it stands in the section's order and the clock it took effect at: for a
 /// suggestion that is when it was accepted.
-struct LibraryWrite {
-    op: OperationView,
+pub(super) struct LibraryWrite {
+    pub(super) op: OperationView,
     at: usize,
     clock: u64,
+    /// For one that came in from another library: what the import says of its source.
+    pub(super) from: Option<Value>,
 }
 
 struct Gathered {
@@ -472,16 +474,18 @@ impl Account {
     }
 
     /// Everything the library shows of `ns`, in its order, each record of a suggestion or an import by itself.
-    fn library_writes(&self, ns: &str) -> Vec<LibraryWrite> {
+    pub(super) fn library_writes(&self, ns: &str) -> Vec<LibraryWrite> {
         let Some(folded) = self.d.folded.get(ns) else { return Vec::new() };
         let refused = folded.fold.state.refused();
         let mut out = Vec::new();
         for (at, op) in folded.admitted.iter().enumerate().filter(|(_, op)| !refused.contains(&op.id)) {
             let clock = folded.keys.get(at).map_or(op.clock, |key| key.0.max(op.clock));
             if op.kind != suggest::KIND && op.kind != crate::imports::BATCH_KIND {
-                out.push(LibraryWrite { op: op.clone(), at, clock });
+                out.push(LibraryWrite { op: op.clone(), at, clock, from: None });
                 continue;
             }
+            let evidence = &op.payload["evidence"];
+            let from = (op.kind == crate::imports::BATCH_KIND && evidence["sourceLibrary"].is_string()).then(|| evidence.clone());
             for (nth, child) in op.payload["children"].as_array().into_iter().flatten().enumerate() {
                 let mut one = op.clone();
                 if op.kind == suggest::KIND {
@@ -491,7 +495,7 @@ impl Account {
                 }
                 one.kind = child["kind"].as_str().unwrap_or_default().into();
                 one.payload = child["payload"].clone();
-                out.push(LibraryWrite { op: one, at, clock });
+                out.push(LibraryWrite { op: one, at, clock, from: from.clone() });
             }
         }
         out

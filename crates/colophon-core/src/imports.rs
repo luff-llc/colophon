@@ -1263,6 +1263,16 @@ pub struct CombinePlan {
     pub late: BTreeMap<String, usize>,
     /// New domain conflicts, when every operation could be projected.
     pub conflicts_expected: Option<usize>,
+    /// How the things that both libraries hold come together, once [`Account::to_settle`] is done, when every operation
+    /// could be projected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge: Option<crate::merge::Summary>,
+    /// The first fields on which the two disagree, with what will stand.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub differences: Vec<crate::merge::Difference>,
+    /// Records the other library had removed and this one still uses: they stay, by namespace.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub still_in_use: BTreeMap<String, usize>,
     /// Changes the current reader cannot carry out.
     pub blockers: Vec<String>,
     /// Record-level import decisions.
@@ -1465,9 +1475,11 @@ pub(super) struct PreparedImports {
     pub(super) writes: Vec<(String, ImportBatch)>,
     /// The operations in `writes`, by namespace and their ID in the source.
     written: BTreeSet<(String, String)>,
-    shared: BTreeSet<(String, String, String)>,
+    pub(super) shared: BTreeSet<(String, String, String)>,
     already_imported: usize,
     conflicts_expected: usize,
+    /// How many of those are for a person to pick from.
+    pub(super) choices_expected: usize,
     excluded: BTreeMap<String, BTreeMap<String, usize>>,
     /// Which those are, by namespace and operation ID.
     excluded_ids: BTreeSet<(String, String)>,
@@ -2684,6 +2696,9 @@ impl Account {
                 .operation_blockers
                 .is_empty()
                 .then_some(prepared.conflicts_expected),
+            merge: None,
+            differences: Vec::new(),
+            still_in_use: BTreeMap::new(),
             imports,
             blockers: blockers.into_iter().collect(),
             draft: colophon_law::file::law_json(&draft),
@@ -2987,6 +3002,19 @@ impl Account {
         let mut no_effect_here = BTreeMap::<String, BTreeMap<String, usize>>::new();
         // What had no result there, as a declined suggestion, has none to bring.
         source.retain(|op| op.omission.is_none());
+        // Nothing that is in use here goes because it was removed there.
+        let mut still_in_use = BTreeMap::<String, usize>::new();
+        let used = into.used_here(from.id().as_str(), source.iter().map(|op| op.namespace.as_str()).collect());
+        source.retain(|op| {
+            let stays = !op.declared
+                && into.modules().module(&op.namespace).is_some_and(|m| m.removes(&op.kind))
+                && op.payload["id"].as_str().is_some_and(|id| used.contains(&(op.namespace.clone(), id.to_owned())))
+                && is_new(op);
+            if stays {
+                *still_in_use.entry(op.namespace.clone()).or_default() += 1;
+            }
+            !stays
+        });
         source.retain(|op| {
             let admitted = admits(op) && !behind.contains(&key(op));
             let effective = !idle.contains(&key(op));
@@ -3026,6 +3054,8 @@ impl Account {
                 gone.insert((op.namespace, op.operation_id));
             }
         };
+        let (merge, differences) = into.merge_plan(from.id().as_str(), &prepared);
+        let merge = imports.operation_blockers.is_empty().then_some(merge);
         for (ns, kinds) in prepared.excluded {
             let excluded = cant_bring_here.entry(ns.clone()).or_default();
             for (kind, count) in kinds {
@@ -3087,7 +3117,10 @@ impl Account {
             prepared.already_imported,
             prepared.late,
             can_close_source,
-            import_access_namespaces
+            import_access_namespaces,
+            merge,
+            differences,
+            still_in_use
         ]))?);
         Ok(BringIn {
             plan: CombinePlan {
@@ -3115,6 +3148,9 @@ impl Account {
                     .operation_blockers
                     .is_empty()
                     .then_some(prepared.conflicts_expected),
+                merge,
+                differences,
+                still_in_use,
                 imports,
                 blockers,
                 draft: Value::Null,
@@ -3126,7 +3162,7 @@ impl Account {
         })
     }
 
-    fn permits_bring_in_batch(&self, namespace: &str, batch: &ImportBatch) -> bool {
+    pub(super) fn permits_bring_in_batch(&self, namespace: &str, batch: &ImportBatch) -> bool {
         use crate::v05::records::{admit_opened, Admission};
         let Some(member) = self.d.auth.member(self.identity().id()) else {
             return false;
@@ -3157,7 +3193,7 @@ impl Account {
         let mut publications = BTreeSet::new();
         let mut blobs = BTreeMap::new();
         let mut waiting = BTreeMap::<&str, usize>::new();
-        let mut before = 0;
+        let mut before = [0, 0];
         let seq = self.d.auth.authority_seq();
         let author = self.identity().id();
         let controller = self.d.auth.state().member_is_controller_at(author, seq);
@@ -3262,7 +3298,8 @@ impl Account {
                     }
                 }
                 let projection = projections.entry(ns.clone()).or_insert_with(|| {
-                    before += conflicts(existing);
+                    before[0] += conflicts(existing);
+                    before[1] += existing.choices();
                     existing.clone()
                 });
                 let mut projected = crate::model::OperationView {
@@ -3327,7 +3364,8 @@ impl Account {
             .values()
             .map(conflicts)
             .sum::<usize>()
-            .saturating_sub(before);
+            .saturating_sub(before[0]);
+        out.choices_expected = projections.values().map(ProjectionState::choices).sum::<usize>().saturating_sub(before[1]);
         out
     }
 

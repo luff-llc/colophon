@@ -67,7 +67,7 @@ struct CombineSigningSession: Sendable {
             try await (importer ?? kept.worker).withCombineReader { keptReader in
                 let into = try await keptReader.engine.run { $0 }
                 let json = try from.bringInPlanJson(into: into, spaces: spaces)
-                return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
+                return try CombinePlan.read(json)
             }
         }
     }
@@ -76,7 +76,7 @@ struct CombineSigningSession: Sendable {
                                        importer: SessionWorker? = nil) async throws -> CombinePlan {
         try await withReaders(source: source, kept: importer ?? kept.worker) { from, into in
             let json = try from.bringInPlanJson(into: into, spaces: spaces)
-            return try JSONDecoder().decode(CombinePlan.self, from: Data(json.utf8))
+            return try CombinePlan.read(json)
         }
     }
 
@@ -94,7 +94,22 @@ struct CombineSigningSession: Sendable {
             catch AccountError.Refused(_, "notGranted", _) { throw CombineFailure.importAccessRequired }
         }
         try await (importer ?? kept.worker).bringInBatches(json, from: source)
+        try await settle(from: source, into: kept, importer: importer)
         await kept.refresh()
+    }
+
+    /// Where both libraries say something about one thing, the newest change stands (`toSettleJson`). It is worked out
+    /// from the kept library alone, so a copy that was stopped finishes it.
+    static func settle(from source: ColophonSession, into kept: ColophonSession, importer: SessionWorker? = nil) async throws {
+        guard let from = source.libraryID else { throw SessionError.notReady }
+        let worker = importer ?? kept.worker
+        for _ in 0..<8 {
+            let json = try await worker.withCombineReader { reader in
+                try await reader.engine.run { try $0.toSettleJson(source: from) }
+            }
+            guard json != "[]" else { return }
+            try await worker.bringInBatches(json, from: source)
+        }
     }
 
     private struct CloseKeys: Decodable {

@@ -10,6 +10,7 @@
 import { blobData, sealBlob } from './blobs.js';
 import { keepPairDecisions, noDecisions, pairDecisions, workingSide, type LibraryPair, type PairDecisions } from './decisions.js';
 import { HomeTransportError, SessionError } from './errors.js';
+import { mergeOffer, type KeptBecause, type MergeOffer, type MergeSummary, type NamedLibrary } from './found.js';
 import { base64url, keyIdOf, type AsyncKeyProvider } from './keys.js';
 import type { PrivateStore } from './private.js';
 import { reasonFor, type LibraryReason } from './reasons.js';
@@ -37,6 +38,8 @@ export interface BringInPlan {
   keptItems: Record<string, Record<string, number>>;
   itemsPresentInBoth: number;
   conflictsExpected?: number;
+  /** How the things that both hold come together: the newest change of each stands. */
+  merge?: MergeSummary;
   alreadyImported: number;
   everythingIn: boolean;
   canBringIn: boolean;
@@ -60,6 +63,17 @@ export interface JourneyState {
   returnPending: boolean;
   failure?: LibraryReason;
   busy: boolean;
+}
+/** What the app knows of the two libraries, for {@link LibraryJourney.offer}. */
+export interface OfferNames {
+  earlier: NamedLibrary;
+  kept: NamedLibrary;
+  /** Why the kept one stays, as `findLibraries` gave it. */
+  because: KeptBecause;
+  /** The apps here that go on with the kept one. */
+  apps?: string[];
+  /** When a waiting one goes on, mid-sentence ("tomorrow at 9:14"). */
+  when?: string;
 }
 export interface JourneyOptions {
   earlier: ColophonSession;
@@ -123,9 +137,15 @@ export class LibraryJourney {
       const { access, plan } = await this.look();
       if (this.current.step.kind !== 'bringing') return;
       // Nobody is looking: go on only where nothing the person was not told of would happen.
-      if (plan.canBringIn && !this.decisions.bringing && (plan.itemsPresentInBoth > 0 || plan.conflictsExpected !== 0 || plan.leftBehind.length > 0)) return;
+      // What both hold comes together by the rules they said yes to; only what stays behind may be news.
+      if (plan.canBringIn && !this.decisions.bringing && (this.decisions.choice !== 'bringIn' || plan.leftBehind.length > 0)) return;
       await this.copy(plan, access);
     });
+  }
+  /** The one screen that asks about these two, with every word on it, or `undefined` before the first `check`. `form: 'quiet'`: show nothing. */
+  offer(names: OfferNames): MergeOffer | undefined {
+    const { plan } = this.current;
+    return plan && mergeOffer({ ...names, apps: names.apps ?? [], plan: plan.engine, ...this.facts() });
   }
   /** Not Now: the app stays on its earlier library, writable. */
   notNow(): Promise<JourneyState> { return this.choose({ ...noDecisions, choice: 'notNow', working: 'earlier' }); }
@@ -205,22 +225,25 @@ export class LibraryJourney {
   }
   /** Moves `state` to the step the core gives for what is known now. */
   private place(request?: ImportRequest): void {
+    this.request = request;
     const { kept } = this.options;
     const { plan } = this.current;
-    const now = this.now();
-    const keys = plain<Controller[]>(kept.worker.requireEngine().run(e => e.controllers())).filter(c => c.roles.includes(glue.ControllerRole.Control) && !c.suspended && !c.provisional);
-    const own = this.controllerId;
-    const thisDeviceIsKey = keys.some(k => k.id === own && k.hasSlot && k.form !== glue.SignForm.Webauthn), passkeyIsKey = keys.some(k => k.id === own && k.hasSlot && k.form === glue.SignForm.Webauthn);
-    const decisions = this.decisions;
-    const { step } = JSON.parse(glue.device_journey_step(JSON.stringify({
-      decisions,
-      plan: plan?.engine ?? null, importRequest: request ?? null,
-      keys: { thisDeviceIsKey, passkeyIsKey, keyDevices: keys.filter(k => k.form !== glue.SignForm.Webauthn && k.id !== own).map(k => k.label) },
-      nowMs: now,
-    }))) as { step: JourneyStep };
+    const decisions = this.decisions, facts = this.facts();
+    const { step } = JSON.parse(glue.device_journey_step(JSON.stringify({ plan: plan?.engine ?? null, ...facts }))) as { step: JourneyStep };
     const returnPending = decisions.broughtIn && decisions.working === 'earlier';
     this.set({ step, returnPending, working: returnPending ? 'kept' : workingSide(decisions) });
-    if (step.kind === 'waiting') kept.scheduler.wake(this.job, step.dueMs - now + 1000, { inBackground: true, replace: true });
+    if (step.kind === 'waiting') kept.scheduler.wake(this.job, step.dueMs - facts.nowMs + 1000, { inBackground: true, replace: true });
+  }
+  private request: ImportRequest | undefined;
+  /** What the core decides from, beside the plan. */
+  private facts() {
+    const keys = plain<Controller[]>(this.options.kept.worker.requireEngine().run(e => e.controllers())).filter(c => c.roles.includes(glue.ControllerRole.Control) && !c.suspended && !c.provisional);
+    const own = this.controllerId;
+    const thisDeviceIsKey = keys.some(k => k.id === own && k.hasSlot && k.form !== glue.SignForm.Webauthn), passkeyIsKey = keys.some(k => k.id === own && k.hasSlot && k.form === glue.SignForm.Webauthn);
+    return {
+      decisions: this.decisions, importRequest: this.request ?? null, needsCatalog: false, nowMs: this.now(),
+      keys: { thisDeviceIsKey, passkeyIsKey, keyDevices: keys.filter(k => k.form !== glue.SignForm.Webauthn && k.id !== own).map(k => k.label) },
+    };
   }
   private controllerId: string | undefined;
 
@@ -298,7 +321,7 @@ export class LibraryJourney {
     const id = await keyIdOf(key);
     let raw = kept.worker.stored(requestPath(id));
     if (!raw) {
-      raw = await this.request(key, spaces);
+      raw = await this.signRequest(key, spaces);
       await kept.worker.storage.write([{ path: requestPath(id), bytes: raw }]);
     }
     if (this.checked(raw, spaces) !== id) throw new ReviewChanged();
@@ -314,7 +337,7 @@ export class LibraryJourney {
     }
     await this.sync('kept');
   }
-  private async request(key: AsyncKeyProvider, spaces: string[]): Promise<Uint8Array> {
+  private async signRequest(key: AsyncKeyProvider, spaces: string[]): Promise<Uint8Array> {
     const keys = await key.publicKeys();
     const request = glue.AccountRequest.prepare(new glue.RequestSpec(this.pair.kept, keys.signing, keys.agreement, this.options.label, glue.AccountMemberKind.Device,
       importTerms(spaces), glue.account_format_date(BigInt(Math.floor(this.now() - 1000))), undefined, undefined, []));
@@ -358,18 +381,34 @@ export class LibraryJourney {
       }
       if (round > 16 || !mayContinue(plan, reviewed, round > 0)) throw new ReviewChanged();
       const batches = JSON.parse(this.engines(access, (from, into) => from.bring_in_batches_json(into, [...access.spaces]))) as [string, Batch][];
-      for (const [space, batch] of batches) {
-        const json = canonicalJson(await this.withFiles(batch, space, target));
-        await target.worker.memberAction(e => withEntropy(32, entropy => e.begin_import(space, json, entropy)));
-        if (!target.worker.requireEngine().run(e => e.has_import(space, json))) throw new SessionError('invalidCommand', { message: 'Some of the items can’t be brought in.' });
-      }
+      await this.add(batches, target);
+      // Before any of it is sent, so that no other device sees an older word come back.
+      await this.settle(target);
       await this.sync('kept', target);
       await earlier.refresh(); await target.refresh();
     }
+    // A copy that stopped right before this has it left.
+    if (await this.settle(target)) await this.sync('kept', target);
     await this.keep({ choice: 'bringIn', bringing: false, broughtIn: true, working: 'kept' });
     await kept.refresh();
     await this.sync('kept');
     this.set({ step: { kind: 'broughtIn' }, working: 'kept' });
+  }
+  private async add(batches: [string, Batch][], target: ColophonSession): Promise<void> {
+    for (const [space, batch] of batches) {
+      const json = canonicalJson(await this.withFiles(batch, space, target));
+      await target.worker.memberAction(e => withEntropy(32, entropy => e.begin_import(space, json, entropy)));
+      if (!target.worker.requireEngine().run(e => e.has_import(space, json))) throw new SessionError('invalidCommand', { message: 'Some of the items can’t be brought in.' });
+    }
+  }
+  /** Where both libraries say something about one thing, the newest change stands. Says whether that took anything. */
+  private async settle(target: ColophonSession): Promise<boolean> {
+    for (let round = 0; round < 8; round++) {
+      const batches = JSON.parse(target.worker.requireEngine().run(e => e.to_settle_json(this.pair.source))) as [string, Batch][];
+      if (batches.length === 0) return round > 0;
+      await this.add(batches, target);
+    }
+    return true;
   }
   /** Files travel sealed for the kept library: each one a batch publishes is opened from the earlier library and sealed again. */
   private async withFiles(batch: Batch, space: string, target: ColophonSession): Promise<Batch> {
@@ -430,14 +469,14 @@ function mayContinue(plan: BringInPlan, reviewed: BringInPlan, copying: boolean)
 
 interface Issue { namespace: string; kind: string; count: number; reasons?: string[] }
 function bringInPlan(json: string): BringInPlan {
-  const p = JSON.parse(json) as { operations: Record<string, Record<string, number>>; items?: BringInPlan['items']; keptItems?: BringInPlan['items']; itemsPresentInBoth?: number; conflictsExpected?: number | null;
+  const p = JSON.parse(json) as { operations: Record<string, Record<string, number>>; items?: BringInPlan['items']; keptItems?: BringInPlan['items']; itemsPresentInBoth?: number; conflictsExpected?: number | null; merge?: MergeSummary;
     alreadyImported?: number; importAccessNamespaces?: string[]; blockers?: string[]; operationBlockers?: Issue[]; notices?: Issue[]; cantBringHere?: Record<string, Record<string, number>>; review?: string | null };
   const counts = Object.fromEntries(Object.entries(p.operations).map(([space, kinds]) => [space, total(kinds)] as const).filter(([, n]) => n > 0));
   const blockers = p.blockers ?? [], blocked = p.operationBlockers ?? [], alreadyImported = p.alreadyImported ?? 0;
   const excluded = (p.notices ?? []).filter(n => n.reasons?.some(r => r === 'declined proposal has no accepted result' || r === 'pending proposal has no accepted result'));
   const open = blockers.length === 0 && blocked.length === 0;
   return {
-    engine: p, counts, items: p.items ?? {}, keptItems: p.keptItems ?? {}, itemsPresentInBoth: p.itemsPresentInBoth ?? 0, ...(typeof p.conflictsExpected === 'number' ? { conflictsExpected: p.conflictsExpected } : {}),
+    engine: p, counts, items: p.items ?? {}, keptItems: p.keptItems ?? {}, itemsPresentInBoth: p.itemsPresentInBoth ?? 0, ...(typeof p.conflictsExpected === 'number' ? { conflictsExpected: p.conflictsExpected } : {}), ...(p.merge ? { merge: p.merge } : {}),
     alreadyImported, everythingIn: open && total(counts) <= alreadyImported, canBringIn: open && typeof p.review === 'string' && total(counts) > alreadyImported,
     leftBehind: [...Object.entries(p.cantBringHere ?? {}).flatMap(([namespace, kinds]) => Object.entries(kinds).map(([kind, count]) => ({ namespace, kind, count }))),
       ...[...blocked, ...excluded].map(({ namespace, kind, count }) => ({ namespace, kind, count }))],

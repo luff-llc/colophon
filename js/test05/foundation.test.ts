@@ -3,7 +3,7 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import {
-  attachPageEvents, ColophonSession, glue, HomeTransportError, init, Library, LibraryJourney, LibraryOutbox, LibraryScheduler, MemoryDeviceSecrets, MemoryMedium, MemoryPrivateStore, reasonInfo, reasonWords, SessionError,
+  attachPageEvents, ColophonSession, findLibraries, glue, HomeTransportError, init, Library, LibraryJourney, LibraryOutbox, LibraryScheduler, MemoryDeviceSecrets, MemoryMedium, MemoryPrivateStore, reasonInfo, reasonWords, SessionError,
   WebCryptoKeyProvider, type AsyncKeyProvider, type HomeConfiguration, type HomeTransport, type LibraryReason, type LibraryReasonInfo, type MediumWrite, type RecordMedium, type SessionConfiguration, type WriteReceipt,
 } from '../src/session/index.js';
 import { settle } from './journey.ts';
@@ -287,4 +287,51 @@ test('another library comes in as one journey, and can be taken out again', asyn
     expect(await notebooks(kept.session)).toEqual(['z']);
     expect(await notebooks(earlier.session)).toEqual(['x', 'y']);
   } finally { journey?.close(); earlier.session.shutdown(); kept.session.shutdown(); }
+}, 120_000);
+
+test('two libraries are found, asked about once, and the newest change of each thing stands', async () => {
+  const day = 86_400_000, start = Date.now() - 10 * day;
+  let now = start;
+  const site = async (more: string[] = []) => (await Site.make()).configuration({ namespaces: ['listening.podcasts', ...more], now: () => now, ...(more.length > 0 ? { memberKind: glue.AccountMemberKind.Device } : {}) });
+  const podcasts = new ColophonSession(await site()), home = new ColophonSession(await site(['library.devices']));
+  const keys = new Map<string, AsyncKeyProvider>();
+  let journey: LibraryJourney | undefined;
+  const say = async (session: ColophonSession, kind: string, payload: Record<string, unknown>) => { now += 60_000; await session.perform({ namespace: 'listening.podcasts', kind, payloadJson: JSON.stringify(payload) }, session.observedRevision); };
+  const episode = async (session: ColophonSession, id: string) => (JSON.parse(await session.query('listening.podcasts', 'episode', JSON.stringify({ id }))) as { value: { row: Record<string, unknown> } }).value.row;
+  try {
+    await podcasts.create(); await home.create();
+    for (const session of [podcasts, home]) await say(session, 'follow', { id: 'show', url: 'https://pod.example/feed', title: 'A show' });
+    await say(podcasts, 'setState', { id: 'a', show: 'show', consumption: 'inProgress' });
+    await say(home, 'setState', { id: 'a', show: 'show', consumption: 'completed' });
+    await say(home, 'position', { id: 'b', show: 'show', seconds: 600 });
+    await say(podcasts, 'position', { id: 'b', show: 'show', seconds: 30, seek: true });
+    await say(podcasts, 'position', { id: 'c', show: 'show', seconds: 5 });
+    now += day;
+
+    const seen = [{ library: podcasts.libraryId!, name: 'Podcasts', apps: ['Taupe'] }, { library: home.libraryId!, name: 'Home', apps: ['Tawny', 'Sepia'] }];
+    const [pair] = findLibraries(seen);
+    expect(pair).toEqual({ earlier: podcasts.libraryId!, kept: home.libraryId!, because: 'moreApps' });
+    expect(findLibraries(seen, [{ ...pair!, choice: 'notNow' }])).toEqual([]);
+
+    journey = new LibraryJourney({ earlier: podcasts, kept: home, namespaces: ['listening.podcasts'], label: 'Taupe on the web',
+      importKey: async scope => { const key = keys.get(scope) ?? await WebCryptoKeyProvider.generate(); keys.set(scope, key); return key; } });
+    const names = { earlier: { name: 'Podcasts' }, kept: { name: 'Home' }, because: pair!.because };
+    equal(journey.offer(names), undefined, 'nothing is known before a look');
+    let state = await journey.check();
+    const offer = journey.offer(names)!;
+    expect([offer.form, offer.primary, offer.secondary]).toEqual(['oneTap', 'Combine', 'Not now']);
+    expect(state.plan!.merge).toEqual({ inBoth: 3, newestHere: 1, newestThere: 1, fromEach: 0, queuesJoined: 0, toPick: 0 });
+    state = await journey.bringIn(state.plan!);
+    equal(state.failure, undefined, JSON.stringify(state));
+    equal(state.step.kind, 'broughtIn', JSON.stringify(state));
+    expect(journey.offer(names)!.form).toBe('done');
+    equal((await episode(home, 'a')).consumption, 'completed', 'finished here later than it was begun there');
+    equal((await episode(home, 'b')).seconds, 30, 'moved back there later than here');
+    equal((await episode(home, 'c')).seconds, 5, 'only there');
+
+    state = await journey.takeOut(await journey.takeOutPlan());
+    equal(state.failure, undefined, JSON.stringify(state));
+    expect((await episode(home, 'a')).consumption).toBe('completed');
+    equal((await episode(home, 'b')).seconds, 600, 'as it was');
+  } finally { journey?.close(); podcasts.shutdown(); home.shutdown(); }
 }, 120_000);

@@ -8,6 +8,7 @@
 
 pub mod exports;
 pub mod import;
+mod merge;
 pub mod lookup;
 mod query;
 mod specs;
@@ -236,6 +237,14 @@ impl DomainModule for ReadingBooks {
             return specs::validate_input(kind, input, optional_id);
         }
         colophon_core::domain::validate_input(schema, input)
+    }
+
+    fn says(&self, change: &colophon_core::merge::Change<'_>, _side: &colophon_core::merge::Side) -> Option<colophon_core::merge::Says> {
+        merge::says(change)
+    }
+
+    fn removes(&self, kind: &str) -> bool {
+        matches!(kind, "deleteBook" | "deleteNote")
     }
 
     fn namespace(&self) -> &'static str {
@@ -883,6 +892,15 @@ impl ModuleState for BooksState {
 
     fn conflict_count(&self) -> usize {
         self.conflicts.values().map(Vec::len).sum()
+    }
+
+    // Only these can be answered.
+    fn choices(&self) -> usize {
+        self.conflicts.values().filter(|of| of.iter().any(|c| c.active && matches!(s(&c.row, "component"), "text" | "plan"))).count()
+    }
+
+    fn settle(&self, place: &colophon_core::merge::Place, words: &[colophon_core::merge::Word]) -> Option<(String, Value)> {
+        merge::settle(self, place, words)
     }
 
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {

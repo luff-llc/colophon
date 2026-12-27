@@ -19,6 +19,7 @@ use std::{
 
 /// Pure translation of verified 0.1 history and immutable migration evidence.
 pub mod import;
+mod merge;
 mod query;
 mod validation;
 pub use validation::validate_payload;
@@ -450,6 +451,14 @@ impl DomainModule for Notes {
             validate_payload(kind, payload),
             "Invalid notes import child",
         )
+    }
+
+    fn says(&self, change: &colophon_core::merge::Change<'_>, _side: &colophon_core::merge::Side) -> Option<colophon_core::merge::Says> {
+        merge::says(change)
+    }
+
+    fn removes(&self, kind: &str) -> bool {
+        kind == "deleteCell"
     }
 
     fn namespace(&self) -> &'static str {
@@ -1043,6 +1052,14 @@ impl ModuleState for NotesState {
 
     fn conflict_count(&self) -> usize {
         self.conflicts.len()
+    }
+
+    fn choices(&self) -> usize {
+        self.conflicts.iter().filter(|c| matches!(string(c, "component"), "cell" | "entry" | "lateEdit")).count()
+    }
+
+    fn settle(&self, place: &colophon_core::merge::Place, words: &[colophon_core::merge::Word]) -> Option<(String, Value)> {
+        merge::settle(self, place, words)
     }
 
     fn checkpoint(&self) -> colophon_core::Result<Box<serde_json::value::RawValue>> {

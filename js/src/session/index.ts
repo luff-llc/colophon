@@ -49,5 +49,6 @@ export { type LibraryRefusal, type LibrarySyncStatus } from './sync-status.js';
 export { canLeave, libraryProblem, problemFor, triesAgain, type LibraryProblem } from './library-problem.js';
 export { attachPageEvents, LibraryJob, libraryBudgetMs, LibraryScheduler, type JobNext, type JobRun, type JobTrigger, type LibraryMode, type PageEventsOptions } from './scheduler.js';
 export { Library, LibraryUnavailable, type LibraryHandle, type LibraryOptions, type LibraryWriteOptions } from './library.js';
-export { LibraryJourney, type ApprovalRoute, type BringInPlan, type JourneyOptions, type JourneyState, type JourneyStep, type TakeOutPlan } from './journey.js';
+export { LibraryJourney, type ApprovalRoute, type BringInPlan, type JourneyOptions, type JourneyState, type JourneyStep, type OfferNames, type TakeOutPlan } from './journey.js';
+export { findLibraries, mergeOffer, type KeptBecause, type LibrarySighting, type LibraryToMerge, type MergeForm, type MergeOffer, type MergeOfferFacts, type MergeSummary, type NamedLibrary, type PairDecided } from './found.js';
 export { deviceNamespace, keepPairDecisions, pairDecisions, workingSide, type LibraryPair, type PairDecisions } from './decisions.js';

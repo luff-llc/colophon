@@ -959,6 +959,23 @@ impl Session {
         crate::behind::homes_read(&self.engine.homes_behind(action))
     }
 
+    /// Bring in what makes the newest change stand, after the records of `source` ([`Account::to_settle`]). Answers how
+    /// many records that took. Run again after an interruption, it does the rest.
+    ///
+    /// [`Account::to_settle`]: colophon_core::v05::account::Account::to_settle
+    pub(crate) fn settle_from(&mut self, source: &str) -> CliResult<usize> {
+        let mut done = 0;
+        for _ in 0..colophon_core::v05::account::ROUNDS {
+            let batches = self.engine.account().to_settle(source)?;
+            if batches.is_empty() {
+                break;
+            }
+            done += batches.len();
+            self.publish_imports(batches, |_, _| Err(CliError::local("no file is settled")))?;
+        }
+        Ok(done)
+    }
+
     pub(crate) fn publish_imports(
         &mut self,
         mut batches: Vec<(String, colophon_core::imports::ImportBatch)>,

@@ -342,6 +342,7 @@ pub(crate) fn try_merge(
             files.get(&(ns.to_owned(), digest.to_owned())).cloned().flatten()
                 .ok_or_else(|| CliError::local("a file is not on this computer"))
         })?;
+        let settled = trial.settle_from(from.id().as_str())?;
         // All that the two held must still be there, side by side.
         let check = trial.engine.account().check_merge(&before, from, &spaces, &absent)?;
         let tried = without.len();
@@ -360,6 +361,7 @@ pub(crate) fn try_merge(
         left.plan.imports.require_clear()?;
         let left = left.batches.iter().filter(|(ns, batch)| !skipped.contains(&(ns.clone(), batch.key.clone()))).count();
         result["filesNotHere"] = json!(absent.len());
+        result["settled"] = json!(settled);
         if !missing.is_empty() {
             result["missingFiles"] = json!(missing.into_values().collect::<Vec<_>>());
         }
@@ -433,6 +435,17 @@ pub(crate) fn behind_text(v: &Value) -> String {
 pub(crate) fn merge_text(v: &Value) -> String {
     let sum = |field: &str| v[field].as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum::<u64>();
     let mut out = String::new();
+    let (both, kept) = (v["merge"]["inBoth"].as_u64().unwrap_or_default(), v["merge"]["toPick"].as_u64().unwrap_or_default());
+    if both != 0 {
+        out.push_str(&format!("\n{both} things are in both libraries. The newest change of each stands: {} from here, {} from there, {} some of each.",
+            v["merge"]["newestHere"], v["merge"]["newestThere"], v["merge"]["fromEach"]));
+    }
+    if kept != 0 {
+        out.push_str(&format!("\n{kept} texts were changed in both libraries. Both versions are kept for you to pick from."));
+    }
+    for (ns, n) in v["stillInUse"].as_object().into_iter().flatten() {
+        out.push_str(&format!("\n{ns}: {n} things were removed there and are in use here, so they stay."));
+    }
     for (field, what) in [
         ("changedRecords", "values the kept library had read differently now"),
         ("differsFromSource", "values of the other library are different here, or in another order"),

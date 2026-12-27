@@ -148,6 +148,8 @@ pub use lost::{CameSecond, LostChange};
 pub(crate) use unsent::refusal;
 pub use unsent::{NewerWrite, Unsent, UnsentChange, UnsentChanges, UnsentRefusal, UnsentStep};
 pub use law_view::LawView;
+mod merge;
+pub use merge::ROUNDS;
 mod modules;
 mod create;
 mod derived;

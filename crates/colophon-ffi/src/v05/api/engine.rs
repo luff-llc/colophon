@@ -1409,6 +1409,13 @@ impl AccountEngine {
         })
     }
 
+    /// What to bring in after the records of the library `source`, in the form `bring_in_batches_json` has, so that the
+    /// newest change stands wherever both libraries say something about one thing. Publish them the same way, and ask
+    /// again until the answer is empty, eight times at most. A run that was cut short goes on this way.
+    pub fn to_settle_json(&self, source: String) -> Result<String, AccountError> {
+        self.acct(|kept| Ok(serde_json::json!(kept.to_settle(&source)?).to_string()))
+    }
+
     /// The local keys selected for closing this source, or the reason it needs more authority.
     pub fn close_aside_keys_json(&self, held: Vec<String>) -> Result<String, AccountError> {
         self.acct(|from| Ok(serde_json::json!(from.close_aside_keys(&held)).to_string()))
