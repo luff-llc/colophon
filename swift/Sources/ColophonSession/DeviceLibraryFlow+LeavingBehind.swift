@@ -12,6 +12,14 @@ extension DeviceLibraryFlow {
         return true
     }
 
+    /// Runs the `rest` of a change whose first part is made. When the rest waits for the person's word, only the rest runs
+    /// again: the first part would find its work done and fail.
+    func finish(in session: ColophonSession, _ rest: @escaping @MainActor (ColophonSession) async throws -> Void) async throws {
+        do { try await rest(session) } catch {
+            guard asks(error, toRun: { [weak self] in await self?.manage(rest) }) else { throw error }
+        }
+    }
+
     public func continueLeavingBehind() async {
         guard !isWorking, let asked = leavingBehind, let change = changeLeavingBehind else { return }
         keepEveryone()

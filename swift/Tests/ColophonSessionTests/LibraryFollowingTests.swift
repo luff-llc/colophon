@@ -148,6 +148,33 @@ struct LibraryFollowingTests {
         #expect(flow.notice?.kind == .couldNotFinish)
     }
 
+    @MainActor private final class Parts { var first = 0, rest: [Set<String>] = [] }
+
+    /// Removing a device and then its key are two changes: the word for the second doesn't make the first again.
+    @Test @MainActor func theWordForTheRestOfAChangeRunsOnlyTheRest() async throws {
+        let fixture = try DeviceLibraryFlowTests.Fixture()
+        let flow = fixture.flow(fixture.app("Maker"), named: "Reader")
+        await flow.start()
+        let session = try #require(flow.session)
+        defer { session.stopSync() }
+        let home = LibraryLeftBehind(id: "home", name: "Study")
+        let parts = Parts()
+        await flow.manage { session in
+            parts.first += 1
+            try await flow.finish(in: session) { _ in
+                parts.rest.append(LeavingBehindWord.agreed)
+                guard LeavingBehindWord.agreed == [home.id] else { throw SessionError.leavesBehind([home]) }
+            }
+        }
+        #expect(flow.leavingBehind?.who == [home] && flow.notice == nil && !flow.isWorking)
+        await flow.continueLeavingBehind()
+        #expect(parts.first == 1 && parts.rest == [[], [home.id]])
+        #expect(flow.leavingBehind == nil && flow.notice == nil)
+        // Any other failure is told as before.
+        await flow.manage { session in try await flow.finish(in: session) { _ in throw SessionError.notReady } }
+        #expect(flow.leavingBehind == nil && flow.notice != nil)
+    }
+
     // MARK: Words
 
     @Test func theQuestionNamesWhoAndWhatToDo() {
