@@ -578,7 +578,8 @@ extension DeviceLibraryFlow {
             }
             // The device is out by now: a question about its key must not start from the device again.
             try await finish(in: session) { [self] session in
-                if let key { try await removeLibraryKey(key, in: session) }
+                // Someone may have removed the key while the question was there.
+                if let key, session.libraryKeys.contains(where: { $0.id == key.id }) { try await removeLibraryKey(key, in: session) }
                 if device.mayHoldKey, notice == nil { notice = LibraryNotice(kind: .deviceMayHoldKey(name: device.name)) }
             }
         }

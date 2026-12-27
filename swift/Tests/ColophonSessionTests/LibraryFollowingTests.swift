@@ -170,6 +170,33 @@ struct LibraryFollowingTests {
         await flow.continueLeavingBehind()
         #expect(parts.first == 1 && parts.rest == [[], [home.id]])
         #expect(flow.leavingBehind == nil && flow.notice == nil)
+
+        // Another library is open by the time the person answers: nothing runs there, and they are told.
+        func ask() async {
+            await flow.manage { session in
+                try await flow.finish(in: session) { _ in
+                    parts.rest.append(LeavingBehindWord.agreed)
+                    throw SessionError.leavesBehind([home])
+                }
+            }
+        }
+        let other = fixture.flow(fixture.app("Other", items: MemoryKeychainItems()), named: "Other")
+        await other.start()
+        let elsewhere = try #require(other.session)
+        defer { elsewhere.stopSync() }
+        try #require(elsewhere.libraryID != session.libraryID)
+        await ask()
+        flow.session = elsewhere
+        await flow.continueLeavingBehind()
+        #expect(parts.rest.count == 3 && flow.notice != nil && flow.leavingBehind == nil)
+        // No library is open: nothing runs.
+        flow.session = session
+        await ask()
+        flow.session = nil
+        await flow.continueLeavingBehind()
+        #expect(parts.rest.count == 4 && flow.leavingBehind == nil)
+        flow.session = session
+
         // Any other failure is told as before.
         await flow.manage { session in try await flow.finish(in: session) { _ in throw SessionError.notReady } }
         #expect(flow.leavingBehind == nil && flow.notice != nil)
