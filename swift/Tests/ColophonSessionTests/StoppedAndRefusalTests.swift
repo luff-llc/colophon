@@ -345,26 +345,80 @@ func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: 
         #expect(DeviceLibraryFlow.syncStatus(of: device.session) == .synced(at: device.session.lastSynced))
     }
 
-    /// A home that refused is asked again after a while, also on a live stream, which says nothing when there is room again.
+    /// A home that refused is asked again, each time after twice as long and at most half an hour, also on a live stream,
+    /// which says nothing when there is room again. The person reads all the while that it refused.
     @Test(arguments: [false, true]) func aRefusalIsAskedAgainSlowly(live: Bool) async throws {
         let home = SimHome()
-        let device = device(home)
-        await device.session.create()
-        try #require(await device.session.syncNow(), "\(device.session.homeIssues)")
-        home.answer = { _ in HttpAnswer(status: 402, headers: [], body: Data()) }
-        device.session.homesLive = live
-        device.session.startSync()
-        guard case .after(let wait, inBackground: false) = await device.session.syncPass() else {
-            Issue.record("nothing asks again")
-            return
+        let device = device(home), session = device.session
+        await session.create()
+        try #require(await session.syncNow(), "\(session.homeIssues)")
+        session.stopSync()
+        await session.drainSync()
+        session.refusedJitter = 1...1
+        session.homesLive = live
+        let refuses: @Sendable (HttpRequest) -> HttpAnswer? = { _ in HttpAnswer(status: 402, headers: [], body: Data()) }
+        func after(_ seconds: Int) -> JobNext { .after(.seconds(seconds), inBackground: false) }
+        let last = try #require(session.lastSynced)
+
+        home.answer = refuses
+        // The loop's own first exchange is the first refusal. Its next is a minute away, so these are alone.
+        session.startSync()
+        await session.drainSync()
+        for wait in [120, 240, 480, 960, 1_800, 1_800] {
+            #expect(await session.syncPass() == after(wait))
+            #expect(DeviceLibraryFlow.syncStatus(of: session) == .refused(.other, lastSynced: last))
         }
-        #expect(wait >= .seconds(30) && wait <= .seconds(1_800), "\(wait)")
+        // No answer at all is a failure with its own wait, and doesn't start the refusals again.
+        home.answer = { _ in HttpAnswer(status: 503, headers: [], body: Data()) }
+        _ = await session.syncPass()
+        home.answer = refuses
+        #expect(await session.syncPass() == after(1_800))
+
+        // The person made room and synced by hand: the next refusal is a first one again.
         home.answer = nil
-        let next = await device.session.syncPass()
-        #expect(live ? next == .idle : next == .after(device.session.duties.pollInterval, inBackground: false), "\(next)")
-        device.session.stopSync()
+        #expect(await session.syncNow())
+        #expect(try #require(session.lastSynced) > last)
+        #expect(DeviceLibraryFlow.syncStatus(of: session) == .synced(at: session.lastSynced))
+        home.answer = refuses
+        #expect(await session.syncPass() == after(60))
+        #expect(await session.syncPass() == after(120))
+
+        // So it is once the exchange was stopped and started.
+        session.stopSync()
+        session.startSync()
+        await session.drainSync()
+        #expect(await session.syncPass() == after(120))
+
+        home.answer = nil
+        let next = await session.syncPass()
+        #expect(next == (live ? .idle : .after(session.duties.pollInterval, inBackground: false)), "\(next)")
+        session.stopSync()
+        await session.drainSync()
+    }
+
+    /// Reading more than one exchange takes is no refusal: the next one follows soon, however many it takes.
+    @Test func whatIsLeftToReadIsReadSoon() async throws {
+        let home = SimHome()
+        let device = device(home), session = device.session
+        await session.create()
+        try #require(await session.syncNow(), "\(session.homeIssues)")
+        session.stopSync()
+        await session.drainSync()
+        session.refusedJitter = 1...1
+        home.pendingNeverEnds = true
+        session.startSync()
+        await session.drainSync()
+        for _ in 0..<3 {
+            #expect(await session.syncPass() == .after(.seconds(15), inBackground: false), "\(session.homeFaults)")
+        }
+        session.stopSync()
+        await session.drainSync()
+    }
+
+    @Test func aRefusalWaitsAtMostHalfAnHour() {
         #expect([1, 2, 5, 6, 7, 1_000].map { ColophonSession.refusedRetry($0, jitter: 1) }
             == [60, 120, 960, 1_800, 1_800, 1_800].map { Duration.seconds($0) })
+        #expect(ColophonSession.refusedRetry(6, jitter: 0.5) == .seconds(900))
     }
 
     /// A home that went back, or that names another history, was not synced with, and says so until it is right again.

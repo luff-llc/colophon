@@ -89,8 +89,13 @@ import Observation
     @ObservationIgnored private(set) var syncOn = false
     @ObservationIgnored private(set) var dueOn = false
     @ObservationIgnored private var syncFailures = 0
-    /// Exchanges in a row that a home refused something in, or that left something for the next one.
+    /// Exchanges of the loop in a row that a home refused something in, or that left something open and brought it no
+    /// further. A sync that every home took, whoever asked for it, and a new start of the loop begin again.
     @ObservationIgnored private var syncRefusals = 0
+    /// The last exchange stopped at its own limit with more to read: it moved forward, and the next one goes on.
+    @ObservationIgnored private var moreToRead = false
+    /// The part of a wait after a refusal that is waited, so devices don't ask together. Tests fix it.
+    @ObservationIgnored var refusedJitter: ClosedRange<Double> = 0.5...1
     @ObservationIgnored private var plannedDue: Int64?
     /// Scheduler calls in the order the session made them (a start then a stop never arrive reversed).
     @ObservationIgnored private var schedulerChain: Task<Void, Never>?
@@ -1218,6 +1223,7 @@ import Observation
         guard !homes.isEmpty else { return }
         await worker.configureHomes(homes)
         homesConfigured = true
+        syncRefusals = 0
         if syncState == .disabled, !phase.isStopped { syncState = .idle }
         if !suspended, !syncPaused, !phase.isStopped {
             startSyncLoop()
@@ -1317,6 +1323,8 @@ import Observation
                 let open = result.leftOpen
                 if !refused, open == nil { lastSynced = .now; onSynced?() }
                 outcome = refused || open != nil ? .refused(read: !result.readRefused && open ?? true) : .synced
+                moreToRead = !refused && result.standing.contains { $0.fault.kind == .more }
+                if outcome == .synced { syncRefusals = 0 }
             }
             // A folder hint answered during the pass left its refresh to this one, so a change is reconciled once.
             if phase != .ready { await refresh() }
@@ -1417,6 +1425,7 @@ import Observation
     private func startSyncLoop() {
         guard homesConfigured, !syncPaused, !suspended, !syncOn else { return }
         syncOn = true
+        syncRefusals = 0
         let job = syncJob
         schedule { await $0.resume(job); await $0.fire(job, .foreground) }
     }
@@ -1429,7 +1438,10 @@ import Observation
     /// One exchange, then when the next one is wanted without a trigger. With every home on a live stream, never: the
     /// home says when something changed. Without one, the fallback poll, in the foreground only. A failure backs off
     /// (capped, jittered), in the foreground only: away from it the network's return or the next write tries again.
-    /// A refusal is asked again slowly (`refusedRetry`): a home that has room again, or is paid for, doesn't say so.
+    /// A refusal is asked again slowly (`refusedRetry`): a home that has room again, or is paid for, doesn't say so. So is
+    /// what else an exchange left open, a device that waits to be let in among it. Where there was only more to read than
+    /// one exchange takes, the next follows soon. A home that names a time (`Retry-After`) isn't asked before it: that is
+    /// a failure here, and the worker keeps the time (`pause`).
     func syncPass() async -> JobNext {
         guard syncOn, homesConfigured, !suspended else { return .idle }
         let outcome = await sync()
@@ -1437,11 +1449,22 @@ import Observation
         if phase.isStopped { syncFailures = 0; syncRefusals = 0; return .idle }
         syncFailures = outcome == .failed ? syncFailures + 1 : 0
         if outcome != .failed {
-            var refused: Duration?
-            if case .refused = outcome { syncRefusals += 1; refused = Self.refusedRetry(syncRefusals, jitter: .random(in: 0.5...1)) } else { syncRefusals = 0 }
-            if homesLive { return refused.map { .after($0, inBackground: false) } ?? .idle }
+            var again: Duration?
+            if outcome != .synced {
+                let jitter = Double.random(in: refusedJitter)
+                if moreToRead {
+                    again = .milliseconds(Int64(15_000 * jitter))
+                } else {
+                    syncRefusals += 1
+                    again = Self.refusedRetry(syncRefusals, jitter: jitter)
+                }
+            }
+            if homesLive {
+                guard let again else { return JobNext.idle }
+                return JobNext.after(again, inBackground: false)
+            }
             let poll = min(duties.pollInterval, livePollCeiling ?? duties.pollInterval)
-            return .after(min(poll, refused ?? poll), inBackground: false)
+            return .after(min(poll, again ?? poll), inBackground: false)
         }
         let backoff = min(60.0, pow(2.0, Double(max(0, syncFailures - 1)))) * Double.random(in: 0.5...1.0)
         return .after(.milliseconds(Int64(backoff * 1_000)), inBackground: false)

@@ -88,6 +88,8 @@ final class SimHome: HomeTransport, @unchecked Sendable {
     /// same place.
     enum WrongHead: Sendable { case earlier, other }
     var wrongHead: WrongHead?
+    /// The list of waiting objects never ends: every page has one nobody can use, and says that more follow.
+    var pendingNeverEnds = false
     private func headEnvelope() -> Data? {
         guard let last = entries.keys.max(), case let seq = wrongHead == .earlier ? max(last, 1) - 1 : min(last, showsUpTo ?? last), let entry = entries[seq], let account,
               let object = try? JSONSerialization.jsonObject(with: entry) as? [String: Any], let body = object["body"] as? String,
@@ -188,6 +190,7 @@ final class SimHome: HomeTransport, @unchecked Sendable {
                 return response(200, ["head": head, "receipts": taken.compactMap { lawReceipts[$0] }])
             case ("GET", "/pending"):
                 let after = Int(query(queryText, "after") ?? "0") ?? 0
+                if pendingNeverEnds { return response(200, ["objects": [["seq": after + 1, "envelope": ["none": true]] as [String: Any]], "more": true]) }
                 let page = pendingList.filter { ($0["seq"] as? Int ?? 0) > after }
                 return response(200, ["objects": page, "more": false])
             case ("POST", "/pending"):

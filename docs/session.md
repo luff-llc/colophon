@@ -275,7 +275,12 @@ available, but `syncNow()` returns false and `lastSynced` stays unchanged. In Sw
 answers `5xx` or what can't be read. A refusal (`4xx`, `507`) leaves `lastSynced` too, and `syncNow()` returns true when
 what the home has was read, false when the home refused that as well. So neither true nor `syncState` at `.idle` means synced:
 `lastSynced` and `LibrarySyncStatus` say that. An owner collecting the final
-edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. In Swift it asks again after a refusal too, slowly: after a minute, then twice as long each time, at most half an hour. A local change or
+edits before changing access needs every home. The loop backs off after failure with a capped, randomized delay. In Swift, while the app is open,
+it asks again after a refusal too, slowly: after 30 to 60 s, then twice as long each time, at most every 15 to 30 min, also when the
+refusal can't pass by itself (`404`, a change the home can't read yet). A device that waits to be let in, and anything else an exchange
+left open, is tried in the same way; what was only too much to read at once goes on after 8 to 15 s. A sync that every home took, or
+starting the loop again, begins again at the shortest wait. A home that sends `Retry-After` isn't asked before that. Kotlin waits for
+its regular poll after a refusal that it counts as read. A local change or
 `requestSync()` cuts the wait short. Passes repeat until one moves nothing (at most four).
 
 `record_due` runs on every refresh and whenever the next waiting change comes due. A device whose owner key signed a waiting change
