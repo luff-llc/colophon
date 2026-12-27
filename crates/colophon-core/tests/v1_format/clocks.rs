@@ -1,7 +1,6 @@
 //! How far ahead a record's clock may be, and which records that is measured from.
 
 use super::closing::{GUEST, GUEST_A};
-use super::epochs::NS;
 use super::records::{card, draft, lets_in_until, row, text, Draft, Records, ANN, HELPER, PHONE};
 use super::*;
 

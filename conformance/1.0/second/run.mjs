@@ -2,6 +2,7 @@
 //   node conformance/1.0/second/run.mjs
 // The cases in cases/ are made and answered by the core (crates/colophon-core/tests/v1_format).
 import { readFileSync, readdirSync } from "node:fs";
+import { access } from "./access.mjs";
 import { cedar } from "./cedar.mjs";
 import { NoStart, linkByAccount, oneFirstEntry, recordsUnderAGrant, takeBack } from "./rest.mjs";
 import { terms } from "./terms.mjs";
@@ -17,7 +18,7 @@ const expectSame = (name, got, want) => {
 
 /** Which part of the reader is asked, and how often: a part that no case reaches is not checked. */
 const asked = {};
-const parts = { linkByAccount, oneFirstEntry, recordsUnderAGrant, takeBack, terms,
+const parts = { access, linkByAccount, oneFirstEntry, recordsUnderAGrant, takeBack, terms,
   rules: (source, settings, { act, account, at }) => cedar(source, settings, { act, account, at }) };
 for (const [name, part] of Object.entries(parts))
   MORE[name] = Object.assign((...given) => {
@@ -58,6 +59,11 @@ console.log(`second: ${cases.length} cases of its own`);
 const ruled = files("../law/").map((file) => [file, json(`../law/${file}`)]).filter(([, c]) => c.engine);
 for (const [file, c] of ruled) judge(`${file}, its rules run`, { ...c, engine: [] });
 console.log(`second: ${ruled.length} signed cases, their rules run and not looked up`);
+
+// So with the ones that turn on another part.
+const others = files("../law/").map((file) => [file, json(`../law/${file}`)]).filter(([, c]) => c.oneReader);
+for (const [file, c] of others) judge(file, c);
+console.log(`second: ${others.length} signed cases that the other reader leaves`);
 
 // What a rule says: the engine's own cases, and more of them made at random.
 let rules = 0;

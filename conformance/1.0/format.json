@@ -622,6 +622,7 @@
     "stays": "In a change of law, retained may also have a row for a permission that stays and that the new law gives only where a rule says yes. It closes nothing: what it names stays, and the rest is asked about under the rules in force.",
     "otherEntries": "What an entry keeps that is no change of law, in retained or in removed, stays only if the law before that entry allowed it, rules and all, asked at the record's own date. So does what was written before a permission ran out that a change of law gives again."
   },
+  "linkRule": "A member link says that a member is one of the owner's devices. A key that speaks for the library's `sensitive` or `amend` signs it, directly or through an account that rule names. It names an entry of this history, its place in `seq`, at which the key was there: from the first entry on for the keys in it, and for any other from the entry that puts a law in force whose own `use`, `sensitive` or `amend` names the key itself. So a key that only an account has ever named signs no link, and an entry with one is malformed.",
   "import": {
     "output": "colophon/import-output/1",
     "outputOf": ["the first 32 hex digits of the library's ID", "section", "key", "child"],
@@ -802,7 +803,7 @@
   "ownSessionsRule": "A member that is no owner ends its own sessions twice in a day at most. A third time it has to wait, also in an emergency, and whoever holds a stolen key can use up the two. Whoever may end the sessions of others still ends them, and may put the member out.",
   "boundsRule": "Sizes of single fields, such as a label or a passkey's client data, are in the signed cases, each at its edge where one is refused. What has no bound here or there ends with the size of its entry or record, and every whole number at `largestInteger`.",
   "oneReader": {
-    "rule": "What a second reader does not judge yet. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",
+    "rule": "What the reader in `conformance/1.0/verifier` does not judge by itself. More of it is in `conformance/1.0/second`, with cases of its own that the freeze does not lock. The freeze covers what the cases here show of it, and no more: where the two could differ, nobody has looked.",
     "parts": {
       "access": "`access` in an entry of the law: more records or a later end for a member that is in.",
       "foundedBefore": "A library founded before 1.0.",
