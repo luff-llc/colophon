@@ -4,7 +4,7 @@
 // What is not read here is in `NOT_READ` (history.mjs).
 import { createDecipheriv } from "node:crypto";
 import { openEpoch, isNamespace } from "./epochs.mjs";
-import { NotRead, bytes, memberGranted, outputID, ownersAt, readBody, readBatch, readFile, sha, signed, mayWrite } from "./history.mjs";
+import { MORE, NotRead, bytes, memberGranted, outputID, more, ownersAt, readBody, readBatch, readFile, sha, signed, mayWrite } from "./history.mjs";
 import { KIND, SUGGESTION, foldGroups, hasShape, kindAt, kindsNow, readSuggestion } from "./kinds.mjs";
 import { Refused, canonical, closed, isObject, isShallow, need, own } from "./law.mjs";
 import { ACCESS, date } from "./terms.mjs";
@@ -204,7 +204,7 @@ function answered(s, ops) {
     const yes = op.plain.kind === "colophon.accept";
     for (const id of new Set(op.plain.payload.proposals)) {
       const p = proposals.get(id);
-      if (!p || op.h.clock <= p.op.h.clock) continue;
+      if (!p || op.h.clock <= p.op.h.clock || op.member.held?.answers(p.op.plain, op.h.namespace, yes) === false) continue;
       const settles = maySettle(s, p.op, op, yes);
       const takesBack = !settles && !yes && op.h.author === p.op.h.author && p.state === "pending";
       if (!(settles || takesBack) || (p.state !== "pending" && !p.takenBack)) continue;
@@ -230,10 +230,11 @@ export const RESULTS = ["admitted", "malformed", "badSignature", "newerFormat", 
 export function readRecords(s, world, { records, reader }) {
   const verdicts = records.map(() => undefined);
   const say = (at, verdict) => {
-    if (!RESULTS.includes(verdict)) throw new Error(`${verdict} is no result of a record`);
+    if (!RESULTS.includes(verdict) && !MORE.terms?.results.includes(verdict)) throw new Error(`${verdict} is no result of a record`);
     verdicts[at] = verdict;
   };
   const read = [];
+  const spent = new Map();
   records.forEach((env, at) => {
     try {
       const op = { ...readHeader(env), at };
@@ -249,12 +250,14 @@ export function readRecords(s, world, { records, reader }) {
   });
   read.sort((a, b) => inOrder(place(a), place(b)));
   const held = new Map(read.map((op) => [op.digest, op]));
+  // `writes` counts in all sections together, and they are read here one after the other.
+  if (new Set(read.filter((op) => op.member.held?.writes !== undefined).map((op) => op.h.namespace)).size > 1) throw new NotRead("terms");
   const sections = [...new Set(read.map((op) => op.h.namespace))].sort();
-  const out = Object.fromEntries(sections.map((name) => [name, readSection(s, world, name, read.filter((op) => op.h.namespace === name), held, reader, say)]));
+  const out = Object.fromEntries(sections.map((name) => [name, readSection(s, world, name, read.filter((op) => op.h.namespace === name), held, reader, say, spent)]));
   return { verdicts, sections: out };
 }
 
-function readSection(s, world, name, read, held, reader, say) {
+function readSection(s, world, name, read, held, reader, say, spent) {
   const documents = own(s.kinds, name);
   if (!documents) throw new NotRead("sectionsWithoutKinds");
   const keys = s.epochs[name].map((_, i) => openEpoch(s, { ...reader, namespace: name, epoch: i + 1 }));
@@ -308,6 +311,13 @@ function readSection(s, world, name, read, held, reader, say) {
       say(op.at, "refused:clockJump");
       continue;
     }
+    // Each ID its writer uses counts once, whatever the record turns out to hold.
+    const used = spent.get(h.author) ?? new Set();
+    if (used.size >= member.held?.writes && !used.has(h.id)) {
+      say(op.at, "refused:budgetSpent");
+      continue;
+    }
+    spent.set(h.author, used.add(h.id));
     highest = Math.max(highest, h.clock);
     const key = keys[h.epoch - 1];
     if (!key) {
@@ -321,27 +331,29 @@ function readSection(s, world, name, read, held, reader, say) {
       // Said before anything about what the record holds: a later version may hold something else.
       const known = op.later.length > 0 || op.plain.v !== RECORD.version ? undefined : readOwnKind(op, op.plain, true);
       need(known === undefined || !live, "a section with kinds has no live values");
+      need(member.held?.lets(op.plain, name) ?? true, "more than its terms let it", "outOfScope");
       const kinds = known ? written(op).map((r) => kindAt(documents, r.kind, h.authority)) : [];
       need(known && kinds.every((kind) => (kind?.language ?? 1) <= KIND.language), "something this version does not have", "newerFormat");
       if (op.plain.kind === IMPORTED) {
-        need(member.imports, "an import by who may not import", "notGranted");
+        need(member.imports && !member.held?.conditions, "an import by who may not import", "notGranted");
         need(kinds[0] ? hasShape(kinds[0], op.plain.payload.children[0].payload) : isFile(op), "a record its kind does not have");
       }
       need(!seen.has(`${h.author} ${h.id}`), "an ID used twice", "duplicateID");
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
-      say(op.at, { malformed: "refused:invalidPayload", notGranted: "refused:notGranted", duplicateID: "refused:duplicateID" }[error.code] ?? error.code);
+      say(op.at, { malformed: "refused:invalidPayload", notGranted: "refused:notGranted", duplicateID: "refused:duplicateID", outOfScope: "refused:outOfScope" }[error.code] ?? error.code);
       continue;
     }
     seen.add(`${h.author} ${h.id}`);
     say(op.at, "admitted");
-    if (op.plain.kind === "colophon.takeBack") throw new NotRead("takeBack");
     ops.push(op);
   }
+  const requests = ops.filter((op) => op.plain.kind === "colophon.takeBack");
+  const gone = new Set(requests.length > 0 ? more("takeBack", requests, ops.filter((op) => op.plain.kind === IMPORTED), documents) : []);
   const proposals = answered(s, ops);
   const writes = [];
   const bound = new Set();
-  for (const op of ops) {
+  for (const op of ops.filter((op) => !gone.has(op))) {
     const { h, plain } = op;
     if (plain.kind === IMPORTED) {
       const { key, evidence, children: [child] } = plain.payload;

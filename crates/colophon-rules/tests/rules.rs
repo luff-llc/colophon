@@ -20,10 +20,19 @@ fn when(condition: &str) -> String {
 
 #[test]
 fn every_case_answers_as_written() {
-    let file: Value =
-        serde_json::from_str(include_str!("../conformance/cedar-4.json")).expect("cases read");
+    answer_as_written(include_str!("../conformance/cedar-4.json"), 35);
+}
+
+/// Rules made at random, which conformance/1.0/second answers with an engine of its own.
+#[test]
+fn every_rule_made_at_random_answers_as_written() {
+    answer_as_written(include_str!("../conformance/cedar-4-second.json"), 300);
+}
+
+fn answer_as_written(cases: &str, more_than: usize) {
+    let file: Value = serde_json::from_str(cases).expect("cases read");
     let cases = file["cases"].as_array().expect("cases");
-    assert!(cases.len() > 35);
+    assert!(cases.len() > more_than);
     for c in cases {
         let text = |f: &str| c[f].as_str().expect("text");
         let question = Question {

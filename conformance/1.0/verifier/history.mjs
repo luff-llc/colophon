@@ -25,6 +25,12 @@ export class NotRead extends Error {
     super(part);
   }
 }
+/** What reads those parts, by their names, where another file does (conformance/1.0/second). None unless it is given. */
+export const MORE = {};
+export const more = (part, ...given) => {
+  if (!MORE[part]) throw new NotRead(part);
+  return MORE[part](...given);
+};
 /** The sizes and numbers the format lists as `bounds`. */
 export const BOUNDS = {
   authorityBody: 1_048_576, importBatch: 1_048_576, receiptBody: 512, receiptEnvelope: 1_024, receiptWindowSeconds: 300,
@@ -68,7 +74,7 @@ export function bytes(text, code = "malformed") {
   need(out.toString("base64") === text, "not padded base64", code);
   return out;
 }
-const seconds = (ms) => Math.floor(ms / 1000);
+export const seconds = (ms) => Math.floor(ms / 1000);
 /**
  * What the law is asked about an entry's signers: at a time in milliseconds; or `lasting`, by no
  * grant that has an end and without a rule; or `might`, at that time, if every rule said yes. */
@@ -898,7 +904,7 @@ function renew(s, e, world) {
 }
 
 /** The keys the law's upper levels name, also through an account: they sign as the law lets them. */
-function controllers(s, world) {
+export function controllers(s, world) {
   const [ids, visited] = [new Set(), new Set()];
   const pending = ["sensitive", "amend"].map((level) => ({ account: s.library, level }));
   while (pending.length > 0) {
@@ -990,9 +996,9 @@ function readMembers(s, items, admits, issued) {
     // Said last: whatever else is wrong with the entry comes first.
     need(known && terms.unknown.length === 0 && Object.keys(item).length === 3, "something this version does not have", "newerFormat");
     need(!home || (reads.length === 0 && terms.services.length === 0), "a home's terms");
-    if (terms.conditions || terms.writes !== undefined || terms.depth > 0 || reads.some((g) => g.kinds))
-      throw new NotRead("terms");
-    return { id, ends, point: points[0], points, home, item, reads, sent, imports: terms.imports };
+    const held = terms.conditions || terms.writes !== undefined || terms.depth > 0 || reads.some((g) => g.kinds);
+    return { id, ends, point: points[0], points, home, item, reads, sent, imports: terms.imports, kind: b.kind,
+      held: held ? more("terms", terms) : undefined };
   });
   // Whether an `admit` may let each of them in is asked first.
   const brought = admitted.flatMap((m) => m.points.map((p) => p.toString("hex")));
@@ -1041,15 +1047,15 @@ function readLinks(s, items) {
 }
 
 /** Only a link by this library's own owner can be judged here; another's needs that library. */
-function checkLink(s, { raw, body, signature, assertion }, at) {
+function checkLink(s, { raw, body, signature, assertion }, at, libraries) {
   const member = s.members.get(body.member);
   need(member && !member.home && memberGranted(s, { [s.library]: s.law, ...s.owned }, member.id, at) &&
     (member.ends === undefined || at <= member.ends), "a link names a current member");
   if (body.person !== s.library) return;
   need(s.branch[body.seq - 1] === body.head, "a link to another history");
-  const named = [s.law.sensitive, s.law.amend].flatMap(keysOf);
+  let named = [s.law.sensitive, s.law.amend].flatMap(keysOf);
   if (!named.includes(body.by) && [s.law.sensitive, s.law.amend].some((v) => accountsOf(v).length > 0))
-    throw new NotRead("linkByAccount");
+    named = more("linkByAccount", s, worldOf(s, libraries));
   need(named.includes(body.by), "not a controller", "badSignature");
   need(s.keys.has(body.by), "a key nobody described", "badSignature");
   need(s.added.get(body.by) <= body.seq, "a controller that came later");
@@ -1084,7 +1090,7 @@ function handed(s, world, signers, act, terms, asked) {
  * act, may be passed on, covers all the access given, and does not end before it. */
 function handedUnder(s, world, signers, act, terms, asked) {
   if (speaks(world, signers, s.law[levelOf(s.law, act)])) return undefined;
-  if (terms.records) throw new NotRead("recordsUnderAGrant");
+  const records = terms.records ? more("recordsUnderAGrant", terms.records) : [];
   const now = liveAt(asked);
   const calls = readTerms(terms).services.flatMap(({ audience, purposes }) => purposes.map((p) => [audience, p]));
   // A service as a whole covers a purpose there, but a level the law names for that very purpose
@@ -1100,6 +1106,7 @@ function handedUnder(s, world, signers, act, terms, asked) {
   const g = lawOf(s).grants.find((g) =>
     (g.expires === undefined || now <= g.expires) && covers(s.law, g, act) && speaks(world, signers, g.holder) &&
     g.passOn && g.budget === undefined && calls.every((call) => hands(g, call)) &&
+    records.every((act) => covers(s.law, g, act)) &&
     ends !== undefined && (g.expires === undefined || Math.ceil(ends / 1000) <= g.expires) &&
     (g.cap === undefined || Math.ceil((ends - (asked.ms ?? asked)) / 1000) <= g.cap));
   need(g, "no grant of theirs allows this", "badSignature");
@@ -1151,8 +1158,7 @@ function says(s, { rule, with: settings }, act, account, asked) {
     return "unknown";
   const question = { rule, with: settings, act, account, at: seconds(asked) };
   const found = s.engine.find(({ says: _, ...q }) => same({ account: s.library, ...q }, question));
-  if (!found) throw new NotRead("rules");
-  return found.says;
+  return found ? found.says : more("rules", document.source, settings, question);
 }
 
 /** "yes", "no" or "unknown": `holds`, given the voices of the rules that say yes to this act. */
@@ -1302,7 +1308,7 @@ function applyLaw(s, e, evidence, now) {
   need(!s.combined || b.law.amendDelay === 0, "a library that named the one that keeps its records closes at once");
   s = { ...s, rules: carriedRules(s, b.rules, [b.law, ...Object.values(owned)]) };
   const links = readLinks(s, b.links);
-  const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e };
+  const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e, libraries: evidence.libraries };
   const when = { at: source.issued, seq: e.body.seq, signed: source.body.seq, law: true };
   if (operation !== "amend" && !enact) {
     const without = change(s, b.law, { ...carried, admitted: [], links: [] }); // for what it ends
@@ -1473,7 +1479,7 @@ function broughtInByLaw(s, libraries, admitted, issued) {
 const withMembers = (s, brought) => ({ ...s, members: new Map([...s.members, ...brought.map((m) => [m.id, m])]) });
 
 /** Put a law in force, with the accounts and members it brings and ends. */
-function change(s, law, { keys, brought, points, owned, admitted, removed, links, signed, entry }) {
+function change(s, law, { keys, brought, points, owned, admitted, removed, links, signed, entry, libraries }) {
   const next = { ...s, law: install(s.law, law), keys, points, proposals: new Map(), owned: { ...s.owned } };
   for (const [id, l] of Object.entries(owned)) next.owned[id] = own(s.owned, id) ? install(own(s.owned, id), l) : l;
   const rules = [...RULES.map((r) => next.law[r]), ...next.law.grants.map((g) => g.holder)];
@@ -1539,7 +1545,7 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
   }
   next.links = new Map(s.links);
   for (const link of links.filter((l) => !left(l.body.member))) {
-    checkLink(next, link, entry.issued);
+    checkLink(next, link, entry.issued, libraries);
     next.links.set(link.body.member, { ...link.body, since: entry.body.seq });
   }
   return next;
@@ -1902,8 +1908,8 @@ export function verify({ entries, receipts = [], heads = [], libraries = {}, eng
   // own text. An entry given twice is that entry.
   waiting.sort((a, b) => byCodePoint(a.text, b.text));
   const at = (seq) => [...Map.groupBy(waiting.filter((e) => e.body.seq === seq), (e) => e.digest).values()];
-  const [first, ...others] = at(1);
-  if (!first || others.length > 0) throw new NotRead("oneFirstEntry");
+  const starts = at(1);
+  const first = starts.length === 1 ? starts[0] : more("oneFirstEntry", starts, (e) => genesis(e, clock));
   let state;
   first.forEach((e, i) => {
     if (state) return;
