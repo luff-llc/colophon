@@ -337,6 +337,7 @@ fn kinds_of_later_versions(out: &mut Out) {
             ("catalog.plain", &*K1, "badSignature"),
             ("kind:catalog.sync", &*K1, "badSignature"),
             ("catalog.other", &*K2, "badSignature"),
+            ("genesis", &*A, "malformed"),
             ("grant", &*A, "malformed"),
             ("suspend", &*A, "malformed"),
         ] {

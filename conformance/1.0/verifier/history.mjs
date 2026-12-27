@@ -17,7 +17,7 @@ import { isPlainLine, isVisible, readDeclaration, updateKind } from "./kinds.mjs
 const ROLES = ["approve", "control", "recover", "sign"];
 
 /** What this reader does not judge, listed in the format as `oneReader.parts` with what each is. */
-export const NOT_READ = ["access", "entries", "foundedBefore", "linkByAccount", "oneFirstEntry", "recordsUnderAGrant",
+export const NOT_READ = ["access", "foundedBefore", "linkByAccount", "oneFirstEntry", "recordsUnderAGrant",
   "rules", "sectionsWithoutKinds", "takeBack", "terms"];
 export class NotRead extends Error {
   constructor(part) {
@@ -43,6 +43,20 @@ class Stopped extends Error {}
 /** The kinds of entry of this version, and those that only libraries founded before it have. */
 export const KINDS = ["endSessions", "genesis", "keyring", "kind.update", "law", "library.combined",
   "namespace.add", "rekey", "renew", "vault"];
+/** The fields of the entries that are not of the law, beside the header's. */
+export const FIELDS = Object.fromEntries(Object.entries({
+  endSessions: [["member"]], keyring: [["keyring"]], "kind.update": [["namespace", "document"]],
+  "library.combined": [["into", "address", "at"], ["label"]], "namespace.add": [["namespaces", "epochs"]], rekey: [["epochs"]],
+  renew: [["member", "shares"]], vault: [["vault", "slots", "previousVault"]],
+}).map(([kind, [required, optional = []]]) => [kind, { required, optional }]));
+/** The fields of what is signed beside the history. A request with more of them is of a later version, any other is none. */
+export const SIGNED = Object.fromEntries(Object.entries({
+  "colophon/request/5": [["protocol", "account", "member", "label", "kind", "terms", "created"], ["custody", "operator", "service"]],
+  "colophon/receipt/5": [["protocol", "account", "object", "received", "by"]],
+  "colophon/head/5": [["protocol", "account", "authority", "issued", "by"]],
+  "colophon/member.link/1": [["protocol", "person", "project", "member", "home", "by", "seq", "head"]],
+}).map(([marker, [required, optional = []]]) => [marker, { required, optional }]));
+const closedEntry = (b) => closed(b, [...HEADER, ...FIELDS[b.kind].required], FIELDS[b.kind].optional);
 const RETIRED = ["grant", "widen", "revoke", "member.link", "namespace.add.v2", "suspend", "activate", "vetoed", "final"];
 
 /** What a `settle` states, and what it keeps: the entry at the forked place. */
@@ -365,8 +379,8 @@ function charged(s, e, libraries) {
 }
 
 /** The ways into the vault: what each is, whom it names, and that it fits their keys. */
-function readSlots(slots, controllers) {
-  need(slots.length >= 1 && slots.length <= BOUNDS.slots, "slots");
+function readSlots(slots, controllers, least = 1) {
+  need(Array.isArray(slots) && slots.length >= least && slots.length <= BOUNDS.slots, "slots");
   const sealedTo = (c) => c.key.form === "raw" && c.key.agreement !== undefined;
   const holds = {
     sealed: (v, c) => { readSeal(closedTo(v.sealed, ["enc", "ciphertext"])); need(sealedTo(c), "sealed to a key that opens nothing"); },
@@ -449,14 +463,14 @@ function genesis(e, now) {
     library: e.digest, branch: [e.digest], issued: e.issued, law: foundingLaw(ring, controllers), owned: {},
     keys, added: new Map(controllers.map((c) => [c.id, 1])),
     links: new Map(), owners: [], closed: [], points, members: new Map(), known: new Set(), proposals: new Map(), ended: [], left: new Map(), made: {},
-    vault: keyId(bytes(ring.vault.signing)), opens: ring.slots.flatMap((slot) => slot?.controllers ?? []), retiring: false,
+    ring, vault: keyId(bytes(ring.vault.signing)), retiring: false,
     putOut: new Map(), kinds: {}, epochs: Object.fromEntries(sections.map((n) => [n, []])), sent: [],
     rate: ring.policy.rate, day: [], headQuorum: ring.policy.headQuorum,
   };
 }
 
 /** A public point is new to the library, as itself and as a key ID. */
-function take(points, point) {
+export function take(points, point) {
   for (const form of [point.toString("hex"), keyId(point)]) {
     need(!points.has(form), "a key is used twice");
     points.add(form);
@@ -508,7 +522,7 @@ export function memberGranted(s, world, id, ms) {
 function receivedAt(s, home, entry, env) {
   const r = readSigned(env);
   need(canonical(env).length <= BOUNDS.receiptEnvelope && r.raw.length <= BOUNDS.receiptBody && r.signature.length <= 64, "a receipt that is too long");
-  closed(r.body, ["protocol", "account", "object", "received", "by"]);
+  closed(r.body, SIGNED["colophon/receipt/5"].required);
   need(r.body.protocol === "colophon/receipt/5", "a receipt");
   const at = date(r.body.received);
   need(r.body.by === home?.id && r.body.account === s.library, "not the ordering home");
@@ -679,7 +693,7 @@ function readOwned(s, accounts, founded, libraries) {
   return accounts;
 }
 
-function readSeal({ enc, ciphertext }) {
+export function readSeal({ enc, ciphertext }) {
   const seal = { enc: bytes(enc), ciphertext: bytes(ciphertext) };
   publicKey(seal.enc);
   need(seal.ciphertext.length === 48, "a sealed key");
@@ -687,7 +701,7 @@ function readSeal({ enc, ciphertext }) {
 }
 
 /** Shares of epochs that were made, in the namespaces the member reads, sealed to it alone. */
-function readShares(s, shares, member, reads, unknown) {
+export function readShares(s, shares, member, reads, unknown) {
   need(Array.isArray(shares), "shares");
   return shares.map((share) => {
     const seals = readEpoch(share, false, readSeal, unknown);
@@ -710,6 +724,8 @@ function signersOf(s, e) {
 }
 
 const readsAlone = (s, world, id, asked) => permits(world, [id], s.library, "read", liveAt(asked));
+/** Whoever makes a key knows it, so reading must not take two of them. Who alone changes the law may too. */
+const mayMakeKeys = (s, world, id, asked) => readsAlone(s, world, id, asked) || speaks(world, [id], s.law.amend);
 
 /** `namespace.add` and `rekey`: epochs, each named by its key's check. */
 function makeEpochs(s, e, world) {
@@ -720,11 +736,9 @@ function makeEpochs(s, e, world) {
   const may = (act) => permitted(s, world, signers, s.library, act, e.asked);
   decided(may(b.kind), "not permitted");
   need(!s.retiring, "no epoch until the library has a new vault");
-  // Whoever makes a key knows it, so reading must not take two of them.
-  need(signers.some((id) => readsAlone(s, world, id, e.asked) || speaks(world, [id], s.law.amend)),
-    "a key by who may not read alone", "badSignature");
+  need(signers.some((id) => mayMakeKeys(s, world, id, e.asked)), "a key by who may not read alone", "badSignature");
   const adds = b.kind === "namespace.add";
-  closed(b, [...HEADER, "epochs", ...(adds ? ["namespaces"] : [])]);
+  closedEntry(b);
   need(Array.isArray(b.epochs) && b.epochs.length > 0, "epochs");
   const names = b.epochs.map((x) => x.namespace);
   need(new Set(names).size === names.length, "one epoch of a namespace");
@@ -762,7 +776,7 @@ function makeEpochs(s, e, world) {
 function changeKind(s, e, world) {
   const { body: b } = e;
   decided(permitted(s, world, signersOf(s, e), s.library, b.kind, e.asked), "not permitted");
-  closed(b, [...HEADER, "namespace", "document"]);
+  closedEntry(b);
   need(isNamespace(b.namespace) && own(s.kinds, b.namespace), "a section with kinds");
   return { ...s, kinds: { ...s.kinds, [b.namespace]: updateKind(s.kinds[b.namespace], b.document, b.seq) } };
 }
@@ -780,6 +794,13 @@ export function mayUseRecords(s, world, id, namespace, need, at, voices = []) {
   return !runs || permits(world, [id, ...voices], s.library, `${namespace}.${need}`, seconds(at));
 }
 
+/** What a member's terms gave it of a section at an entry: a later one may have given it more. */
+export function readsAt(m, namespace, seq) {
+  if (seq < m.seq) return undefined;
+  const later = m.widened?.find((w) => w.seq > seq && w.namespace === namespace);
+  return later ? later.before : m.reads.find((r) => r.namespace === namespace);
+}
+
 /** Is the member linked by a key that speaks for the library, so one of the owner's devices? */
 function isOwners(s, id, libraries) {
   const link = s.links.get(id);
@@ -787,9 +808,9 @@ function isOwners(s, id, libraries) {
 }
 
 /** Does the law let a member write or suggest somewhere at this time, if every rule says yes? */
-const mayAt = (s, world, m, ns, need, at) =>
+export const mayAt = (s, world, m, ns, need, at) =>
   memberGranted(s, world, m.id, at) && mayUseRecords(s, world, m.id, ns, need, at, rulesOfAll(world).map(voiceOf));
-const isAbout = (row, c) => row?.member === c.member && row.namespace === c.namespace && row.level === c.level;
+export const isAbout = (row, c) => row?.member === c.member && row.namespace === c.namespace && row.level === c.level;
 /** When it last could, where only the end of a grant or of its terms took that away. */
 function ranOutAt(s, world, m, ns, need, at) {
   const ends = Object.values(world).flatMap((law) => law.grants).flatMap((g) => (g.expires === undefined ? [] : [g.expires * 1000 + 999]));
@@ -803,7 +824,7 @@ function ranOutAt(s, world, m, ns, need, at) {
  * in `retained` what is kept of each, in order, unless its signers could not know of that. Among
  * them a change of law may have a row for a permission that stays where a rule gives it, whose rules it may
  * have changed: that closes nothing. */
-function closes(s, next, retained, libraries, { at, seq, signed, law }) {
+function closes(s, next, retained, libraries, { at, seq, signed, law, given = [] }) {
   const [before, after] = [worldOf(s, libraries), worldOf(next, libraries)];
   // The library before this entry, whose law and rules are asked about what it keeps by no change of law.
   const asked = { s, world: before };
@@ -819,6 +840,7 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
     if (m.home) continue;
     for (const { namespace, access } of [...m.reads].sort((a, b) => byCodePoint(a.namespace, b.namespace))) {
       const over = m.ends !== undefined && at > m.ends;
+      const longer = given.some((g) => g.member === id && g.ends !== undefined && at <= g.ends);
       for (const level of WRITING.filter((l) => ACCESS.indexOf(l === "owner" ? "propose" : l) <= ACCESS.indexOf(access))) {
         const c = { member: id, namespace, level, seq, at, ...(law ? {} : { asked }) };
         if (level === "owner") {
@@ -826,7 +848,7 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
           continue;
         }
         const could = !over && mayAt(s, before, m, namespace, level, at);
-        const can = !over && mayAt(next, after, m, namespace, level, at);
+        const can = (longer || !over) && mayAt(next, after, m, namespace, level, at);
         const last = s.closed.findLast((c) => !c.stays && c.member === id && c.namespace === namespace && c.level === level);
         const until = could || (last && !last.opens) ? undefined : ranOutAt(s, before, m, namespace, level, at);
         const byRule = () => !mayUseRecords(next, after, id, namespace, level, at);
@@ -841,7 +863,8 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
   for (const c of out.filter((c) => !c.opens)) {
     const [row] = waiting;
     const isRow = isAbout(row, c);
-    if (!c.stays && (s.members.get(c.member).seq > signed || (!isRow && s.endedAt?.some((at) => at > signed)))) {
+    const had = ACCESS.indexOf(readsAt(s.members.get(c.member), c.namespace, signed)?.access);
+    if (!c.stays && (had < ACCESS.indexOf(c.level === "write" ? "write" : "propose") || (!isRow && s.endedAt?.some((at) => at > signed)))) {
       Object.assign(c, { digests: [], heads: [] });
       continue;
     }
@@ -859,7 +882,7 @@ function closes(s, next, retained, libraries, { at, seq, signed, law }) {
 }
 /** What a row of `retained` is about, in the order the rows of one section have, and its bounds. */
 export const RETAINED = { row: ["member", "namespace", "level", "digests", "heads"], levels: ["write", "propose", "owner"], heads: 16, digests: 15405 };
-const WRITING = RETAINED.levels;
+export const WRITING = RETAINED.levels;
 /** Was the member one of the owner's devices at that entry? */
 export const ownersAt = (s, id, seq) => s.owners.findLast((o) => o.member === id && o.seq <= seq)?.is === true;
 
@@ -870,7 +893,7 @@ function combine(s, e, world) {
   decided(opens(s, world, world, signers, "amend", e.asked), "the law's amend level signs it");
   need(!s.combined, "the library has named one");
   need(s.law.amendDelay === 0, "a library whose changes wait names none");
-  closed(b, [...HEADER, "into", "address", "at", ...(Object.hasOwn(b, "label") ? ["label"] : [])]);
+  closedEntry(b);
   need(DIGEST.test(b.into) && b.into !== s.library, "another library");
   need(isAddress(b.address), "address");
   need(date(b.at) === e.issued, "at is the entry's own time");
@@ -880,7 +903,80 @@ function combine(s, e, world) {
 /** A library that named another one and gave itself the law under which nobody may do anything. */
 const ENDED = readLaw({ use: "nobody", sensitive: "nobody", amend: "nobody", defaultLevel: "use", levels: {}, grants: [], revision: 0,
   amendDelay: 0, veto: "nobody", recovery: "nobody", recoveryDelay: 0, version: 1 });
-const isClosed = (s) => Boolean(s.combined) && same({ ...s.law, revision: 0 }, ENDED);
+const isFrozen = (law) => same({ ...law, revision: 0 }, ENDED);
+const isClosed = (s) => Boolean(s.combined) && isFrozen(s.law);
+
+// ---- the vault --------------------------------------------------------------------------------
+
+/** The keys a law names itself, in a rule or as who holds a grant. */
+const names = (law) => [...ruling(law), ...law.grants.flatMap((g) => keysOf(g.holder))];
+const ringKeys = (ring) => ring.controllers.map((value) => ({ id: keyId(bytes(value.key.signing)), value }));
+
+/**
+ * The library keeps the keyring of its first entry, beside its law. A change of law drops every way into the vault of a
+ * key it no longer names, and the vault is then to be replaced; it drops those keys, but for the ones the library was founded
+ * with; and it takes in each key that decides, with the one role "approve". */
+function settleRing(s, next) {
+  if (isFrozen(next.law)) return;
+  const [before, after] = [names(s.law), names(next.law)];
+  const isOut = (id) => before.includes(id) && !after.includes(id);
+  const slots = s.ring.slots.filter((slot) => !slot.controllers.some(isOut));
+  next.retiring = s.retiring || slots.length < s.ring.slots.length;
+  const kept = ringKeys(s.ring).filter(({ id }) => after.includes(id) || s.added.get(id) === 1);
+  const deciding = new Set([next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf));
+  for (const id of deciding)
+    if (next.keys.has(id) && !kept.some((c) => c.id === id)) kept.push({ id, value: { ...next.keys.get(id), roles: ["approve"] } });
+  kept.sort((a, b) => byCodePoint(a.id, b.id));
+  next.ring = { ...s.ring, controllers: kept.map((c) => c.value), slots };
+}
+
+/** The ways into the vault are of keys the law itself names: only when it drops such a key does the vault go. */
+function checkOpeners(s, slots) {
+  need(same(slots, s.ring.slots) || slots.flatMap((slot) => slot.controllers).every((id) => names(s.law).includes(id)),
+    "a way in for a key the law does not name");
+}
+
+/** `keyring`: more ways into the vault. It repeats the library's keyring, and every way in there is but for its label. */
+function checkKeyring(s, { body: b }) {
+  closedEntry(b);
+  need(isObject(b.keyring), "keyring");
+  need(same({ ...b.keyring, slots: [] }, { ...s.ring, slots: [] }), "the keyring the library has, but for the slots");
+  readSlots(b.keyring.slots, ringKeys(s.ring), 0);
+}
+function addSlots(s, e, world) {
+  decided(permitted(s, world, signersOf(s, e), s.library, "keyring", e.asked), "not permitted");
+  const { slots } = e.body.keyring;
+  checkOpeners(s, slots);
+  const unlabelled = ({ label: _, ...slot }) => canonical(slot);
+  const given = slots.map(unlabelled);
+  for (const slot of s.ring.slots.map(unlabelled)) {
+    need(given.includes(slot), "a way in that is there stays as it is");
+    given.splice(given.indexOf(slot), 1);
+  }
+  return { ...s, ring: { ...s.ring, slots } };
+}
+
+/** `vault`: a new vault, once a key that opens the one there is out of the law. */
+function newVault(s, e, world) {
+  const { body: b } = e;
+  const signers = signersOf(s, e);
+  decided(permitted(s, world, signers, s.library, b.kind, e.asked), "not permitted");
+  // Whoever makes a vault opens every key that is sealed to it.
+  need(signers.some((id) => mayMakeKeys(s, world, id, e.asked)), "a vault by who may not read alone", "badSignature");
+  need(s.retiring, "no key that opens the vault is out");
+  closedEntry(b);
+  closed(b.vault, ["signing", "agreement"]);
+  const points = new Set(s.points);
+  for (const point of [b.vault.signing, b.vault.agreement].map((p) => bytes(p))) {
+    publicKey(point);
+    take(points, point);
+  }
+  readSlots(b.slots, ringKeys(s.ring));
+  checkOpeners(s, b.slots);
+  need(b.slots.some((slot) => slot.controllers.some((id) => signers.includes(id))), "a way in for one of its signers");
+  readSeal(closed(b.previousVault, ["enc", "ciphertext"]));
+  return { ...s, points, ring: { ...s.ring, vault: b.vault, slots: b.slots }, vault: keyId(bytes(b.vault.signing)), retiring: false };
+}
 
 /** `renew` without an end: more shares for a member. */
 function renew(s, e, world) {
@@ -891,7 +987,7 @@ function renew(s, e, world) {
   const renews = may("renew");
   if (renews === "unknown") throw new Stopped("it turns on a rule this reader cannot run");
   if (renews === "no") decided(may("rekey"), "not permitted");
-  closed(b, [...HEADER, "member", "shares"]);
+  closedEntry(b);
   const m = s.members.get(b.member);
   need(m && !m.home && memberGranted(s, world, m.id, e.issued) && (m.ends === undefined || e.issued <= m.ends),
     "a current member");
@@ -924,7 +1020,7 @@ function endSessions(s, e, world) {
   need(e.additions.length === 0, "additional authentication");
   if (controllers(s, world).has(b.by)) {
     decided(permitted(s, world, signersOf(s, e), s.library, b.kind, e.asked), "not permitted");
-    closed(b, [...HEADER, "member"]);
+    closedEntry(b);
     need(s.members.has(b.member), "a member that is not in");
     return s;
   }
@@ -933,14 +1029,14 @@ function endSessions(s, e, world) {
   need(m && memberGranted(s, world, m.id, e.issued) && (m.ends === undefined || e.issued <= m.ends), "a current member", "badSignature");
   need(vote && others.length === 0 && !vote.assertion && vote.signature.length === 64 &&
     signed(m.point, e.raw, vote.signature, "ieee-p1363"), "its own signature alone", "badSignature");
-  closed(b, [...HEADER, "member"]);
+  closedEntry(b);
   need(b.member === b.by, "the sessions of another member");
   return s;
 }
 
 /** What a key asks for (`colophon/request/5`), and who it says it is. */
 function readAsked(b) {
-  const fields = ["protocol", "account", "member", "label", "kind", "terms", "created"];
+  const { required: fields, optional } = SIGNED["colophon/request/5"];
   need(isObject(b) && fields.every((f) => Object.hasOwn(b, f)), "a request");
   need(b.protocol === "colophon/request/5" && typeof b.account === "string" && DIGEST.test(b.account), "request");
   need(isObject(b.member), "member");
@@ -962,7 +1058,7 @@ function readAsked(b) {
   }
   const known = terms.unknown.length === 0 &&
     Object.keys(b.service ?? {}).every((f) => f === "endpoints") && Object.keys(b.member).length === 2 &&
-    Object.keys(b).every((f) => [...fields, "custody", "operator", "service"].includes(f)) &&
+    Object.keys(b).every((f) => [...fields, ...optional].includes(f)) &&
     ["device", "app", "agent", "server"].includes(b.kind) &&
     [undefined, "hardware", "platform", "software", "custodial"].includes(b.custody);
   return { points, terms, known };
@@ -1006,6 +1102,25 @@ function readMembers(s, items, admits, issued) {
   return admitted;
 }
 
+/** `access`: more for members that are in. Only its form is read here. */
+function readAccess(items) {
+  if (items === undefined) return [];
+  need(Array.isArray(items) && items.length > 0, "an empty access is left out");
+  const unknown = [];
+  const given = items.map((item) => {
+    closed(item, ["member", "shares"], ["expires", "records"]);
+    need(KEY_ID.test(item.member) && Array.isArray(item.shares), "a member, and what is sealed to it");
+    need(item.records !== undefined || item.expires !== undefined, "records or a later end");
+    const ends = item.expires === undefined ? undefined : date(item.expires);
+    const terms = item.records === undefined ? { records: [], unknown: [] } : readTerms({ records: item.records });
+    unknown.push(...terms.unknown);
+    item.shares.forEach((share) => readEpoch(share, false, readSeal, unknown));
+    return { member: item.member, ends, records: terms.records, shares: item.shares };
+  });
+  need(unknown.length === 0, "something this version does not have", "newerFormat");
+  return given;
+}
+
 function readRemoved(items) {
   if (items === undefined) return [];
   need(Array.isArray(items) && items.length > 0, "an empty removed is left out");
@@ -1033,7 +1148,7 @@ function readLinks(s, items) {
     closed(env, ["body", "signature"], ["assertion"]);
     need(canonical(env).length <= 20_480, "too long");
     const raw = bytes(env.body);
-    const body = closed(readBody(raw, 2_048), ["protocol", "person", "project", "member", "home", "by", "seq", "head"]);
+    const body = closed(readBody(raw, 2_048), SIGNED["colophon/member.link/1"].required);
     need(body.protocol === "colophon/member.link/1", "a link");
     need([body.person, body.project, body.head].every((d) => DIGEST.test(d)), "a link's digests");
     need(KEY_ID.test(body.member) && KEY_ID.test(body.by), "a link's keys");
@@ -1062,12 +1177,12 @@ function checkLink(s, { raw, body, signature, assertion }, at, libraries) {
   checkSignature(s.keys.get(body.by), raw, signature, assertion);
 }
 
-/** The same whichever way the rules this reader cannot run would answer, or nobody can tell. */
-function handed(s, world, signers, act, terms, asked) {
+/** `only`: the one grant it may be under. The same whichever way the rules this reader cannot run would answer, or nobody can tell. */
+export function handed(s, world, signers, act, terms, asked, only) {
   const rules = asked.lasting ? [] : rulesOfAll(world);
   const under = (list) => {
     try {
-      return { via: handedUnder(s, world, [...signers, ...list.map(voiceOf)], act, terms, asked) };
+      return { via: handedUnder(s, world, [...signers, ...list.map(voiceOf)], act, terms, asked, only) };
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       return { error };
@@ -1088,7 +1203,7 @@ function handed(s, world, signers, act, terms, asked) {
 /**
  * The grant that signers without a standing of their own let this member in under: it lists the
  * act, may be passed on, covers all the access given, and does not end before it. */
-function handedUnder(s, world, signers, act, terms, asked) {
+function handedUnder(s, world, signers, act, terms, asked, only) {
   if (speaks(world, signers, s.law[levelOf(s.law, act)])) return undefined;
   const records = terms.records ? more("recordsUnderAGrant", terms.records) : [];
   const now = liveAt(asked);
@@ -1106,7 +1221,7 @@ function handedUnder(s, world, signers, act, terms, asked) {
   const g = lawOf(s).grants.find((g) =>
     (g.expires === undefined || now <= g.expires) && covers(s.law, g, act) && speaks(world, signers, g.holder) &&
     g.passOn && g.budget === undefined && calls.every((call) => hands(g, call)) &&
-    records.every((act) => covers(s.law, g, act)) &&
+    records.every((act) => covers(s.law, g, act)) && (!only || (g.id === only.grant && g.since === only.since)) &&
     ends !== undefined && (g.expires === undefined || Math.ceil(ends / 1000) <= g.expires) &&
     (g.cap === undefined || Math.ceil((ends - (asked.ms ?? asked)) / 1000) <= g.cap));
   need(g, "no grant of theirs allows this", "badSignature");
@@ -1213,8 +1328,6 @@ function applyLaw(s, e, evidence, now) {
     keys.set(c.id, c.value);
   }
   const signers = votes(source, keys);
-  // Only who signed it makes this reader give up.
-  if (b.access !== undefined) throw new NotRead("access");
   newKeys(s, brought, b);
   let unread; // from a newer format, if its signers may do this at all
   const known = (read) => {
@@ -1228,6 +1341,10 @@ function applyLaw(s, e, evidence, now) {
   const owned = known(() => readOwned(s, b.accounts, b.founded, evidence.libraries));
   const admitted = known(() => readMembers({ ...s, points }, b.members, operation === "admit", source.issued));
   const removed = readRemoved(b.removed);
+  const given = known(() => readAccess(b.access)) ?? [];
+  // Only an entry that its signers may make at all makes this reader give up.
+  const access = b.access === undefined ? undefined : MORE.access?.();
+  if (b.access !== undefined && !access) unread ??= new NotRead("access");
   const seen = visible(world, statement.seen);
 
   if (act) {
@@ -1243,7 +1360,11 @@ function applyLaw(s, e, evidence, now) {
     need(["member.add", "member.access"].includes(statement.act), "an act that lets members in");
     decided(permitted(s, seen, signers, s.library, statement.act, e.asked), "not permitted");
     if (unread) throw unread;
-    need(statement.act === "member.add", "member.access brings nobody in");
+    if (statement.act === "member.access") {
+      need(access && b.members === undefined, "member.access gives members more, and brings nobody in");
+      return access.give(s, given, e, world, (terms, via) => handed(s, seen, signers, statement.act, terms, e.asked, via));
+    }
+    need(!access, "member.add gives nobody more");
     need(admitted.length > 0, "whom it lets in");
     need(admitted.every((m) => !m.home), "a home comes in by a change of law");
     const waiting = new Set([...s.proposals.values()].flatMap((p) => p.points));
@@ -1304,22 +1425,22 @@ function applyLaw(s, e, evidence, now) {
   }
   need(statement.amend === sha(canonical(b.law)), "the statement names another law");
   decided(opens(s, world, seen, signers, recovery ? "recovery" : "amend", e.asked), "may not change the law");
-  if (later ?? unread) throw later ?? unread;
+  if (unread ?? later) throw unread ?? later;
   need(!s.combined || b.law.amendDelay === 0, "a library that named the one that keeps its records closes at once");
   s = { ...s, rules: carriedRules(s, b.rules, [b.law, ...Object.values(owned)]) };
   const links = readLinks(s, b.links);
   const carried = { keys, brought, points, owned, admitted, removed, links, signed: source.body.seq, entry: e, libraries: evidence.libraries };
-  const when = { at: source.issued, seq: e.body.seq, signed: source.body.seq, law: true };
+  const when = { at: source.issued, seq: e.body.seq, signed: source.body.seq, law: true, given };
   if (operation !== "amend" && !enact) {
     const without = change(s, b.law, { ...carried, admitted: [], links: [] }); // for what it ends
     const linked = new Map([...s.links, ...links.map((l) => [l.body.member, l.body])]);
     closes(s, { ...without, links: linked }, b.retained, evidence.libraries, when);
     // Whoever holds the entry could open them before it is in force.
-    need(admitted.every((m) => m.sent.length === 0), "a change that waits carries no shares");
+    need([...admitted, ...b.access ?? []].every((m) => (m.sent ?? m.shares).length === 0), "a change that waits carries no shares");
     broughtInByLaw(without, evidence.libraries, admitted, source.issued);
     waitsOnAHome(without, evidence.libraries, admitted);
     const theirs = [...brought, ...admitted].flatMap((c) => c.points).map((p) => p.toString("hex"));
-    return { ...s, proposals: new Map(s.proposals).set(e.digest, { entry: e, home: homeOf(s, evidence.libraries), points: theirs }) };
+    return { ...s, proposals: new Map(s.proposals).set(e.digest, { entry: e, home: homeOf(s, evidence.libraries), points: theirs, given: given.map((g) => g.member) }) };
   }
   if (enact) {
     // Nobody signs it, so a second spelling of the time would be a second entry.
@@ -1330,7 +1451,10 @@ function applyLaw(s, e, evidence, now) {
     if (now < e.issued) throw new Held("not yet");
   } else need(s.law.amendDelay === 0, "this law waits: propose it", "badSignature");
   const next = broughtInByLaw(change(s, b.law, carried), evidence.libraries, admitted, e.issued);
-  return waitsOnAHome(closes(s, next, b.retained, evidence.libraries, when), evidence.libraries);
+  const done = closes(s, next, b.retained, evidence.libraries, when);
+  // Whoever went while the change waited is given nothing.
+  const staying = given.filter((g) => !((s.gone?.get(g.member) ?? 0) > source.body.seq));
+  return waitsOnAHome(access ? access.give(done, staying, e, worldOf(done, evidence.libraries)) : done, evidence.libraries);
 }
 
 /**
@@ -1523,9 +1647,7 @@ function change(s, law, { keys, brought, points, owned, admitted, removed, links
   const ruled = [next.law.use, next.law.sensitive, next.law.amend].flatMap(keysOf);
   next.added = new Map(s.added);
   for (const id of ruled) if (keys.has(id) && !next.added.has(id)) next.added.set(id, entry.body.seq);
-  // Whoever opens the vault and is in the law no longer takes the vault along.
-  const names = (l) => [...ruling(l), ...l.grants.flatMap((g) => keysOf(g.holder))];
-  next.retiring = s.retiring || s.opens.some((id) => names(s.law).includes(id) && !names(next.law).includes(id));
+  settleRing(s, next);
 
   const granted = (l, id) => l.grants.some((g) => g.id === id && g.acts.includes("member"));
   next.members = new Map(s.members);
@@ -1618,7 +1740,9 @@ function judge(s, e, evidence, now) {
   if (e.body.kind === "endSessions") return endSessions(s, e, world);
   if (e.body.kind === "library.combined") return combine(s, e, world);
   need(!RETIRED.includes(e.body.kind), "a kind a 1.0 library does not have");
-  if (KINDS.includes(e.body.kind)) throw new NotRead("entries");
+  need(e.body.kind !== "genesis", "a second first entry");
+  if (e.body.kind === "keyring") return addSlots(s, e, world);
+  if (e.body.kind === "vault") return newVault(s, e, world);
   // A later version may read it, if its signers may make it: then this reader goes no further.
   const signers = signersOf(s, e);
   decided(permitted(s, world, signers, s.library, UNNAMED.laterKind + e.body.kind, e.asked), "not permitted");
@@ -1633,6 +1757,7 @@ function apply(after, e, evidence, now) {
   need(e.issued >= s.issued, "issued before the entry it follows");
   need(!isClosed(s), "nothing follows the end of a library that named another one", "refused:notGranted");
   need(s.branch.length > 1 || Object.keys(s.epochs).length === 0 || e.body.kind === "rekey", "the first epochs come first");
+  if (e.body.kind === "keyring") checkKeyring(s, e);
   const { judged: { next, day }, by, ahead } = judged(s, e, evidence, now, (e) => ({
     next: judge(s, e, evidence, now),
     // An enactment has one time, so it can't wait for a day with room. Its proposal was counted.
@@ -1786,7 +1911,7 @@ function chosen(s, valid, at, evidence, now, stopped) {
   /** Does a head of this home cover `e`: signed over it or what follows it, with the home still in there? */
   const covers = (from, home, e) => evidence.heads.some((env) => tried(() => {
     const { raw, body: b, signature } = readSigned(env);
-    closed(b, ["protocol", "account", "authority", "issued", "by"]);
+    closed(b, SIGNED["colophon/head/5"].required);
     closed(b.authority, ["seq", "digest"]);
     const issued = date(b.issued);
     if (b.protocol !== "colophon/head/5" || b.account !== s.library || b.by !== home.id) return false;

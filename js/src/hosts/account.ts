@@ -27,6 +27,8 @@ export interface HostAccount {
   streamCall(home: string, signal?: AbortSignal): Promise<Uint8Array>;
   /** One ordinary exchange pass with the homes (the stream's `Wake`). */
   exchange(signal?: AbortSignal): Promise<void>;
+  /** A stream host began or ended calling `exchange` by itself: while one does, the session can't keep to `sendOnly`. */
+  listens?(on: boolean): void;
   /** A raw P-256 signature (`r || s`) by this member's key over `body` (a session delegation, sessions §S2). */
   signRaw(body: Uint8Array, signal?: AbortSignal): Promise<Uint8Array>;
 }
@@ -45,6 +47,7 @@ export function accountOf(session: ColophonSession): HostAccount {
     engineOpen: () => worker.hasOpenEngine(),
     streamCall: (home, signal) => worker.streamCall(home, signal),
     exchange: async signal => { await session.syncNow(signal); },
+    listens: on => { session.streamHosts += on ? 1 : -1; },
     signRaw: (body, signal) => worker.configuration.keys.sign(body, signal),
   };
 }

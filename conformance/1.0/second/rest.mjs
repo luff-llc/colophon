@@ -1,6 +1,6 @@
 // Smaller parts: grants that let someone hand out records, links by a key that speaks through an
 // account, several first entries, and imports that are taken back.
-import { controllers } from "../verifier/history.mjs";
+import { controllers, readsAt } from "../verifier/history.mjs";
 import { kindAt } from "../verifier/kinds.mjs";
 import { Refused } from "../verifier/law.mjs";
 
@@ -33,7 +33,7 @@ export function takeBack(requests, batches, documents) {
   /** May who asks write each field that is there, as who made the record if they brought it in? */
   const mayUndo = (request, batch) => batch.plain.payload.children.every((child) => {
     const { member, h, owners } = request;
-    if (member.held && !member.held.lets(child, h.namespace)) return false;
+    if (member.held && !member.held.lets(child, readsAt(member, h.namespace, h.authority))) return false;
     if (child.kind.startsWith("colophon.blob")) return true;
     const document = kindAt(documents, child.kind, h.authority);
     if (!document) return false;

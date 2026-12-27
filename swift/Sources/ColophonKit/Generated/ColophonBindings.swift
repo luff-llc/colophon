@@ -1584,6 +1584,11 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
     func exchangeCheckUnused(home: String) throws 
     
     /**
+     * The passes with `home` send everything again.
+     */
+    func exchangeEverything(home: String) throws 
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
     func exchangeHomes() throws  -> [Home]
@@ -1593,6 +1598,17 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * call, a request to wait for, or done.
      */
     func exchangeNext(home: String) throws  -> ExchangeStep
+    
+    /**
+     * Send `home` only these records of this device's, by operation ID, until `exchange_everything`. Refused while a
+     * pass with it is under way.
+     */
+    func exchangeOnly(home: String, records: [String]) throws 
+    
+    /**
+     * What became of each listed record: `[{"id", "state", "code"?, "why"?, "needs", "names", "retryAfterSeconds"?}]`.
+     */
+    func exchangeOnlySentJson(home: String) throws  -> String
     
     /**
      * Give the call the host built for a `NeedCall` step. It is bound to that ticket.
@@ -2062,8 +2078,9 @@ public protocol AccountEngineProtocol: AnyObject, Sendable {
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
-     * only didn't arrive yet looks the same.
+     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
+     * holds: a change that only didn't arrive yet looks the same.
      */
     func unsentJson(of: Unsent) throws  -> String
     
@@ -3216,6 +3233,18 @@ open func exchangeCheckUnused(home: String)throws   {try rustCallWithError(FfiCo
 }
     
     /**
+     * The passes with `home` send everything again.
+     */
+open func exchangeEverything(home: String)throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_everything(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
+    )
+}
+}
+    
+    /**
      * The homes the account names, as the exchange sees them.
      */
 open func exchangeHomes()throws  -> [Home]  {
@@ -3235,6 +3264,33 @@ open func exchangeNext(home: String)throws  -> ExchangeStep  {
     return try  FfiConverterTypeExchangeStep_lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
         uniffiCallStatus in
     uniffi_colophon_ffi_fn_method_accountengine_exchange_next(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),uniffiCallStatus
+    )
+})
+}
+    
+    /**
+     * Send `home` only these records of this device's, by operation ID, until `exchange_everything`. Refused while a
+     * pass with it is under way.
+     */
+open func exchangeOnly(home: String, records: [String])throws   {try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_only(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(home),
+        FfiConverterSequenceString.lower(records),uniffiCallStatus
+    )
+}
+}
+    
+    /**
+     * What became of each listed record: `[{"id", "state", "code"?, "why"?, "needs", "names", "retryAfterSeconds"?}]`.
+     */
+open func exchangeOnlySentJson(home: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
+        uniffiCallStatus in
+    uniffi_colophon_ffi_fn_method_accountengine_exchange_only_sent_json(
             self.uniffiCloneHandle(),
         FfiConverterString.lower(home),uniffiCallStatus
     )
@@ -4352,8 +4408,9 @@ open func unlockEpochsBeforeLoad(answers: [EpochAnswer])throws  -> Changes  {
      * (what it would go over: `operation`, `author`, `authorLabel`, `created`, `replaces`; show it before the person says
      * yes, and give its `mark` back with the pick) and `refused` (`code`, `detail`: why it can't be written again); and by
      * section how many more there are that this device may not read now (`unreadable`), and that a home has or may still
-     * take (`unsettled`). Ask only after a sync in which a home gave all it holds: a change that
-     * only didn't arrive yet looks the same.
+     * take (`unsettled`). A change with `holdsBack` keeps something this device wrote since without effect for others,
+     * until the person picks it or the clocks at the home have caught up. Ask only after a sync in which a home gave all it
+     * holds: a change that only didn't arrive yet looks the same.
      */
 open func unsentJson(of: Unsent)throws  -> String  {
     return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeAccountError_lift) {
@@ -25841,10 +25898,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_check_unused() != 32684) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_everything() != 64833) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_homes() != 19345) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_next() != 23008) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_only() != 4977) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_only_sent_json() != 41421) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_exchange_provide_call() != 55178) {
@@ -26090,7 +26156,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_colophon_ffi_checksum_method_accountengine_unlock_epochs_before_load() != 6179) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() != 45322) {
+    if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_json() != 46436) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_colophon_ffi_checksum_method_accountengine_unsent_refused_json() != 46348) {

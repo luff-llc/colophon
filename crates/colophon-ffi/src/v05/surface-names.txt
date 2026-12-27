@@ -86,9 +86,12 @@ AccountEngine.exchange_abort
 AccountEngine.exchange_answer
 AccountEngine.exchange_begin_call
 AccountEngine.exchange_check_unused
+AccountEngine.exchange_everything
 AccountEngine.exchange_history_read
 AccountEngine.exchange_homes
 AccountEngine.exchange_next
+AccountEngine.exchange_only
+AccountEngine.exchange_only_sent_json
 AccountEngine.exchange_provide_call
 AccountEngine.exchange_want_blob
 AccountEngine.finish
@@ -609,9 +612,9 @@ fn:account_key_id
 fn:account_labels_read_alike
 fn:account_member_link_claim
 fn:account_new_key_statement
+fn:account_new_library_reads
 fn:account_passkey_points
 fn:account_proven_key_json
-fn:account_new_library_reads
 fn:account_reads_header
 fn:account_reads_of
 fn:account_request_check

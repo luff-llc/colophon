@@ -80,12 +80,14 @@ public enum HomeInbox {
     /// upper-cased, `O` read as `0` and `I`/`L` as `1`, dashes and spaces ignored; 8 to 16 characters. Nil otherwise.
     public static func meetingID(code: String) -> String? {
         var clean = ""
-        for c in code.uppercased() {
+        for typed in code {
+            // Only ASCII has a capital here: elsewhere another letter could turn into one of the code's.
+            guard typed.isASCII, let c = typed.uppercased().first else { return nil }
             switch c {
             case "O": clean.append("0")
             case "I", "L": clean.append("1")
             case "-", " ": continue
-            case _ where c.isASCII && (c.isNumber || (c.isLetter && c != "U")): clean.append(c)
+            case _ where (c.isNumber || (c.isLetter && c != "U")): clean.append(c)
             default: return nil
             }
         }

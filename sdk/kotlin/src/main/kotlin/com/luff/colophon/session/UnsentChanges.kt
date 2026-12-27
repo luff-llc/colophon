@@ -35,6 +35,8 @@ data class UnsentChange(
     val newer: Newer?,
     /** Why it can't be written again now. */
     val refusal: Refusal?,
+    /** Something this device wrote since has no effect for others until this one is picked, or until enough was written there. Say so when asking. */
+    val holdsBack: Boolean = false,
 ) {
     /** What someone wrote to the same record since. */
     data class Newer(
@@ -79,7 +81,7 @@ data class UnsentChange(
                     Json.parse(o.getValue("suggestion").text) == true, o.text("created"),
                     (Json.parse(o.getValue("needs").text) as List<*>).filterIsInstance<String>(),
                     o.part("newer")?.let { Newer(it.text("operation"), it.text("author"), it.text("authorLabel"), it.text("created"), it.getValue("replaces").text, it.text("mark")) },
-                    o.part("refused")?.refusal())
+                    o.part("refused")?.refusal(), o["holdsBack"]?.let { Json.parse(it.text) == true } ?: false)
             }, all.counts("unreadable"), all.counts("unsettled"))
         }
 

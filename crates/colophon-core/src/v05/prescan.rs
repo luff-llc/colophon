@@ -226,12 +226,35 @@ fn epochs(v: Option<&Value>, path: &str, out: &mut Unknown) {
     }
 }
 
+/// The fields of an entry beside its header's and those of its kind.
+fn entry(m: &Map<String, Value>, known: &[&str], out: &mut Unknown) {
+    const HEADER: &[&str] = &["protocol", "seq", "previous", "issued", "by", "kind"];
+    // A 1.0 entry after the first may name the recording of the one before it.
+    let named = m.get("protocol").is_some_and(|v| v == crate::v05::history::law::PROTOCOL) && m.get("seq").is_some_and(|v| v != 1);
+    let all: Vec<&str> = HEADER.iter().chain(known.iter()).copied().chain(named.then_some("recorded")).collect();
+    extra(m, &all, "", out);
+}
+
+/// [`authority_fields`] in a 1.0 library, whose marker says the fields of `keyring` and `vault`
+/// too. In a library from before 1.0 nobody looked at those of these two.
+pub(crate) fn entry_fields(kind: &str, body: &Value) -> Unknown {
+    let known: &[&str] = match kind {
+        "keyring" => &["keyring"],
+        "vault" => &["vault", "slots", "previousVault"],
+        _ => return authority_fields(kind, body).unwrap_or_default(),
+    };
+    let mut out = Unknown::default();
+    if let Some(m) = body.as_object() {
+        entry(m, known, &mut out);
+    }
+    out
+}
+
 /// Scan the kind-specific fields of an authority body (everything but the §8.1 header) for
 /// the kinds this crate parses. `None` for a kind it doesn't scan (the caller decides).
 pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
     let mut out = Unknown::default();
     let m = body.as_object()?;
-    const HEADER: &[&str] = &["protocol", "seq", "previous", "issued", "by", "kind"];
     let known: &[&str] = match kind {
         "grant" => &["request", "terms", "shares"],
         "renew" => &["member", "expires", "shares"],
@@ -241,10 +264,7 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
         "genesis" => &["label", "namespaces", "keyring"],
         _ => return None,
     };
-    // A 1.0 entry after the first may name the recording of the one before it.
-    let named = m.get("protocol").is_some_and(|v| v == crate::v05::history::law::PROTOCOL) && m.get("seq").is_some_and(|v| v != 1);
-    let all: Vec<&str> = HEADER.iter().chain(known.iter()).copied().chain(named.then_some("recorded")).collect();
-    extra(m, &all, "", &mut out);
+    entry(m, known, &mut out);
     match kind {
         "grant" => {
             if let Some(t) = m.get("terms") {
@@ -314,8 +334,23 @@ pub fn authority_fields(kind: &str, body: &Value) -> Option<Unknown> {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
+    /// An app from before 1.0 goes on past such an entry, so one library reads the same in all of them.
+    #[test]
+    fn the_vaults_fields_are_a_list_in_1_0_libraries_only() {
+        for (kind, body) in [
+            ("keyring", json!({"seq": 2, "kind": "keyring", "keyring": {}, "later": 1})),
+            ("vault", json!({"seq": 2, "kind": "vault", "vault": {}, "slots": [], "previousVault": {}, "later": 1})),
+        ] {
+            assert!(authority_fields(kind, &body).is_none(), "{kind}");
+            assert_eq!(entry_fields(kind, &body).0.len(), 1, "{kind}");
+            let mut known = body;
+            known.as_object_mut().unwrap().remove("later");
+            assert!(entry_fields(kind, &known).is_empty(), "{kind}");
+        }
+    }
     #[test]
     fn scans_without_failing_on_malformed_known_fields() {
         let u = authority_fields(
