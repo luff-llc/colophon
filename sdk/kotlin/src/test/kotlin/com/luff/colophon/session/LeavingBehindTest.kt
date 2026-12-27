@@ -17,6 +17,7 @@ import com.luff.colophon.PrfRequest
 import com.luff.colophon.Signature
 import com.luff.colophon.Written
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.File
@@ -244,6 +245,11 @@ class LeavingBehindTest {
             assertTrue(!text.contains(word, ignoreCase = true), text)
     }
 
+    /** The session is as usable as before; a refresh on its own may be under way for a moment. */
+    private suspend fun ColophonSession.untilReady() = withTimeout(10_000) {
+        while (phase != SessionPhase.Ready) { assertIs<SessionPhase.Refreshing>(phase); delay(5) }
+    }
+
     /** The flow with a real relay, whose answers this test extends with a home's list of who follows the library. */
     @Test(timeout = 300_000)
     fun theFlowAsksShowsAndGivesBack() = runBlocking<Unit> {
@@ -301,7 +307,7 @@ class LeavingBehindTest {
             flow.addPasskey()
             assertEquals(LibraryLeavingBehind(listOf(old)), flow.leavingBehind.value)
             assertNull(flow.notice.value)
-            assertIs<SessionPhase.Ready>(session.phase)
+            session.untilReady()
             flow.keepEveryone()
             flow.continueLeavingBehind()
             assertEquals(1, asked)
@@ -352,7 +358,7 @@ class LeavingBehindTest {
             assertIs<LibraryFlowState.Open>(other.state.value)
             assertNull(other.facts(joined.state.value).ownAccessEnded)
             assertNull(other.notice.value, "${joined.homeIssues} ${joined.homeFaults}")
-            assertIs<SessionPhase.Ready>(joined.phase)
+            joined.untilReady()
             joined.shutdown()
         } finally {
             flow.session?.shutdown()

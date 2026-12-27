@@ -127,7 +127,8 @@ test('a home that can’t read a write stops it, and no choice of the person’s
 });
 
 test('no library is made at a home that is too old for it', async () => {
-  const newest = glue.account_reads_of(glue.account_reads_header('', ''));
+  // What a new library asks of its home, which may be less than this build reads.
+  const least = glue.account_new_library_reads();
   const asked: string[] = [];
   let answer: (() => HomeAnswer) | undefined;
   let requests = 0;
@@ -142,7 +143,7 @@ test('no library is made at a home that is too old for it', async () => {
   }] });
   const saying = (value?: string) => (): HomeAnswer => ({ status: 404, headers: value === undefined ? [] : [{ name: 'colophon-reads', value }], body: new Uint8Array() });
   try {
-    for (const says of [undefined, String(newest - 1), 'junk']) {
+    for (const says of [undefined, String(least - 1), 'junk']) {
       answer = saying(says);
       await expect(device.session.worker.create()).rejects.toMatchObject({ code: 'homeNeedsUpdate', home: 'Attic' });
     }
@@ -160,7 +161,7 @@ test('no library is made at a home that is too old for it', async () => {
     answer = saying();
     await expect(device.session.worker.create()).rejects.toMatchObject({ code: 'homeNeedsUpdate' });
     expect(requests).toBe(1);
-    answer = saying(`${newest}; Home/1`);
+    answer = saying(`${least}; Home/1`);
     await expect(device.session.worker.create()).rejects.toThrow('provisioning');
     expect(requests).toBe(2);
   } finally { device.close(); }
