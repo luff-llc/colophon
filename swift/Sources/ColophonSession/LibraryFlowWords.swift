@@ -29,6 +29,11 @@ public struct LibraryFlowWords: Sendable, Equatable {
 
     /// A part of the library as a person names it, mid-sentence. Parts outside this list show their own name.
     public static func part(_ namespace: String) -> String {
+        // A part this list doesn't know: its last word, never the dotted name.
+        knownPart(namespace) ?? namespace.split(separator: ".").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? namespace
+    }
+    /// The same for the parts with a name of their own here, and nil for any other.
+    static func knownPart(_ namespace: String) -> String? {
         switch namespace {
         case "listening.podcasts": "podcasts"
         case "reading.saved": "saved articles"
@@ -40,8 +45,7 @@ public struct LibraryFlowWords: Sendable, Equatable {
         case "library.names": "names"
         case "library.tiers": "access tiers"
         case "reading.projects": "reading projects"
-        // A part this list doesn't know: its last word, never the dotted name.
-        default: namespace.split(separator: ".").last.map { $0.replacingOccurrences(of: "_", with: " ") } ?? namespace
+        default: nil
         }
     }
     static func parts(_ namespaces: [String]) -> String { andList(namespaces.map(part)) }
@@ -729,6 +733,13 @@ public struct LibraryFlowWords: Sendable, Equatable {
         if let seen = access.lastSeen { lines.append("Last seen \(Self.day(seen, now: now))") }
         if let ends = access.ends { lines.append(ends > now ? "Access ends \(Self.day(ends, now: now))" : "Access ended \(Self.day(ends, now: now))") }
         return lines
+    }
+    /// The follow-along switch, on Apps & agents.
+    public enum FollowAlong {
+        public static let title = "Let Agents Follow Along"
+        public static func footer(device: String) -> String {
+            "Agents you’ve let in know what you play or open in your apps on this \(device) as it happens. Each one still sees only the parts of your library it can read. Nothing about it is kept in your library."
+        }
     }
     public static let noAccess = "No other apps or agents can use your library."
     public enum Suggestions {

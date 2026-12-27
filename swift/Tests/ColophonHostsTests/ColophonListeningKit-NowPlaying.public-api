@@ -1,3 +1,4 @@
+swift.class NowPlayingPublisher: @MainActor final class NowPlayingPublisher
 swift.class NowPlayingSession: @MainActor final class NowPlayingSession
 swift.enum NowPlayingAvailability: enum NowPlayingAvailability
 swift.enum NowPlayingCodingError: enum NowPlayingCodingError
@@ -63,7 +64,9 @@ swift.init NowPlayingCodingError.init(rawValue:): init?(rawValue: String)
 swift.init NowPlayingHandoffPolicy.init(rawValue:): init?(rawValue: String)
 swift.init NowPlayingOptions.init(label:handoffPolicy:restoredAnchor:): init(label: String, handoffPolicy: NowPlayingHandoffPolicy = .automatic, restoredAnchor: Data? = nil)
 swift.init NowPlayingPlayback.init(episode:show:positionMs:ratePermille:playing:): init(episode: String, show: String, positionMs: Int64, ratePermille: Int64 = 1_000, playing: Bool)
+swift.init NowPlayingPublisher.init(library:label:folder:): @MainActor init(library: Library, label: String, folder: URL)
 swift.method NowPlayingAnchor.hash(into:): func hash(into h: inout Hasher)
+swift.method NowPlayingPublisher.update(_:): @MainActor func update(_ report: NowPlayingPlayback?)
 swift.method NowPlayingSession.cancelRequest(): @MainActor func cancelRequest()
 swift.method NowPlayingSession.close(): @MainActor func close()
 swift.method NowPlayingSession.leave(): @MainActor func leave() async

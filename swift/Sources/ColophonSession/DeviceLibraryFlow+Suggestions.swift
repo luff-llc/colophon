@@ -150,7 +150,7 @@ extension DeviceLibraryFlow {
             let suggester = names[item.proposer].flatMap { $0.isEmpty ? nil : $0 } ?? LibraryFlowWords.Suggestions.unknownSuggester
             let from = item.chatApp.map { LibraryFlowWords.Suggestions.chatApp($0.callsItself, through: suggester) } ?? suggester
             var row = LibrarySuggestion(id: item.id, namespace: item.namespace, from: from,
-                                        kind: item.kind, line: line(of: item.payload))
+                                        kind: item.kind, line: await describe(item, in: session) ?? line(of: item.payload))
             row.reviewContext = session.observedRevision.context
             if item.namespace == "reading.books" {
                 await row.reviewBook(item, in: session)
@@ -207,6 +207,76 @@ extension DeviceLibraryFlow {
             rows.append(row)
         }
         return rows.filter { !paired.contains($0.id) }
+    }
+
+    /// The change in words, with the title of the thing it changes as the library has it now. Nil when the kind has no
+    /// words of its own (`SuggestionLine`).
+    private static func describe(_ suggestion: Suggestion, in session: ColophonSession) async -> String? {
+        typealias Fields = SuggestionLine.Fields
+        let namespace = suggestion.namespace, saved = namespace == "reading.saved"
+        guard saved || SuggestionLine.table[namespace] != nil,
+              let fields = try? JSONDecoder().decode(Fields.self, from: suggestion.payload) else { return nil }
+        func read(_ name: String, _ arguments: [String: String]) async throws -> Fields {
+            let data = try await session.query(namespace: namespace, name: name, arguments: JSONEncoder().encode(arguments))
+            return try JSONDecoder().decode(DomainQueryResult<Fields>.self, from: data).get()
+        }
+        func target(_ name: String, _ id: String) async -> SuggestionLine.Target {
+            do {
+                let value = try await read(name, ["id": id])
+                // `item` and `show` hold the thing under their own name; the others are the thing.
+                if case .object(let thing)? = value[name] { return .found(thing) }
+                return .found(value)
+            } catch DomainQueryFailure.deleted { return .deleted } catch { return .missing }
+        }
+        var line = SuggestionLine(kind: suggestion.kind, fields: fields)
+        if let (field, query) = SuggestionLine.reference(namespace, suggestion.kind), let id = SuggestionLine.string(fields[field]) {
+            line.target = await target(query, id)
+        } else if saved, ["unfollowFeed", "organizeFeed", "refreshFeed"].contains(suggestion.kind),
+                  let id = SuggestionLine.string(fields["id"]) {
+            line.target = await feed(id, in: session)
+        } else if namespace == "listening.podcasts", suggestion.kind == "queue", let now = await upNext(in: session) {
+            line.queue = now.episodes
+            line.queueHead = now.head
+            if case .array(let wanted)? = fields["episodes"] {
+                let added = wanted.compactMap(SuggestionLine.string).filter { !now.episodes.contains($0) }
+                if added.count == 1 { line.target = await target("getEpisode", added[0]) }
+            }
+        }
+        return saved ? line.saved() : line.other(namespace)
+    }
+
+    /// The episodes in Up Next now, read page by page, and the change that made it so. Nil when it can't be read whole.
+    private static func upNext(in session: ColophonSession) async -> (episodes: [String], head: DomainJSON)? {
+        var episodes: [String] = [], cursor: String?
+        while !Task.isCancelled {
+            var arguments: SuggestionLine.Fields = ["limit": .number(100)]
+            if let cursor { arguments["cursor"] = .string(cursor) }
+            guard let data = try? await session.query(namespace: "listening.podcasts", name: "queue", arguments: JSONEncoder().encode(arguments)),
+                  let value = try? JSONDecoder().decode(DomainQueryResult<SuggestionLine.Fields>.self, from: data).get(),
+                  case .object(let page)? = value["page"], case .array(let rows)? = page["rows"] else { return nil }
+            episodes += rows.compactMap { row -> String? in
+                guard case .object(let episode) = row else { return nil }
+                return SuggestionLine.string(episode["id"])
+            }
+            guard let next = SuggestionLine.string(page["next"]) else { return (episodes, value["head"] ?? .null) }
+            cursor = next
+        }
+        return nil
+    }
+
+    /// There is no query for one feed: the followed feeds are read page by page until it is found.
+    private static func feed(_ id: String, in session: ColophonSession) async -> SuggestionLine.Target {
+        var cursor: String?
+        repeat {
+            var arguments: SuggestionLine.Fields = ["limit": .number(100)]
+            if let cursor { arguments["cursor"] = .string(cursor) }
+            guard let data = try? await session.query(namespace: "reading.saved", name: "feeds", arguments: JSONEncoder().encode(arguments)),
+                  let page = try? JSONDecoder().decode(DomainQueryResult<DomainPage<SuggestionLine.Fields>>.self, from: data).get()
+            else { return .missing }
+            if let feed = page.rows.first(where: { $0["id"] == .string(id) }) { return .found(feed) }
+            cursor = page.next
+        } while cursor != nil && !Task.isCancelled
+        return .missing
     }
 
     /// The first text a payload carries under a common name, cut to one short line.

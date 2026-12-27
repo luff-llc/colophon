@@ -27,6 +27,8 @@ import Observation
     public private(set) var protection: LibraryProtection
     public var isOffline = false
     public var passkeyNudgeDue = false
+    public var followAlong: Bool? = false
+    public func setFollowAlong(_ on: Bool) { followAlong = on }
     public internal(set) var canAskAnotherDevice = true
     /// Devices waiting at the home, for a preview of Let a Device In and the Library page's notice.
     public var waitingRequests: [LibraryJoinRequest] = []
@@ -102,6 +104,11 @@ import Observation
         self.init(state: .starting, protection: .thisDeviceOnly, passkeyHere: passkey)
         self.journey = journey
     }
+
+    /// A launch that couldn't read the library with the person's decision, for a preview of that screen:
+    /// `PreviewLibraryFlow(state: .cannotOpen(.choiceUnread(PreviewLibraryFlow.unreadChoice)))`.
+    public nonisolated static let unreadChoice = UnreadChoice(pair: LibraryPair(source: "earlier", kept: "kept"), unread: .earlier,
+        unreadName: "Reader’s library", otherName: "your library", needsUpdate: false, choiceKnown: false)
 
     func put(_ state: LibraryState) { self.state = state }
     public func show(_ kind: LibraryNotice.Kind) { notice = LibraryNotice(kind: kind) }
@@ -319,11 +326,11 @@ import Observation
         waitingRequests.removeAll { $0.id == asking.id }
         notice = LibraryNotice(kind: .checkDiffered(name: asking.name, kind: asking.kind))
     }
-    public func allow(_ asking: DeviceAsking) async {
+    @discardableResult public func allow(_ asking: DeviceAsking) async -> Bool {
         calls.append("allow")
         guard reviewed == asking.reviewID, !unconfirmed else {
             notice = LibraryNotice(kind: .checkNotCompared(name: asking.name))
-            return
+            return false
         }
         allowed = asking.id
         await work {
@@ -331,6 +338,7 @@ import Observation
             device.services = asking.allowedServices
             devices.append(device)
         }
+        return devices.contains { $0.id == asking.id }
     }
     public func wasAllowed(_ asking: DeviceAsking) -> Bool { allowed == asking.id }
     public func continueLeavingBehind() async { calls.append("continueLeavingBehind"); leavingBehind = nil }

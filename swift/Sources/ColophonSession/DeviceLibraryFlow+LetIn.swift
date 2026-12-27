@@ -417,16 +417,21 @@ extension DeviceLibraryFlow {
     /// later and never removed when it asked for one; the access then ends at that time (`terms.expires`).
     /// Of the services it asks for, exactly `asking.allowedServices` are given: one the request doesn't hold is refused.
     /// A notice says when the request got less than it asked for, or nothing.
-    public func allow(_ asking: DeviceAsking) async {
+    ///
+    /// True only once the access is saved. While the flow is busy or the library is closed nothing is saved, and
+    /// `notice` says so: the sheet must never say someone was let in because no failure was reported.
+    @discardableResult public func allow(_ asking: DeviceAsking) async -> Bool {
         if let session, let due = await ownKeyWaits(in: session) {
             notice = LibraryNotice(kind: .waitsForKeyChange(due: due))
-            return
+            return false
         }
         guard canLetDevicesIn else {
             notice = LibraryNotice(kind: .cannotLetIn)
-            return
+            return false
         }
+        var started = false, saved = false
         await manage { [self] session in
+            started = true
             let approval = try approval(of: asking, in: session)
             guard turnedAway != asking.reviewID, await isInTime(asking, in: session) else { return }
             // What the flow holds decides, never the caller's copy.
@@ -467,6 +472,7 @@ extension DeviceLibraryFlow {
                 throw error
             }
             allowedReview = asking.reviewID
+            saved = true
             waitingRequests.removeAll { $0.id == asking.id }
             var sent = true
             if session.hasConfiguredHomes {
@@ -480,6 +486,8 @@ extension DeviceLibraryFlow {
                 notice = LibraryNotice(kind: .letInNotSent(name: asking.name))
             }
         }
+        if !started { notice = LibraryNotice(kind: .couldNotFinish) }
+        return saved
     }
 
     /// A new pairing for the bytes this flow kept, in the way they came: read by the camera, or with the check the person
