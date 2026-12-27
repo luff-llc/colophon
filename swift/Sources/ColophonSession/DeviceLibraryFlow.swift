@@ -2306,6 +2306,7 @@ import os
         try app.keychain.updateAccount(note.account) { $0.joiningKeptFrom = nil; $0.joiningInsteadOf = nil }
         session?.stopSync()
         await session?.lock()
+        await addingSession?.lock()
         session = nil
         app = originalApp
         asideLibraries = nil
@@ -4001,6 +4002,7 @@ import os
             if let replacing {
                 await dropApproval(in: replacing)
                 await replacing.lock()
+                await addingSession?.lock()
                 replacing.stopSync()
                 session = nil
             }
@@ -4327,6 +4329,7 @@ import os
             try app.keychain.selectSuccessor(note, replacing: from)
             await dropApproval(in: source)
             await source.lock()
+            await addingSession?.lock()
             app = kept
             session = nil
             pendingApproval = nil
