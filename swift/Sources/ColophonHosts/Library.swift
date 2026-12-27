@@ -200,6 +200,9 @@ public final class Library: Sendable {
     /// is off, every follower was told so (`onFollowAlong`) by the time this returns.
     @MainActor package func stillFollowsAlong() -> Bool { host.stillFollowsAlong() }
 
+    /// The session the app has open now, a moment before a follower hears of it (`onFollowAlong`).
+    @MainActor package var openSession: ColophonSession? { host.flow.session }
+
     // MARK: The app's mode
 
     /// The app plays (or runs something the person started) in the background, or stopped. Background work keeps to the
