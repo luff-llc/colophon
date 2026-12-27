@@ -135,6 +135,7 @@ export class LibraryFlowWords {
     switch (status.kind) {
       case 'synced': case 'notYet': case 'deviceOnly': return homeName === undefined ? `On ${this.thisDevice} only` : `Kept at ${homeName}`;
       case 'refused': if (status.refusal === 'homeFull') return 'Home full'; if (status.refusal === 'accessEnded') return 'Read-only at your home'; return 'Not syncing';
+      case 'removed': return 'Removed';
       default: return 'Not syncing';
     }
   }
@@ -149,6 +150,7 @@ export class LibraryFlowWords {
         case 'homeUnavailable': return `Your home isn’t working right now. Changes stay on ${here}; ${app} tries again by itself.`;
         case 'unfinished': return `The last sync didn’t finish, so changes may still be only on ${here}; ${app} tries again by itself.`;
         case 'notAccepted': return `Your home stopped accepting changes from ${here}. They stay here. Open Settings > Library to check your keys and homes.`;
+        case 'removed': return `Your home says ${here} was removed from your library. What’s here can still be read, but new changes stay on ${here}.`;
         case 'updateNeeded': return `This version of ${app} can’t read your library’s latest changes. Yours stay on ${here} until you update ${app}.`;
         case 'refused': switch (status.refusal) {
           case 'homeFull': return `Your home is full, so new changes stay on ${here} only. Remove some items or add a bigger home.`;
@@ -159,6 +161,14 @@ export class LibraryFlowWords {
       }
     };
     return `${last === undefined ? '' : `Not synced since ${time(last, nowMs)}. `}${line()}`;
+  }
+
+  /** The screen in place of a library that this browser was removed from. `homeSays`: only by its home's word (`removedAtHome`). */
+  removed(homeSays: boolean): { title: string; lines: string[] } {
+    const here = this.thisDevice;
+    return { title: `${sentenceCase(here)} was removed from your library`, lines: [
+      `${homeSays ? `Your home says that another device removed ${here}. ` : ''}Nothing in your library is lost.`,
+      `Ask again, and a device that has your library can let ${here} back in. Or leave this library to use another one here. What ${here} keeps of it is deleted then.`] };
   }
 
   /** The screen in place of the library while it can't be opened (`libraryProblem`, `problemFor`). */

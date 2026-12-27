@@ -4,7 +4,7 @@
  * (`homeUnavailable`) is not `offline`: there is nothing to check on this device's connection.
  */
 import type { ExchangeFault } from './records.js';
-import { homeRefusalOf } from './reasons.js';
+import { homeRefusalOf, removedAtHome } from './reasons.js';
 import type { HomeIssue } from './transport.js';
 import type { HomeFault, SessionState } from './types.js';
 import { glue } from './wasm.js';
@@ -24,6 +24,8 @@ export type LibrarySyncStatus =
   /** The home answered that it can't serve now (5xx, busy). */
   | { kind: 'homeUnavailable'; lastMs?: number }
   | { kind: 'refused'; refusal: LibraryRefusal; lastMs?: number }
+  /** The home says that this device was removed (`removedAtHome`). It comes back only when it is let in with a new key. */
+  | { kind: 'removed'; lastMs?: number }
   /** An exchange ended before everything was through. It goes on by itself. */
   | { kind: 'unfinished'; lastMs?: number }
   /** The library has a change that this version can't read, so nothing is sent; or it was moved to a newer format. */
@@ -63,6 +65,7 @@ export function librarySyncStatus(state: SessionState, homesConfigured: boolean)
   const unavailable = isUnavailable(state);
   if (homeIssues.some(({ problem: p }) => p.kind === 'offline' || p.kind === 'tooSlow') || settled.kind === 'offline' && !unavailable) return { kind: 'offline', ...last };
   if (unavailable) return { kind: 'homeUnavailable', ...last };
+  if (removedAtHome(state)) return { kind: 'removed', ...last };
   const refusal = refusalOf(state);
   if (refusal) return { kind: 'refused', refusal, ...last };
   // A stopped library exchanges nothing: only a later version goes on with it.

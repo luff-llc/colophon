@@ -244,13 +244,14 @@ them, the deletion waits for it, also after a reload, and the first screen says 
 Forward brings back as it was looks again at what is kept, and starts over when its library was left.
 
 **The sync status** (`sync-status.ts`, `flow.syncStatus`) is what the last exchange came to: `deviceOnly`, `notYet`,
-`synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `unfinished`, `updateNeeded`
-or `notAccepted`, with `lastMs`, when one last worked. It is `synced` only after an exchange that finished with no issue and no
-fault at any home, and only then does `state.lastSyncedMs` move; before the first it is `notYet`, and a stopped library is
+`synced`, `offline`, `homeUnavailable`, `refused` (`homeFull`, `notPaidFor`, `accessEnded`, `other`), `removed`, `unfinished`,
+`updateNeeded` or `notAccepted`, with `lastMs`, when one last worked. It is `synced` only after an exchange that finished
+with no issue and no fault at any home, and only then does `state.lastSyncedMs` move; before the first it is `notYet`, and a stopped library is
 `updateNeeded`. A home that
 answers 5xx or "busy" is `homeUnavailable`, not `offline`; one that names why it refused, as a full one does with 507, is
 `refused`. While an exchange is under way the status stays what the one before it came to. `flow.words.rowStatus` and
-`flow.words.syncLine` have the words, and `mountWebLibrary` shows the line over the content while something is wrong.
+`flow.words.syncLine` have the words, and `mountWebLibrary` shows the line over the content while something is wrong, with
+Reload where the app needs an update. An app without a flow calls `librarySyncStatus(session.state, session.homesConfigured)`.
 
 **A namespace this member was never granted.** A session is `denied` only when its own member has lost access it was
 granted, never because the library declares namespaces this member was never granted (`libraryNamespaces` wider than
@@ -307,6 +308,11 @@ that holds its own verified revocation is `denied`, as before.
 an end, its own or one that the library's rules set, and `refused:revoked` a removal (`removedAtHome`). Update the home
 before any app built from this version: an older home says `refused:revoked` of an end by the rules too, so the app shows
 it as removed, and Ask Again then replaces the key.
+
+`mountWebLibrary` then shows `library.denied` in every tab in place of the content: the browser was removed, how many changes
+wait, Ask Again and Leave This Library. Ask Again asks the same library with a new key, because a removed key never comes back,
+and first asks about changes that were never sent. By its home's word alone nothing is deleted, and the content is back once the
+home takes this browser's calls again; no answer changes nothing. An end by time keeps the key.
 
 `lock()` is synchronous and immediate: it overwrites the engine's keys and opened plaintext, locks any owner engine
 open for an operation, frees every blob writer in use (each holds an epoch key; no chunk is encrypted after `lock`),

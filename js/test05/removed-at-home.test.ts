@@ -1,7 +1,7 @@
 // A device removed elsewhere can't fetch the entry that removed it: its home only refuses its calls. The session says so,
 // and what is on the device stays readable.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { glue, init, type LibraryReason, type MemoryMedium, removedAtHome } from '../src/session/index.js';
+import { glue, init, LibraryFlowWords, type LibraryReason, librarySyncStatus, type MemoryMedium, removedAtHome } from '../src/session/index.js';
 import { BunRelayHost } from './relay-bun.ts';
 import { authorityOnly, settle, untilApproved } from './journey.ts';
 import { admitted, approveByScan, assert, Device, note, RelayHome } from './support.ts';
@@ -42,6 +42,10 @@ test('a device removed elsewhere is told that its home says so', async () => {
     seen();
     expect(why).toEqual({ code: 'removed', sinceMs: null, canStillRead: true });
     expect(second.session.phase.kind).toBe('ready');
+    const status = librarySyncStatus(second.session.state, true), words = new LibraryFlowWords('Notes', 'browser');
+    expect(status.kind).toBe('removed');
+    expect(words.rowStatus(status, 'home.test')).toBe('Removed');
+    expect(words.syncLine(status)).toContain('Your home says this browser was removed from your library.');
     expect(await admitted(second.session)).toBe(1);
     expect(removedAtHome(first.session.state)).toBe(false);
   } finally { second?.close(); first.close(); }

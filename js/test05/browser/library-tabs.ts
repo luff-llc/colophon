@@ -1,11 +1,11 @@
 // The library screens in real tabs of one site: each tab mounts them over the same storage, reloads when it does in an
 // app, tells the test what it shows and presses what the test says.
-import { mountWebLibrary, type WebLibraryScreen } from '../../src/session/index.js';
+import { Library, mountWebLibrary, type WebLibraryScreen } from '../../src/session/index.js';
 import { assert, sleep } from '../support.ts';
 
 /** The `role` of the page when it is opened as such a tab. */
 export const LIBRARY_TAB = 'library-tab';
-export interface TabView { id: string; lines: string[]; actions: string[]; said: string; request?: string; shortCode?: string }
+export interface TabView { id: string; title?: string; lines: string[]; actions: string[]; said: string; request?: string; shortCode?: string }
 interface Said { tab: string; load: string; view: TabView }
 type Control = <T>(path: string, body?: unknown) => Promise<T>;
 const channelOf = (prefix: string): BroadcastChannel => new BroadcastChannel(`colophon-library-tab-${prefix}`);
@@ -18,7 +18,9 @@ export async function libraryTab(tag: string): Promise<void> {
   let drawn: (() => TabView) | undefined;
   let last = '';
   const show = (view: () => TabView, can: { id: string; run(): void }[]): void => { drawn = view; actions = can; };
-  channel.onmessage = ({ data }: MessageEvent<{ to?: string; press?: string; back?: string }>) => {
+  channel.onmessage = ({ data }: MessageEvent<{ to?: string; press?: string; back?: string; write?: string; sync?: true }>) => {
+    if (data.to === tab && data.sync) { void Library.shared?.session?.syncNow(); return; }
+    if (data.to === tab && data.write) { void Library.shared?.write({ namespace: 'notes', kind: 'note.put', payloadJson: JSON.stringify({ id: data.write, text: data.write }) }); return; }
     if (data.to === tab && data.back !== undefined) {
       // What this document removes itself it gets no `storage` event for, as a page that was put away gets none.
       if (data.back) localStorage.removeItem(data.back);
@@ -37,7 +39,7 @@ export async function libraryTab(tag: string): Promise<void> {
     wasm: new URL('/colophon_wasm_bg.wasm', location.href),
     renderer: {
       screen: (view: WebLibraryScreen) => {
-        show(() => ({ id: view.id, lines: view.lines, actions: view.actions.map(a => a.id), said: view.notice.textContent ?? '',
+        show(() => ({ id: view.id, title: view.title, lines: view.lines, actions: view.actions.map(a => a.id), said: view.notice.textContent ?? '',
           ...(view.request ? { request: view.request.text } : {}), ...(view.shortCode ? { shortCode: view.shortCode.text } : {}) }), view.actions);
         return nothing();
       },
@@ -86,6 +88,10 @@ export class LibraryTab {
     throw new Error('unreachable');
   }
   press(action: string): void { this.channel.postMessage({ to: this.name, press: action }); }
+  /** Asks the library's home now. */
+  sync(): void { this.channel.postMessage({ to: this.name, sync: true }); }
+  /** Takes a change, as the app does. */
+  write(id: string): void { this.channel.postMessage({ to: this.name, write: id }); }
   /** Back brings the page back as it was; `left`: what another tab removed from the site's storage meanwhile. */
   back(left = ''): void { this.channel.postMessage({ to: this.name, back: left }); }
   async close(): Promise<void> { this.channel.close(); if (this.id !== undefined) await this.control('tab-close', { id: this.id }); }
