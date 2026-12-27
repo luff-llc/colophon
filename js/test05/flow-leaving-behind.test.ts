@@ -2,7 +2,7 @@
 // same change runs again when they go ahead, and it is dropped when they don't.
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { glue, init, keyIdOf, type LeftBehind, type LibraryFlow, type MemoryMedium, WebCryptoKeyProvider } from '../src/session/index.js';
-import { DAY, flowLibrary } from './flow-library.ts';
+import { addHeldKey, DAY, flowLibrary } from './flow-library.ts';
 import { authorityOnly } from './journey.ts';
 import { BunRelayHost } from './relay-bun.ts';
 import { Device, SoftPasskey } from './support.ts';
@@ -93,7 +93,7 @@ test('a device and its key are two changes: going ahead with the second does not
   const { owner, settle, join, flowOf } = await flowLibrary(host);
   const flow = await flowOf(owner), phoneKey = await WebCryptoKeyProvider.generate(), id = await keyIdOf(phoneKey);
   const phone = await join('Phone', { owner: phoneKey, services: [{ audience: 'https://jobs.example.com', purposes: ['*'] }] });
-  await owner.session.addController(phoneKey, 'Phone', [glue.ControllerRole.Approve, glue.ControllerRole.Control]);
+  await addHeldKey(owner, phone, phoneKey, 'Phone');
   await settle(owner);
   const row = () => flow.devices.rows.find(d => d.name === 'Phone');
   expect(row()!.keyId).toBe(id);

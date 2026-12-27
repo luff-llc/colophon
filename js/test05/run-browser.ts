@@ -28,6 +28,8 @@ function chrome(): string {
 
 const built = await Bun.build({ entrypoints: [join(here, 'browser/main.ts')], outdir: join(work, 'site'), target: 'browser', format: 'esm', naming: 'main.js' });
 if (!built.success) { console.error(built.logs.join('\n')); process.exit(1); }
+const pushWorker = await Bun.build({ entrypoints: [join(here, 'browser/push-worker.ts')], outdir: join(work, 'site'), target: 'browser', format: 'esm', naming: 'push-worker.js' });
+if (!pushWorker.success) { console.error(pushWorker.logs.join('\n')); process.exit(1); }
 const wasm = new Uint8Array(readFileSync(join(here, '../dist/wasm/colophon_wasm_bg.wasm')));
 const page = '<!doctype html><meta charset="utf-8"><title>Colophon 0.5 JS session: browser run</title><script type="module" src="/main.js"></script>';
 
@@ -35,6 +37,8 @@ let redirectTargetHits = 0;
 let setAuthenticator: (prf: boolean) => Promise<void> = async () => {};
 // A second tab of the page's origin (a real tab, not a second connection in one page), opened and closed on request.
 let openTab: (path: string) => Promise<string> = async () => { throw new Error('the browser is not running'); };
+// A push without content for the page's service worker, as the browser's push service would bring it.
+let deliverPush: () => Promise<void> = async () => { throw new Error('the browser is not running'); };
 let closeTab: (id: string) => Promise<void> = async () => {};
 const json = (value: unknown, status = 200): Response => new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 // The core takes only `https://<host>` (no port) as a web origin, and WebAuthn needs a secure context. So the page is
@@ -47,6 +51,7 @@ const server = Bun.serve({
     const url = new URL(request.url);
     if (url.pathname === '/') return new Response(page, { headers: { 'content-type': 'text/html' } });
     if (url.pathname === '/main.js') return new Response(Bun.file(join(work, 'site/main.js')), { headers: { 'content-type': 'text/javascript' } });
+    if (url.pathname === '/push-worker.js') return new Response(Bun.file(join(work, 'site/push-worker.js')), { headers: { 'content-type': 'text/javascript' } });
     if (url.pathname === '/colophon_wasm_bg.wasm') return new Response(wasm, { headers: { 'content-type': 'application/wasm' } });
     if (url.pathname === '/redirect/head') return new Response(null, { status: 302, headers: { location: '/redirect-target' } });
     if (url.pathname === '/redirect-target') { redirectTargetHits++; return new Response('followed'); }
@@ -58,6 +63,7 @@ const server = Bun.serve({
           case 'start': meetingPort = Number(body.port); await relays.start(body as Parameters<BunRelayHost['start']>[0]); return json({});
           case 'stop': await relays.stopAll(); return json({});
           case 'authenticator': await setAuthenticator(body.prf === true); return json({});
+          case 'push': await deliverPush(); return json({});
           case 'redirect-target-hits': return json({ hits: redirectTargetHits });
           case 'tab': return json({ id: await openTab(String(body.path ?? '/')) });
           case 'log': console.log(`  [tab] ${String(body.line ?? '').slice(0, 2000)}`); return json({});
@@ -108,12 +114,15 @@ try {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise<void>((resolve, reject) => { socket.onopen = () => resolve(); socket.onerror = () => reject(new Error('DevTools socket failed')); });
   let next = 1;
+  let serviceWorker = '';
   const waiting = new Map<number, { resolve(v: Record<string, unknown>): void; reject(e: Error): void }>();
   socket.onmessage = event => {
-    const message = JSON.parse(String(event.data)) as { id?: number; result?: Record<string, unknown>; error?: { message: string }; method?: string; params?: { type?: string; args?: { value?: unknown; description?: string }[]; exceptionDetails?: { text?: string; exception?: { description?: string } } } };
+    const message = JSON.parse(String(event.data)) as { id?: number; result?: Record<string, unknown>; error?: { message: string }; method?: string; params?: { registrations?: { registrationId: string; scopeURL: string; isDeleted: boolean }[]; type?: string; args?: { value?: unknown; description?: string }[]; exceptionDetails?: { text?: string; exception?: { description?: string } } } };
     if (message.id !== undefined) {
       const pending = waiting.get(message.id); waiting.delete(message.id);
       if (message.error) pending?.reject(new Error(message.error.message)); else pending?.resolve(message.result ?? {});
+    } else if (message.method === 'ServiceWorker.workerRegistrationUpdated') {
+      serviceWorker = message.params?.registrations?.find(r => !r.isDeleted && r.scopeURL.startsWith(origin))?.registrationId ?? serviceWorker;
     } else if (message.method === 'Runtime.consoleAPICalled') {
       console.log(`  [page] ${(message.params?.args ?? []).map(a => a.value ?? a.description ?? '').join(' ')}`);
     } else if (message.method === 'Runtime.exceptionThrown') {
@@ -132,6 +141,9 @@ try {
     authenticator = added.authenticatorId as string;
   };
   await setAuthenticator(true);
+  await send('ServiceWorker.enable');
+  await send('Browser.grantPermissions', { origin, permissions: ['notifications'] });
+  deliverPush = async () => { await send('ServiceWorker.deliverPushMessage', { origin, registrationId: serviceWorker, data: '' }); };
   const version: Record<string, unknown> = await send('Browser.getVersion').catch(() => ({}));
   console.log(`browser: ${String(version.product ?? 'unknown')} at ${origin}`);
   await send('Page.navigate', { url: `${origin}/` });

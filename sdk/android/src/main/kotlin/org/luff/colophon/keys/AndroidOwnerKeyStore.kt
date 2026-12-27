@@ -1,9 +1,12 @@
 package org.luff.colophon.keys
 
+import android.content.Context
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
+import org.luff.colophon.deleteForSure
+import org.luff.colophon.isDebuggable
 import java.security.InvalidAlgorithmParameterException
 import java.security.KeyFactory
 import java.security.KeyPair
@@ -13,8 +16,12 @@ import java.security.PrivateKey
 import java.security.ProviderException
 import java.security.spec.ECGenParameterSpec
 
-/** Android Keystore adapter. No software key generation or export is permitted. */
-class AndroidOwnerKeyStore : OwnerKeyStore {
+/**
+ * Android Keystore adapter. Keys are never exported. With the app's [context], a debuggable app may have keys kept in
+ * software (an emulator has nothing else); without it, or in a released app, a new one is refused.
+ */
+class AndroidOwnerKeyStore(context: Context? = null) : OwnerKeyStore {
+    override val allowsSoftwareKeys: Boolean = context?.let(::isDebuggable) ?: false
     override val apiLevel: Int get() = Build.VERSION.SDK_INT
     private fun store() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     override fun load(alias: String): StoredOwnerKey? {
@@ -28,10 +35,8 @@ class AndroidOwnerKeyStore : OwnerKeyStore {
         if (!info.isUserAuthenticationRequired || info.userAuthenticationValidityDurationSeconds <= 0) {
             keyFailure(KeyOutcome.PRESENCE_FAILED, "Owner key requires a positive authentication validity window")
         }
-        if (info.securityLevel != KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT &&
-            info.securityLevel != KeyProperties.SECURITY_LEVEL_STRONGBOX) keyFailure(KeyOutcome.HARDWARE_UNAVAILABLE, "Owner key is not hardware-backed")
         return StoredOwnerKey(KeyPair(public, private), OwnerPresence(info.userAuthenticationValidityDurationSeconds, info.userAuthenticationType),
-            info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX)
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX, info.securityLevel)
     }
     override fun generate(alias: String, usage: OwnerKeyUsage, strongBox: Boolean, presence: OwnerPresence): StoredOwnerKey {
         val purpose = if (usage == OwnerKeyUsage.SIGN) KeyProperties.PURPOSE_SIGN else KeyProperties.PURPOSE_AGREE_KEY
@@ -52,5 +57,5 @@ class AndroidOwnerKeyStore : OwnerKeyStore {
         }
         return load(alias) ?: keyFailure(KeyOutcome.HARDWARE_UNAVAILABLE, "Generated owner key missing")
     }
-    override fun delete(alias: String) { store().deleteEntry(alias) }
+    override fun delete(alias: String) = store().deleteForSure(alias)
 }

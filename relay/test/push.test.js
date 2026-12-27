@@ -314,3 +314,18 @@ test('the server reads the key from the file its settings name, and never prints
     assert.ok(!(damaged.stderr + damaged.stdout).includes('SECRET-TEXT'));
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+home('a device whose access expired is no longer told', async ({ request, signed, slot, advance }) => {
+  await register(signed, phone);
+  answers = [{ status: 503 }];
+  await change(request);
+  await until(() => received.length, 'the first try');
+  const queue = await settled(slot, 1);
+  const ends = Date.parse(JSON.parse(rawBody(fixture.entries[3])).terms.expires);
+  queue.waiting[0].deadline = new Date(ends + 3_600_000).toISOString();
+  advance(ends - fixture.now + 1000);
+  await queue.run();
+  await settled(slot, 0);
+  assert.equal(received.length, 1);
+  assert.equal((await slot()).home.routes.size, 0);
+});
